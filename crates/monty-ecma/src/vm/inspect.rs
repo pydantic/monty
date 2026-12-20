@@ -166,6 +166,16 @@ impl Vm<'_> {
             };
             return Ok(format!("[Circular *{index}]"));
         }
+        // a proxy shows as its target, as Node does without `showProxy`
+        if let Some(ObjectClass::Proxy(data)) = self.object(id).map(|o| &o.class) {
+            return match data.target {
+                Some(target) => {
+                    let target = self.proxy_target_deep(target);
+                    self.format_object(ctx, target, depth)
+                }
+                None => Ok("<Revoked Proxy>".to_owned()),
+            };
+        }
         let Some(object) = self.object(id) else {
             return Ok("[Object]".to_owned());
         };
@@ -229,7 +239,7 @@ impl Vm<'_> {
             ObjectClass::Module(_) => ("[Module: null prototype]".to_owned(), ["{", "}"], false, false),
             ObjectClass::Url(_) => ("URL".to_owned(), ["{", "}"], false, false),
             ObjectClass::SearchParams(_) => ("URLSearchParams".to_owned(), ["{", "}"], false, false),
-            ObjectClass::Ordinary => (self.ordinary_prefix(id), ["{", "}"], false, false),
+            ObjectClass::Ordinary | ObjectClass::Proxy(_) => (self.ordinary_prefix(id), ["{", "}"], false, false),
         };
         // a regexp or date without extra properties prints whole at any depth, like a primitive
         let bare_regexp = self.object(id).is_some_and(|object| {

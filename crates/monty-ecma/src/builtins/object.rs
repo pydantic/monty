@@ -101,7 +101,7 @@ fn object_arg(vm: &mut Vm<'_>, args: &[JsValue]) -> RunResult<JsValue> {
 
 /// Own enumerable string keys as values.
 fn enumerable_keys(vm: &mut Vm<'_>, object: HeapId) -> RunResult<Vec<(PropertyKey, JsValue)>> {
-    let keys = vm.own_keys(object, true);
+    let keys = vm.own_keys_checked(object, true)?;
     // the key strings, and the array the caller builds from them
     vm.tracker().check_allocation(keys.len().saturating_mul(64))?;
     Ok(keys
@@ -284,15 +284,9 @@ pub(super) fn create(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) ->
 pub(super) fn get_prototype_of(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
     let object = object_arg(vm, args)?;
     let JsValue::Ref(id) = &object else { unreachable!() };
-    let proto = vm.get_prototype(*id);
+    let proto = vm.prototype_of(*id);
     object.drop_with(&mut vm.session.heap);
-    Ok(match proto {
-        Some(proto) => {
-            vm.session.heap.inc_ref(proto);
-            JsValue::Ref(proto)
-        }
-        None => JsValue::Null,
-    })
+    proto
 }
 
 pub(super) fn set_prototype_of(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
@@ -313,6 +307,13 @@ pub(super) fn set_prototype_of(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _
 
 /// `[[SetPrototypeOf]]` that throws as V8 does on a cycle or a fixed object.
 fn change_prototype(vm: &mut Vm<'_>, id: HeapId, proto: Option<HeapId>) -> RunResult<()> {
+    if vm.is_proxy(id) {
+        return if vm.set_prototype_checked(id, proto)? {
+            Ok(())
+        } else {
+            Err(vm.falsish_trap("setPrototypeOf", None))
+        };
+    }
     let mut current = proto;
     while let Some(ancestor) = current {
         if ancestor == id {
@@ -362,6 +363,28 @@ pub(super) fn define_property(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _:
         let shown = vm.inspect_short(descriptor)?;
         return Err(vm.type_error(&format!("Property description must be an object: {shown}")));
     }
+    if vm.is_proxy(id) {
+        if !vm.proxy_define_property(id, key, descriptor)? {
+            return Err(vm.falsish_trap("defineProperty", Some(key)));
+        }
+    } else if let Some(message) = define_or_refuse(vm, id, key, descriptor)? {
+        return Err(vm.type_error(&message));
+    }
+    Ok(target.clone_with_heap(&vm.session.heap))
+}
+
+/// `[[DefineOwnProperty]]` on an ordinary object from a descriptor object: whether it was allowed.
+pub(crate) fn define_own_property(
+    vm: &mut Vm<'_>,
+    id: HeapId,
+    key: PropertyKey,
+    descriptor: &JsValue,
+) -> RunResult<bool> {
+    Ok(define_or_refuse(vm, id, key, descriptor)?.is_none())
+}
+
+/// Applies a descriptor object, or returns why `defineProperty` refuses it.
+fn define_or_refuse(vm: &mut Vm<'_>, id: HeapId, key: PropertyKey, descriptor: &JsValue) -> RunResult<Option<String>> {
     let field = |vm: &mut Vm<'_>, name: StaticAtom| -> RunResult<Option<JsValue>> {
         let JsValue::Ref(desc) = descriptor else { unreachable!() };
         if vm.has_property(*desc, PropertyKey::Atom(name.id())) {
@@ -385,7 +408,7 @@ pub(super) fn define_property(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _:
         for value in [getter, setter].into_iter().flatten() {
             value.drop_with(&mut vm.session.heap);
         }
-        return Err(vm.type_error(&message));
+        return Ok(Some(message));
     }
     let mut flags = existing.unwrap_or(PropFlags::NONE);
     let mut bits = 0u8;
@@ -427,7 +450,7 @@ pub(super) fn define_property(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _:
         };
         vm.define_with_flags(id, key, value, PropFlags::from_bits(bits));
     }
-    Ok(target.clone_with_heap(&vm.session.heap))
+    Ok(None)
 }
 
 /// Why `defineProperty` must refuse a definition: a new property on a
@@ -485,9 +508,9 @@ pub(super) fn get_own_property_descriptor(
     let JsValue::Ref(id) = &object else { unreachable!() };
     let id = *id;
     let key = vm.coerce_key(arg(args, 1).clone_with_heap(&vm.session.heap))?;
-    let descriptor = describe_property(vm, id, key)?;
+    let descriptor = vm.own_property_descriptor(id, key);
     object.drop_with(&mut vm.session.heap);
-    Ok(descriptor.unwrap_or(JsValue::Undefined))
+    Ok(descriptor?.unwrap_or(JsValue::Undefined))
 }
 
 /// `Object.getOwnPropertyDescriptors`: every own property's descriptor.
@@ -512,7 +535,7 @@ pub(super) fn get_own_property_descriptors(
 
 /// The `{ value, writable, enumerable, configurable }` or
 /// `{ get, set, enumerable, configurable }` object of an own property.
-fn describe_property(vm: &mut Vm<'_>, object: HeapId, key: PropertyKey) -> RunResult<Option<JsValue>> {
+pub(crate) fn describe_property(vm: &mut Vm<'_>, object: HeapId, key: PropertyKey) -> RunResult<Option<JsValue>> {
     let slot = match vm.object(object).and_then(|o| o.props.get(&key)) {
         Some(Slot::Data { value, flags }) => Some((Some(value.clone_with_heap(&vm.session.heap)), None, *flags)),
         Some(Slot::Accessor { getter, setter, flags }) => Some((
@@ -568,8 +591,8 @@ fn define_field(vm: &mut Vm<'_>, descriptor: HeapId, name: &str, value: JsValue)
 pub(super) fn get_own_property_symbols(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
     let object = object_arg(vm, args)?;
     let JsValue::Ref(id) = &object else { unreachable!() };
-    let symbols: Vec<JsValue> = vm
-        .own_keys(*id, false)
+    let keys = vm.own_keys_checked(*id, false);
+    let symbols: Vec<JsValue> = keys?
         .into_iter()
         .filter_map(|key| match key {
             PropertyKey::Symbol(symbol) => Some(JsValue::Symbol(symbol)),
@@ -657,16 +680,16 @@ pub(super) fn is_sealed(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool)
 pub(super) fn prevent_extensions(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
     let value = arg(args, 0);
     if let JsValue::Ref(id) = value
-        && let Some(object) = vm.object_mut(*id)
+        && !vm.prevent_extensions_checked(*id)?
     {
-        object.extensible = false;
+        return Err(vm.falsish_trap("preventExtensions", None));
     }
     Ok(value.clone_with_heap(&vm.session.heap))
 }
 
 pub(super) fn is_extensible(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
     let extensible = match arg(args, 0) {
-        JsValue::Ref(id) => vm.object(*id).is_some_and(|object| object.extensible),
+        JsValue::Ref(id) => vm.is_extensible_checked(*id)?,
         _ => false,
     };
     Ok(JsValue::Bool(extensible))
@@ -675,8 +698,8 @@ pub(super) fn is_extensible(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: b
 pub(super) fn get_own_property_names(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
     let object = object_arg(vm, args)?;
     let JsValue::Ref(id) = &object else { unreachable!() };
-    let mut names: Vec<JsValue> = vm
-        .own_keys(*id, false)
+    let keys = vm.own_keys_checked(*id, false);
+    let mut names: Vec<JsValue> = keys?
         .into_iter()
         .filter(|key| !matches!(key, PropertyKey::Symbol(_)))
         .map(|key| vm.key_to_value(key))
@@ -715,8 +738,9 @@ pub(super) fn has_own(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -
     let object = object_arg(vm, args)?;
     let JsValue::Ref(id) = &object else { unreachable!() };
     let key = vm.coerce_key(arg(args, 1).clone_with_heap(&vm.session.heap))?;
-    let found = vm.has_own_id(*id, key);
+    let found = vm.has_own_checked(*id, key);
     object.drop_with(&mut vm.session.heap);
+    let found = found?;
     Ok(JsValue::Bool(found))
 }
 
@@ -728,9 +752,9 @@ pub(super) fn proto_has_own_property(vm: &mut Vm<'_>, this: &JsValue, args: &[Js
     let key = vm.coerce_key(arg(args, 0).clone_with_heap(&vm.session.heap))?;
     let object = to_object(vm, this)?;
     let JsValue::Ref(id) = &object else { unreachable!() };
-    let found = vm.has_own_id(*id, key);
+    let found = vm.has_own_checked(*id, key);
     object.drop_with(&mut vm.session.heap);
-    Ok(JsValue::Bool(found))
+    Ok(JsValue::Bool(found?))
 }
 
 /// `Object.prototype.toString`: `[object Tag]`.
@@ -744,7 +768,7 @@ pub(super) fn proto_to_string(vm: &mut Vm<'_>, this: &JsValue, _: &[JsValue], _:
             custom.drop_with(&mut vm.session.heap);
             match custom_text {
                 Some(text) => text.to_string_lossy(),
-                None => match vm.object(*id).map(|o| &o.class) {
+                None => match vm.object(vm.proxy_target_deep(*id)).map(|o| &o.class) {
                     Some(ObjectClass::Array) => "Array".to_owned(),
                     Some(ObjectClass::Function(_)) => "Function".to_owned(),
                     Some(ObjectClass::Error) => "Error".to_owned(),

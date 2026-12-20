@@ -98,7 +98,11 @@ impl JsObject {
 
     /// Whether this object is callable.
     pub fn is_callable(&self) -> bool {
-        matches!(self.class, ObjectClass::Function(_))
+        match &self.class {
+            ObjectClass::Function(_) => true,
+            ObjectClass::Proxy(data) => data.callable,
+            _ => false,
+        }
     }
 
     /// Whether any own property value, element or internal slot is a heap reference.
@@ -325,6 +329,18 @@ pub(crate) enum ObjectClass {
     Url(Box<UrlData>),
     /// A `URLSearchParams`.
     SearchParams(Box<SearchParamsData>),
+    /// A `Proxy`.
+    Proxy(Box<ProxyData>),
+}
+
+/// A `Proxy`'s target and handler (owned; both `None` once revoked) and
+/// whether it can be called or constructed, fixed from the target at creation.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct ProxyData {
+    pub target: Option<HeapId>,
+    pub handler: Option<HeapId>,
+    pub callable: bool,
+    pub constructor: bool,
 }
 
 /// A `URL`'s parsed record and its `searchParams` object (owned; `None` only
@@ -809,6 +825,7 @@ impl ObjectClass {
             }
             Self::Url(data) => data.params.into_iter().for_each(on_child),
             Self::SearchParams(data) => data.url.into_iter().for_each(on_child),
+            Self::Proxy(data) => data.target.into_iter().chain(data.handler).for_each(on_child),
             _ => {}
         }
     }
@@ -834,6 +851,7 @@ impl ObjectClass {
             Self::Map(data) | Self::Set(data) | Self::WeakMap(data) | Self::WeakSet(data) => data.dec_ref_ids(stack),
             Self::Url(data) => stack.extend(data.params.take()),
             Self::SearchParams(data) => stack.extend(data.url.take()),
+            Self::Proxy(data) => stack.extend(data.target.take().into_iter().chain(data.handler.take())),
             _ => {}
         }
     }

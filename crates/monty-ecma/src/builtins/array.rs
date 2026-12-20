@@ -3,18 +3,18 @@
 use std::{iter, mem};
 
 use super::{
-    NativeFn, arg, function::collect_array_like, install_constructor, install_function, install_symbol_function,
-    integer_arg, raw_object, relative_index, require_callable,
+    NativeFn, arg, dispatch, function::collect_array_like, install_constructor, install_function,
+    install_symbol_function, integer_arg, raw_object, relative_index, require_callable,
 };
 use crate::{
     error::RunResult,
     heap::{HeapId, IterKind, ObjectClass, PropFlags, PropertyKey},
-    intern::WellKnownSymbol,
+    intern::{StaticAtom, WellKnownSymbol},
     string::JsString,
     value::JsValue,
     vm::{
         Vm,
-        number::{number_to_string, to_usize},
+        number::{index_u32, number_to_string, to_usize},
         property::IteratorStep,
     },
 };
@@ -109,7 +109,11 @@ pub(super) fn constructor(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: boo
 }
 
 pub(super) fn is_array(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
-    Ok(JsValue::Bool(vm.is_array(arg(args, 0))))
+    let value = match arg(args, 0) {
+        JsValue::Ref(id) => JsValue::Ref(vm.proxy_target_deep(*id)),
+        _ => JsValue::Undefined,
+    };
+    Ok(JsValue::Bool(vm.is_array(&value)))
 }
 
 pub(super) fn from(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
@@ -187,6 +191,141 @@ pub(super) fn on_array_like(vm: &mut Vm<'_>, native: NativeFn, this: &JsValue, a
 }
 
 /// The array a method was called on.
+/// Whether `native` is an `Array.prototype` method, and whether it changes its receiver.
+pub(crate) fn proto_method(native: NativeFn) -> Option<bool> {
+    use NativeFn::{
+        ArrayProtoAt, ArrayProtoConcat, ArrayProtoCopyWithin, ArrayProtoEvery, ArrayProtoFill, ArrayProtoFilter,
+        ArrayProtoFind, ArrayProtoFindIndex, ArrayProtoFindLast, ArrayProtoFindLastIndex, ArrayProtoFlat,
+        ArrayProtoFlatMap, ArrayProtoForEach, ArrayProtoIncludes, ArrayProtoIndexOf, ArrayProtoJoin,
+        ArrayProtoLastIndexOf, ArrayProtoMap, ArrayProtoPop, ArrayProtoPush, ArrayProtoReduce, ArrayProtoReduceRight,
+        ArrayProtoReverse, ArrayProtoShift, ArrayProtoSlice, ArrayProtoSome, ArrayProtoSort, ArrayProtoSplice,
+        ArrayProtoToReversed, ArrayProtoToSorted, ArrayProtoToSpliced, ArrayProtoToString, ArrayProtoUnshift,
+        ArrayProtoWith,
+    };
+    match native {
+        ArrayProtoPush | ArrayProtoPop | ArrayProtoShift | ArrayProtoUnshift | ArrayProtoSplice | ArrayProtoReverse
+        | ArrayProtoSort | ArrayProtoFill | ArrayProtoCopyWithin => Some(true),
+        ArrayProtoSlice
+        | ArrayProtoIndexOf
+        | ArrayProtoLastIndexOf
+        | ArrayProtoIncludes
+        | ArrayProtoJoin
+        | ArrayProtoMap
+        | ArrayProtoFilter
+        | ArrayProtoForEach
+        | ArrayProtoReduce
+        | ArrayProtoReduceRight
+        | ArrayProtoFind
+        | ArrayProtoFindIndex
+        | ArrayProtoFindLast
+        | ArrayProtoFindLastIndex
+        | ArrayProtoSome
+        | ArrayProtoEvery
+        | ArrayProtoConcat
+        | ArrayProtoFlat
+        | ArrayProtoFlatMap
+        | ArrayProtoAt
+        | ArrayProtoToSorted
+        | ArrayProtoToReversed
+        | ArrayProtoToSpliced
+        | ArrayProtoWith
+        | ArrayProtoToString => Some(false),
+        _ => None,
+    }
+}
+
+/// Runs an `Array.prototype` method on a proxy: reads `length` and each
+/// element through its traps into a temporary array, runs the method there
+/// and, for a mutating method, writes changed elements and `length` back.
+pub(crate) fn call_on_proxy(
+    vm: &mut Vm<'_>,
+    native: NativeFn,
+    mutating: bool,
+    proxy: &JsValue,
+    args: &[JsValue],
+) -> RunResult<JsValue> {
+    let length = vm.get_atom(proxy, StaticAtom::Length.id())?;
+    let length = to_usize(vm.coerce_number_owned(length)?);
+    vm.tracker().check_allocation(length.saturating_mul(32))?;
+    let mut before = Vec::with_capacity(length);
+    for index in 0..length {
+        vm.tracker().check_time_every(index)?;
+        match vm.get(proxy, PropertyKey::Index(index_u32(index))) {
+            Ok(value) => before.push(value),
+            Err(err) => {
+                for value in before {
+                    value.drop_with(&mut vm.session.heap);
+                }
+                return Err(err);
+            }
+        }
+    }
+    let copies = before.iter().map(|v| v.clone_with_heap(&vm.session.heap)).collect();
+    let temp = vm.new_array(copies)?;
+    let result = dispatch(vm, native, &temp, args, false);
+    let outcome = match result {
+        Ok(result) if mutating => write_back(vm, proxy, &temp, &before).map(|()| result),
+        other => other,
+    };
+    for value in before {
+        value.drop_with(&mut vm.session.heap);
+    }
+    let outcome = outcome.map(|result| {
+        if result == temp {
+            result.drop_with(&mut vm.session.heap);
+            proxy.clone_with_heap(&vm.session.heap)
+        } else {
+            result
+        }
+    });
+    temp.drop_with(&mut vm.session.heap);
+    outcome
+}
+
+/// Writes the elements a mutating method changed on its temporary array back to the proxy.
+fn write_back(vm: &mut Vm<'_>, proxy: &JsValue, temp: &JsValue, before: &[JsValue]) -> RunResult<()> {
+    let JsValue::Ref(temp_id) = temp else {
+        unreachable!("an array")
+    };
+    let after: Vec<JsValue> = vm.object(*temp_id).map_or_else(Vec::new, |o| {
+        o.elements
+            .iter()
+            .map(|v| {
+                if *v == JsValue::Hole {
+                    JsValue::Undefined
+                } else {
+                    v.clone_with_heap(&vm.session.heap)
+                }
+            })
+            .collect()
+    });
+    let new_length = after.len();
+    let mut after = after.into_iter().enumerate();
+    while let Some((index, value)) = after.next() {
+        let unchanged = before.get(index).is_some_and(|old| vm.same_value(old, &value));
+        let written = if unchanged {
+            value.drop_with(&mut vm.session.heap);
+            Ok(())
+        } else {
+            vm.set(proxy, PropertyKey::Index(index_u32(index)), value)
+        };
+        if let Err(err) = written {
+            for (_, rest) in after {
+                rest.drop_with(&mut vm.session.heap);
+            }
+            return Err(err);
+        }
+    }
+    for index in (new_length..before.len()).rev() {
+        vm.delete(proxy, PropertyKey::Index(index_u32(index)))?;
+    }
+    vm.set(
+        proxy,
+        PropertyKey::Atom(StaticAtom::Length.id()),
+        JsValue::Number(new_length as f64),
+    )
+}
+
 fn this_array(vm: &mut Vm<'_>, this: &JsValue, method: &str) -> RunResult<HeapId> {
     match this {
         JsValue::Ref(id)

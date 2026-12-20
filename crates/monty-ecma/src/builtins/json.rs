@@ -197,7 +197,7 @@ impl Serializer<'_> {
                     return Err(vm.type_error(&message));
                 }
                 self.stack.push((id, key_text));
-                let result = if vm.is_array(&value) {
+                let result = if vm.is_array(&JsValue::Ref(vm.proxy_target_deep(id))) {
                     self.array(vm, &value, id, depth)
                 } else {
                     self.object(vm, &value, id, depth)
@@ -279,7 +279,12 @@ impl Serializer<'_> {
     }
 
     fn array(&mut self, vm: &mut Vm<'_>, array: &JsValue, id: HeapId, depth: usize) -> RunResult<()> {
-        let length = vm.object(id).map_or(0, |o| o.elements.len());
+        let length = if vm.is_proxy(id) {
+            let length = vm.get_atom(array, StaticAtom::Length.id())?;
+            to_usize(vm.coerce_number_owned(length)?)
+        } else {
+            vm.object(id).map_or(0, |o| o.elements.len())
+        };
         if length == 0 {
             self.out.push_str("[]");
             return Ok(());
@@ -302,7 +307,7 @@ impl Serializer<'_> {
     fn object(&mut self, vm: &mut Vm<'_>, object: &JsValue, id: HeapId, depth: usize) -> RunResult<()> {
         let keys = match &self.allow {
             Some(allow) => allow.clone(),
-            None => vm.own_keys(id, true),
+            None => vm.own_keys_checked(id, true)?,
         };
         self.out.push('{');
         let mut first = true;

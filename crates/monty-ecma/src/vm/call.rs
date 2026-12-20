@@ -7,7 +7,11 @@ use monty_types::ResourceError;
 
 use super::{Completion, Construct, Frame, MAX_REENTRANCY, Step, Vm};
 use crate::{
-    builtins::{NativeFn, dispatch},
+    builtins::{
+        NativeFn,
+        array::{call_on_proxy, proto_method},
+        dispatch,
+    },
     error::{RunResult, Throw},
     function::{Function, FunctionKind},
     heap::{FunctionObject, HeapId, JsHeapData, ObjectClass, PropFlags, PropertyKey},
@@ -50,6 +54,8 @@ pub(super) enum Callable {
         this: JsValue,
         args: Vec<JsValue>,
     },
+    /// A callable `Proxy`.
+    Proxy(HeapId),
 }
 
 impl Vm<'_> {
@@ -97,6 +103,11 @@ impl Vm<'_> {
                 self.stack.push(result);
                 Ok(Step::Continue)
             }
+            Some(Callable::Proxy(_)) => {
+                let result = self.call(callee, this, args)?;
+                self.stack.push(result);
+                Ok(Step::Continue)
+            }
         }
     }
 
@@ -119,6 +130,11 @@ impl Vm<'_> {
             }) => {
                 // `construct` re-reads the binding itself; release this probe's clones
                 self.drop_all(bound_this, bound_args);
+                let result = self.construct(callee, args)?;
+                self.stack.push(result);
+                Ok(Step::Continue)
+            }
+            Some(Callable::Proxy(_)) if self.is_constructor_value(&callee) => {
                 let result = self.construct(callee, args)?;
                 self.stack.push(result);
                 Ok(Step::Continue)
@@ -167,6 +183,11 @@ impl Vm<'_> {
                 let mut all = bound_args;
                 all.extend(args);
                 self.call(JsValue::Ref(target), bound_this, all)
+            }
+            Some(Callable::Proxy(id)) => {
+                let result = self.proxy_call(id, this, args);
+                callee.drop_with(&mut self.session.heap);
+                result
             }
             Some(Callable::Closure { function, .. }) if function.kind.is_class_constructor() => {
                 self.drop_all(this, args);
@@ -237,6 +258,11 @@ impl Vm<'_> {
                 }
                 prototype.drop_with(&mut self.session.heap);
                 Ok(result)
+            }
+            Some(Callable::Proxy(id)) if self.is_constructor_value(&callee) => {
+                let result = self.proxy_construct(id, args, new_target);
+                callee.drop_with(&mut self.session.heap);
+                result
             }
             Some(Callable::Bound {
                 target,
@@ -494,7 +520,7 @@ impl Vm<'_> {
     }
 
     /// Whether `new` may be applied to the value.
-    fn is_constructor_value(&self, value: &JsValue) -> bool {
+    pub(crate) fn is_constructor_value(&self, value: &JsValue) -> bool {
         let JsValue::Ref(id) = value else {
             return false;
         };
@@ -504,6 +530,7 @@ impl Vm<'_> {
             }
             ObjectClass::Function(FunctionObject::Native(native)) => native.is_constructor(),
             ObjectClass::Function(FunctionObject::Bound { .. }) => true,
+            ObjectClass::Proxy(data) => data.constructor,
             _ => false,
         })
     }
@@ -574,8 +601,10 @@ impl Vm<'_> {
             return None;
         };
         let object = self.object(*id)?;
-        let ObjectClass::Function(function) = &object.class else {
-            return None;
+        let function = match &object.class {
+            ObjectClass::Function(function) => function,
+            ObjectClass::Proxy(data) if data.callable => return Some(Callable::Proxy(*id)),
+            _ => return None,
         };
         Some(match function {
             FunctionObject::Closure { func, cells, .. } => Callable::Closure {
@@ -827,7 +856,12 @@ impl Vm<'_> {
             return Err(err.into());
         }
         self.native_depth += 1;
-        let result = dispatch(self, native, &this, &args, construct);
+        let result = match (proto_method(native), &this) {
+            (Some(mutating), JsValue::Ref(id)) if self.is_proxy(*id) => {
+                call_on_proxy(self, native, mutating, &this, &args)
+            }
+            _ => dispatch(self, native, &this, &args, construct),
+        };
         self.native_depth -= 1;
         self.drop_all(this, args);
         result

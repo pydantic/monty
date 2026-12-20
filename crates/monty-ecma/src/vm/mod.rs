@@ -19,6 +19,7 @@ pub(crate) mod ops;
 mod private;
 pub(crate) mod promise;
 pub(crate) mod property;
+mod proxy;
 
 use std::{collections::VecDeque, mem, sync::Arc};
 
@@ -868,7 +869,7 @@ impl<'p> Vm<'p> {
                     )));
                 };
                 let key = self.coerce_key(lhs);
-                let found = key.map(|key| self.has_property(object, key));
+                let found = key.and_then(|key| self.has_property_checked(object, key));
                 rhs.drop_with(&mut self.session.heap);
                 self.stack.push(JsValue::Bool(found?));
             }

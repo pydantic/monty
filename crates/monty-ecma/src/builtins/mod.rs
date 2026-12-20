@@ -7,12 +7,12 @@
 //! constructor; `create_realm` calls the installs in dependency order.
 #![expect(clippy::unnecessary_wraps, reason = "every native shares the `NativeImpl` signature")]
 
-mod array;
+pub(crate) mod array;
 mod collections;
 pub(crate) mod console;
 pub(crate) mod date;
 mod error;
-mod function;
+pub(crate) mod function;
 mod generator;
 mod global;
 mod iterator;
@@ -20,8 +20,9 @@ mod json;
 pub(crate) mod jsx;
 mod math;
 mod number;
-mod object;
+pub(crate) mod object;
 mod promise;
+mod reflect;
 pub(crate) mod regexp;
 mod string;
 pub(crate) mod text;
@@ -344,6 +345,23 @@ natives! {
     SearchParamsProtoEntries => ("entries", 0, false, url::entries),
     SearchParamsProtoSize => ("size", 0, false, url::size),
     SearchParamsProtoToString => ("toString", 0, false, url::params_to_string),
+    // Reflect and Proxy
+    ReflectApply => ("apply", 3, false, reflect::apply),
+    ReflectConstruct => ("construct", 2, false, reflect::construct),
+    ReflectDefineProperty => ("defineProperty", 3, false, reflect::define_property),
+    ReflectDeleteProperty => ("deleteProperty", 2, false, reflect::delete_property),
+    ReflectGet => ("get", 2, false, reflect::get),
+    ReflectGetOwnPropertyDescriptor => ("getOwnPropertyDescriptor", 2, false, reflect::get_own_property_descriptor),
+    ReflectGetPrototypeOf => ("getPrototypeOf", 1, false, reflect::get_prototype_of),
+    ReflectHas => ("has", 2, false, reflect::has),
+    ReflectIsExtensible => ("isExtensible", 1, false, reflect::is_extensible),
+    ReflectOwnKeys => ("ownKeys", 1, false, reflect::own_keys),
+    ReflectPreventExtensions => ("preventExtensions", 1, false, reflect::prevent_extensions),
+    ReflectSet => ("set", 3, false, reflect::set),
+    ReflectSetPrototypeOf => ("setPrototypeOf", 2, false, reflect::set_prototype_of),
+    Proxy => ("Proxy", 2, true, reflect::proxy),
+    ProxyRevocable => ("revocable", 2, false, reflect::revocable),
+    ProxyRevoke => ("", 0, false, reflect::revoke),
     // web platform globals
     Atob => ("atob", 1, false, web::atob),
     Btoa => ("btoa", 1, false, web::btoa),
@@ -644,6 +662,7 @@ pub(crate) fn create_realm(vm: &mut Vm<'_>) {
     text::install(vm, global);
     url::install(vm, global);
     web::install(vm, global);
+    reflect::install(vm, global);
     math::install(vm, global);
     json::install(vm, global);
     console::install(vm, global);

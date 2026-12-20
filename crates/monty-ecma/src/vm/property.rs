@@ -90,9 +90,12 @@ impl Vm<'_> {
     }
 
     /// Walks the prototype chain from `start`, calling a getter with `receiver`.
-    fn get_from(&mut self, start: HeapId, key: PropertyKey, receiver: &JsValue) -> RunResult<JsValue> {
+    pub(crate) fn get_from(&mut self, start: HeapId, key: PropertyKey, receiver: &JsValue) -> RunResult<JsValue> {
         let mut current = start;
         loop {
+            if self.is_proxy(current) {
+                return self.proxy_get(current, key, receiver);
+            }
             let Some(object) = self.object(current) else {
                 return Ok(JsValue::Undefined);
             };
@@ -165,7 +168,7 @@ impl Vm<'_> {
 
     /// `[[HasProperty]]`.
     pub fn has_property(&self, object: HeapId, key: PropertyKey) -> bool {
-        let mut current = object;
+        let mut current = self.proxy_target_deep(object);
         loop {
             let Some(object) = self.object(current) else {
                 return false;
@@ -174,7 +177,7 @@ impl Vm<'_> {
                 return true;
             }
             match object.proto {
-                Some(proto) => current = proto,
+                Some(proto) => current = self.proxy_target_deep(proto),
                 None => return false,
             }
         }
@@ -195,12 +198,16 @@ impl Vm<'_> {
             || matches!((&object.class, key), (ObjectClass::Array | ObjectClass::Arguments | ObjectClass::BoxedString(_), PropertyKey::Atom(a)) if a == StaticAtom::Length.id())
     }
 
+    /// Whether `object` has `key` as an own property; a proxy answers for its target without traps.
     pub fn has_own_id(&self, object: HeapId, key: PropertyKey) -> bool {
-        self.object(object).is_some_and(|object| self.has_own(object, key))
+        self.object(self.proxy_target_deep(object))
+            .is_some_and(|object| self.has_own(object, key))
     }
 
+    /// `object`'s prototype; a proxy answers for its target without traps.
     pub fn get_prototype(&self, object: HeapId) -> Option<HeapId> {
-        self.object(object).and_then(|object| object.proto)
+        self.object(self.proxy_target_deep(object))
+            .and_then(|object| object.proto)
     }
 
     // === Writing ===
@@ -227,6 +234,25 @@ impl Vm<'_> {
             };
         };
         let id = *id;
+        self.set_with_receiver(id, key, value, receiver)
+    }
+
+    /// `[[Set]]` starting the lookup at `id` and writing to `receiver`: the
+    /// object itself, or the proxy a `set` reached `id` through.
+    pub(crate) fn set_with_receiver(
+        &mut self,
+        id: HeapId,
+        key: PropertyKey,
+        value: JsValue,
+        receiver: &JsValue,
+    ) -> RunResult<()> {
+        if self.is_proxy(id) {
+            return if self.proxy_set(id, key, value, receiver)? {
+                Ok(())
+            } else {
+                Err(self.falsish_trap("set", Some(key)))
+            };
+        }
         // a namespace is frozen: its exports change only through their own modules
         if matches!(self.object(id).map(|o| &o.class), Some(ObjectClass::Module(_))) {
             value.drop_with(&mut self.session.heap);
@@ -243,6 +269,13 @@ impl Vm<'_> {
         // setter anywhere is called, a read-only slot anywhere throws
         let mut current = id;
         while let Some(object) = self.object(current) {
+            if current != id && matches!(object.class, ObjectClass::Proxy(_)) {
+                return if self.proxy_set(current, key, value, receiver)? {
+                    Ok(())
+                } else {
+                    Err(self.falsish_trap("set", Some(key)))
+                };
+            }
             match object.props.get(&key) {
                 Some(Slot::Data { flags, .. }) => {
                     if !flags.writable() {
@@ -274,11 +307,20 @@ impl Vm<'_> {
                 },
             }
         }
-        self.set_own(id, key, value)
+        match receiver {
+            JsValue::Ref(target) if *target != id && self.is_proxy(*target) => {
+                self.proxy_define_value(*target, key, value)
+            }
+            JsValue::Ref(target) => self.set_own(*target, key, value),
+            _ => {
+                value.drop_with(&mut self.session.heap);
+                Ok(())
+            }
+        }
     }
 
     /// Writes an own property, creating it on an extensible object.
-    fn set_own(&mut self, id: HeapId, key: PropertyKey, value: JsValue) -> RunResult<()> {
+    pub(crate) fn set_own(&mut self, id: HeapId, key: PropertyKey, value: JsValue) -> RunResult<()> {
         let Some(object) = self.object(id) else {
             value.drop_with(&mut self.session.heap);
             return Err(self.internal_error("set on a non-object"));
@@ -484,6 +526,13 @@ impl Vm<'_> {
             return Ok(true);
         };
         let id = *id;
+        if self.is_proxy(id) {
+            return if self.proxy_delete(id, key)? {
+                Ok(true)
+            } else {
+                Err(self.falsish_trap("deleteProperty", Some(key)))
+            };
+        }
         let Some(object) = self.object(id) else {
             return Ok(true);
         };
@@ -533,7 +582,7 @@ impl Vm<'_> {
     /// `{ ...source }`: copies own enumerable properties.
     pub fn copy_data_properties(&mut self, target: HeapId, source: &JsValue) -> RunResult<()> {
         let keys = match source {
-            JsValue::Ref(id) => self.own_keys(*id, true),
+            JsValue::Ref(id) => self.own_keys_checked(*id, true)?,
             JsValue::Atom(_) | JsValue::Str(_) => {
                 let string = self.string_of(source).expect("string");
                 for (index, unit) in string.units().enumerate() {
@@ -579,7 +628,7 @@ impl Vm<'_> {
     /// then strings in insertion order, then symbols. `enumerable_only`
     /// filters to enumerable string keys (`for…in`, `Object.keys`, spread).
     pub fn own_keys(&self, object: HeapId, enumerable_only: bool) -> Vec<PropertyKey> {
-        let Some(object) = self.object(object) else {
+        let Some(object) = self.object(self.proxy_target_deep(object)) else {
             return Vec::new();
         };
         let mut indices: Vec<u32> = Vec::new();
@@ -1165,14 +1214,18 @@ impl Vm<'_> {
             _ => None,
         };
         while let Some(id) = current {
-            for key in self.own_keys(id, false) {
+            let is_proxy = self.is_proxy(id);
+            for key in self.own_keys_checked(id, false)? {
                 if matches!(key, PropertyKey::Symbol(_)) || seen.contains(&key) {
                     continue;
                 }
-                let enumerable = self
-                    .object(id)
-                    .and_then(|o| o.props.get(&key))
-                    .is_none_or(|slot| slot.flags().enumerable());
+                let enumerable = if is_proxy {
+                    self.own_keys_checked(id, true)?.contains(&key)
+                } else {
+                    self.object(id)
+                        .and_then(|o| o.props.get(&key))
+                        .is_none_or(|slot| slot.flags().enumerable())
+                };
                 seen.insert(key);
                 if enumerable {
                     let value = self.key_to_value(key);
