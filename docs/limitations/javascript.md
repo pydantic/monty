@@ -76,9 +76,9 @@ mounts, so modules live under a [mount](../filesystem.md); there is no other mod
 
 ## Language features not implemented
 
-Each of these is a `SyntaxError` at compile time naming the feature (`private fields is not supported`):
+Each of these is a `SyntaxError` at compile time naming the feature (`decorators is not supported`):
 
-- Private fields and methods (`#x`), `accessor` properties, decorators
+- `accessor` properties, decorators
 - `super()` inside an arrow function in a derived constructor
 - A computed key before a rest element in an object pattern (`const { [k]: a, ...rest } = o`)
 - `for await` and async generators (`async function*`)
@@ -107,6 +107,8 @@ Within classes:
     the class is defined.
 - `super.x` reads a getter with the home object's prototype as its receiver rather than the current `this`.
 - `Symbol.hasInstance` is not consulted by `instanceof`.
+- Private members (`#x`, `#m()`, private accessors, `#x in o`) work as in Node, but using a private method or
+    accessor on an object without it reports the field message (`Cannot read private member #m from an object whose   class did not declare it`) where V8 says `Receiver must be an instance of class X`.
 
 ## TypeScript and JSX
 
@@ -147,16 +149,19 @@ under Node.
 ## Builtins
 
 Available: `globalThis`, `undefined`, `NaN`, `Infinity`, `parseInt`, `parseFloat`, `isNaN`, `isFinite`, `console`
-(`log`, `info`, `debug` to stdout; `error`, `warn` to stderr), `Object`, `Function.prototype` (`call`, `apply`,
+(`log`, `info`, `debug`, `dir`, `table`, `count`, `countReset`, `group`, `groupCollapsed`, `groupEnd`, `time`,
+`timeLog` and `timeEnd` to stdout; `error`, `warn`, `assert` and `trace` to stderr), `Object`, `Function.prototype` (`call`, `apply`,
 `bind`, `toString`), `Array`, `String`, `Number`, `Boolean`, `Symbol` (with the well-known symbols), `Map`, `Set`,
 `WeakMap`, `WeakSet`, `RegExp`, `Promise`, `queueMicrotask`, `setTimeout`/`setInterval`/`setImmediate` and their
 `clear*` counterparts, `Date`, `Math`, `JSON`, `Iterator` (with the iterator helpers), the `Error` family, `ArrayBuffer`, the typed arrays (`Int8Array`,
 `Uint8Array`, `Uint8ClampedArray`, `Int16Array`, `Uint16Array`, `Int32Array`, `Uint32Array`, `Float32Array`,
-`Float64Array`), `TextEncoder` and `TextDecoder`.
+`Float64Array`), `TextEncoder`, `TextDecoder`, `URL`, `URLSearchParams`, `encodeURIComponent`, `encodeURI`,
+`decodeURIComponent`, `decodeURI`, `atob`, `btoa`, `structuredClone`, `crypto` (`randomUUID` and `getRandomValues`),
+`performance` (`now`) and `DOMException`.
 
 Not available: `eval`, `WeakRef`, `FinalizationRegistry`, `Proxy`, `Reflect`, `DataView`, `SharedArrayBuffer`,
-`BigInt64Array`/`BigUint64Array`, `Float16Array`, `structuredClone`, `encodeURIComponent` and its relatives, `atob`/`btoa`,
-`URL`, `Intl`, `Atomics`, `MessageChannel`, `globalThis.process` and every Node module.
+`BigInt64Array`/`BigUint64Array`, `Float16Array`, `Intl`, `Atomics`, `MessageChannel`, `fetch`, `AbortController`,
+`Blob`, `crypto.subtle`, `globalThis.process` and every Node module.
 
 Differences within the available builtins:
 
@@ -169,7 +174,7 @@ Differences within the available builtins:
 - `Symbol.for` keys are kept per session, and a dump keeps them.
 
 - `Array.prototype` lacks `group` and the locale methods; `String.prototype` lacks `localeCompare` with locales
-    (it compares code units), `substr`, `anchor` and the other HTML methods. `String.prototype.normalize` uses the
+    (it compares code units), `anchor` and the other HTML methods. `String.prototype.normalize` uses the
     Unicode 17 tables vendored with the regexp engine rather than the host's ICU.
 
 - When coercing an index argument runs code that shrinks the array (`a.splice({ valueOf() { a.length = 1; return 0; } }, 5)`),
@@ -248,6 +253,28 @@ Differences within the available builtins:
 - `JSON.parse` reports V8's messages and positions; a quoted preview of the input shows the whole text up to 40
     characters, else a 20-character window around the error.
 
+- `console.table` and `console.dir` follow Node's layout; `console.dir` honours only the `depth` option, and
+    `groupCollapsed` is `group`. The `time` family reads the clock `Date` uses, so a `Fixed` clock always reports
+    `0ms`, and its warnings for unknown or repeated labels go to stderr without Node's `(node:PID)` prefix.
+
+- `URL` and `URLSearchParams` follow the WHATWG URL standard through the `url` crate. An invalid URL is a
+    `TypeError: Invalid URL` without Node's `code` and `input` properties, `URL.createObjectURL` and
+    `revokeObjectURL` are absent, and the `keys`, `values` and `entries` iterators of `URLSearchParams` are
+    snapshots taken when called rather than live views.
+
+- `structuredClone` copies plain objects, arrays, `Date`, `RegExp`, `Map`, `Set`, `ArrayBuffer`, typed arrays,
+    errors and boxed primitives, keeping shared references and cycles; functions, symbols, `WeakMap`, `WeakSet`,
+    promises and the other builtins throw a `DataCloneError` `DOMException` as in Node. The `transfer` option is
+    ignored, and a value nested more than 512 levels is a `RangeError`.
+
+- `crypto.getRandomValues` and `crypto.randomUUID` draw OS entropy; under a `Seed` `random_start` they draw from
+    `Math.random`'s seeded generator instead, so a seeded session repeats them and they are not cryptographically
+    secure.
+
+- `performance.now()` counts milliseconds from the session's first call, not from process start, on the clock
+    `Date` uses (so a `Fixed` clock always reads `0`, and under `CallHost` it asks the host); `performance` has no
+    other members.
+
 - `JSON.stringify` has no `BigInt` to reject and treats a boxed primitive as its primitive; the `indent` argument
     is honoured up to 10 characters.
 
@@ -271,6 +298,7 @@ both directions:
 | `Error`                                          | exception of the nearest builtin class with its `message`           |
 | boxed primitive                                  | the primitive                                                       |
 | `Date`                                           | an aware `datetime` in UTC (`Invalid Date` becomes a `repr` string) |
+| `URL`                                            | `str` (its `href`)                                                  |
 | function, symbol, iterator, anything else        | `repr` string                                                       |
 
 Inputs convert the other way: `list`, `tuple`, `set`, `frozenset` and named tuples become arrays, `dict` becomes a
