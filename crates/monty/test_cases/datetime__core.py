@@ -676,7 +676,16 @@ assert datetime.date.fromisoformat('2020-W53-7') == datetime.date(2021, 1, 3)
 assert datetime.date.fromisoformat('0001-W01-1') == datetime.date(1, 1, 1)
 assert datetime.date.fromisoformat('9999-W52-5') == datetime.date(9999, 12, 31)
 
-for bad in ['2021-W53-1', '2024-W00-1', '2024-W01-0', '2024-W01-8', '2024-w01-1', '2024-W1-1', '0000-W01-1', '2024-W01-1x']:
+for bad in [
+    '2021-W53-1',
+    '2024-W00-1',
+    '2024-W01-0',
+    '2024-W01-8',
+    '2024-w01-1',
+    '2024-W1-1',
+    '0000-W01-1',
+    '2024-W01-1x',
+]:
     try:
         datetime.date.fromisoformat(bad)
         assert False, 'expected ValueError'

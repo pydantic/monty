@@ -288,17 +288,34 @@ pub(crate) fn parse_iso_week_date(s: &str) -> Option<RunResult<CivilDate>> {
     let year = number(&b[0..4]).filter(|year| *year >= 1)?;
     let week = number(&b[6..8])?;
     let day = if b.len() == 10 { number(&b[9..10])? } else { 1 };
-    // December 28 always belongs to the last ISO week of its year.
-    if !(1..=i16::from(civil::date(year, 12, 28).iso_week_date().week())).contains(&week) {
-        return None;
+    match iso_week_to_date(year, week.into(), day.into()) {
+        Ok(date) => Some(Ok(date)),
+        Err(IsoWeekError::YearOverflow) => Some(Err(year_out_of_range(10_000))),
+        Err(IsoWeekError::Week | IsoWeekError::Weekday) => None,
     }
-    let weekday = Weekday::from_monday_one_offset(i8::try_from(day).ok()?).ok()?;
-    let week = i8::try_from(week).expect("validated week");
-    Some(
-        ISOWeekDate::new(year, week, weekday)
-            .map(ISOWeekDate::date)
-            .map_err(|_| year_out_of_range(10_000)),
-    )
+}
+
+/// Why [`iso_week_to_date`] rejected its input; callers choose the error to raise.
+enum IsoWeekError {
+    Week,
+    Weekday,
+    YearOverflow,
+}
+
+/// Converts an ISO year, week and weekday (1 = Monday) to a date, for both
+/// `fromisocalendar` and the week-date form of `fromisoformat`.
+fn iso_week_to_date(year: i16, week: i32, day: i32) -> Result<CivilDate, IsoWeekError> {
+    // December 28 always belongs to the last ISO week of its year.
+    if !(1..=i32::from(civil::date(year, 12, 28).iso_week_date().week())).contains(&week) {
+        return Err(IsoWeekError::Week);
+    }
+    let weekday = i8::try_from(day)
+        .ok()
+        .and_then(|day| Weekday::from_monday_one_offset(day).ok())
+        .ok_or(IsoWeekError::Weekday)?;
+    ISOWeekDate::new(year, i8::try_from(week).expect("validated week"), weekday)
+        .map(ISOWeekDate::date)
+        .map_err(|_| IsoWeekError::YearOverflow)
 }
 
 /// Allocates a `date` from already-in-range components.
@@ -756,17 +773,11 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
             return Err(year_out_of_range(year));
         }
         let year = i16::try_from(year).expect("validated year");
-        // December 28 always belongs to the last ISO week of its year.
-        if !(1..=i32::from(civil::date(year, 12, 28).iso_week_date().week())).contains(&week) {
-            return Err(ExcType::value_error(format!("Invalid week: {week}")));
-        }
-        let weekday = i8::try_from(day)
-            .ok()
-            .and_then(|day| Weekday::from_monday_one_offset(day).ok())
-            .ok_or_else(|| ExcType::value_error(format!("Invalid weekday: {day} (range is [1, 7])")))?;
-        let date = ISOWeekDate::new(year, i8::try_from(week).expect("validated week"), weekday)
-            .map_err(|_| year_out_of_range(10_000))?
-            .date();
+        let date = iso_week_to_date(year, week, day).map_err(|err| match err {
+            IsoWeekError::Week => ExcType::value_error(format!("Invalid week: {week}")),
+            IsoWeekError::Weekday => ExcType::value_error(format!("Invalid weekday: {day} (range is [1, 7])")),
+            IsoWeekError::YearOverflow => year_out_of_range(10_000),
+        })?;
         if class == Type::DateTime {
             datetime::naive_value(date.at(0, 0, 0, 0), vm).map(CallResult::Value)
         } else {
