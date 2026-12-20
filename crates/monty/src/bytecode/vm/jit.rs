@@ -1122,37 +1122,38 @@ extern "C" fn nested_store(scratch: *mut i64, slot: i64, outer: i64, inner: i64,
 /// The result type of a module function native code calls with unboxed numbers, and whether
 /// it has no effect. These take at most two positional numbers and never suspend.
 fn native_module_function(function: ModuleFunctions) -> Option<(Ty, bool)> {
-    use MathFunctions as M;
     match function {
         ModuleFunctions::Random(RandomFunctions::Random) => Some((Ty::Float, false)),
-        ModuleFunctions::Math(M::Floor | M::Ceil | M::Trunc) => Some((Ty::Int, true)),
+        ModuleFunctions::Math(MathFunctions::Floor | MathFunctions::Ceil | MathFunctions::Trunc) => {
+            Some((Ty::Int, true))
+        }
         ModuleFunctions::Math(
-            M::Sqrt
-            | M::Cbrt
-            | M::Pow
-            | M::Exp
-            | M::Exp2
-            | M::Expm1
-            | M::Log
-            | M::Log1p
-            | M::Log2
-            | M::Log10
-            | M::Fabs
-            | M::Sin
-            | M::Cos
-            | M::Tan
-            | M::Asin
-            | M::Acos
-            | M::Atan
-            | M::Atan2
-            | M::Sinh
-            | M::Cosh
-            | M::Tanh
-            | M::Hypot
-            | M::Fmod
-            | M::Degrees
-            | M::Radians
-            | M::Copysign,
+            MathFunctions::Sqrt
+            | MathFunctions::Cbrt
+            | MathFunctions::Pow
+            | MathFunctions::Exp
+            | MathFunctions::Exp2
+            | MathFunctions::Expm1
+            | MathFunctions::Log
+            | MathFunctions::Log1p
+            | MathFunctions::Log2
+            | MathFunctions::Log10
+            | MathFunctions::Fabs
+            | MathFunctions::Sin
+            | MathFunctions::Cos
+            | MathFunctions::Tan
+            | MathFunctions::Asin
+            | MathFunctions::Acos
+            | MathFunctions::Atan
+            | MathFunctions::Atan2
+            | MathFunctions::Sinh
+            | MathFunctions::Cosh
+            | MathFunctions::Tanh
+            | MathFunctions::Hypot
+            | MathFunctions::Fmod
+            | MathFunctions::Degrees
+            | MathFunctions::Radians
+            | MathFunctions::Copysign,
         ) => Some((Ty::Float, true)),
         _ => None,
     }
