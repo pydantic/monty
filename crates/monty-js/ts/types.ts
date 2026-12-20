@@ -254,15 +254,15 @@ export class StatResult {
       throw new TypeError('StatResult fields must be an object')
     }
     this.st_mode = validateStatInt(fields.st_mode, 'st_mode', true)
-    this.st_ino = validateStatInt(fields.st_ino ?? 0, 'st_ino', false)
-    this.st_dev = validateStatInt(fields.st_dev ?? 0, 'st_dev', false)
-    this.st_nlink = validateStatInt(fields.st_nlink ?? 1, 'st_nlink', true)
-    this.st_uid = validateStatInt(fields.st_uid ?? 0, 'st_uid', false)
-    this.st_gid = validateStatInt(fields.st_gid ?? 0, 'st_gid', false)
-    this.st_size = validateStatInt(fields.st_size ?? 0, 'st_size', true)
-    this.st_atime = validateStatFloat(fields.st_atime ?? 0, 'st_atime')
-    this.st_mtime = validateStatFloat(fields.st_mtime ?? 0, 'st_mtime')
-    this.st_ctime = validateStatFloat(fields.st_ctime ?? 0, 'st_ctime')
+    this.st_ino = validateStatInt(fields.st_ino === undefined ? 0 : fields.st_ino, 'st_ino', false)
+    this.st_dev = validateStatInt(fields.st_dev === undefined ? 0 : fields.st_dev, 'st_dev', false)
+    this.st_nlink = validateStatInt(fields.st_nlink === undefined ? 1 : fields.st_nlink, 'st_nlink', true)
+    this.st_uid = validateStatInt(fields.st_uid === undefined ? 0 : fields.st_uid, 'st_uid', false)
+    this.st_gid = validateStatInt(fields.st_gid === undefined ? 0 : fields.st_gid, 'st_gid', false)
+    this.st_size = validateStatInt(fields.st_size === undefined ? 0 : fields.st_size, 'st_size', true)
+    this.st_atime = validateStatFloat(fields.st_atime === undefined ? 0 : fields.st_atime, 'st_atime')
+    this.st_mtime = validateStatFloat(fields.st_mtime === undefined ? 0 : fields.st_mtime, 'st_mtime')
+    this.st_ctime = validateStatFloat(fields.st_ctime === undefined ? 0 : fields.st_ctime, 'st_ctime')
 
     Object.defineProperty(this, '__monty_type__', { value: 'StatResult' })
     Object.freeze(this)
@@ -271,9 +271,9 @@ export class StatResult {
   /** Creates a `StatResult` for a regular file, adding `S_IFREG` if no file type bits are set. */
   static fileStat(size: StatInt, options: StatResultOptions = {}): StatResult {
     validateStatOptions(options)
-    const rawMode = validateStatInt(options.mode ?? 0o644, 'mode', true)
+    const rawMode = validateStatInt(options.mode === undefined ? 0o644 : options.mode, 'mode', true)
     const mode = applyFileType(rawMode, S_IFREG)
-    const mtime = options.mtime ?? Date.now() / 1000
+    const mtime = validateStatFloat(options.mtime === undefined ? Date.now() / 1000 : options.mtime, 'mtime')
     return new StatResult({
       st_mode: mode,
       st_nlink: 1,
@@ -287,9 +287,9 @@ export class StatResult {
   /** Creates a `StatResult` for a directory, adding `S_IFDIR` if no file type bits are set. */
   static dirStat(options: StatResultOptions = {}): StatResult {
     validateStatOptions(options)
-    const rawMode = validateStatInt(options.mode ?? 0o755, 'mode', true)
+    const rawMode = validateStatInt(options.mode === undefined ? 0o755 : options.mode, 'mode', true)
     const mode = applyFileType(rawMode, S_IFDIR)
-    const mtime = options.mtime ?? Date.now() / 1000
+    const mtime = validateStatFloat(options.mtime === undefined ? Date.now() / 1000 : options.mtime, 'mtime')
     return new StatResult({
       st_mode: mode,
       st_nlink: 2,
@@ -303,9 +303,9 @@ export class StatResult {
   /** Creates a `StatResult` for a symbolic link, adding `S_IFLNK` if no file type bits are set. */
   static symlinkStat(options: StatResultOptions = {}): StatResult {
     validateStatOptions(options)
-    const rawMode = validateStatInt(options.mode ?? 0o777, 'mode', true)
+    const rawMode = validateStatInt(options.mode === undefined ? 0o777 : options.mode, 'mode', true)
     const mode = applyFileType(rawMode, S_IFLNK)
-    const mtime = options.mtime ?? Date.now() / 1000
+    const mtime = validateStatFloat(options.mtime === undefined ? Date.now() / 1000 : options.mtime, 'mtime')
     return new StatResult({
       st_mode: mode,
       st_nlink: 1,

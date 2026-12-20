@@ -151,6 +151,8 @@ Field access, indexing, equality, `repr`, `_fields`, `_asdict()`, `_replace()` a
 JavaScript hosts receive sandbox named tuples as `__tuple__`-marked arrays (positional access only, for backward
 compatibility). Going the other way, host-to-sandbox inputs accept `StatResult` or a `MontyNamedTupleInput` marker
 (`{ __monty_type__: 'NamedTuple', typeName, fieldNames, values }`) to construct a Python named tuple inside the sandbox.
+`typeName` and every entry in `fieldNames` must be non-empty strings, `fieldNames` must not contain duplicates, and
+`fieldNames` and `values` must have the same length.
 
 ## Message size
 

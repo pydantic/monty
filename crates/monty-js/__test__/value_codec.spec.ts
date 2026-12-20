@@ -115,4 +115,24 @@ test('the component codec encodes StatResult with float timestamps and rejects m
   }
   ;(cyclic.values as unknown[]).push(cyclic)
   t.throws(() => encodeValue(cyclic), { message: /Circular reference/ })
+
+  const customIter = [1, 2]
+  Object.defineProperty(customIter, Symbol.iterator, {
+    value: function* () {
+      yield 99
+    },
+  })
+  const iterEncoded = encodeValue({
+    __monty_type__: 'NamedTuple',
+    typeName: 'Pair',
+    fieldNames: ['a', 'b'],
+    values: customIter,
+  })
+  const iterRoot = iterEncoded.nodes[iterEncoded.root]
+  t.is(iterRoot?.tag, 'named-tuple')
+  if (iterRoot?.tag === 'named-tuple') {
+    t.is(iterRoot.val.items.length, 2)
+    t.deepEqual(iterEncoded.nodes[iterRoot.val.items[0]!], { tag: 'integer', val: 1n })
+    t.deepEqual(iterEncoded.nodes[iterRoot.val.items[1]!], { tag: 'integer', val: 2n })
+  }
 })

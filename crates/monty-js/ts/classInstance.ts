@@ -744,7 +744,8 @@ function moduleFrame(module: HostModuleValue): Frame {
 
 /** Opens a NamedTuple marker so nested values (such as ClassInstances) are walked. */
 function namedTupleFrame(record: Record<string, unknown>): Frame {
-  const rawValues = Array.from(record.values as unknown[])
+  const sourceValues = record.values as unknown[]
+  const rawValues = Array.from({ length: sourceValues.length }, (_, index) => sourceValues[index])
   const values = Array.from<unknown>({ length: rawValues.length })
   const marker: Record<string, unknown> = {
     __monty_type__: 'NamedTuple',

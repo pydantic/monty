@@ -165,8 +165,59 @@ test('StatResult rejects invalid, negative, and null inputs', () => {
     message: /non-negative/,
   })
   t.throws(() => new StatResult({ st_mode: 0o100644, st_size: Number.NaN }), { instanceOf: TypeError })
+  t.throws(() => new StatResult({ st_mode: 0o100644, st_size: null as never }), { instanceOf: TypeError })
+  t.throws(() => new StatResult({ st_mode: 0o100644, st_ino: null as never }), { instanceOf: TypeError })
+  t.throws(() => new StatResult({ st_mode: 0o100644, st_mtime: null as never }), { instanceOf: TypeError })
   t.throws(() => new StatResult({ st_mode: 0o100644, st_mtime: Number.POSITIVE_INFINITY }), { instanceOf: TypeError })
+  t.throws(() => StatResult.fileStat(1, { mode: null as never }), { instanceOf: TypeError })
+  t.throws(() => StatResult.fileStat(1, { mtime: null as never }), { instanceOf: TypeError })
   t.throws(() => StatResult.fileStat(1, null as never), { instanceOf: TypeError, message: /options must be an object/ })
   t.throws(() => StatResult.dirStat(null as never), { instanceOf: TypeError, message: /options must be an object/ })
   t.throws(() => StatResult.symlinkStat(null as never), { instanceOf: TypeError, message: /options must be an object/ })
+})
+
+test('StatResult raw marker enforces safe integer bounds and rejects null/string fields', async () => {
+  const base = {
+    __monty_type__: 'StatResult',
+    st_mode: 0o100644,
+    st_ino: 0,
+    st_dev: 0,
+    st_nlink: 1,
+    st_uid: 0,
+    st_gid: 0,
+    st_size: 0,
+    st_atime: 0,
+    st_mtime: 0,
+    st_ctime: 0,
+  }
+  t.is(await run('x.st_ino', { inputs: { x: { ...base, st_ino: Number.MAX_SAFE_INTEGER } } }), Number.MAX_SAFE_INTEGER)
+  t.is(await run('x.st_ino', { inputs: { x: { ...base, st_ino: Number.MIN_SAFE_INTEGER } } }), Number.MIN_SAFE_INTEGER)
+  await t.throwsAsync(() => run('x', { inputs: { x: { ...base, st_ino: 2 ** 53 } } }), {
+    message: /safe integer or bigint/,
+  })
+  await t.throwsAsync(() => run('x', { inputs: { x: { ...base, st_ino: -(2 ** 53) } } }), {
+    message: /safe integer or bigint/,
+  })
+  await t.throwsAsync(() => run('x', { inputs: { x: { ...base, st_ino: null } } }), {
+    message: /safe integer or bigint/,
+  })
+  await t.throwsAsync(() => run('x', { inputs: { x: { ...base, st_ino: '5' } } }), {
+    message: /safe integer or bigint/,
+  })
+})
+
+test('MontyNamedTupleInput uses indexed array reads even when Symbol.iterator is overridden', async () => {
+  const values = [1, 2]
+  Object.defineProperty(values, Symbol.iterator, {
+    value: function* () {
+      yield 99
+    },
+  })
+  const marker: MontyNamedTupleInput = {
+    __monty_type__: 'NamedTuple',
+    typeName: 'Pair',
+    fieldNames: ['a', 'b'],
+    values,
+  }
+  t.deepEqual(await run('(p.a, p.b)', { inputs: { p: marker } }), [1, 2])
 })

@@ -1005,8 +1005,8 @@ impl<'e> GraphEncoder<'e> {
                 let num = value.coerce_to_number()?.get_double()?;
                 if !num.is_finite()
                     || num.fract() != 0.0
-                    || num < (JS_SAFE_INT_MIN as f64)
-                    || num > (JS_SAFE_INT_MAX as f64)
+                    || num <= (JS_SAFE_INT_MIN as f64)
+                    || num >= (JS_SAFE_INT_MAX as f64)
                 {
                     return Err(Error::from_reason(format!(
                         "StatResult {name} must be a safe integer or bigint"

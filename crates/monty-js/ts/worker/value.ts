@@ -398,13 +398,15 @@ export class ArenaEncoder {
     if (!Array.isArray(object.values)) {
       throw new TypeError('NamedTuple values must be an array')
     }
-    if (fieldNames.length !== object.values.length) {
+    const rawValues = object.values
+    const valuesLength = rawValues.length
+    if (fieldNames.length !== valuesLength) {
       throw new TypeError('NamedTuple fieldNames and values must have the same length')
     }
     return this.enter(
       object,
       { kind: 'named-tuple', typeName: object.typeName, fieldNames },
-      Array.from(object.values, asChild),
+      Array.from({ length: valuesLength }, (_, index) => asChild(rawValues[index])),
     )
   }
 
