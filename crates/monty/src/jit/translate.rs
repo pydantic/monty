@@ -45,6 +45,7 @@ use crate::{
     bytecode::{Code, Opcode},
     function::ExactPositionalCall,
     intern::{FunctionId, Interns, StringId},
+    types::Dict,
     value::Value,
 };
 
@@ -86,6 +87,8 @@ pub(crate) enum Observed {
     BuiltinOrd,
     /// A list or tuple, with the type of its first item if native code can hold that.
     Sequence(Option<Ty>),
+    /// A dict, with the type of its first value if native code can hold that.
+    Dict(Option<Ty>),
     /// Unassigned, or a value native code has no representation for.
     Other,
 }
@@ -104,6 +107,9 @@ pub(crate) enum SlotKind {
     /// Must hold a list or tuple. Its scratch words are the address and count of its items,
     /// which native code reads through [`seq_item`] and never writes.
     Sequence,
+    /// Must hold a dict. Its scratch words are the address of the `Dict` and its length; native
+    /// code reads it through [`dict_item`] and [`dict_contains`] and never writes.
+    Dict,
 }
 
 /// The iterator on top of the operand stack when a `for` loop is entered.
@@ -293,19 +299,49 @@ extern "C" fn seq_item(items: *const Value, len: i64, index: i64, out: *mut i64)
             // `scratch` before calling `Compiled::run`, and nothing changes the heap until that
             // returns; `offset` is below `len`.
             let item = unsafe { &*items.add(offset) };
-            let (ty, word) = match item {
-                Value::Int(value) => (Ty::Int, *value),
-                Value::Float(value) => (Ty::Float, value.to_bits().cast_signed()),
-                Value::Bool(value) => (Ty::Bool, i64::from(*value)),
-                Value::None => (Ty::None, 0),
-                _ => return -1,
-            };
             // SAFETY: `out` is the address of `scratch[TEMP]`, which native code computed from
             // the scratch pointer it was called with.
-            unsafe { *out = word };
-            type_tag(ty)
+            unsafe { write_item(item, out) }
         }
         _ => -1,
+    }
+}
+
+/// Writes an item native code can hold to `out` and returns its [`type_tag`], else -1.
+///
+/// # Safety
+/// `out` must be valid for writing one `i64`.
+unsafe fn write_item(item: &Value, out: *mut i64) -> i64 {
+    let (ty, word) = match item {
+        Value::Int(value) => (Ty::Int, *value),
+        Value::Float(value) => (Ty::Float, value.to_bits().cast_signed()),
+        Value::Bool(value) => (Ty::Bool, i64::from(*value)),
+        Value::None => (Ty::None, 0),
+        _ => return -1,
+    };
+    // SAFETY: the caller's contract.
+    unsafe { *out = word };
+    type_tag(ty)
+}
+
+/// Reads `dict[key]` for an int key, like [`seq_item`]. Returns -1 for a missing key, a value
+/// native code cannot hold, or a lookup only the interpreter can decide.
+extern "C" fn dict_item(dict: *const Dict, key: i64, out: *mut i64) -> i64 {
+    // SAFETY: `dict` is a live dict whose address the VM wrote to `scratch` before calling
+    // `Compiled::run`, and nothing changes the heap until that returns.
+    match unsafe { &*dict }.get_int_native(key) {
+        // SAFETY: `out` is the address of `scratch[TEMP]`, as in `seq_item`.
+        Ok(Some(value)) => unsafe { write_item(value, out) },
+        _ => -1,
+    }
+}
+
+/// Whether an int key is in a dict, as 1 or 0, or -1 if only the interpreter can decide.
+extern "C" fn dict_contains(dict: *const Dict, key: i64) -> i64 {
+    // SAFETY: as in `dict_item`.
+    match unsafe { &*dict }.get_int_native(key) {
+        Ok(found) => i64::from(found.is_some()),
+        Err(()) => -1,
     }
 }
 
@@ -394,6 +430,37 @@ fn host_isa() -> Result<OwnedTargetIsa, Reject> {
             .map_err(|_| "cranelift target setup failed")
     })
     .clone()
+}
+
+/// Whether the bytecode alone allows native code for it: a loop needs a path back to its
+/// header made of instructions the translator knows, a function a call or a loop.
+pub(crate) fn worth_compiling(code: &Code, header: usize, kind: Kind) -> bool {
+    Cfg::discover(Bytecode::of(code), header, None).is_ok_and(|cfg| match kind {
+        Kind::Loop => cfg.loops_to_header,
+        Kind::Function(_) => cfg.calls_or_loops,
+    })
+}
+
+/// Whether a loop the bytecode compiler has emitted all but the closing jump of can run an
+/// iteration natively. `bytes` ends where that jump will go and `header` is its `TryNative`.
+pub(crate) fn loop_can_run_natively(bytes: &[u8], constants: &[Value], header: usize) -> bool {
+    Cfg::discover(Bytecode { bytes, constants }, header, Some(bytes.len())).is_ok_and(|cfg| cfg.loops_to_header)
+}
+
+/// The instructions and constants of a code object, finished or still being built.
+#[derive(Clone, Copy)]
+struct Bytecode<'a> {
+    bytes: &'a [u8],
+    constants: &'a [Value],
+}
+
+impl<'a> Bytecode<'a> {
+    fn of(code: &'a Code) -> Self {
+        Self {
+            bytes: code.bytecode(),
+            constants: code.constants(),
+        }
+    }
 }
 
 /// Compiles native code for the `TryNative` instruction a request describes, specialised to the
@@ -540,8 +607,8 @@ enum Ins {
 /// Decodes the instruction at `ip`, returning it with the offset of the next one.
 ///
 /// The next offset is meaningless for [`Ins::Unsupported`], whose length is not decoded.
-fn decode(code: &Code, ip: usize) -> (Ins, usize) {
-    let bytes = code.bytecode();
+fn decode(code: Bytecode<'_>, ip: usize) -> (Ins, usize) {
+    let bytes = code.bytes;
     let Some(opcode) = bytes.get(ip).and_then(|byte| Opcode::from_repr(*byte)) else {
         return (Ins::Unsupported, ip);
     };
@@ -565,7 +632,10 @@ fn decode(code: &Code, ip: usize) -> (Ins, usize) {
         Opcode::LoadNone => (Ins::None, ip + 1),
         Opcode::LoadSmallInt => (Ins::Int(i64::from(u8_at(ip + 1).cast_signed())), ip + 2),
         Opcode::LoadConst => {
-            let ins = match code.constant(u16_at(ip + 1)) {
+            let Some(constant) = code.constants.get(usize::from(u16_at(ip + 1))) else {
+                return (Ins::Unsupported, ip + 3);
+            };
+            let ins = match constant {
                 Value::Int(value) => Ins::Int(*value),
                 Value::Float(value) => Ins::Float(*value),
                 Value::Bool(value) => Ins::Bool(*value),
@@ -664,7 +734,10 @@ struct Cfg {
 impl Cfg {
     /// Explores the bytecode from `header`, tracking per instruction which variables may still
     /// hold their value from before the code was entered.
-    fn discover(code: &Code, header: usize) -> Result<Self, Reject> {
+    ///
+    /// Reaching `end` counts as jumping back to `header`: the bytecode compiler asks about a
+    /// loop before it has emitted that jump.
+    fn discover(code: Bytecode<'_>, header: usize, end: Option<usize>) -> Result<Self, Reject> {
         let (first, next) = decode(code, header);
         let body = if first == Ins::Hook { next } else { header };
         let mut cfg = Self {
@@ -681,6 +754,10 @@ impl Cfg {
         let mut unwritten: BTreeMap<usize, u64> = BTreeMap::new();
         let mut worklist = vec![(header, u64::MAX)];
         while let Some((ip, incoming)) = worklist.pop() {
+            if end == Some(ip) {
+                cfg.loops_to_header = true;
+                continue;
+            }
             let mut mask = match unwritten.get(&ip) {
                 Some(seen) if seen | incoming == *seen => continue,
                 Some(seen) => seen | incoming,
@@ -881,7 +958,7 @@ impl<'a> Unit<'a> {
 
     /// Explores the request's bytecode and rejects what cannot pay for a Cranelift compile.
     fn discover(request: &Request<'_>) -> Result<Cfg, Reject> {
-        let cfg = Cfg::discover(request.code, request.header)?;
+        let cfg = Cfg::discover(Bytecode::of(request.code), request.header, None)?;
         if super::debug_enabled() {
             eprintln!(
                 "jit: {:?} at {}: slots {:?}, live-in {:#b}",
@@ -951,6 +1028,7 @@ impl<'a> Unit<'a> {
             let (kind, elem) = match observe(Query::Slot(*slot)) {
                 Observed::Typed(ty) if live_in => (SlotKind::Typed(ty), None),
                 Observed::Sequence(elem) if live_in => (SlotKind::Sequence, elem),
+                Observed::Dict(elem) if live_in => (SlotKind::Dict, elem),
                 _ => (SlotKind::Pending, None),
             };
             self.slots.push(SlotInfo {
@@ -1075,7 +1153,7 @@ impl<'a> Unit<'a> {
         if python.exact_positional_call() != Some(ExactPositionalCall::Sync(types.len())) {
             return Err("call needs argument binding");
         }
-        let cfg = Cfg::discover(&python.code, 0)?;
+        let cfg = Cfg::discover(Bytecode::of(&python.code), 0, None)?;
         // A recursive call is translated before the function's returns: guess, and retry the
         // whole unit if a return disagrees.
         let ret = self.hints.returns.get(&key).copied().unwrap_or(type_bit(Ty::Int));
@@ -1608,7 +1686,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         if matches!(self.mode, Mode::Region { .. })
             && let Some(index) = self.unit.slots[..self.unit.region_slots]
                 .iter()
-                .position(|info| info.slot == slot && info.kind == SlotKind::Sequence)
+                .position(|info| info.slot == slot && matches!(info.kind, SlotKind::Sequence | SlotKind::Dict))
         {
             self.push(StackValue::Sequence(index));
             return Ok(());
@@ -1632,14 +1710,21 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     }
                     None => self.leave(),
                 },
-                Observed::Sequence(elem) => match self.unit.guarded_global(global, SlotKind::Sequence, true) {
-                    Some(index) => {
-                        self.unit.slots[index].elem = elem;
-                        self.push(StackValue::Sequence(index));
-                        Ok(())
+                observed @ (Observed::Sequence(elem) | Observed::Dict(elem)) => {
+                    let kind = if matches!(observed, Observed::Dict(_)) {
+                        SlotKind::Dict
+                    } else {
+                        SlotKind::Sequence
+                    };
+                    match self.unit.guarded_global(global, kind, true) {
+                        Some(index) => {
+                            self.unit.slots[index].elem = elem;
+                            self.push(StackValue::Sequence(index));
+                            Ok(())
+                        }
+                        None => self.leave(),
                     }
-                    None => self.leave(),
-                },
+                }
                 _ => self.leave(),
             };
         }
@@ -1863,8 +1948,21 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         };
         let word = Compiled::slot_word(slot);
         let items = load_word(&mut self.fb, self.scratch, Ty::Int, word);
-        let len = load_word(&mut self.fb, self.scratch, Ty::Int, word + 1);
-        let item = self.seq_item(items, len, index, ty)?;
+        let item = if self.unit.slots[slot].kind == SlotKind::Dict {
+            let address = dict_item as extern "C" fn(*const Dict, i64, *mut i64) -> i64 as usize;
+            let out = self
+                .fb
+                .ins()
+                .iadd_imm_s(self.scratch, i64::from(scratch_offset(Compiled::TEMP)));
+            let tag = self.call_helper(address, &[items, index, out]);
+            // A missing key or a value of another type: the interpreter redoes the instruction.
+            let unexpected = self.fb.ins().icmp_imm_s(IntCC::NotEqual, tag, type_tag(ty));
+            self.guard(unexpected)?;
+            load_word(&mut self.fb, self.scratch, ty, Compiled::TEMP)
+        } else {
+            let len = load_word(&mut self.fb, self.scratch, Ty::Int, word + 1);
+            self.seq_item(items, len, index, ty)?
+        };
         self.pop()?;
         self.pop()?;
         self.push(StackValue::Value(ty, item));
@@ -1892,10 +1990,10 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         Ok(self.fb.ins().uload8(I64, MemFlagsData::trusted(), ptr, 0))
     }
 
-    /// Calls a Rust helper that takes four `i64`-sized arguments and returns an `i64`.
-    fn call_helper(&mut self, address: usize, args: &[Ssa; 4]) -> Ssa {
+    /// Calls a Rust helper that takes `i64`-sized arguments and returns an `i64`.
+    fn call_helper(&mut self, address: usize, args: &[Ssa]) -> Ssa {
         let mut signature = Signature::new(self.unit.module.isa().default_call_conv());
-        signature.params.extend([AbiParam::new(I64); 4]);
+        signature.params.extend(args.iter().map(|_| AbiParam::new(I64)));
         signature.returns.push(AbiParam::new(I64));
         let signature = self.fb.import_signature(signature);
         let address = self.fb.ins().iconst(I64, i64::try_from(address).unwrap_or_default());
@@ -2178,6 +2276,27 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             return Ok(());
         }
         if !self.narrow(2)? {
+            return Ok(());
+        }
+        // `key in dict` for an int key: the dict is the right operand.
+        if let [.., StackValue::Value(Ty::Int, key), StackValue::Sequence(slot)] = self.live()?[..]
+            && matches!(op, Compare::In | Compare::NotIn)
+            && self.unit.slots[slot].kind == SlotKind::Dict
+        {
+            let dict = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::slot_word(slot));
+            let address = dict_contains as extern "C" fn(*const Dict, i64) -> i64 as usize;
+            let found = self.call_helper(address, &[dict, key]);
+            let undecided = self.fb.ins().icmp_imm_s(IntCC::SignedLessThan, found, 0);
+            self.guard(undecided)?;
+            let cc = if op == Compare::In {
+                IntCC::NotEqual
+            } else {
+                IntCC::Equal
+            };
+            let result = self.fb.ins().icmp_imm_s(cc, found, 0);
+            self.pop()?;
+            self.pop()?;
+            self.push(StackValue::Value(Ty::Bool, result));
             return Ok(());
         }
         let stack = self.live()?;

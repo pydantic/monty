@@ -8,6 +8,8 @@ use super::{
     compiler::CompileError,
     op::{Opcode, Operand},
 };
+#[cfg(feature = "jit")]
+use crate::jit;
 use crate::{intern::StringId, parse::CodeRange, value::Value};
 
 /// Builder for emitting bytecode during compilation.
@@ -301,6 +303,28 @@ impl CodeBuilder {
 
         let offset = calculate_jump_offset(label, target).ok_or_else(|| self.jump_too_large())?;
         self.emit_with_operand(op, Operand::Offset(offset))
+    }
+
+    /// Emits the jump that closes a loop whose first instruction is at `start`.
+    ///
+    /// With the `jit` feature, a loop no iteration of which can run natively jumps past its
+    /// `TryNative`, so only entering the loop executes that instruction.
+    pub fn emit_loop_back(&mut self, start: JumpTarget) -> Result<(), CompileError> {
+        #[cfg(feature = "jit")]
+        let start = match start.0 {
+            Some(target)
+                if self.current_stack_depth.is_some()
+                    && self.bytecode.get(target.offset.0) == Some(&(Opcode::TryNative as u8))
+                    && !jit::loop_can_run_natively(&self.bytecode, &self.constants, target.offset.0) =>
+            {
+                JumpTarget(Some(JumpTargetInner {
+                    offset: Offset(target.offset.0 + 3),
+                    ..target
+                }))
+            }
+            _ => start,
+        };
+        self.emit_jump_to(Opcode::Jump, start)
     }
 
     /// Returns the current bytecode position as an opaque `Offset`.
