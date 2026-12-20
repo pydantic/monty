@@ -269,6 +269,38 @@ fn parse_iso_date(s: &str) -> Option<Date> {
     from_ymd(i32::from(parsed.year), i32::from(parsed.month), i32::from(parsed.day)).ok()
 }
 
+/// Parses the extended ISO week date forms `YYYY-Www` and `YYYY-Www-D`, which
+/// CPython's `fromisoformat` accepts since 3.11 (`YYYY-Www` is day 1).
+///
+/// Returns `None` for any other string, so callers fall back to the calendar-date
+/// grammar and its `Invalid isoformat string` error. A valid week date past
+/// `9999-12-31` raises CPython's year error, as `fromisocalendar` does.
+pub(crate) fn parse_iso_week_date(s: &str) -> Option<RunResult<CivilDate>> {
+    let b = s.as_bytes();
+    if !(b.len() == 8 || (b.len() == 10 && b[8] == b'-')) || b[4] != b'-' || b[5] != b'W' {
+        return None;
+    }
+    let number = |digits: &[u8]| {
+        digits
+            .iter()
+            .try_fold(0_i16, |n, &c| c.is_ascii_digit().then(|| n * 10 + i16::from(c - b'0')))
+    };
+    let year = number(&b[0..4]).filter(|year| *year >= 1)?;
+    let week = number(&b[6..8])?;
+    let day = if b.len() == 10 { number(&b[9..10])? } else { 1 };
+    // December 28 always belongs to the last ISO week of its year.
+    if !(1..=i16::from(civil::date(year, 12, 28).iso_week_date().week())).contains(&week) {
+        return None;
+    }
+    let weekday = Weekday::from_monday_one_offset(i8::try_from(day).ok()?).ok()?;
+    let week = i8::try_from(week).expect("validated week");
+    Some(
+        ISOWeekDate::new(year, week, weekday)
+            .map(ISOWeekDate::date)
+            .map_err(|_| year_out_of_range(10_000)),
+    )
+}
+
 /// Allocates a `date` from already-in-range components.
 ///
 /// For Rust-side construction where the values are known good (the `date.min` /
@@ -777,8 +809,12 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
         value.drop_with(heap);
         let s = s?;
 
-        let date = parse_iso_date(&s)
-            .ok_or_else(|| SimpleException::new_msg(ExcType::ValueError, format!("Invalid isoformat string: '{s}'")))?;
+        let date = match parse_iso_week_date(&s) {
+            Some(date) => Date(date?),
+            None => parse_iso_date(&s).ok_or_else(|| {
+                SimpleException::new_msg(ExcType::ValueError, format!("Invalid isoformat string: '{s}'"))
+            })?,
+        };
         Ok(CallResult::Value(Value::allocate(date, heap)))
     }
 

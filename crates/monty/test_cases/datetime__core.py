@@ -669,6 +669,26 @@ try:
 except ValueError as e:
     assert str(e) == "Invalid isoformat string: 'not-a-date'", f'date.fromisoformat error message: {e}'
 
+# ISO week dates: `YYYY-Www-D`, and `YYYY-Www` for day 1
+assert datetime.date.fromisoformat('2024-W01-1') == datetime.date(2024, 1, 1)
+assert datetime.date.fromisoformat('2024-W01') == datetime.date(2024, 1, 1)
+assert datetime.date.fromisoformat('2020-W53-7') == datetime.date(2021, 1, 3)
+assert datetime.date.fromisoformat('0001-W01-1') == datetime.date(1, 1, 1)
+assert datetime.date.fromisoformat('9999-W52-5') == datetime.date(9999, 12, 31)
+
+for bad in ['2021-W53-1', '2024-W00-1', '2024-W01-0', '2024-W01-8', '2024-w01-1', '2024-W1-1', '0000-W01-1', '2024-W01-1x']:
+    try:
+        datetime.date.fromisoformat(bad)
+        assert False, 'expected ValueError'
+    except ValueError as e:
+        assert str(e) == f"Invalid isoformat string: '{bad}'"
+
+try:
+    datetime.date.fromisoformat('9999-W52-6')
+    assert False, 'expected ValueError'
+except ValueError as e:
+    assert str(e) == 'year must be in 1..9999, not 10000'
+
 # === datetime.fromisoformat ===
 
 assert datetime.datetime.fromisoformat('2024-06-15') == datetime.datetime(2024, 6, 15, 0, 0)
@@ -681,6 +701,26 @@ assert datetime.datetime.fromisoformat('2024-06-15T10:30:00.123456') == datetime
 
 iso_utc = datetime.datetime.fromisoformat('2024-06-15T10:30:00+00:00')
 assert iso_utc == datetime.datetime(2024, 6, 15, 10, 30, tzinfo=datetime.timezone.utc)
+
+# ISO week date as the date part
+assert datetime.datetime.fromisoformat('2024-W01-1') == datetime.datetime(2024, 1, 1)
+assert datetime.datetime.fromisoformat('2024-W01T10:00') == datetime.datetime(2024, 1, 1, 10, 0)
+assert datetime.datetime.fromisoformat('2024-W01-1 10:00:05+01:00') == datetime.datetime(
+    2024, 1, 1, 10, 0, 5, tzinfo=datetime.timezone(datetime.timedelta(hours=1))
+)
+
+for bad in ['2024-W01x', '2024-W01-1x', '0000-W01-1']:
+    try:
+        datetime.datetime.fromisoformat(bad)
+        assert False, 'expected ValueError'
+    except ValueError as e:
+        assert str(e) == f"Invalid isoformat string: '{bad}'"
+
+try:
+    datetime.datetime.fromisoformat('9999-W52-6T00:00')
+    assert False, 'expected ValueError'
+except ValueError as e:
+    assert str(e) == 'year must be in 1..9999, not 10000'
 
 # === datetime.strptime ===
 
