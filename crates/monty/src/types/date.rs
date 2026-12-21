@@ -269,29 +269,51 @@ fn parse_iso_date(s: &str) -> Option<Date> {
     from_ymd(i32::from(parsed.year), i32::from(parsed.month), i32::from(parsed.day)).ok()
 }
 
-/// Parses the extended ISO week date forms `YYYY-Www` and `YYYY-Www-D`, which
-/// CPython's `fromisoformat` accepts since 3.11 (`YYYY-Www` is day 1).
+/// Parses the ISO week date forms `YYYY-Www`, `YYYY-Www-D`, `YYYYWww` and
+/// `YYYYWwwD`, which CPython's `fromisoformat` accepts since 3.11 (an omitted
+/// day is day 1; the compact forms are the same dates without separators).
 ///
 /// Returns `None` for any other string, so callers fall back to the calendar-date
 /// grammar and its `Invalid isoformat string` error. A valid week date past
 /// `9999-12-31` raises CPython's year error, as `fromisocalendar` does.
 pub(crate) fn parse_iso_week_date(s: &str) -> Option<RunResult<CivilDate>> {
     let b = s.as_bytes();
-    if !(b.len() == 8 || (b.len() == 10 && b[8] == b'-')) || b[4] != b'-' || b[5] != b'W' {
-        return None;
-    }
+    let (week, day) = match (b.get(4), b.get(5), b.len()) {
+        // Compact `YYYYWww`, and `YYYYWwwD` with the weekday digit.
+        (Some(b'W'), _, len @ (7 | 8)) => (&b[5..7], (len == 8).then(|| &b[7..8])),
+        // Extended `YYYY-Www`, and `YYYY-Www-D` with the weekday digit.
+        (Some(b'-'), Some(b'W'), 8) => (&b[6..8], None),
+        (Some(b'-'), Some(b'W'), 10) if b[8] == b'-' => (&b[6..8], Some(&b[9..10])),
+        _ => return None,
+    };
     let number = |digits: &[u8]| {
         digits
             .iter()
             .try_fold(0_i16, |n, &c| c.is_ascii_digit().then(|| n * 10 + i16::from(c - b'0')))
     };
     let year = number(&b[0..4]).filter(|year| *year >= 1)?;
-    let week = number(&b[6..8])?;
-    let day = if b.len() == 10 { number(&b[9..10])? } else { 1 };
+    let week = number(week)?;
+    let day = match day {
+        Some(day) => number(day)?,
+        None => 1,
+    };
     match iso_week_to_date(year, week.into(), day.into()) {
         Ok(date) => Some(Ok(date)),
         Err(IsoWeekError::YearOverflow) => Some(Err(year_out_of_range(10_000))),
         Err(IsoWeekError::Week | IsoWeekError::Weekday) => None,
+    }
+}
+
+/// The length of the ISO week date part a string starts with, if any; used by
+/// `datetime.fromisoformat` to split the date from the time component.
+pub(crate) fn iso_week_date_len(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    match (b.get(4), b.get(5)) {
+        // Compact `YYYYWww`; a digit right after the week is the weekday.
+        (Some(b'W'), _) => Some(if b.get(7).is_some_and(u8::is_ascii_digit) { 8 } else { 7 }),
+        // Extended `YYYY-Www`, and `YYYY-Www-D` when the weekday is separated.
+        (Some(b'-'), Some(b'W')) => Some(if b.get(8) == Some(&b'-') { 10 } else { 8 }),
+        _ => None,
     }
 }
 
