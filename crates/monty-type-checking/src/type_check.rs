@@ -19,8 +19,10 @@ use ruff_db::{
     files::{File, system_path_to_file},
     system::{DbWithTestSystem as _, DbWithWritableSystem as _, SystemPath, SystemPathBuf},
 };
+use ruff_python_ast::Stmt;
+use ruff_python_parser::parse_module;
 use ruff_python_stdlib::identifiers::is_identifier;
-use ruff_text_size::{TextRange, TextSize};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 use salsa::Setter as _;
 use ty_python_semantic::{Db as _, check_file_unwrap};
 
@@ -139,7 +141,10 @@ impl TypeChecker {
             self.write_root_file(&src_root.join(path), source)?;
         }
 
-        let mut prefix = context.prelude.to_owned();
+        // The injected lines would otherwise push the snippet's leading `__future__` imports off the top.
+        let (mut prefix, future_end) = leading_future_imports(main_source);
+        let future_copy_len = prefix.len();
+        prefix.push_str(context.prelude);
         if !prefix.is_empty() && !prefix.ends_with('\n') {
             prefix.push('\n');
         }
@@ -160,6 +165,10 @@ impl TypeChecker {
                 .map_or(stubs_file.path, |(before, _)| before);
             writeln!(prefix, "from {stub_stem} import *").map_err(to_string)?;
         }
+        if prefix.len() == future_copy_len {
+            // nothing else is injected, so the snippet's own directives are still first
+            prefix.clear();
+        }
         // Subtract the injected prefix from diagnostic spans to preserve the original positions.
         let (main_file, code_offset): (File, u32) = if prefix.is_empty() {
             (self.write_root_file(&main_path, main_source)?, 0)
@@ -179,6 +188,13 @@ impl TypeChecker {
         // or skipped type checking, and have no position in this snippet.
         let prefix_offset = TextSize::new(code_offset);
         diagnostics.retain(|diagnostic| !starts_in_prefix(diagnostic, main_file, prefix_offset));
+        // The prefix carries a copy of the leading `__future__` imports, so the originals are no longer first.
+        diagnostics.retain(|diagnostic| {
+            !(code_offset > 0
+                && matches!(diagnostic.id(), DiagnosticId::InvalidSyntax)
+                && diagnostic.headline_message() == "__future__ imports must be at the top of the file"
+                && starts_in_prefix(diagnostic, main_file, prefix_offset + future_end))
+        });
 
         if diagnostics.is_empty() {
             Ok(None)
@@ -391,6 +407,30 @@ fn stub_files(stubs: &[ModuleStub]) -> Result<Vec<(String, &str)>, String> {
         files.push((path, stub.source()));
     }
     Ok(files)
+}
+
+/// The snippet's leading `from __future__ import` statements, one per line, and where the last one ends.
+/// Only a docstring may precede them; the copy is empty when the snippet has none or does not parse.
+fn leading_future_imports(source: &str) -> (String, TextSize) {
+    let mut copy = String::new();
+    let mut end = TextSize::new(0);
+    if let Ok(parsed) = parse_module(source) {
+        let body = &parsed.syntax().body;
+        let docstring = body
+            .first()
+            .is_some_and(|stmt| matches!(stmt, Stmt::Expr(expr) if expr.value.is_string_literal_expr()));
+        for stmt in body.iter().skip(usize::from(docstring)) {
+            match stmt {
+                Stmt::ImportFrom(import) if import.module.as_deref() == Some("__future__") => {
+                    copy.push_str(&source[import.range()]);
+                    copy.push('\n');
+                    end = import.end();
+                }
+                _ => break,
+            }
+        }
+    }
+    (copy, end)
 }
 
 /// Whether the primary span starts in the injected prelude or star import.

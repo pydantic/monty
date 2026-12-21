@@ -29,7 +29,7 @@ use monty::{
 };
 use monty_type_checking::{
     ImportFiles, ImportSearch, MAX_IMPORT_MODULES, MAX_IMPORT_SOURCE_BYTES, SourceFile, TypeCheckContext, TypeChecker,
-    scan_imports,
+    scan_imports, top_level_names,
 };
 use monty_types::{
     AssertMessageAnnotations, CHECKER_MODULE_NAMES, CompileOptions, ExcType, ExecutionClock, ExtFunctionResult,
@@ -682,21 +682,41 @@ impl Worker {
         } = *config;
         let limits = limits.unwrap_or_default().into();
         self.script_name = script_name;
-        self.type_check = type_check.then(|| TypeCheckState {
-            committed_stubs: type_check_stubs.unwrap_or_default(),
-            pending_snippet: None,
-            config: type_check_config,
-            // The checker sees the prelude as imports committed by an earlier snippet.
-            committed_imports: if import_prelude {
-                import_prelude_source("import")
+        // A name the host's stubs declare is the host's to supply, so the prelude leaves it unbound
+        // for `external_lookup`, at runtime and in the checker alike.
+        let host_names = match &type_check_stubs {
+            Some(stubs) if type_check && import_prelude => top_level_names(stubs),
+            _ => BTreeSet::new(),
+        };
+        let prelude_source = |statement| {
+            if import_prelude {
+                import_prelude_source(statement, &host_names)
             } else {
                 String::new()
-            },
-            pending_imports: String::new(),
-            asked_modules: Vec::new(),
-            offered_modules: BTreeSet::new(),
-            pending_module_files: BTreeMap::new(),
-            cached_type_files: BTreeMap::new(),
+            }
+        };
+        self.type_check = type_check.then(|| {
+            // Later snippets are checked against the stubs file, where `import` lines are not
+            // re-exported: the prelude goes there for earlier definitions and in the imports for new code.
+            let checker_prelude = prelude_source("import");
+            let mut committed_stubs = type_check_stubs.unwrap_or_default();
+            // One line, on the blank line that otherwise precedes the first snippet, keeps
+            // the line numbers of diagnostics that point into the stubs file.
+            if !committed_stubs.is_empty() && !committed_stubs.ends_with('\n') {
+                committed_stubs.push('\n');
+            }
+            committed_stubs.push_str(&checker_prelude.trim_end().replace("\nimport ", ", "));
+            TypeCheckState {
+                committed_stubs,
+                pending_snippet: None,
+                config: type_check_config,
+                committed_imports: checker_prelude,
+                pending_imports: String::new(),
+                asked_modules: Vec::new(),
+                offered_modules: BTreeSet::new(),
+                pending_module_files: BTreeMap::new(),
+                cached_type_files: BTreeMap::new(),
+            }
         });
         // Missing field means an older client; the feature defaults to on.
         let options = CompileOptions {
@@ -721,7 +741,7 @@ impl Worker {
         // Lazy imports bind the names without loading a module, so the prelude cannot suspend or print.
         let prelude = if import_prelude {
             repl.feed_run(
-                &import_prelude_source("lazy import"),
+                &prelude_source("lazy import"),
                 NamedValues::default(),
                 PrintWriter::Disabled,
             )
@@ -1658,11 +1678,11 @@ fn error_event_from(exc: &MontyException) -> pb::WorkerEvent {
     }))
 }
 
-/// One `statement` line per [`IMPORT_PRELUDE_MODULES`] entry: the session's prelude with
-/// `lazy import`, or the checker's view of it with `import`.
-fn import_prelude_source(statement: &str) -> String {
+/// One `statement` line per [`IMPORT_PRELUDE_MODULES`] entry not in `skip`: the session's prelude
+/// with `lazy import`, or the checker's view of it with `import`.
+fn import_prelude_source(statement: &str, skip: &BTreeSet<String>) -> String {
     let mut source = String::new();
-    for module in IMPORT_PRELUDE_MODULES {
+    for module in IMPORT_PRELUDE_MODULES.iter().filter(|module| !skip.contains(**module)) {
         source.push_str(statement);
         source.push(' ');
         source.push_str(module);

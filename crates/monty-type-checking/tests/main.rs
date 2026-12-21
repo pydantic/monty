@@ -1,7 +1,9 @@
 use std::{collections::BTreeMap, thread};
 
 use insta::assert_snapshot;
-use monty_type_checking::{ImportedModule, SnippetImports, SourceFile, TypeCheckContext, TypeChecker, scan_imports};
+use monty_type_checking::{
+    ImportedModule, SnippetImports, SourceFile, TypeCheckContext, TypeChecker, scan_imports, top_level_names,
+};
 use monty_types::{
     CHECKER_MODULE_NAMES, ModuleFile, ModuleStub, ModuleStubError, SANDBOX_MODULE_NAMES, TypeCheckingConfig,
     TypeCheckingFormat,
@@ -695,6 +697,51 @@ fn an_unresolved_import_in_the_prelude_is_not_reported_again() {
     // The snippet's own unresolved imports must still be reported.
     let wrong = render_with(&mut checker, "x = 1\nimport requests\n", &context);
     assert_snapshot!(wrong.unwrap(), @"main.py:2:8: error[import-not-found] Cannot resolve imported module `requests`");
+}
+
+/// The injected lines must not push a snippet's leading `__future__` imports off the top of the file.
+#[test]
+fn leading_future_imports_stay_first_behind_the_prelude() {
+    let context = TypeCheckContext {
+        stubs: None,
+        module_stubs: &[],
+        prelude: "import math\n",
+    };
+    let mut checker = TypeChecker::default();
+    let future = "from __future__ import annotations  # ty: ignore[import-not-found]\n";
+    let ok = render_with(
+        &mut checker,
+        &format!("\"\"\"doc\"\"\"\n{future}math.sqrt(4)\n"),
+        &context,
+    );
+    assert!(ok.is_none(), "a leading directive is still first: {ok:#?}");
+    // Diagnostics keep the snippet's own positions.
+    let wrong = render_with(&mut checker, &format!("{future}math.sqrt('4')\n"), &context);
+    assert_snapshot!(wrong.unwrap(), @r#"main.py:2:11: error[invalid-argument-type] Argument to function `sqrt` is incorrect: Expected `SupportsFloat | SupportsIndex`, found `Literal["4"]`"#);
+    // A directive after other code is still an error, as it is at runtime.
+    let late = render_with(&mut checker, &format!("x = 1\n{future}"), &context);
+    assert_snapshot!(late.unwrap(), @"main.py:2:1: error[invalid-syntax] __future__ imports must be at the top of the file");
+}
+
+#[test]
+fn top_level_names_lists_what_stubs_bind() {
+    let source = "\
+import os.path, json as j
+from tools import add, sub as minus
+def time() -> int: ...
+class Clock: ...
+limit: int
+zone = 'UTC'
+type Pair = tuple[int, int]
+if limit:
+    hidden = 1
+";
+    let names: Vec<String> = top_level_names(source).into_iter().collect();
+    assert_eq!(
+        names,
+        ["Clock", "Pair", "add", "j", "limit", "minus", "os", "time", "zone"]
+    );
+    assert!(top_level_names("def (").is_empty());
 }
 
 /// Module-level branches may bind globals; function and class imports only bind locally.

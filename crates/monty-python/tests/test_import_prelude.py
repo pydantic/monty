@@ -78,6 +78,39 @@ error[unresolved-reference]: Name `json` used when not defined
 """)
 
 
+def test_import_prelude_types_earlier_definitions(pool: Monty):
+    with pool.checkout(type_check=True, type_check_format='concise') as session:
+        session.feed_run("def f(x: datetime.date) -> str:\n    return 'yes'")
+        with pytest.raises(MontyTypingError) as exc_info:
+            session.feed_run('f(42)')
+        assert str(exc_info.value) == snapshot(
+            'main.py:1:3: error[invalid-argument-type] Argument to function `f` is incorrect: Expected `date`, found `Literal[42]`\n'
+        )
+
+
+def test_import_prelude_skips_names_the_stubs_declare(pool: Monty):
+    def now() -> int:
+        return 42
+
+    stubs = 'def time() -> int: ...'
+    with pool.checkout(type_check=True, type_check_format='concise', type_check_stubs=stubs) as session:
+        # the host declared `time`, so the prelude leaves it to `external_lookup`
+        assert session.feed_run('time()', external_lookup={'time': now}) == snapshot(42)
+        with pytest.raises(MontyTypingError) as exc_info:
+            session.feed_run('time.sleep(0)')
+        assert str(exc_info.value) == snapshot(
+            'main.py:1:1: error[missing-attribute] Function `time` has no attribute `sleep`\n'
+        )
+        # the rest of the prelude is still bound
+        assert session.feed_run("json.loads('1')") == snapshot(1)
+
+
+def test_import_prelude_keeps_a_leading_future_import_first(pool: Monty):
+    with pool.checkout(type_check=True) as session:
+        code = 'from __future__ import annotations  # ty: ignore[import-not-found]\nmath.sqrt(4)'
+        assert session.feed_run(code) == snapshot(2.0)
+
+
 async def test_import_prelude_async():
     async with AsyncMonty() as pool:
         async with pool.checkout() as session:

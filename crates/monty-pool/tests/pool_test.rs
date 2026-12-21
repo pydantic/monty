@@ -3400,7 +3400,7 @@ async fn type_check_state_is_scrubbed_between_checkouts_on_the_same_worker() {
     );
     assert_eq!(
         probe("from repl_type_stubs import STUB_SECRET").await,
-        "b.py:1:6: error[import-not-found] Cannot resolve imported module `repl_type_stubs`\n"
+        "b.py:1:29: error[missing-module-member] Module `repl_type_stubs` has no member `STUB_SECRET`\n"
     );
     assert_eq!(
         probe("x = STUB_SECRET").await,

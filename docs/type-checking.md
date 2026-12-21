@@ -174,6 +174,8 @@ The checker retains its own stubs and never requests host stubs for vendored typ
 and `__main__`, or for `ty_extensions`.
 In a session with the [import prelude](limitations/modules.md#import-prelude) the checker treats the prelude's modules
 as imported by an earlier snippet.
+A module whose name the top level of the session's stubs declares is left out of the prelude, at runtime too, so the
+stubs' declaration is the one that holds.
 See [modules](limitations/modules.md#modules-the-type-checker-resolves-but-the-runtime-does-not).
 The runtime side of a host module is the entry's `module`; see
 [importing host modules](host-functions.md#importing-host-modules).

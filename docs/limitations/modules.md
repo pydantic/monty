@@ -31,6 +31,10 @@ prelude.
 - **The host's name lookup is not asked for these names.**
     [Name lookup](../host-functions.md#inputs-versus-external_lookup) only runs for undefined names, so a host value
     or function offered as `time` through `external_lookup` is never read while the prelude's binding stands.
+- **Type-check stubs take a name out of the prelude.**
+    In a session with `type_check`, a prelude module whose name the top level of `type_check_stubs` declares is not
+    bound, so `external_lookup` or `inputs` can supply that name as the stubs describe it.
+    Without type checking the stubs are not read and the prelude binds every name.
 - **The prelude is the session's first input.**
     It runs as `<python-input-0>`, so the first snippet a host feeds is `<python-input-1>` in tracebacks and source
     positions.
