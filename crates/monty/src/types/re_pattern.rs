@@ -12,7 +12,7 @@
 //! Custom serde serializes only the pattern source and flags, recompiling the regex
 //! on deserialization. This supports Monty's snapshot/restore feature.
 
-use std::{cell::OnceCell, cmp::Ordering, fmt::Write, iter, ops::Range, rc::Rc};
+use std::{borrow::Cow, cell::OnceCell, cmp::Ordering, fmt::Write, iter, ops::Range, rc::Rc};
 
 use fancy_regex::{
     BytesMode, Captures, CompileError, Error as RegexError, Expr, Input, Regex, RegexInput, RegexOptionsBuilder,
@@ -29,7 +29,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{HEAP_ENTRY_SIZE, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     intern::StaticStrings,
-    modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, SubStep, VERBOSE, finish_sub, is_callable_repl},
+    modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, SubStep, VERBOSE, finish_sub},
     py_attrs::PyAttrs,
     string_builder::{BytesBuilder, StringBuilder},
     types::{
@@ -176,7 +176,7 @@ impl RePattern {
 
     /// Borrows a subject of the same kind as the pattern.
     pub(crate) fn subject_input<'a>(&self, value: &'a Value, vm: &'a VM<'_>) -> RunResult<ReInput<'a>> {
-        let input = ReInput::from_value(value, vm).ok_or_else(|| ExcType::re_subject_type(value.py_type_name(vm)))?;
+        let input = ReInput::from_subject(value, vm).ok_or_else(|| ExcType::re_subject_type(value.py_type_name(vm)))?;
         if input.is_bytes() == self.pattern.is_bytes() {
             Ok(input)
         } else {
@@ -280,23 +280,23 @@ impl RePattern {
         count: Option<usize>,
         vm: &VM<'_>,
     ) -> RunResult<SubStep> {
-        if is_callable_repl(repl, vm) {
-            self.sub_parts(subject, count, vm).map(SubStep::CallRepl)
+        if repl.is_callable(vm) {
+            self.sub_parts(subject, count, vm)
         } else {
             self.sub(repl, subject, count, vm).map(SubStep::Done)
         }
     }
 
     /// Validates the template before the subject, even for a negative count.
-    fn sub(&self, repl: &Value, subject: &Value, count: Option<usize>, vm: &VM<'_>) -> RunResult<Value> {
-        let repl = ReInput::from_value(repl, vm)
-            .ok_or_else(|| ExcType::type_error_decoding_need_bytes(repl.py_type_name(vm)))?;
+    fn sub(&self, template: &Value, subject: &Value, count: Option<usize>, vm: &VM<'_>) -> RunResult<Value> {
+        let repl = ReInput::from_subject(template, vm)
+            .ok_or_else(|| ExcType::type_error_decoding_need_bytes(template.py_type_name(vm)))?;
         let heap = &*vm.heap;
         let tracker = heap.tracker();
         let replacement = Replacement::parse(repl, &self.compiled, tracker)?;
         let text = self.subject_input(subject, vm)?;
         let Some(count) = count else {
-            return Ok(subject.clone_with_heap(heap));
+            return text.unchanged_result(subject, heap);
         };
         let limit = if count == 0 { usize::MAX } else { count };
         let bytes = text.as_bytes();
@@ -320,9 +320,14 @@ impl RePattern {
             // TODO: triage
         }
         if let Some(index) = mixed_at {
-            Err(sub_join_error(text.is_bytes(), index))
+            // The join sees the original literal, but escape expansion always produces str or bytes.
+            if !text.is_bytes() && matches!(replacement.literals, Cow::Borrowed(_)) {
+                Err(ExcType::type_error_join_item(index, template.py_type_name_ref(vm)))
+            } else {
+                Err(sub_join_error(text.is_bytes(), index))
+            }
         } else if last_end == 0 && output.is_empty() {
-            Ok(subject.clone_with_heap(heap))
+            text.unchanged_result(subject, heap)
         } else {
             output.push_slice(&bytes[last_end..])?;
             Ok(text.output_value(output.finish(), heap))
@@ -380,21 +385,21 @@ impl RePattern {
         Ok(List::allocate(results, heap))
     }
 
-    /// The matches `sub` with a callable `repl` replaces, at most `count` (0 for all), as the list
-    /// `[text, match, text, ..., match, text]`: the subject's text between them alternating with
-    /// the matches, for the frozen loop in `modules::re` to call `repl` on each match.
-    ///
-    /// Returns `None` for a negative count, after checking the subject's type.
-    fn sub_parts(&self, subject: &Value, count: Option<usize>, vm: &VM<'_>) -> RunResult<Option<Value>> {
+    /// Build alternating text and match objects for the frozen replacement loop.
+    /// A negative count still validates the subject but skips the callback.
+    fn sub_parts(&self, subject: &Value, count: Option<usize>, vm: &VM<'_>) -> RunResult<SubStep> {
         let text = self.subject_input(subject, vm)?;
         let Some(count) = count else {
-            return Ok(None);
+            return text.unchanged_result(subject, vm.heap).map(SubStep::Done);
         };
         let heap = &*vm.heap;
         let limit = if count == 0 { usize::MAX } else { count };
         let per_segment = VALUE_SIZE + HEAP_ENTRY_SIZE;
         // The text between matches is copied once in total, plus the trailing segment.
         let spans = self.scan_matches(text, limit, per_segment, text.len().saturating_add(per_segment), heap)?;
+        if spans.is_empty() {
+            return text.unchanged_result(subject, heap).map(SubStep::Done);
+        }
         let byte_offsets = text.byte_offsets();
         let stride = self.compiled.captures_len();
         // `spans` holds `stride` entries per match; `parts` holds two values per match plus the tail.
@@ -407,7 +412,7 @@ impl RePattern {
             last_end = end;
         }
         parts.push(text.slice(last_end, text.len()).copy_value(heap));
-        Ok(Some(List::allocate(parts, heap)))
+        Ok(SubStep::CallRepl(List::allocate(parts, heap)))
     }
 
     /// Finds up to `limit` matches, returning each one's capture spans in one flat buffer.
@@ -435,6 +440,9 @@ impl RePattern {
             spans.extend(caps.iter());
         }
 
+        if spans.is_empty() {
+            return Ok(spans);
+        }
         let count = spans.len() / stride;
         let (name_count, names_len) = self
             .compiled
@@ -980,7 +988,7 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
         let count = extract_count(count_val, vm)?;
         let pattern = pattern.get(vm.heap);
         let step = pattern.sub_step(repl_val, string_val, count, vm)?;
-        finish_sub(step, repl_val, string_val, vm)
+        finish_sub(step, repl_val, vm)
     }
 
     /// Handles `pattern.split(string, maxsplit=0)` argument extraction and dispatch.

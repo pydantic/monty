@@ -46,6 +46,14 @@ assert data == b'abc'
 assert append.__name__ == 'append' and append.__self__ is data
 assert list(map(data.count, [97, 98, 120])) == [1, 1, 0]
 assert getattr(data, 'upper')() == b'ABC'
+for decode in [bytearray.fromhex, bytearray().fromhex]:
+    result = list(map(decode, ['61', '62']))
+    assert result == [b'a', b'b']
+    assert all(type(item) is bytearray for item in result)
+table = bytearray.maketrans
+assert table is bytearray().maketrans
+assert table.__self__ is None
+assert table(b'a', b'b')[97] == 98
 try:
     bytearray.append([], 1)
 except TypeError:

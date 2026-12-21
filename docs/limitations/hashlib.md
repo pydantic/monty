@@ -54,6 +54,8 @@ C `long`, which is 32 bits on Windows:
 
 ## Input types
 
-`bytes` is the only bytes-like input: Monty has no `bytearray`, `memoryview` or `array`.
+Hash constructors and `update()` accept only `bytes` and `bytearray` as binary input.
+CPython also accepts other buffer objects, including `memoryview` and `array.array`.
+
 The `int` parameters take `int` and `bool`; a class defining `__index__` raises
 `TypeError: 'X' object cannot be interpreted as an integer` (see [classes.md](classes.md)).

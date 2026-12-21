@@ -4,6 +4,7 @@ assert eval('x + 1') == 11
 assert eval('  \t 2 + 2') == 4
 assert eval('\n3 * 3') == 9
 assert eval(b'x * 2') == 20
+assert eval(bytearray(b'40 + 2')) == 42
 assert eval('[i * 2 for i in range(3)]') == [0, 2, 4]
 assert eval('eval("x")') == 10
 assert eval('x + 1', None, None) == 11
@@ -16,6 +17,9 @@ assert exec('pass', None, None, closure=None) is None
 assert exec('') is None
 exec(b'z = 1')
 assert z == 1
+scope = {}
+exec(bytearray(b'x = 42'), scope)
+assert scope['x'] == 42
 exec('a1 = 1\nb1 = a1 + 1')
 assert b1 == 2
 exec('exec("nested = 7")')
