@@ -1,5 +1,7 @@
+use std::time::Duration;
+
 use monty::MontyRun;
-use monty_types::CompileOptions;
+use monty_types::{CompileOptions, MontyObject, PrintWriter, ResourceLimits, ResourceTracker};
 
 #[test]
 fn producing_operations_preserve_ascii_status() {
@@ -60,4 +62,46 @@ for source, ascii in [('a' * 32, True), ('éa' * 32, False)]:
 ";
     let mut run = MontyRun::new(source.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
     run.run_no_limits(vec![]).unwrap();
+}
+
+#[test]
+fn isascii_across_scan_chunks() {
+    let source = "
+assert text.isascii() == expected
+assert text.isascii() == expected
+assert data.isascii() == expected
+";
+    let mut run = MontyRun::new(
+        source.to_owned(),
+        "test.py",
+        vec!["text".to_owned(), "data".to_owned(), "expected".to_owned()],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    for (prefix, ascii) in [
+        (65_534, true),
+        (65_535, true),
+        (65_535, false),
+        (65_536, true),
+        (65_536, false),
+    ] {
+        let mut text = "a".repeat(prefix);
+        text.push(if ascii { 'a' } else { 'é' });
+        let mut bytes = vec![b'a'; prefix];
+        bytes.push(if ascii { b'a' } else { 0x80 });
+        let tracker = ResourceTracker::new(ResourceLimits {
+            max_feed_duration: Some(Duration::from_secs(5)),
+            ..ResourceLimits::default()
+        });
+        run.run(
+            vec![
+                MontyObject::string(text),
+                MontyObject::bytes(bytes),
+                MontyObject::bool(ascii),
+            ],
+            tracker,
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    }
 }

@@ -12,7 +12,7 @@ use crate::{
     heap::{DropWithContext, HeapId, HeapItem, HeapObjectRead, HeapRead},
     intern::StaticStrings,
     modules::copy::{Memo, PyDeepCopy, deep_copy},
-    py_attrs::{self, AttrDef, ClassMethodCall, MethodCall},
+    py_attrs::{self, AttrDef, ClassMethodCall, MethodCall, NativeMethod},
     types::{
         BoundMethod, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
         instance::{is_method_value, namespace_member},
@@ -147,7 +147,7 @@ impl<'h> HeapRead<'h, Super> {
         let name = attr.as_str(vm);
         // CPython always reads the proxy's own `__class__`, not the receiver's.
         if name == "__class__" {
-            return Some(Member::Value(TypeRef::Native(Type::Super).to_value(vm.heap)));
+            return Some(Member::Value(Value::from(Type::Super)));
         }
         let proxy = self.get(vm.heap);
         if let Some(receiver_type) = proxy.receiver_type.map(OwnedTypeRef::borrow) {
@@ -165,10 +165,18 @@ impl<'h> HeapRead<'h, Super> {
                             && let Some(definition) = (attrs.lookup)(key)
                         {
                             return Some(match definition {
+                                AttrDef::Accessor(accessor) => {
+                                    let Some(value) = accessor.class_descriptor(ty, key, vm) else {
+                                        continue;
+                                    };
+                                    self.bind_value(value, attr.as_str(vm), receiver_type, vm)
+                                }
                                 AttrDef::Value(get) => {
                                     let value = get(vm);
                                     self.bind_value(value, attr.as_str(vm), receiver_type, vm)
                                 }
+                                // `super().__new__(cls)` gets `cls` from the caller, never from the proxy.
+                                AttrDef::StaticMethod(_) => Member::Value(NativeMethod::static_method(ty, key, vm)),
                                 AttrDef::Method(call) => Member::Method(ty, key, call, receiver_type),
                                 AttrDef::ClassMethod(call) => Member::ClassMethod(ty, key, call, receiver_type),
                             });
@@ -233,13 +241,11 @@ impl<'h> HeapRead<'h, Super> {
                 let receiver = &self.get(vm.heap).receiver;
                 let bound = (TypeRef::from_value(receiver, vm.heap) != Some(receiver_type))
                     .then(|| receiver.clone_with_heap(vm.heap));
-                Ok(Some(CallResult::Value(py_attrs::native_method_value(
-                    owner, key, bound, vm,
-                ))))
+                Ok(Some(CallResult::Value(NativeMethod::descriptor(owner, key, bound, vm))))
             }
             Some(Member::ClassMethod(owner, key, _, receiver_type)) => {
                 let class = receiver_type.to_value(vm.heap);
-                Ok(Some(CallResult::Value(py_attrs::native_method_value(
+                Ok(Some(CallResult::Value(NativeMethod::descriptor(
                     owner,
                     key,
                     Some(class),
@@ -261,7 +267,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Super> {
         {
             Ok(hook) => hook,
             Err(error) if error.is_catchable(ExcType::AttributeError) => {
-                vm.discard_carried_error(&error);
+                error.drop_with(vm);
                 None
             }
             Err(error) => return Err(error),
@@ -294,10 +300,6 @@ impl HeapItem for Super {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Super> {
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         Type::Super.into()
-    }
-
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
     }
 
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {

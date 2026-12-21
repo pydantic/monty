@@ -1,8 +1,8 @@
 //! Integration tests that verify unsound `HeapReader` usage patterns are rejected at compile time.
 //!
-//! Each test invokes `cargo rustc` with specific `cfg` flags that enable known-bad code
-//! inside `crates/monty/tests/heap_reader_compile_fail_cases/cases.rs`, then asserts that
-//! compilation fails with the expected borrow-checker error stored in an `insta` snapshot.
+//! Each test invokes `cargo rustc` with `cfg` flags that enable a fixture in
+//! `crates/monty/tests/heap_reader_compile_fail_cases/` and checks the diagnostic
+//! against an `insta` snapshot.
 //!
 //! Using `cargo rustc -p monty` instead of `cargo check` with `RUSTFLAGS` ensures the cfg
 //! flags are only passed to the monty crate itself, not to its dependencies. This avoids
@@ -119,6 +119,16 @@ fn check_compile_fail(test_name: &str) {
     let actual = normalize_stderr(&stderr);
 
     assert_snapshot!(test_name, actual);
+}
+
+#[test]
+fn mutable_heap_field() {
+    check_compile_fail("mutable_heap_field");
+}
+
+#[test]
+fn mutable_heap_deref() {
+    check_compile_fail("mutable_heap_deref");
 }
 
 #[test]

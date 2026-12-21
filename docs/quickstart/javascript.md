@@ -54,6 +54,23 @@ await session.feedRun('x = 21')
 console.log(await session.feedRun('x * 2')) // 42
 ```
 
+## Import prelude
+
+A session starts with a lazy import of [common modules](../limitations/modules.md#import-prelude), so code that
+forgets `import json` still runs:
+
+```ts
+import { Monty } from '@pydantic/monty'
+
+await using pool = await Monty.create()
+await using session = await pool.checkout()
+
+console.log(await session.feedRun("math.sqrt(json.loads('81'))")) // 9
+```
+
+Assignments and `inputs` rebind those names, but `externalLookup` is not asked for a name while its prelude binding stands.
+Pass `pool.checkout({ importPrelude: false })` to require explicit imports.
+
 ## Getting values in
 
 `inputs` binds values as globals eagerly.
@@ -103,24 +120,26 @@ See [importing host modules](../host-functions.md#importing-host-modules).
 
 ### Value conversion
 
-| Python              | JavaScript                                      |
-| ------------------- | ----------------------------------------------- |
-| `None`              | `null`                                          |
-| `bool`              | `boolean`                                       |
-| `int`               | `number` within ±2^53, otherwise `BigInt`       |
-| `float`             | `number`                                        |
-| `complex`           | `{ __monty_type__: 'Complex', real, imag }`     |
-| `decimal.Decimal`   | `{ __monty_type__: 'Decimal', value }`          |
-| `str`               | `string`                                        |
-| `bytes`             | `Buffer`                                        |
-| `list`              | `Array`                                         |
-| `tuple`             | `Array` with a non-enumerable `__tuple__: true` |
-| `dict`              | `Map`                                           |
-| `set` / `frozenset` | `Set`                                           |
-| `datetime` family   | marker objects carrying `__monty_type__`        |
-| builtin types       | `{ __monty_type__: 'Type', value }`             |
-| builtin functions   | `{ __monty_type__: 'BuiltinFunction', value }`  |
-| file handles        | `MontyFileHandle`                               |
+| Python               | JavaScript                                      |
+| -------------------- | ----------------------------------------------- |
+| `None`               | `null`                                          |
+| `bool`               | `boolean`                                       |
+| `int`                | `number` within ±2^53, otherwise `BigInt`       |
+| `float`              | `number`                                        |
+| `complex`            | `{ __monty_type__: 'Complex', real, imag }`     |
+| `decimal.Decimal`    | `{ __monty_type__: 'Decimal', value }`          |
+| `str`                | `string`                                        |
+| `bytes`              | `Buffer`                                        |
+| `list`               | `Array`                                         |
+| `tuple`              | `Array` with a non-enumerable `__tuple__: true` |
+| `dict`               | `Map`                                           |
+| `set` / `frozenset`  | `Set`                                           |
+| `datetime` family    | marker objects carrying `__monty_type__`        |
+| builtin types        | `{ __monty_type__: 'Type', value }`             |
+| builtin functions    | `{ __monty_type__: 'BuiltinFunction', value }`  |
+| file handles         | `MontyFileHandle`                               |
+| stat results (input) | `StatResult`                                    |
+| named tuples (input) | `MontyNamedTupleInput`                          |
 
 A `Decimal` marker's `value` is its exact canonical string (`'1.20'`, `'1E+5'`, `'NaN'`), never a `number`.
 That is `str(d)` under the default context; the exponent is always an uppercase `E`, whatever the context's `capitals`.
@@ -339,7 +358,7 @@ await using session = await pool.checkout({
 console.log(await session.feedRun(code)) // 2026-01-01 09:30 0.6394
 ```
 
-See [the clock](../security.md#the-clock).
+See [the clock](../security/architecture.md#the-clock).
 
 ## Filesystem mounts
 
@@ -411,13 +430,13 @@ the main task is blocked on (see [where execution stopped](../snapshots.md#where
 `snapshot.dump()` serializes a paused worker and `session.loadSnapshot(blob)` restores it; `session.dump()` and
 `session.loadSession(blob)` do the same for an idle session between feeds.
 Only restore unmodified snapshots from a trusted, compatible producer; the caller must establish provenance and integrity.
-See [snapshot security](../security.md#deserializing-snapshots) before accepting bytes through an untrusted channel.
+See [snapshot security](../security/architecture.md#deserializing-snapshots) before accepting bytes through an untrusted channel.
 
 See [snapshots](../snapshots.md) for manual handlers, restoration and OpenTelemetry context propagation.
 
 ## Remote workers
 
-`MontyRemote` is a pool of remote workers, usually the [Commercial Support](../server.md) server: the pool holds one HTTP/2 connection to the URL, each checkout opens a gRPC stream on it, and no
+`MontyRemote` is a pool of remote workers, such as [Agent Sandboxes](../server.md): the pool holds one HTTP/2 connection to the URL, each checkout opens a gRPC stream on it, and no
 stream is reused.
 `preWarm` keeps that many sessions open and ready so a checkout takes one instead of opening a stream; `create()` waits
 for them unless `preWarmWait` is `false`.
@@ -456,7 +475,7 @@ the stored state: `loadSession` for an idle session, `loadSnapshot` for one susp
 When such a server drains, the pool resumes the session on a new connection instead of raising `MontyShutdown`,
 unless `autoResume: false` is passed to `MontyRemote.create()`.
 These behave as in the Python client; see [stored sessions](../api/python/remote.md#stored-sessions).
-The transport adds no isolation of its own: see [remote workers](../security.md#remote-workers).
+The transport adds no isolation of its own: see [remote workers](../security/architecture.md#remote-workers).
 `MontyRemote` is native-only; `@pydantic/monty/wasm` does not export it.
 `MontyWebsocket` is the same class under its deprecated former name, and still accepts `ws://`/`wss://` URLs.
 
@@ -518,7 +537,7 @@ Differences from the native path:
 - **Filesystem mounts are unsupported** — a non-empty `mount` list is rejected, because there is no host filesystem.
 - **`bytes` arrive as `Uint8Array`** wherever there is no `Buffer` global, which is every browser.
     Under Node the wasm build still hands back a `Buffer`.
-- **Workers are required.** There is no in-process fallback; see [isolation guarantees](../security.md#crash-isolation).
+- **Workers are required.** There is no in-process fallback; see [isolation guarantees](../security/architecture.md#crash-isolation).
     Startup has a separate 30-second deadline; request deadlines start after the worker is ready.
 - **Browser `maxProcesses` defaults to `navigator.hardwareConcurrency`**, or 4 when unavailable; Node uses its CPU count.
 - **`minProcesses` only prewarms.** A worker that is recycled, crashes or is discarded is replaced only when a checkout
@@ -528,7 +547,7 @@ Differences from the native path:
 - **`binaryPath` is ignored.** The bundled WASM asset is used instead.
 - **OS diagnostics are backend-specific.** Browser crashes have no OS exit status.
     A hard allocator limit traps WASM and raises `MontyCrashedError`, not the native worker's classified `MemoryError`;
-    see [allocator limits](../limitations/resource_limits.md#exceeding-max_memory-in-a-worker-pools).
+    see [worker memory limits](../resource-limits.md#memory).
 - **Prints are buffered per turn** rather than streamed live.
 
 ## TypeScript reference

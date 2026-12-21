@@ -1,0 +1,17 @@
+---
+source: crates/monty-refcount-lint/tests/suite/findings.rs
+expression: "Fixture::new(program).findings(policy)"
+---
+lib.rs:9:9 <impl>::drop_with: std::mem::forget (Owner)
+lib.rs:24:9 <impl>::drop_with: std::mem::drop (T)
+lib.rs:37:34 abandoned: drop (Bag<Owner>)
+lib.rs:44:9 Slot::forget: drop (Option<Self>)
+lib.rs:71:1 factory: drop (T)
+lib.rs:86:9 Decoder::entry: unmodeled call <Self as Decoder>::read (Owner)
+lib.rs:92:9 <impl>::read: std::mem::drop (Owner)
+lib.rs:98:14 <impl>::read: unmodeled call <T as Decoder>::read (Owner)
+lib.rs:112:9 Reader::direct: unmodeled call <Self as Reader>::read (Owner)
+lib.rs:116:9 Reader::borrowed: unmodeled call <Self as Reader>::read (Owner)
+lib.rs:134:5 read_opaque: unmodeled call <dyn Reader as Reader>::read (Owner)
+lib.rs:150:9 <impl>::consume: std::mem::drop (Owner)
+lib.rs:158:5 relay: std::mem::drop (Owner)

@@ -1,69 +1,19 @@
-use std::{borrow::Cow, cmp::Ordering, fmt::Write, str};
+use std::{borrow::Cow, fmt::Write, str};
 
 use ahash::AHashSet;
 
-use super::{Type, TypeRef};
+use super::{Type, TypeRef, repr::repr_string};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
+    comparison::RichCompareOp,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    expressions::CmpOperator,
     hash::HashValue,
     heap::{DropWithContext, HeapId, HeapObjectRead, HeapReadOutput},
     identity::Identity,
     types::str::PyStr,
     value::Value,
 };
-
-/// Outcome of an ordering comparison ([`PyTrait::py_cmp`] / [`Value::py_cmp`]).
-///
-/// A plain `Option<Ordering>` conflated two very different "no ordering" cases;
-/// this enum splits them so callers reproduce CPython exactly:
-///
-/// - [`Ordered`](Self::Ordered) — a definite `<` / `==` / `>` result.
-/// - [`Unordered`](Self::Unordered) — the operands *are* valid comparison
-///   partners but have no ordering because a `NaN` is involved (directly, or as
-///   the first differing element of a list/tuple). CPython's ordering operators
-///   (`<`, `<=`, `>`, `>=`) all yield `False` here rather than raising, and
-///   `sorted`/`min`/`max` treat it as "no swap".
-/// - [`Incomparable`](Self::Incomparable) — the operand types (or the types of
-///   their first differing elements) have no defined ordering at all; ordering
-///   operators raise `TypeError`.
-///
-/// Collapsing `Unordered` into `Incomparable` is exactly the bug that made
-/// `float('nan') < 1` raise instead of returning `False`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CmpOrder {
-    /// A definite ordering between the two operands.
-    Ordered(Ordering),
-    /// Valid partners, but unordered because a `NaN` is involved.
-    Unordered,
-    /// The operand types have no defined ordering.
-    Incomparable,
-}
-
-impl CmpOrder {
-    /// Numeric comparisons such as [`bigint_cmp_f64`](super::long_int::bigint_cmp_f64)
-    /// return `None` for NaN. Map that case to [`Self::Unordered`].
-    pub(crate) fn from_numeric(ordering: Option<Ordering>) -> Self {
-        match ordering {
-            Some(ordering) => Self::Ordered(ordering),
-            None => Self::Unordered,
-        }
-    }
-
-    /// Maps an `Option<Ordering>` from a *total*-order comparison (strings,
-    /// bytes, dates, timedeltas), where `None` never arises from a valid pair —
-    /// so `None` means the types don't compare at all ([`Incomparable`]).
-    ///
-    /// [`Incomparable`]: Self::Incomparable
-    pub(crate) fn from_total(ordering: Option<Ordering>) -> Self {
-        match ordering {
-            Some(ordering) => Self::Ordered(ordering),
-            None => Self::Incomparable,
-        }
-    }
-}
 
 /// Supplies the Python identity shared by `PyTrait`'s dynamic and concrete receivers.
 ///
@@ -114,9 +64,23 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         self.py_type(vm).name(vm.heap, vm.interns)
     }
 
-    /// Returns the length, or `Ok(None)` for types without `len()`.
-    fn py_len(&self, _vm: &VM<'h>) -> RunResult<Option<usize>> {
+    /// Returns a possibly suspendable length, or `None` when unsized.
+    /// The completed result must be a validated nonnegative `Value::Int`.
+    fn py_len_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Ok(None)
+    }
+
+    /// Resolves a length for native consumers that cannot suspend.
+    fn py_len_impl_sync(&self, vm: &mut VM<'h>) -> RunResult<Option<i64>> {
+        self.py_len_impl(vm)?
+            .map(|result| match result.require_synchronous(vm)? {
+                Value::Int(length) => Ok(length),
+                other => {
+                    other.drop_with(vm);
+                    unreachable!("length protocol returns a validated integer")
+                }
+            })
+            .transpose()
     }
 
     /// Computes the hash for this Python value, used for dict and set keys.
@@ -142,62 +106,43 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         Ok(None)
     }
 
-    /// One-sided equality normalized for identity-or-equality operations.
-    ///
-    /// Returns `Some(bool)` when this type handles `other`, or `None` for
-    /// `NotImplemented`. User instances truth-test arbitrary `__eq__` results
-    /// here, while [`Value::py_rich_eq`] uses a separate path to preserve them.
-    /// This mirrors the `NotImplemented` half of [`py_cmp`](Self::py_cmp)'s
-    /// [`CmpOrder::Incomparable`].
-    ///
-    /// Cross-type equality (e.g. `int`/`float`, `namedtuple`/`tuple`,
-    /// `dict_keys`/`set`) is handled here in-situ: each type inspects `other`
-    /// directly. For containers this performs element-wise comparison using the
-    /// heap to resolve nested references; `&mut VM` allows lazy hash computation
-    /// for dict key lookups and access to interned string content.
-    ///
-    /// Recursion depth is tracked via `vm.recursion_guard()`; returns
-    /// `Err(ResourceError::Recursion)` if maximum depth is exceeded.
-    fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>>;
-
-    /// Python comparison (`<`, `>`, etc.).
-    ///
-    /// For containers, this performs element-wise comparison using the heap
-    /// to resolve nested references. Takes `&mut VM` to allow lazy hash
-    /// computation for dict key lookups and access to interned string content.
-    ///
-    /// Recursion depth is tracked via `vm.recursion_guard()`.
-    ///
-    /// Returns a [`CmpOrder`] distinguishing a definite ordering, a
-    /// `NaN`-driven unordered-but-valid result (ordering operators yield
-    /// `False`), and a genuine type mismatch (ordering operators raise
-    /// `TypeError`) — see [`CmpOrder`] for why the distinction matters. The
-    /// default is [`CmpOrder::Incomparable`] (the type has no ordering).
-    /// Returns `Err(ResourceError::Recursion)` if maximum depth is exceeded.
-    fn py_cmp(&self, _other: &Self, _vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        Ok(CmpOrder::Incomparable)
-    }
-
-    /// Answers a single ordering operator (`<` `<=` `>` `>=`) for types that a
-    /// [`CmpOrder`] cannot describe, taking precedence over [`py_cmp`](Self::py_cmp).
-    ///
-    /// A `Counter` compares as a multiset, where `<=` and `>=` are independent
-    /// containment tests (neither need hold) and each operator names *itself* in
-    /// the `TypeError` an unorderable count raises — so the answer depends on
-    /// which operator was written, which a single `CmpOrder` cannot carry.
-    ///
-    /// Only the four ordering operators reach here. `Ok(None)` — the default —
-    /// defers to `py_cmp`.
-    fn py_cmp_op(&self, _other: &Value, _op: CmpOperator, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
+    /// One-sided boolean equality for builtins; `None` declines this operand pairing.
+    /// The default rich-comparison hook adapts it for `==` and `!=`. Instances
+    /// override that hook to preserve arbitrary results. Containers compare
+    /// elements with [`Value::py_eq`] and must bound recursion.
+    /// The default declines, leaving types without custom equality to identity.
+    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         Ok(None)
     }
 
-    /// Returns the truthiness of the value following Python semantics.
-    ///
-    /// Container types should typically report `false` when empty. Truth
-    /// testing may raise, notably for Python 3.14's `NotImplemented` singleton.
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(self.py_len(vm)? != Some(0))
+    /// One side of Python's rich comparison protocol, returning an owned result.
+    /// `NotImplemented` requests reflected dispatch; false does not.
+    /// The default adapts builtin equality and declines ordering. Containers
+    /// must bound recursive comparisons with a recursion guard or iterator token.
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            Ok(op.equality_result(self.py_eq_impl(other, vm)?))
+        } else {
+            Ok(Value::NotImplemented)
+        }
+    }
+
+    /// Returns a possibly suspendable truth test, completing with `Value::Bool`.
+    /// Defaults to testing the synchronous length, or true if there is no length.
+    /// Types with a suspendable length must override this to resume the truth test.
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(self.py_len_impl_sync(vm)? != Some(0))))
+    }
+
+    /// Resolves truthiness for native consumers that cannot suspend.
+    fn py_bool_sync(&self, vm: &mut VM<'h>) -> RunResult<bool> {
+        match self.py_bool(vm)?.require_synchronous(vm)? {
+            Value::Bool(truth) => Ok(truth),
+            other => {
+                other.drop_with(vm);
+                unreachable!("truth protocol returns a validated bool")
+            }
+        }
     }
 
     /// Writes Python's identity-bearing default object representation.
@@ -229,25 +174,14 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         self.py_default_repr_fmt(f, vm)
     }
 
-    /// Returns the Python `repr()` string for this value as a heap `str` `Value`.
-    ///
-    /// Convenience wrapper around `py_repr_fmt` that allocates the result.
-    ///
-    /// TODO: the intermediate `String` here is *not* tracked, so recursive
-    /// `repr()` of nested containers can amplify into a multi-gigabyte
-    /// host-side buffer before `Value::from_str` consults the tracker.
-    /// `StringBuilder` is the canonical fix: now that `py_repr` returns a
-    /// `Value`, the builder can be `finish`ed here (outside the recursion),
-    /// but `py_repr_fmt` still borrows `&mut vm` while writing, so plugging it
-    /// in first needs `py_repr_fmt` to no longer need `&mut vm` while the
-    /// builder is alive. Today's per-type protections (`INT_MAX_STR_DIGITS`,
-    /// `check_repeat_size`, etc.) blunt the worst amplifications but don't
-    /// fully cover container `repr()`.
+    /// Returns the Python `repr()` as a `str` value.
     fn py_repr(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        let mut s = String::new();
-        let mut heap_ids = LazyHeapSet::default();
-        self.py_repr_fmt(&mut s, vm, &mut heap_ids)?;
-        Ok(Value::from_str(s, vm.heap))
+        Ok(Value::from_str(self.py_repr_string(vm)?, vm.heap))
+    }
+
+    /// Returns the Python `repr()` as a resource-tracked Rust string.
+    fn py_repr_string(&self, vm: &mut VM<'h>) -> RunResult<String> {
+        repr_string(self, vm)
     }
 
     /// Returns the Python `str()` string for this value.
@@ -262,12 +196,19 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// (`list indices must be integers`, `cannot be interpreted as an integer`,
     /// `slice indices must be...`), which is why it is not raised here.
     ///
-    /// The returned value is always a real `int` (`Int`/`InternLongInt`/heap `LongInt`),
+    /// The completed result is a real `int` (`Int`/`InternLongInt`/heap `LongInt`),
     /// with `bool` normalized to `Int`, so a caller may narrow it without
     /// re-entering the protocol. Out-of-range policy stays with the caller,
     /// since `as_int` and `as_index` disagree on it.
-    fn py_index_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    fn py_index_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Ok(None)
+    }
+
+    /// Resolves index conversion for native consumers that cannot suspend.
+    fn py_index_impl_sync(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        self.py_index_impl(vm)?
+            .map(|result| result.require_synchronous(vm))
+            .transpose()
     }
 
     /// Python absolute value (`__abs__`); `None` means the operation is absent.
@@ -740,6 +681,13 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// A type overriding `py_next` must return `true` or its instances will be rejected.
     fn py_is_iterator(&self, _vm: &VM<'h>) -> bool {
         false
+    }
+
+    /// Items an iterator has left to yield, or `0` when unbounded or unknown.
+    ///
+    /// Drives preallocation only, so it must never over-report (see `checked_preallocation_hint`).
+    fn py_length_hint(&self, _vm: &VM<'h>) -> usize {
+        0
     }
 
     /// Invokes `__iter__`; use `Value::py_iter` to also validate a user method's eventual result.

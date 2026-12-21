@@ -5,6 +5,7 @@
 # fold case or separators and a non-string name reaches the matcher unconverted.
 # Windows CPython runs os.path.normcase on names first, so only the Monty side runs there.
 import fnmatch
+from pathlib import Path
 
 # === fnmatch() is case-sensitive, like fnmatchcase() ===
 assert not fnmatch.fnmatch('FOO.py', '*.PY')
@@ -17,8 +18,11 @@ assert not fnmatch.fnmatch('a/b', 'a\\b')
 assert fnmatch.filter(['a/b', 'a\\b'], 'a/*') == ['a/b']
 
 # === a non-string name reaches the matcher, not os.fspath ===
-try:
-    fnmatch.filter(['a.py', 1], '*.py')
-    assert False, 'expected TypeError'
-except TypeError as e:
-    assert str(e) == "expected string or bytes-like object, got 'int'"
+for select in (fnmatch.filter, fnmatch.filterfalse):
+    for name in (1, Path('a.py')):
+        try:
+            select(['a.py', name], '*.py')
+        except TypeError as e:
+            assert str(e) == f"expected string or bytes-like object, got '{type(name).__name__}'"
+        else:
+            assert False, 'expected TypeError'

@@ -2,11 +2,10 @@
 
 Named tuples can be constructed with `collections.namedtuple` (see
 [collections.md](collections.md)), and also enter the sandbox as
-`sys.version_info`, as the `time` module's `struct_time` (see [time.md](time.md#struct_time)) and as
+`sys.version_info`, as the `time` module's `struct_time` (see [time.md](time.md#struct_time)), as
+`date.isocalendar()`'s `IsoCalendarDate` (see [datetime.md](datetime.md)), and as
 values passed in from the host via the `MontyObject`
-API. `typing.NamedTuple` is a marker only; subscripting it or inheriting from
-it does not produce a type, and a `namedtuple` class cannot be subclassed (see
-[classes.md](classes.md#inheritance)).
+API.
 
 Instances behave as CPython named tuples: integer indexing, attribute access,
 `len`/iteration/`bool`, equality and hashing against equivalent plain tuples,
@@ -17,6 +16,8 @@ concatenation, and repetition, each producing a plain `tuple`). `_fields`,
 `collections.namedtuple` class: `sys.version_info`, `time.gmtime()` and host-supplied named
 tuples model CPython *structseqs*, which expose none of them
 (`sys.version_info._fields` raises `AttributeError`, as in CPython).
+CPython's `date.isocalendar()` returns the dedicated tuple subclass `datetime.IsoCalendarDate`, which likewise
+exposes none of these APIs.
 
 ## Divergences
 

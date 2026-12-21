@@ -18,11 +18,10 @@ use num_traits::{One, Signed, Zero};
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, HeapReadOutput},
+    heap::{DropGuard, DropWithContext, HeapReadOutput},
     intern::StaticStrings,
     modules::{ModuleFunctions, collections::counter_init, math},
     resource_checks::try_vec_with_capacity,
@@ -73,11 +72,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     ] {
         module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Statistics(function)), vm);
     }
-    module.set_attr(
-        StaticStrings::StatisticsError,
-        Value::Builtin(Builtins::Type(Type::StatisticsError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::StatisticsError, Value::from(Type::StatisticsError), vm);
     module
 }
 
@@ -133,20 +128,26 @@ fn fmean(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let FmeanArgs { data, weights } = FmeanArgs::from_args(args, vm)?;
     if matches!(weights, Value::None) {
         // CPython divides `fsum(data)` by `len(data)` when there is one, and otherwise counts the items.
-        let mut pending = DropGuard::new(data, vm);
-        let (data, vm) = pending.as_parts_mut();
-        let len = data.py_len(vm)?;
-        let (data, vm) = pending.into_parts();
-        let (data, n) = if let Some(n) = len {
-            (data, n)
+        let mut data = DropGuard::new(data, vm);
+        let (value, vm) = data.as_parts_mut();
+        let length = match value.py_len_impl_sync(vm) {
+            Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::TypeError) => {
+                raise.drop_with(vm);
+                None
+            }
+            result => result?,
+        };
+        let (data, vm) = data.into_parts();
+        let (data, n) = if let Some(n) = length {
+            (data, n as f64)
         } else {
             let items: Vec<Value> = collect_owned_iterable(data, vm)?;
-            let n = items.len();
+            let n = items.len() as f64;
             (list_value(items, vm), n)
         };
         match math::fsum(vm, ArgValues::One(data))? {
-            _ if n == 0 => Err(ExcType::statistics_error("fmean requires at least one data point")),
-            Value::Float(total) => Ok(Value::Float(total / n as f64)),
+            _ if n == 0.0 => Err(ExcType::statistics_error("fmean requires at least one data point")),
+            Value::Float(total) => Ok(Value::Float(total / n)),
             _ => unreachable!("math.fsum returns a float"),
         }
     } else {
@@ -184,7 +185,7 @@ fn weighted_fmean(data: Value, weights: Value, vm: &mut VM<'_>) -> RunResult<Val
         Ok(num) => num,
         // CPython turns any `ValueError` from `sumprod` into this message, not only the length check.
         Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::ValueError) => {
-            vm.discard_carried_exception(&raise);
+            raise.drop_with(vm);
             return Err(ExcType::statistics_error("data and weights must be the same length"));
         }
         Err(err) => return Err(err),
@@ -196,6 +197,7 @@ fn weighted_fmean(data: Value, weights: Value, vm: &mut VM<'_>) -> RunResult<Val
         Value::Float(0.0) => Err(ExcType::statistics_error("sum of weights must be non-zero")),
         den => num.py_truediv(&den, vm),
     }
+    // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> -- inner value/error consumed in every arm
 }
 
 /// The variance family, which differ only in their divisor and whether they take the square root.
@@ -333,7 +335,7 @@ fn sum_squares(items: &[Value], vm: &mut VM<'_>) -> RunResult<(Total, bool, usiz
     let mut sx = ExactSum::new();
     let mut sxx = Dyadic::new();
     for (i, item) in items.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(i)?;
+        vm.heap.tracker().check_memory_time_every(i)?;
         let (elem, is_float) = element(item, vm)?;
         if let Elem::Finite(num, exp) = &elem {
             sxx.add(num * num, exp * 2);
@@ -356,7 +358,7 @@ fn sum_squares(items: &[Value], vm: &mut VM<'_>) -> RunResult<(Total, bool, usiz
 fn sum_squares_about(items: &[Value], center: &Value, vm: &mut VM<'_>) -> RunResult<(Total, bool, usize)> {
     let mut sum = ExactSum::new();
     for (i, item) in items.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(i)?;
+        vm.heap.tracker().check_memory_time_every(i)?;
         let deviation = item.py_sub(center, vm)?;
         defer_drop!(deviation, vm);
         let square = deviation.py_mul(deviation, vm)?;
@@ -382,7 +384,7 @@ fn float_sqrt_of_frac(n: &BigInt, m: &BigInt, vm: &mut VM<'_>) -> RunResult<Valu
     Ok(Value::Float(bigint_true_divide(
         &numerator,
         &denominator,
-        &vm.heap.tracker,
+        vm.heap.tracker(),
     )?))
 }
 
@@ -522,7 +524,7 @@ fn cut_points(items: &[Value], n: i64, inclusive: bool, vm: &mut VM<'_>) -> RunR
     let n_wide = i128::from(n);
     for i in 1..n {
         vm.heap
-            .tracker
+            .tracker()
             .check_memory_time_every(usize::try_from(i).unwrap_or(usize::MAX))?;
         let scaled = i128::from(i) * m;
         // Exclusive cut points are clamped to the interior, so their `delta` can fall outside `0..n`.
@@ -568,7 +570,7 @@ fn mode(vm: &mut VM<'_>, args: ArgValues, all: bool) -> RunResult<Value> {
     };
     // CPython counts `iter(data)`, so a mapping contributes its keys rather than being read as counts.
     let iterator = data.into_py_iter(vm)?.require_synchronous(vm)?;
-    let counter = counter_init(vm, ArgValues::One(iterator))?;
+    let counter = counter_init(vm, ArgValues::One(iterator))?.require_synchronous(vm)?;
     defer_drop!(counter, vm);
     let Value::Ref(id) = counter else {
         unreachable!("Counter is a heap value");
@@ -612,12 +614,12 @@ data_args!(MultimodeArgs, "multimode");
 
 /// Allocates `items` as a new `list`.
 fn list_value(items: Vec<Value>, vm: &mut VM<'_>) -> Value {
-    Value::allocate(List::new(items), vm.heap)
+    List::allocate(items, vm.heap)
 }
 
 /// An empty buffer with room for exactly `count` values, after checking that it fits the memory budget.
 fn reserve_values(count: usize, vm: &VM<'_>) -> RunResult<Vec<Value>> {
-    vm.heap.tracker.check_allocation(count.saturating_mul(VALUE_SIZE))?;
+    vm.heap.tracker().check_allocation(count.saturating_mul(VALUE_SIZE))?;
     try_vec_with_capacity(count)
 }
 
@@ -625,7 +627,7 @@ fn reserve_values(count: usize, vm: &VM<'_>) -> RunResult<Vec<Value>> {
 fn exact_sum(items: &[Value], vm: &VM<'_>) -> RunResult<(Total, bool, usize)> {
     let mut sum = ExactSum::new();
     for (i, item) in items.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(i)?;
+        vm.heap.tracker().check_memory_time_every(i)?;
         sum.add(item, vm)?;
     }
     Ok(sum.finish())
@@ -751,7 +753,7 @@ fn convert(frac: Frac, has_float: bool, vm: &mut VM<'_>) -> RunResult<Value> {
         Ok(Value::Float(bigint_true_divide(
             &frac.num,
             &frac.den,
-            &vm.heap.tracker,
+            vm.heap.tracker(),
         )?))
     }
 }

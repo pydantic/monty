@@ -1,6 +1,6 @@
 use crate::{
     exception_private::RunResult,
-    heap::{Heap, HeapData},
+    heap::{Heap, HeapData, HeapReader},
     value::{VALUE_SIZE, Value},
 };
 
@@ -41,7 +41,7 @@ impl<'a> SequenceItems<'a> {
 
     /// Returns an owned clone and retains any heap reference held by the element.
     #[must_use]
-    pub(crate) fn clone_item(self, index: usize, heap: &Heap) -> Value {
+    pub(crate) fn clone_item(self, index: usize, heap: &HeapReader<'_>) -> Value {
         self.map_item(index, |item| item.clone_with_heap(heap))
     }
 
@@ -53,21 +53,33 @@ impl<'a> SequenceItems<'a> {
         self.0.iter().filter_map(f)
     }
 
-    pub(crate) fn to_vec(self, heap: &Heap) -> RunResult<Vec<Value>> {
-        heap.tracker.check_allocation(self.len().saturating_mul(VALUE_SIZE))?;
-        Ok(self.cloned(heap).collect())
+    pub(crate) fn to_vec(self, heap: &HeapReader<'_>) -> RunResult<Vec<Value>> {
+        self.collect_cloned(heap, Vec::with_capacity)
+    }
+
+    /// Checks the allocation budget before cloning the items.
+    pub(crate) fn collect_cloned<Items: Extend<Value>>(
+        self,
+        heap: &HeapReader<'_>,
+        with_capacity: impl FnOnce(usize) -> Items,
+    ) -> RunResult<Items> {
+        let len = self.len();
+        heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
+        let mut items = with_capacity(len);
+        items.extend(self.cloned(heap));
+        Ok(items)
     }
 
     /// Appends clones with deadline checks. The caller owns the partial copy on error.
-    pub(crate) fn extend_cloned(self, output: &mut Vec<Value>, heap: &Heap) -> RunResult<()> {
+    pub(crate) fn extend_cloned(self, output: &mut Vec<Value>, heap: &HeapReader<'_>) -> RunResult<()> {
         for (index, item) in self.cloned(heap).enumerate() {
             output.push(item);
-            heap.tracker.check_time_every(index)?;
+            heap.tracker().check_time_every(index)?;
         }
         Ok(())
     }
 
-    pub(crate) fn cloned(self, heap: &Heap) -> impl DoubleEndedIterator<Item = Value> + ExactSizeIterator {
+    pub(crate) fn cloned(self, heap: &HeapReader<'_>) -> impl DoubleEndedIterator<Item = Value> + ExactSizeIterator {
         self.map(|item| item.clone_with_heap(heap))
     }
 }

@@ -134,6 +134,23 @@ lint-rs:  ## Lint Rust code with clippy and import checks
 	cargo clippy --workspace --tests --all-features -- -D warnings
 	./scripts/check_imports.py
 
+REFCOUNT_NIGHTLY := nightly-2026-08-31
+
+.PHONY: refcount-nightly
+refcount-nightly:
+	@echo $(REFCOUNT_NIGHTLY)
+
+.PHONY: lint-refcounts
+lint-refcounts: ## Check Monty's reference-count ownership against MIR (requires nightly-2026-08-31)
+	@set -eu; \
+		mir_dir=$$(mktemp -d); \
+		trap 'rm -rf "$$mir_dir"' EXIT; \
+		mir="$$mir_dir/monty.mir"; \
+		probes="$$mir_dir/probes.mir"; \
+		rustc +$(REFCOUNT_NIGHTLY) --edition=2024 --crate-type=lib -Zinline-mir=yes --emit=mir="$$probes" crates/monty-refcount-lint/probes.rs; \
+		cargo +$(REFCOUNT_NIGHTLY) rustc -p monty --lib --features memory-model-checks -- -Zmir-include-spans=yes --emit=mir="$$mir"; \
+		cargo +$(REFCOUNT_NIGHTLY) run --quiet --release -p monty-refcount-lint -- "$$mir" --probes "$$probes"
+
 .PHONY: clippy-fix
 clippy-fix: ## Fix Rust code with clippy
 	cargo clippy --workspace --tests -p monty-bench --benches --all-features --fix --allow-dirty
@@ -149,7 +166,10 @@ check-proto: generate-proto ## Verify monty-proto's checked-in code matches the 
 
 .PHONY: generate-api-docs
 generate-api-docs: ## Generate the Rust API reference into docs/api/rust/ (gitignored) from rustdoc JSON
-	cargo run -p monty-apidoc
+	@rustdoc-markdown --toolchain > /dev/null || (echo 'Please install rustdoc-markdown and the nightly it needs:'; \
+		echo '  cargo install --locked --git https://github.com/pydantic/rustdoc-markdown'; \
+		echo '  rustup toolchain install "$$(rustdoc-markdown --toolchain)" --profile minimal'; exit 1)
+	rustdoc-markdown --config .rustdoc-markdown.toml
 
 .PHONY: lint-py
 lint-py: dev-py-bindings ## Lint Python code with ruff
@@ -185,13 +205,24 @@ test-cases: ## Run Monty's test cases on both interpreters
 .PHONY: test-cpython
 test-cpython: prepare-cpython-tests ## Type-check and run the enabled upstream CPython suites
 	# Avoid CPU contention with the type checker while Monty's wall-clock watchdog is active.
-	cargo run -p monty-datatest --features cpython-tests -- run_test_cases_monty_stdlib --nocapture
-	cargo run -p monty-datatest --features cpython-tests -- run_test_cases_cpython_stdlib --nocapture
-	cargo run -p monty-datatest --features cpython-tests -- run_type_check_stdlib --nocapture
+	cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_test_cases_monty_stdlib --nocapture
+	cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_test_cases_cpython_stdlib --nocapture
+	cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_type_check_stdlib --nocapture
 
 .PHONY: prepare-cpython-tests
 prepare-cpython-tests: ## Fetch the pinned CPython archive if needed and prepare the upstream test tree
 	uv run --no-project scripts/vendor_stdlib.py --prepare-tests
+
+PYDANTIC_SUITE := crates/monty-datatest/vendor/pydantic
+
+.PHONY: prepare-pydantic-tests
+prepare-pydantic-tests: ## Prepare the pinned Pydantic reference and patched Monty test trees
+	uv run --no-project scripts/vendor_pytest.py
+
+.PHONY: test-pydantic
+test-pydantic: prepare-pydantic-tests ## Run the enabled upstream Pydantic cases on Monty and stock pytest
+	PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 uv run --isolated --no-project --python 3.14 --with pytest==9.0.3 --with pydantic==2.14.4 --with dirty-equals==0.11 python -I -B $(PYDANTIC_SUITE)/run_reference.py
+	cargo run --locked -p monty-runtime -- --mount "$(CURDIR)/$(PYDANTIC_SUITE)/work/site::/suite::ro" --mount "$(CURDIR)/$(PYDANTIC_SUITE)/work/collection::/collection::ro" --cwd /suite --max-feed-duration 5 --max-memory 64MB $(PYDANTIC_SUITE)/run_monty.py
 
 .PHONY: miri
 miri: ## Run library inline tests under miri (particularly relevant for heap.rs)
@@ -254,13 +285,13 @@ testcov: ## Run Rust tests with coverage, print table, and generate HTML report
 	cargo llvm-cov --no-report -p monty -p monty-fs -p monty-types
 	cargo llvm-cov run --no-report -p monty-datatest
 	echo "coverage for `make test-memory-model-checks`"
-	cargo llvm-cov --no-report -p monty --features memory-model-checks
+	cargo llvm-cov --no-report -p monty --features memory-model-checks,test-hooks
 	cargo llvm-cov run --no-report -p monty-datatest --features memory-model-checks
 	echo "coverage for `make test-ref-count-return`"
 	cargo llvm-cov --no-report -p monty --features ref-count-return
 	cargo llvm-cov run --no-report -p monty-datatest --features ref-count-return
-	echo "coverage for `make test-type-checking`"
-	cargo llvm-cov --no-report -p monty-type-checking -p monty-typeshed
+	echo "coverage for the type checker and proc macros"
+	cargo llvm-cov --no-report -p monty-type-checking -p monty-typeshed -p monty-macros
 	echo "Generating reports:"
 	cargo llvm-cov report --ignore-filename-regex '(tests/|test_cases/|/tests\.rs$$)'
 	cargo llvm-cov report --html --ignore-filename-regex '(tests/|test_cases/|/tests\.rs$$)'

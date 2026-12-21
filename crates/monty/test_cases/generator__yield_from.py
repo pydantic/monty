@@ -139,11 +139,11 @@ assert g.send(4) == 7
 assert next(g) == ('result', 7)
 
 
-def to_list():
-    yield from [1, 2]
+def to_list(values):
+    yield from values
 
 
-g = to_list()
+g = to_list(iter([1, 2]))
 assert next(g) == 1
 try:
     g.send(5)

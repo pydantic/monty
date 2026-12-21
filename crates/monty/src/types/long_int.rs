@@ -23,16 +23,16 @@ use monty_types::ResourceTracker;
 use num_bigint::{BigInt, BigUint};
 use num_integer::Integer;
 use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
-use smallvec::smallvec;
 
 use self::arithmetic::IntArithmetic;
 use crate::{
     args::{ArgValues, FromArgs, FromValue, FromValueFail, LaxBool, StrArg},
     bytecode::{CallResult, VM},
+    comparison::{Number, RichCompareOp},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, hash_python_long_int},
-    heap::{DropWithContext, Heap, HeapObjectRead, HeapReader},
+    heap::{Heap, HeapObjectRead, HeapReader},
     heap_data::HeapData,
     identity::Identity,
     intern::{LongIntId, StaticStrings},
@@ -42,12 +42,11 @@ use crate::{
         check_div_size, check_lshift_size, check_mult_size, check_pow_size, check_repeat_size, try_vec_with_capacity,
     },
     types::{
-        LazyHeapSet, PyTrait, Type, TypeRef,
-        bytes::{PyBytes, allocate_bytes, collect_bytes_from_iterator},
+        Bytes, LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
+        bytes::{collect_iterator, index_byte},
         numeric::{round_bigint, round_digits, round_int},
         py_trait::PyObjectIdentity,
         str::PyStr,
-        tuple::allocate_tuple,
     },
     value::{Value, eq_bigint, float_pow_value},
 };
@@ -190,7 +189,7 @@ impl<'h> PyInt<'h> {
     }
 
     /// Computes `int.bit_length()`.
-    pub(crate) fn bit_length(&self, vm: &VM<'h>) -> Value {
+    fn bit_length(&self, vm: &VM<'h>) -> Value {
         self.with_value(
             vm,
             |value| {
@@ -212,7 +211,7 @@ impl<'h> PyInt<'h> {
     }
 
     /// Computes `int.bit_count()`.
-    pub(crate) fn bit_count(&self, vm: &VM<'h>) -> Value {
+    fn bit_count(&self, vm: &VM<'h>) -> Value {
         self.with_value(
             vm,
             |value| {
@@ -238,26 +237,20 @@ impl<'h> PyInt<'h> {
     }
 
     /// Computes `int.as_integer_ratio()`, returning `(self, 1)`.
-    pub(crate) fn as_integer_ratio(&self, vm: &VM<'h>) -> Value {
-        allocate_tuple(smallvec![self.to_value(vm.heap), Value::Int(1)], vm.heap)
+    fn as_integer_ratio(&self, vm: &VM<'h>) -> Value {
+        Tuple::two([self.to_value(vm.heap), Value::Int(1)], vm.heap)
     }
 
     /// Implements `int.to_bytes(length=1, byteorder='big', *, signed=False)`.
-    pub(crate) fn to_bytes(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+    fn to_bytes(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let IntToBytesArgs {
-            length: SsizeArg(raw_len),
+            length: ByteLength(length),
             byteorder,
             signed,
         } = IntToBytesArgs::from_args(args, vm)?;
         defer_drop!(byteorder, vm);
         let signed = signed.bool();
-
-        // CPython checks `byteorder` before `length < 0`.
         let order = parse_byteorder(byteorder.as_ref(), vm)?;
-
-        let Ok(length) = usize::try_from(raw_len) else {
-            return Err(ExcType::value_error("length argument must be non-negative"));
-        };
 
         let is_neg = self.with_value(vm, |v| v < 0, BigInt::is_negative);
         if !signed && is_neg {
@@ -308,11 +301,11 @@ impl<'h> PyInt<'h> {
             return Err(ExcType::overflow_error("int too big to convert"));
         }
 
-        check_repeat_size(length, 1, &vm.heap.tracker)?;
+        check_repeat_size(length, 1, vm.heap.tracker())?;
         let mut buf = try_vec_with_capacity(length)?;
 
         if length > 0 {
-            let tracker = &vm.heap.tracker;
+            let tracker = vm.heap.tracker();
             match self {
                 Self::Small(v) => {
                     let fill = if *v < 0 { 0xff_u8 } else { 0x00_u8 };
@@ -332,7 +325,7 @@ impl<'h> PyInt<'h> {
             }
         }
 
-        Ok(allocate_bytes(buf, vm.heap))
+        Ok(Bytes::allocate(buf, vm.heap))
     }
 }
 
@@ -395,14 +388,23 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
         }
     }
 
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        Ok(self.with_value(
+            vm,
+            |value| Number::Int(value).richcompare(other, op, vm),
+            |value| Number::BigInt(value).richcompare(other, op, vm),
+        ))
+    }
+
     #[inline(always)]
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(match self {
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let truth = match self {
             Self::Small(value) => *value != 0,
             // Interned big integers cannot be zero: zero is stored inline.
             Self::Interned(_) => true,
             Self::Heap(value) => !value.get(vm.heap).is_zero(),
-        })
+        };
+        Ok(CallResult::Value(Value::Bool(truth)))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -418,8 +420,8 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
     }
 
     #[inline(always)]
-    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        self.py_pos_impl(vm)
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        self.py_pos_impl(vm).map(|result| result.map(CallResult::Value))
     }
 
     fn py_abs_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -584,37 +586,6 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
         }
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
-        match attr.static_string(vm) {
-            Some(StaticStrings::BitLength) => {
-                args.check_zero_args("int.bit_length", vm.heap)?;
-                Ok(CallResult::Value(self.bit_length(vm)))
-            }
-            Some(StaticStrings::BitCount) => {
-                args.check_zero_args("int.bit_count", vm.heap)?;
-                Ok(CallResult::Value(self.bit_count(vm)))
-            }
-            Some(StaticStrings::AsIntegerRatio) => {
-                args.check_zero_args("int.as_integer_ratio", vm.heap)?;
-                Ok(CallResult::Value(self.as_integer_ratio(vm)))
-            }
-            Some(StaticStrings::IsInteger) => {
-                args.check_zero_args("int.is_integer", vm.heap)?;
-                Ok(CallResult::Value(Value::Bool(true)))
-            }
-            Some(StaticStrings::Conjugate) => {
-                args.check_zero_args("int.conjugate", vm.heap)?;
-                Ok(CallResult::Value(self.to_value(vm.heap)))
-            }
-            Some(StaticStrings::ToBytes) => self.to_bytes(args, vm).map(CallResult::Value),
-            Some(StaticStrings::FromBytes) => int_from_bytes(args, false, vm).map(CallResult::Value),
-            _ => {
-                args.drop_with(vm.heap);
-                Err(ExcType::attribute_error("int", attr.as_str(vm)))
-            }
-        }
-    }
-
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Ok(match attr.static_string(vm) {
             Some(StaticStrings::Real | StaticStrings::Numerator) => Some(CallResult::Value(self.to_value(vm.heap))),
@@ -626,13 +597,20 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
 
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         value.drop_with(vm);
-        Err(match name.static_string(vm) {
-            Some(StaticStrings::Real | StaticStrings::Imag | StaticStrings::Numerator | StaticStrings::Denominator) => {
-                ExcType::attribute_error_not_writable(name.as_str(vm), "int")
-            }
-            _ => ExcType::attribute_error_no_setattr("int", name.as_str(vm)),
+        Err(if is_int_numeric_member(name.static_string(vm)) {
+            ExcType::attribute_error_not_writable(name.as_str(vm), "int")
+        } else {
+            ExcType::attribute_error_no_setattr("int", name.as_str(vm))
         })
     }
+}
+
+/// Whether `name` is one of `int`'s read-only numeric members, which `bool` inherits.
+pub(crate) fn is_int_numeric_member(name: Option<StaticStrings>) -> bool {
+    matches!(
+        name,
+        Some(StaticStrings::Real | StaticStrings::Imag | StaticStrings::Numerator | StaticStrings::Denominator)
+    )
 }
 
 /// Bytes processed per execution-budget poll in integer byte conversions.
@@ -737,7 +715,7 @@ struct SsizeArg(isize);
 
 impl FromValue for SsizeArg {
     fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail> {
-        let index = match value.py_index_impl(vm) {
+        let index = match value.py_index_impl_sync(vm) {
             Ok(Some(idx)) => {
                 value.drop_with(vm);
                 idx
@@ -768,11 +746,23 @@ impl FromValue for SsizeArg {
     }
 }
 
+/// Nonnegative `Py_ssize_t` length for `int.to_bytes()`.
+struct ByteLength(usize);
+
+impl FromValue for ByteLength {
+    fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail> {
+        let SsizeArg(length) = SsizeArg::from_value(value, vm)?;
+        usize::try_from(length)
+            .map(Self)
+            .map_err(|_| FromValueFail::Raise(ExcType::value_error("length cannot be negative")))
+    }
+}
+
 #[derive(FromArgs)]
 #[from_args(name = "to_bytes", style = c_named, at_most_total, bad_arg_named)]
 struct IntToBytesArgs {
-    #[from_args(default = SsizeArg(1))]
-    length: SsizeArg,
+    #[from_args(default = ByteLength(1))]
+    length: ByteLength,
     #[from_args(default)]
     byteorder: Option<StrArg>,
     #[from_args(kw_only, default = LaxBool::new(false))]
@@ -790,7 +780,7 @@ struct IntFromBytesArgs {
 }
 
 /// Implements `int.from_bytes(bytes, byteorder='big', *, signed=False)` and `bool.from_bytes(...)`.
-pub(crate) fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) -> RunResult<Value> {
+fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) -> RunResult<Value> {
     let IntFromBytesArgs {
         bytes,
         byteorder,
@@ -803,10 +793,9 @@ pub(crate) fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) ->
     // CPython validates `byteorder` BEFORE inspecting/converting `bytes`.
     let order = parse_byteorder(byteorder.as_ref(), vm)?;
 
-    let (borrowed_bytes, owned_bytes);
-    let slice: &[u8] = if let Some(py_bytes) = PyBytes::from_value(bytes, vm) {
-        borrowed_bytes = py_bytes;
-        borrowed_bytes.as_slice(vm)
+    let owned_bytes;
+    let slice: &[u8] = if let Some(buffer) = bytes.as_buffer(vm) {
+        buffer
     } else if matches!(bytes.py_value(vm), PyValue::Str(_)) {
         return Err(ExcType::type_error_bytes_init(&bytes.py_type_name(vm)));
     } else {
@@ -814,17 +803,18 @@ pub(crate) fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) ->
             Ok(iter) => iter,
             Err(e) if e.is_catchable(ExcType::TypeError) => {
                 return Err(ExcType::type_error_bytes_init(&bytes.py_type_name(vm)));
+                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             }
             Err(e) => return Err(e),
         };
-        owned_bytes = collect_bytes_from_iterator(iterator, vm)?;
+        owned_bytes = collect_iterator(iterator, vm, index_byte)?;
         &owned_bytes
     };
 
     if as_bool {
         for chunk in slice.chunks(BYTE_CONV_CHUNK) {
             if slice.len() >= BYTE_CONV_CHUNK {
-                vm.heap.tracker.check_time()?;
+                vm.heap.tracker().check_time()?;
             }
             if chunk.iter().any(|&b| b != 0) {
                 return Ok(Value::Bool(true));
@@ -862,7 +852,7 @@ pub(crate) fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) ->
     // Preflight peak allocation: big-endian and signed decode allocate temporary
     // reversed and negated byte buffers alongside the BigInt digit vector.
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(slice.len().saturating_mul(3).saturating_add(8))?;
     let big = match (order, signed) {
         (ByteOrder::Big, false) => BigInt::from_bytes_be(num_bigint::Sign::Plus, slice),
@@ -878,6 +868,36 @@ pub(crate) struct PyIntImpl;
 #[pyattrs]
 impl<'h> PyAttrs<'h> for PyIntImpl {
     type Receiver = PyInt<'h>;
+
+    #[pymethod(BitLength)]
+    fn bit_length<'a>(integer: &PyInt<'a>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
+        args.check_zero_args("int.bit_length", vm.heap)?;
+        Ok(integer.bit_length(vm))
+    }
+
+    #[pymethod(BitCount)]
+    fn bit_count<'a>(integer: &PyInt<'a>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
+        args.check_zero_args("int.bit_count", vm.heap)?;
+        Ok(integer.bit_count(vm))
+    }
+
+    #[pymethod(AsIntegerRatio)]
+    fn as_integer_ratio<'a>(integer: &PyInt<'a>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
+        args.check_zero_args("int.as_integer_ratio", vm.heap)?;
+        Ok(integer.as_integer_ratio(vm))
+    }
+
+    #[pymethod(IsInteger)]
+    fn is_integer(_: &PyInt<'_>, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        args.check_zero_args("int.is_integer", vm.heap)?;
+        Ok(Value::Bool(true))
+    }
+
+    #[pymethod(Conjugate)]
+    fn conjugate<'a>(integer: &PyInt<'a>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
+        args.check_zero_args("int.conjugate", vm.heap)?;
+        Ok(integer.to_value(vm.heap))
+    }
 
     #[pymethod(ToBytes)]
     fn to_bytes<'a>(integer: &PyInt<'a>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
@@ -917,7 +937,7 @@ fn bigint_repr_fmt(value: &BigInt, f: &mut impl Write) -> RunResult<()> {
 fn multiply_bigint(lhs: &BigInt, other: &Value, vm: &VM<'_>) -> RunResult<Option<Value>> {
     let result = match other {
         Value::Int(rhs) => {
-            check_mult_size(lhs.bits(), i64_bits(*rhs), &vm.heap.tracker)?;
+            check_mult_size(lhs.bits(), i64_bits(*rhs), vm.heap.tracker())?;
             Some(LongInt::new(lhs * rhs).into_value(vm.heap))
         }
         Value::Bool(rhs) => Some(if *rhs {
@@ -927,7 +947,7 @@ fn multiply_bigint(lhs: &BigInt, other: &Value, vm: &VM<'_>) -> RunResult<Option
         }),
         Value::Float(rhs) => Some(Value::Float(bigint_to_f64_checked(lhs)? * rhs)),
         _ if let Some(rhs) = other.as_long_int(vm) => {
-            check_mult_size(lhs.bits(), rhs.bits(), &vm.heap.tracker)?;
+            check_mult_size(lhs.bits(), rhs.bits(), vm.heap.tracker())?;
             Some(LongInt::new(lhs * rhs).into_value(vm.heap))
         }
         _ => None,
@@ -1034,19 +1054,6 @@ impl LongInt {
         bigint_to_f64_checked(&self.0)
     }
 
-    /// Returns the number of significant bits in this LongInt.
-    ///
-    /// Zero returns 0 bits. For non-zero values, this is the position of the
-    /// highest set bit plus one.
-    pub fn bits(&self) -> u64 {
-        self.0.bits()
-    }
-
-    /// Returns the number of ones in the binary representation of the absolute value.
-    pub fn bit_count(&self) -> u64 {
-        self.0.magnitude().count_ones()
-    }
-
     /// Checks whether converting this LongInt to a decimal string would exceed
     /// the `INT_MAX_STR_DIGITS` limit.
     ///
@@ -1060,7 +1067,7 @@ impl LongInt {
     /// Left-shifts an immediate integer, promoting only when the result requires it.
     pub(crate) fn left_shift_i64(value: i64, shift: u64, vm: &VM<'_>) -> RunResult<Value> {
         let bits = u64::from(value.unsigned_abs().bit_width());
-        check_lshift_size(bits, shift, &vm.heap.tracker)?;
+        check_lshift_size(bits, shift, vm.heap.tracker())?;
         if value == 0 {
             Ok(Value::Int(0))
         } else if let Ok(shift) = u32::try_from(shift)
@@ -1233,14 +1240,18 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
         Type::Int.into()
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).is_zero())
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).is_zero())))
     }
 
     /// A `LongInt` *is* an int, so it indexes as itself — the caller narrows it
     /// (or reports the overflow its own way).
-    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Ok(Some(self.clone_value(vm.heap)))
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        Ok(Some(CallResult::Value(self.clone_value(vm.heap))))
+    }
+
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        Ok(Number::BigInt(self.get(vm.heap).inner()).richcompare(other, op, vm))
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -1423,33 +1434,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
     fn py_rrshift_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         IntArithmetic::rshift(self.get(vm.heap).inner(), other, vm, true)
     }
-
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
-        match attr.static_string(vm) {
-            Some(StaticStrings::BitLength) => {
-                args.check_zero_args("int.bit_length", vm.heap)?;
-                let bits = self.get(vm.heap).bits();
-                let result = match i64::try_from(bits) {
-                    Ok(small) => Value::Int(small),
-                    Err(_) => LongInt::new(BigInt::from(bits)).into_value(vm.heap),
-                };
-                Ok(CallResult::Value(result))
-            }
-            Some(StaticStrings::BitCount) => {
-                args.check_zero_args("int.bit_count", vm.heap)?;
-                let ones = self.get(vm.heap).bit_count();
-                let result = match i64::try_from(ones) {
-                    Ok(small) => Value::Int(small),
-                    Err(_) => LongInt::new(BigInt::from(ones)).into_value(vm.heap),
-                };
-                Ok(CallResult::Value(result))
-            }
-            _ => {
-                args.drop_with(vm.heap);
-                Err(ExcType::attribute_error("int", attr.as_str(vm)))
-            }
-        }
-    }
 }
 
 /// Work above which `modular_pow` polls the time limit between exponent bits.
@@ -1482,7 +1466,7 @@ fn modular_pow(base: &BigInt, exponent: &Value, modulus: &Value, vm: &VM<'_>) ->
     // Reducing first keeps the base non-negative and no larger than the modulus.
     let base = base.mod_floor(&modulus_abs);
     let base = if exponent.is_negative() {
-        modular_inverse(base, &modulus_abs, &heap.tracker)?
+        modular_inverse(base, &modulus_abs, heap.tracker())?
     } else {
         base
     };
@@ -1493,7 +1477,7 @@ fn modular_pow(base: &BigInt, exponent: &Value, modulus: &Value, vm: &VM<'_>) ->
     let result = if work <= MODPOW_UNPOLLED_WORK {
         base.modpow(exponent, modulus_mag)
     } else {
-        polled_modpow(base, exponent, modulus_mag, &heap.tracker)?
+        polled_modpow(base, exponent, modulus_mag, heap.tracker())?
     };
     let mut result = BigInt::from(result);
     if modulus.is_negative() && !result.is_zero() {
@@ -1547,7 +1531,7 @@ fn polled_modpow(
 }
 
 /// Raises one arbitrary-precision integer to another.
-fn long_int_pow_value(base: &BigInt, exponent: &BigInt, heap: &Heap) -> RunResult<Option<Value>> {
+fn long_int_pow_value(base: &BigInt, exponent: &BigInt, heap: &HeapReader<'_>) -> RunResult<Option<Value>> {
     if exponent.is_negative() {
         // CPython hands off to `float_pow`, converting both operands before its zero-base check.
         Ok(Some(float_pow_value(
@@ -1562,7 +1546,7 @@ fn long_int_pow_value(base: &BigInt, exponent: &BigInt, heap: &Heap) -> RunResul
     } else if *base == BigInt::from(-1) {
         Ok(Some(Value::Int(if (exponent % 2i32).is_zero() { 1 } else { -1 })))
     } else if let Some(exponent) = exponent.to_u64() {
-        check_pow_size(base.bits(), exponent, &heap.tracker)?;
+        check_pow_size(base.bits(), exponent, heap.tracker())?;
         Ok(Some(LongInt::new(bigint_pow(base.clone(), exponent)).into_value(heap)))
     } else {
         Err(ExcType::overflow_exponent_too_large())
@@ -1684,7 +1668,7 @@ pub(crate) fn bigint_divmod_tuple(lhs: &BigInt, rhs: &BigInt, heap: &Heap) -> Va
     let (quotient, remainder) = lhs.div_mod_floor(rhs);
     let quotient = LongInt::new(quotient).into_value(heap);
     let remainder = LongInt::new(remainder).into_value(heap);
-    allocate_tuple(smallvec![quotient, remainder], heap)
+    Tuple::two([quotient, remainder], heap)
 }
 
 impl From<BigInt> for LongInt {

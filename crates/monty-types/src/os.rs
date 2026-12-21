@@ -39,7 +39,7 @@ pub const IMPORT_STUBS_CALL: &str = "import_stubs";
 /// functions and classes they sent, before other OS handlers.
 pub const GET_TYPE_HINTS_CALL: &str = "typing.get_type_hints";
 
-/// Reserved pre-feed [`OsFunctionCall::ImportStubs`] ID, outside the interpreter's IDs counted from zero.
+/// Reserved ID for both forms of `import_stubs`, outside the interpreter's IDs counted from zero.
 pub const IMPORT_STUBS_CALL_ID: u32 = u32::MAX;
 
 /// Tagged dispatch value for OS-level operations.
@@ -188,6 +188,9 @@ pub enum OsFunctionCall {
     /// or `not_found` / `not_handled` for no stubs.
     #[strum(serialize = "import_stubs")] // IMPORT_STUBS_CALL
     ImportStubs(Vec<String>),
+    /// The file-search form of `import_stubs`; the host returns a `.pyi` or `.py` file for the checker.
+    #[strum(serialize = "import_stubs")]
+    ImportTypeFile(ImportArgs),
     /// `typing.get_type_hints()` of a host function or host class. The host
     /// answers with a dict of hints, which the call returns as is; a host
     /// that does not handle it gives `{}`.
@@ -258,7 +261,7 @@ impl OsFunctionCall {
             Self::Sleep(delay) | Self::SystemSleep(delay) | Self::AsyncSleep(delay) | Self::AsyncSystemSleep(delay) => {
                 single_arg(MontyNode::Float(delay.as_secs_f64()))
             }
-            Self::Import(a) => {
+            Self::Import(a) | Self::ImportTypeFile(a) => {
                 let mut call = single_arg(MontyObject::string(a.module));
                 call.push_arg(MontyObject::list(a.search_path.into_iter().map(MontyObject::string)));
                 call
@@ -390,6 +393,7 @@ impl OsFunctionCall {
             | Self::AsyncSystemSleep(_)
             | Self::Import(_)
             | Self::ImportStubs(_)
+            | Self::ImportTypeFile(_)
             | Self::GetTypeHints(_) => None,
         }
     }
@@ -443,18 +447,19 @@ impl OsFunctionCall {
             | Self::AsyncSystemSleep(_)
             | Self::Import(_)
             | Self::ImportStubs(_)
+            | Self::ImportTypeFile(_)
             | Self::GetTypeHints(_) => (None, None),
         };
         primary.into_iter().chain(dst)
     }
 
-    /// The answer when no handler accepted this call: `not_found` for an import,
-    /// which the sandbox raises as `ModuleNotFoundError`, no hints (`{}`) for
-    /// `get_type_hints`, else the [`on_no_handler`](Self::on_no_handler) exception.
+    /// The answer when no handler accepted this call: `not_found` for imports
+    /// and type-check file lookups, no hints (`{}`) for `get_type_hints`, else
+    /// the [`on_no_handler`](Self::on_no_handler) exception.
     #[must_use]
     pub fn no_handler_result(&self) -> ExtFunctionResult {
         match self {
-            Self::Import(_) => ExtFunctionResult::NotFound(IMPORT_CALL.to_owned()),
+            Self::Import(_) | Self::ImportTypeFile(_) => ExtFunctionResult::NotFound(self.name().to_owned()),
             Self::GetTypeHints(_) => ExtFunctionResult::Return(MontyObject::dict([])),
             _ => ExtFunctionResult::Error(self.on_no_handler()),
         }

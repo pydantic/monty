@@ -10,7 +10,7 @@
 
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
-    builtins::{Builtins, BuiltinsFunctions, open::builtin_open},
+    builtins::{BuiltinsFunctions, open::builtin_open},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -36,24 +36,23 @@ pub(crate) enum IoFunctions {
 /// Creates the `_io` module. The vendored `io.py` imports every name it defines.
 pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::UnderIo, vm.interns);
-    let ty = |ty| Value::Builtin(Builtins::Type(ty));
     let function = |function| Value::ModuleFunction(ModuleFunctions::Io(function));
     for (name, value) in [
         (StaticStrings::DefaultBufferSize, Value::Int(DEFAULT_BUFFER_SIZE)),
-        (StaticStrings::BlockingIoError, ty(Type::BlockingIOError)),
-        (StaticStrings::UnsupportedOperation, ty(Type::UnsupportedOperation)),
+        (StaticStrings::BlockingIoError, Value::from(Type::BlockingIOError)),
         (
-            StaticStrings::Open,
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::Open)),
+            StaticStrings::UnsupportedOperation,
+            Value::from(Type::UnsupportedOperation),
         ),
+        (StaticStrings::Open, Value::from(BuiltinsFunctions::Open)),
         (StaticStrings::OpenCode, function(IoFunctions::OpenCode)),
         (StaticStrings::TextEncoding, function(IoFunctions::TextEncoding)),
-        (StaticStrings::StringIo, ty(Type::StringIo)),
-        (StaticStrings::BytesIo, ty(Type::BytesIo)),
-        (StaticStrings::TextIoWrapper, ty(Type::TextIOWrapper)),
-        (StaticStrings::BufferedReader, ty(Type::BufferedReader)),
-        (StaticStrings::BufferedWriter, ty(Type::BufferedWriter)),
-        (StaticStrings::BufferedRandom, ty(Type::BufferedRandom)),
+        (StaticStrings::StringIo, Value::from(Type::StringIo)),
+        (StaticStrings::BytesIo, Value::from(Type::BytesIo)),
+        (StaticStrings::TextIoWrapper, Value::from(Type::TextIOWrapper)),
+        (StaticStrings::BufferedReader, Value::from(Type::BufferedReader)),
+        (StaticStrings::BufferedWriter, Value::from(Type::BufferedWriter)),
+        (StaticStrings::BufferedRandom, Value::from(Type::BufferedRandom)),
     ] {
         module.set_attr(name, value, vm);
     }
@@ -85,7 +84,7 @@ fn open_code(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 }
 
 /// `_io.text_encoding(encoding, stacklevel=2, /)`: `encoding` unless it is
-/// `None`, then `'locale'`, which `open()` accepts as Monty's UTF-8.
+/// `None`, then `'utf-8'`.
 fn text_encoding(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (encoding, stacklevel) = args
         .reject_kwargs("_io.text_encoding", vm.heap)?
@@ -100,7 +99,7 @@ fn text_encoding(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     }
     let (encoding, vm) = encoding_guard.into_parts();
     Ok(match encoding {
-        Value::None => Value::from_str("locale", vm.heap),
+        Value::None => Value::from_str("utf-8", vm.heap),
         encoding => encoding,
     })
 }

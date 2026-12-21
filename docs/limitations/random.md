@@ -25,7 +25,7 @@ An unseeded generator seeds itself on its first draw from the session's `random_
 - A configured seed initializes the module generator as `random.seed(s)` would.
     Unseeded `Random()` instances and calls to `seed(None)` receive successive states derived from that seed.
     These states are reproducible and distinct; CPython reads fresh entropy for each.
-    See [entropy configuration](../security.md#entropy) and the seed type restrictions below.
+    See [entropy configuration](../security/architecture.md#entropy) and the seed type restrictions below.
 - `'call_host'` requests 2496 bytes through `os.urandom` on the first draw or a `seed(None)` call.
     The bytes seed the generator as CPython's `seed(None)` would; fixed bytes make runs reproducible.
     A reply with another type or length raises `RuntimeError`.
@@ -45,8 +45,7 @@ The session's `random_start` is not restored: a restored session takes the resto
 - **`Random` instances do not convert to host values.** Returning a `Random` instance, `random.Random` or `type(rng)`
     to the host produces `unstable::MontyNode::Repr` in Rust and a string in Python.
     Return the generated values or `rng.getstate()` instead.
-- **No `SystemRandom`**, and `random.Random` cannot be subclassed (Monty has no class inheritance, see
-    [classes.md](classes.md)).
+- **No `SystemRandom`**, and [`random.Random` cannot be subclassed](classes.md#inheritance).
     `random.Random.VERSION` on the class raises `AttributeError`; on an instance it is `3`.
     Reading an instance's `gauss_next` raises `AttributeError: 'Random' object has no attribute 'gauss_next'`.
 - **Copying an unseeded generator gives two independent streams.** `copy.copy(rng)` and `copy.deepcopy(rng)` rebuild
@@ -64,16 +63,18 @@ The session's `random_start` is not restored: a restored session takes the resto
     `getrandbits(k)` raises `OverflowError: Python int too large for C uint64_t` from `k >= 2**63`, where CPython
     accepts up to `2**64` and then fails to allocate; `randbytes(n)` raises it from `n >= 2**61` in both.
     The sum of `sample(counts=...)` must also fit in a signed 64-bit integer.
-- **Seeds.** `seed(x)` accepts `None`, `int`, `float`, `str` and `bytes`; there is no `bytearray`.
+- **Seeds.** `seed(x)` accepts `None`, `int`, `float`, `str` and `bytes`. Version 2 (the default) also accepts `bytearray`.
     `seed(float('nan'))` seeds from `0`, where CPython hashes the object's address.
     A `str`/`bytes` seed with a `version` other than `1` or `2` is hashed with Monty's own string hash, where CPython's
     hash is randomized per process.
 - **The distributions convert their arguments to float**, so a non-number raises `TypeError: must be real number, not str` where CPython reports the arithmetic that failed (`unsupported operand type(s) for -`).
     `binomialvariate(n, p)` requires an int `n`.
-- **`sample`** accepts `list`, `tuple`, `str`, `bytes`, `range` and `deque` populations only (CPython accepts any
+- **`sample`** accepts `list`, `tuple`, `str`, `bytes`, `bytearray`, `range` and `deque` populations only (CPython accepts any
     `collections.abc.Sequence`).
     `k` and each `counts` entry must be ints, so `sample(x, 1.5)` raises
     `'float' object cannot be interpreted as an integer` instead of CPython's sequence-multiplication error.
+- **`choice`** raises `IndexError: Cannot choose from an empty sequence` if the sequence reports a positive length
+    on the first check and zero on the second; CPython's default generator loops indefinitely.
 - **`choices`** accumulates `weights` as floats, so int weights above `2**53` lose precision; `cum_weights` may be
     any iterable of numbers.
 - **`setstate`** accepts version 3 and version 2 state tuples; the third element (`gauss_next`) must be `None` or

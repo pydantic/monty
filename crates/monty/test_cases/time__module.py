@@ -86,12 +86,11 @@ for name, zero_arg in (
     check(lambda fn=zero_arg: fn(x=1), f'TypeError: time.{name}() takes no keyword arguments')
 
 # === bad sleep lengths ===
-# a float passes straight through, anything else must be an integer, so a type
-# with only __float__ is rejected the same way a str is
-check(lambda: time.sleep('a'), "TypeError: 'str' object cannot be interpreted as an integer or float")
-check(lambda: time.sleep(None), "TypeError: 'NoneType' object cannot be interpreted as an integer or float")
-check(lambda: time.sleep([0]), "TypeError: 'list' object cannot be interpreted as an integer or float")
-# an __index__-able class is an acceptable length, a __float__-only one is not
+# Seconds must be real numbers.
+check(lambda: time.sleep('a'), 'TypeError: must be real number, not str')
+check(lambda: time.sleep(None), 'TypeError: must be real number, not NoneType')
+check(lambda: time.sleep([0]), 'TypeError: must be real number, not list')
+# Both __index__ and __float__ can supply the sleep length.
 
 
 class Index:
@@ -105,7 +104,7 @@ class Float:
 
 
 assert time.sleep(Index()) is None
-check(lambda: time.sleep(Float()), "TypeError: 'Float' object cannot be interpreted as an integer or float")
+assert time.sleep(Float()) is None
 
 check(lambda: time.sleep(-1), 'ValueError: sleep length must be non-negative')
 check(lambda: time.sleep(-0.001), 'ValueError: sleep length must be non-negative')

@@ -9,13 +9,13 @@ for f, name in [
     (bisect.insort_right, 'insort_right'),
 ]:
     cases = [
-        (([], 1), {'lo': -1}, ValueError, 'lo must be non-negative'),
+        (([], 1), {'lo': -1}, ValueError, 'lo cannot be negative'),
         (([], 1), {'lo': None}, TypeError, "'NoneType' object cannot be interpreted as an integer"),
         (([], 1), {'hi': 1.5, 'lo': 0.5}, TypeError, "'float' object cannot be interpreted as an integer"),
         (([], 1), {'lo': 1.5}, TypeError, "'float' object cannot be interpreted as an integer"),
         (([], 1), {'lo': 10**50}, OverflowError, 'Python int too large to convert to C ssize_t'),
         (([], 1), {'hi': 10**50}, OverflowError, "cannot fit 'int' into an index-sized integer"),
-        (([], 1), {'lo': -1, 'hi': 1.5}, TypeError, "argument should be integer or None, not 'float'"),
+        (([], 1), {'lo': -1, 'hi': 1.5}, ValueError, 'lo cannot be negative'),
         ((1, 1), {}, TypeError, "object of type 'int' has no len()"),
         ((1, 1), {'hi': 0}, TypeError, "'int' object does not support indexing"),
         (({}, 1), {}, TypeError, 'dict is not a sequence'),
@@ -42,8 +42,8 @@ for f in [bisect.insort_left, bisect.insort_right]:
     try:
         f([], 0, lo=-1, key=lambda x: 1 / 0)
         assert False, 'expected failure'
-    except ZeroDivisionError as exc:
-        assert str(exc) == 'division by zero'
+    except ValueError as exc:
+        assert str(exc) == 'lo cannot be negative'
     try:
         f((1, 2), 1)
         assert False, 'expected failure'

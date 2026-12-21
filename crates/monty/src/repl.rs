@@ -24,10 +24,10 @@ use ruff_python_parser::{InterpolatedStringErrorType, LexicalErrorType, Mode, Pa
 
 use crate::{
     args::{ArgValues, KwargsValues},
-    bytecode::{ExecutionState, FrameExit, SuspendedExecution, VM, VMSnapshot},
+    bytecode::{ExecutionState, FrameExit, VM, VMSnapshot},
     defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult},
-    heap::{DropWithContext, Heap, HeapData, HeapReader},
+    heap::{DropWithContext, Heap, HeapData, TrackedHeap},
     intern::{Interns, StringId},
     name_map::NameMap,
     object_bridge::{MontyGraphExt, MontyObjectExt},
@@ -38,7 +38,7 @@ use crate::{
         convert_frame_exit, resume_host_lookup, resume_vm, resume_with_result,
     },
     source_nesting::{parse_shallow, source_within_nesting_bound},
-    types::tuple::allocate_tuple,
+    types::Tuple,
     value::Value,
     virtual_path::canonical_cwd,
 };
@@ -91,7 +91,7 @@ pub struct MontyRepl {
     /// applies to every later feed, as in CPython's interactive mode.
     future_annotations: bool,
     /// Persistent heap across snippets.
-    heap: Heap,
+    heap: TrackedHeap,
     /// Globals and environment shared by every snippet.
     state: ExecutionState,
 }
@@ -99,7 +99,7 @@ pub struct MontyRepl {
 impl MontyRepl {
     /// The session heap and interns, for a dump upgrade of an idle session.
     pub(crate) fn heap_and_interns(&mut self) -> (&mut Heap, &mut Interns) {
-        (&mut self.heap, &mut self.interns)
+        (&mut self.heap.heap, &mut self.interns)
     }
 
     /// Creates an empty REPL session with no code parsed or executed.
@@ -109,7 +109,7 @@ impl MontyRepl {
     /// The [`CompileOptions`] apply to every snippet fed to the session.
     #[must_use]
     pub fn new(script_name: &str, resource_tracker: ResourceTracker, options: CompileOptions) -> Self {
-        let heap = Heap::new(0, resource_tracker);
+        let heap = TrackedHeap::new(0, resource_tracker);
 
         Self {
             script_name: Arc::from(script_name),
@@ -173,6 +173,31 @@ impl MontyRepl {
     /// again.
     pub fn set_cwd(&mut self, cwd: &str) {
         self.state.cwd = canonical_cwd(cwd);
+    }
+
+    /// The virtual working directory that the next snippet inherits.
+    #[must_use]
+    pub fn cwd(&self) -> &str {
+        &self.state.cwd
+    }
+
+    /// Whether this session has cached any file modules, including bundled Python modules.
+    #[must_use]
+    pub fn has_cached_file_modules(&self) -> bool {
+        self.state.modules.has_file_modules(&self.heap)
+    }
+
+    /// Whether this session has cached a file module of this name, including vendored Python modules.
+    #[must_use]
+    pub fn is_file_module_cached(&self, module: &str) -> bool {
+        self.state.modules.is_file_module_cached(module, &self.heap)
+    }
+
+    /// Returns the virtual path and source of a cached file module, if recorded.
+    #[must_use]
+    pub fn cached_module_source(&self, module: &str) -> Option<(&str, &str)> {
+        let filename = self.state.modules.source(module)?;
+        Some((self.interns.get_filename(filename), self.interns.file_source(filename)?))
     }
 
     /// Returns the resource tracker that will be used for the next snippet.
@@ -282,8 +307,7 @@ impl MontyRepl {
         this.ensure_globals_size(executor.namespace_size());
 
         this.heap.tracker.on_feed_start();
-        match HeapReader::with(
-            &mut this.heap,
+        match this.heap.with(
             &mut (&mut executor, &mut this.state, print),
             |reader, (executor, state, print)| {
                 let mut vm = VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
@@ -328,17 +352,48 @@ impl MontyRepl {
             return Ok(MontyObject::none());
         }
         source_nesting_exception(code, &self.script_name, self.options.source_scan_threshold)?;
+        let input_script_name = self.next_input_script_name();
+        self.run_snippet(code, &input_script_name, inputs.into(), print)
+    }
 
-        let (input_values, names) = unstable::into_named_values_parts(inputs.into());
+    /// Runs `code` like [`Self::feed_run`], but as `script_name` rather than the next `<python-input-N>`.
+    ///
+    /// For setup a host runs before the user's first snippet, which then still runs as `<python-input-0>`.
+    /// `script_name` must differ from every other snippet's, which is how tracebacks find their source.
+    ///
+    /// # Errors
+    /// Returns [`MontyException`] for syntax/compile/runtime failures.
+    pub fn feed_run_unnumbered(
+        &mut self,
+        code: &str,
+        script_name: &str,
+        inputs: impl Into<NamedValues>,
+        print: PrintWriter<'_>,
+    ) -> Result<MontyObject, MontyException> {
+        if code.is_empty() {
+            return Ok(MontyObject::none());
+        }
+        source_nesting_exception(code, &self.script_name, self.options.source_scan_threshold)?;
+        self.run_snippet(code, script_name, inputs.into(), print)
+    }
+
+    /// Compiles and runs one snippet to completion as `input_script_name`, for [`Self::feed_run`].
+    fn run_snippet(
+        &mut self,
+        code: &str,
+        input_script_name: &str,
+        inputs: NamedValues,
+        print: PrintWriter<'_>,
+    ) -> Result<MontyObject, MontyException> {
+        let (input_values, names) = unstable::into_named_values_parts(inputs);
         let (input_names, input_ids): (Vec<_>, Vec<_>) = names.into_iter().unzip();
 
-        let input_script_name = self.next_input_script_name();
         // Preserve this snippet's source before anything can fail, so later
         // tracebacks with frames from this snippet can still resolve line/
         // column/preview information — `Executor.code` only survives until
         // the next feed. The one copy of the text is shared with the executor.
         let code: Arc<str> = Arc::from(code);
-        self.sources.insert(input_script_name.clone(), Arc::clone(&code));
+        self.sources.insert(input_script_name.to_owned(), Arc::clone(&code));
         let session = ReplSession {
             script_name: &self.script_name,
             cwd: &self.state.cwd,
@@ -348,7 +403,7 @@ impl MontyRepl {
         };
         let mut executor = Executor::new_repl_snippet(
             code,
-            &input_script_name,
+            input_script_name,
             &mut self.global_names,
             &mut self.interns,
             &input_names,
@@ -360,8 +415,7 @@ impl MontyRepl {
         self.ensure_globals_size(executor.namespace_size());
 
         self.heap.tracker.on_feed_start();
-        let result = HeapReader::with(
-            &mut self.heap,
+        let result = self.heap.with(
             &mut (&mut executor, &mut self.state, print),
             |reader, (executor, state, print)| {
                 let mut vm = VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
@@ -442,8 +496,7 @@ impl MontyRepl {
         self.ensure_globals_size(executor.namespace_size());
         // A host-driven call is its own unit of work, so it opens a fresh feed.
         self.heap.tracker.on_feed_start();
-        let result = HeapReader::with(
-            &mut self.heap,
+        let result = self.heap.with(
             &mut (&mut executor, &mut self.state, print),
             |reader, (executor, state, print)| {
                 let vm = &mut VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
@@ -454,7 +507,7 @@ impl MontyRepl {
                         let (args, kwargs) = args.into_parts();
                         debug_assert!(kwargs.is_empty(), "host function calls only have positional arguments");
                         kwargs.drop_with(vm);
-                        let args_tuple = allocate_tuple(args.collect(), vm.heap);
+                        let args_tuple = Tuple::allocate(args.collect(), vm.heap);
                         let old = mem::replace(&mut vm.globals[args_slot], args_tuple);
                         old.drop_with(vm);
 
@@ -654,10 +707,17 @@ impl ReplProgress {
             | Self::OsCall(ReplOsCall { snapshot, .. })
             | Self::NameLookup(ReplNameLookup { snapshot, .. })
             | Self::ResolveFutures(ReplResolveFutures { snapshot, .. }) => {
-                (&mut snapshot.repl.heap, &mut snapshot.executor.tables.interns)
+                (&mut snapshot.repl.heap.heap, &mut snapshot.executor.tables.interns)
             }
             Self::Complete { repl, .. } => repl.heap_and_interns(),
         }
+    }
+
+    /// Releases a suspension rejected by a consuming accessor.
+    fn discard<T>(self) -> Option<T> {
+        // drop-lint: ignore drop repl::MontyRepl -- into_repl abandons the suspended stack; MontyRepl::drop clears the session.
+        let _ = self.into_repl();
+        None
     }
 
     /// Consumes the progress and returns the [`ReplFunctionCall`] struct.
@@ -665,7 +725,7 @@ impl ReplProgress {
     pub fn into_function_call(self) -> Option<ReplFunctionCall> {
         match self {
             Self::FunctionCall(call) => Some(call),
-            _ => None,
+            other => other.discard(),
         }
     }
 
@@ -674,7 +734,7 @@ impl ReplProgress {
     pub fn into_resolve_futures(self) -> Option<ReplResolveFutures> {
         match self {
             Self::ResolveFutures(state) => Some(state),
-            _ => None,
+            other => other.discard(),
         }
     }
 
@@ -683,7 +743,7 @@ impl ReplProgress {
     pub fn into_name_lookup(self) -> Option<ReplNameLookup> {
         match self {
             Self::NameLookup(lookup) => Some(lookup),
-            _ => None,
+            other => other.discard(),
         }
     }
 
@@ -692,7 +752,7 @@ impl ReplProgress {
     pub fn into_complete(self) -> Option<(MontyRepl, MontyObject)> {
         match self {
             Self::Complete { repl, value } => Some((repl, value)),
-            _ => None,
+            other => other.discard(),
         }
     }
 
@@ -1008,7 +1068,7 @@ impl ReplNameLookup {
 ///
 /// This is the REPL-aware counterpart to [`ResolveFutures`](crate::ResolveFutures).
 #[derive(Debug, serde::Deserialize)]
-#[serde(from = "dump::DumpedReplFutures<MontyRepl, Executor, SuspendedExecution, Vec<u32>, SourceRange>")]
+#[serde(from = "dump::LoadReplFutures")]
 pub struct ReplResolveFutures {
     snapshot: ReplSnapshot,
     /// Pending call IDs expected by this snapshot.
@@ -1184,7 +1244,7 @@ enum Turn {
 ///
 /// This is the internal REPL-aware counterpart to `Snapshot`.
 #[derive(Debug, serde::Deserialize)]
-#[serde(from = "dump::DumpedReplSnapshot<MontyRepl, Executor, SuspendedExecution>")]
+#[serde(from = "dump::LoadReplSnapshot")]
 pub(crate) struct ReplSnapshot {
     /// Persistent REPL session state while this snippet is suspended.
     repl: MontyRepl,
@@ -1382,6 +1442,7 @@ fn build_repl_progress(
             Err(Box::new(ReplStartError { repl, error }))
         }
     }
+    // drop-lint: ignore drop std::option::Option<VMSnapshot> — TODO: triage refcount finding.
 }
 
 /// Converts host call arguments to internal `ArgValues` for function calls;

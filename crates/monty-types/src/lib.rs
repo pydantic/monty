@@ -25,12 +25,13 @@ mod virtual_path;
 pub use crate::{
     builtins::BuiltinsFunctions,
     exceptions::{
-        CodeLoc, ExcData, ExcType, JsonErrorData, MontyException, SourceRange, StackFrame, UnicodeErrorData,
-        UnicodeErrorObject, unicode_decode_error_msg,
+        CodeLoc, ExcData, ExcType, JsonErrorData, LocItem, MontyException, PydanticUserErrorData, SourceRange,
+        StackFrame, UnicodeErrorData, UnicodeErrorObject, ValidationErrorData, ValidationInputType,
+        ValidationLineError, unicode_decode_error_msg,
     },
     file_mode::FileMode,
     format::{FormatComplex, FormatFloat, StringRepr, bytes_repr, bytes_repr_fmt, string_repr_fmt, utf8_error_reason},
-    import::{ImportArgs, MAX_SEARCH_DIRS, ModuleFile, ModuleRead, find_module_file},
+    import::{ImportArgs, MAX_SEARCH_DIRS, ModuleFile, ModuleRead, find_module_file, find_module_type_file},
     io::{
         COLLECT_STREAMS_ENTRY_OVERHEAD, CollectedStreams, DEFAULT_MAX_PRINT_COLLECT_BYTES, PrintStream, PrintWriter,
         PrintWriterCallback, check_print_collect_limit,
@@ -60,8 +61,8 @@ pub use crate::{
     run_options::{AssertMessageAnnotations, CompileOptions, SOURCE_SCAN_THRESHOLD},
     scan::ScanArgs,
     type_checking::{
-        CHECKER_MODULE_NAMES, ModuleStub, ModuleStubError, SANDBOX_MODULE_NAMES, TypeCheckState, TypeCheckingConfig,
-        TypeCheckingFormat, is_identifier, validate_module_name,
+        CHECKER_MODULE_NAMES, IMPORT_PRELUDE_MODULES, ModuleStub, ModuleStubError, SANDBOX_MODULE_NAMES,
+        TypeCheckState, TypeCheckingConfig, TypeCheckingFormat, is_identifier, validate_module_name,
     },
     uuid::MontyUuid,
     virtual_path::{normalize_virtual_path, validate_cwd},

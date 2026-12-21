@@ -4,7 +4,7 @@
 //! `except` matching all work on it, so they have one implementation whether
 //! the types involved are native, user-defined or a mix.
 
-use std::{borrow::Cow, iter::FusedIterator, slice};
+use std::{borrow::Cow, convert::Infallible, iter::FusedIterator, slice};
 
 use monty_types::ResourceTracker;
 
@@ -14,7 +14,7 @@ use crate::{
     heap::{Heap, HeapData, HeapId},
     intern::Interns,
     types::{Type, native::NativeMro},
-    value::Value,
+    value::{EitherStr, Value},
 };
 
 /// A borrowed reference to a type: a native [`Type`] or a class object.
@@ -71,7 +71,7 @@ impl TypeRef {
     #[must_use]
     pub(crate) fn to_value(self, heap: &Heap) -> Value {
         match self {
-            Self::Native(ty) => Value::Builtin(Builtins::Type(ty)),
+            Self::Native(ty) => Value::from(ty),
             Self::Class(id) => {
                 heap.inc_ref(id);
                 Value::Ref(id)
@@ -110,6 +110,14 @@ impl TypeRef {
         }
     }
 
+    /// Borrows the name when the caller can keep the class alive through formatting.
+    pub(crate) fn dunder_name_ref<'a>(self, heap: &'a Heap, interns: &'a Interns) -> &'a str {
+        match self {
+            Self::Native(ty) => ty.dunder_name(),
+            Self::Class(id) => class_like_name_field(id, heap).as_str(heap, interns),
+        }
+    }
+
     /// [`name`](Self::name) as CPython's "argument N must be X, not Y" errors
     /// render it, where `NoneType` reads `None`.
     #[must_use]
@@ -132,6 +140,12 @@ impl TypeRef {
         self.native().is_some_and(Type::is_iterator)
     }
 
+    /// Whether the type guarantees iterator acquisition and advancement without Python or suspension.
+    #[must_use]
+    pub(crate) fn is_sync_iterable(self) -> bool {
+        self.native().is_some_and(Type::is_sync_iterable)
+    }
+
     /// This type then its ancestors, in method resolution order, ending at `object`.
     pub(crate) fn mro(self, heap: &Heap) -> TypeMro<'_> {
         match self {
@@ -143,17 +157,45 @@ impl TypeRef {
         }
     }
 
+    /// Whether this is `type` or a subclass of it.
+    #[must_use]
+    pub(crate) fn is_metaclass(self, heap: &Heap) -> bool {
+        match self {
+            Self::Native(ty) => ty.is_subclass_of(Type::Type),
+            Self::Class(id) => matches!(heap.get(id), HeapData::Class(class) if class.is_metaclass()),
+        }
+    }
+
     /// Whether `self` is `other` or inherits from it: `issubclass(self, other)`.
     #[must_use]
     pub(crate) fn is_subclass_of(self, other: Self, heap: &Heap) -> bool {
-        match (self, other) {
+        self.try_is_subclass_of(other, heap, || Ok(()))
+            .unwrap_or_else(|never: Infallible| match never {})
+    }
+
+    /// Calls `poll` before checking each stored ancestor.
+    pub(crate) fn try_is_subclass_of<E>(
+        self,
+        other: Self,
+        heap: &Heap,
+        mut poll: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        Ok(match (self, other) {
             _ if self == other => true,
             (_, Self::Native(Type::Object)) => true,
             (Self::Native(ty), Self::Native(base)) => ty.is_subclass_of(base),
             // A native type never inherits from a class.
             (Self::Native(_), Self::Class(_)) => false,
-            (Self::Class(_), _) => self.mro(heap).skip(1).any(|ancestor| ancestor == other),
-        }
+            (Self::Class(_), _) => {
+                for ancestor in self.mro(heap).skip(1) {
+                    poll()?;
+                    if ancestor == other {
+                        return Ok(true);
+                    }
+                }
+                false
+            }
+        })
     }
 }
 
@@ -255,10 +297,14 @@ fn class_like_mro(data: &HeapData) -> &[TypeRef] {
 
 /// The name of a class-like heap object.
 fn class_like_name<'i>(id: HeapId, heap: &Heap, interns: &'i Interns) -> Cow<'i, str> {
+    class_like_name_field(id, heap).to_cow(heap, interns)
+}
+
+fn class_like_name_field(id: HeapId, heap: &Heap) -> &EitherStr {
     match heap.get(id) {
-        HeapData::Class(class) => class.name().to_cow(heap, interns),
-        HeapData::NamedTupleClass(class) => class.name_either().to_cow(heap, interns),
-        HeapData::HostClassType(class) => class.name_either().to_cow(heap, interns),
+        HeapData::Class(class) => class.name(),
+        HeapData::NamedTupleClass(class) => class.name_either(),
+        HeapData::HostClassType(class) => class.name_either(),
         _ => unreachable!("TypeRef::Class names a class object"),
     }
 }
@@ -309,41 +355,5 @@ pub(crate) fn c3_merge(
 }
 
 #[cfg(test)]
-mod tests {
-    use monty_types::ResourceTracker;
-
-    use super::*;
-    use crate::{
-        heap::HeapData,
-        types::{Class, Dict},
-        value::EitherStr,
-    };
-
-    #[test]
-    fn test_type_ref_to_owned_ref() {
-        let mut heap = Heap::new(16, ResourceTracker::default());
-        let native = TypeRef::Native(Type::Int);
-        let owned_native = native.to_owned_ref(&heap);
-        assert_eq!(owned_native, OwnedTypeRef::Native(Type::Int));
-
-        let class = Class::new(EitherStr::new("Foo", &heap), Dict::new(), &heap);
-        let class_id = heap.allocate(HeapData::Class(Box::new(class)));
-        let class_ref = TypeRef::Class(class_id);
-        let owned_class = class_ref.to_owned_ref(&heap);
-        assert_eq!(owned_class, OwnedTypeRef::Class(class_id));
-        heap.dec_ref(class_id);
-        heap.dec_ref(class_id);
-    }
-
-    #[test]
-    fn test_owned_type_ref_clone_with_heap() {
-        let mut heap = Heap::new(16, ResourceTracker::default());
-        let class = Class::new(EitherStr::new("Bar", &heap), Dict::new(), &heap);
-        let class_id = heap.allocate(HeapData::Class(Box::new(class)));
-        let owned_class = OwnedTypeRef::Class(class_id);
-        let cloned_owned = owned_class.clone_with_heap(&heap);
-        assert_eq!(cloned_owned, OwnedTypeRef::Class(class_id));
-        heap.dec_ref(class_id);
-        heap.dec_ref(class_id);
-    }
-}
+#[path = "../../tests/unit/type_ref.rs"]
+mod tests;

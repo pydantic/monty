@@ -11,16 +11,16 @@ keyword is rejected. Fallback encoding is available through `dumps(default=...)`
 
 ## `json.loads(s, **kwargs)`
 
-- Accepts `str` or `bytes` as input.
-    `bytes` are always decoded as UTF-8 (a leading BOM is skipped, as CPython's `utf-8-sig` does):
+- `json.loads()` accepts `str`, `bytes` and `bytearray`. Monty decodes binary input as UTF-8 and skips a leading UTF-8 BOM.
     CPython also detects UTF-16 and UTF-32 input, which Monty rejects with `json.JSONDecodeError`.
 - `parse_float`, `parse_int`, and `parse_constant` are the only keyword arguments accepted.
     The callbacks are called synchronously and cannot perform host I/O or call external functions (see [classes.md](classes.md)).
-    Callable instances are always truthy in Monty, so their `__bool__` or `__len__` cannot select the default parser.
-    Passing `cls`, `object_hook`, or `object_pairs_hook` raises
+    Truth-testing a callback to select the default parser is also synchronous.
+    Passing `cls`, `object_hook`, `object_pairs_hook`, or `array_hook` raises
     `TypeError: JSONDecoder.__init__() got an unexpected keyword argument '...'`.
-- Nesting depth is capped at 200 levels; deeper inputs raise
-    `json.JSONDecodeError`.
+- A non-empty array or object nested inside 200 others can raise `json.JSONDecodeError`
+    (`recursion limit exceeded`) at its first item.
+    CPython continues and may report a later syntax error or, at a greater depth, `RecursionError`.
 - JSON integers that would exceed Monty's BigInt digit limit are rejected
     with `ValueError` (matching CPython's `int_max_str_digits` behaviour)
     rather than `JSONDecodeError`.
@@ -81,6 +81,8 @@ Supported kwargs, with CPython semantics: `indent`, `sort_keys`,
 `ensure_ascii`, `allow_nan`, `separators`, `skipkeys`, `default`.
 
 Monty accepts a list, tuple, or named tuple for `separators`. CPython can unpack other iterables as well.
+Truth tests of encoder options cannot suspend in `dump` or `dumps`.
+An `indent` outside the index range can produce a different `OverflowError` message, as with [string repetition](builtins.md#behavioural-divergences).
 
 `default` is called synchronously, with the restrictions of a synchronous call (see [classes.md](classes.md)): a
 callback that calls an external function or does host I/O raises `NotImplementedError`.
@@ -112,8 +114,6 @@ distinguishes what was expected at that point (`Expecting value`,
 Inside the sandbox the exception is message-only: the `msg`, `doc`, `pos`,
 `lineno` and `colno` attributes CPython sets are not available. When a
 sandbox `JSONDecodeError` surfaces to the host (e.g. via `pydantic_monty`),
-it is rebuilt as a real `json.JSONDecodeError` with all five attributes from
-a structured payload attached at raise time, except that documents larger
-than 64 KiB are not carried, in which case `doc` is `''`. A `JSONDecodeError`
-raised manually inside the sandbox has no payload and surfaces as a plain
-`ValueError` carrying the message.
+it is rebuilt as a real `json.JSONDecodeError` with all five attributes, except that `doc` is `''` for documents
+larger than 64 KiB. A `JSONDecodeError` raised manually inside the sandbox surfaces as a plain `ValueError` carrying
+its message.

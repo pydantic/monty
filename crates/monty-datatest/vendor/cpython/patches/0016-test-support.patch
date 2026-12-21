@@ -1,9 +1,11 @@
 Keep CPython test support importable on Monty without running CPython-only setup.
-Use equivalent deletion calls and move the symlink platform check into a method so Monty can parse the file.
+Move the symlink platform check out of the class body.
+Monty has no sys.implementation or types, so check_impl_detail() names it 'monty' and thread_unsafe() recognises a
+function without types. Monty functions take no attributes, so mark() sets no label there.
 
 --- a/test/support/__init__.py
 +++ b/test/support/__init__.py
-@@ -4,22 +4,32 @@
+@@ -4,22 +4,31 @@
      raise ImportError('support must be imported from the test package')
  
  import annotationlib
@@ -14,7 +16,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
 -import _opcode
  import os
  import re
--import shlex
+ import shlex
  import stat
  import sys
 -import sysconfig
@@ -29,8 +31,6 @@ Use equivalent deletion calls and move the symlink platform check into a method 
 +    import inspect
 +    import logging
 +    import _opcode
-+    import operator
-+    import shlex
 +    import sysconfig
 +    import types
 +    import warnings
@@ -44,7 +44,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  
  
  __all__ = [
-@@ -120,36 +130,37 @@
+@@ -121,36 +130,37 @@
  REPO_ROOT = os.path.dirname(STDLIB_DIR)
  
  
@@ -112,7 +112,16 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  
  def anticipate_failure(condition):
      """Decorator to mark a test that is known to be broken in some cases
-@@ -494,7 +505,8 @@
+@@ -421,7 +431,7 @@
+         # the reason is not currently used
+         test_item.__unittest_thread_unsafe__why__ = reason
+         return test_item
+-    if isinstance(reason, types.FunctionType):
++    if isinstance(reason, type(_id)):
+         test_item = reason
+         reason = ''
+         return decorator(test_item)
+@@ -501,7 +511,8 @@
  
  # gh-89363: True if fork() can hang if Python is built with Address Sanitizer
  # (ASAN): libasan race condition, dead lock in pthread_create().
@@ -122,7 +131,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  
  
  def set_sanitizer_env_var(env, option):
-@@ -533,9 +545,10 @@
+@@ -540,9 +551,10 @@
  SOCK_MAX_SIZE = 16 * 1024 * 1024 + 1
  
  # decorator for skipping tests on non-IEEE 754 platforms
@@ -136,7 +145,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  
  def requires_zlib(reason='requires zlib'):
      try:
-@@ -600,7 +613,7 @@
+@@ -607,7 +619,7 @@
          sys.platform == "android", f"Android blocks {name} with SELinux"
      )
  
@@ -145,17 +154,17 @@ Use equivalent deletion calls and move the symlink platform check into a method 
      unix_shell = '/system/bin/sh' if is_android else '/bin/sh'
  else:
      unix_shell = None
-@@ -636,7 +649,7 @@
- def requires_fork():
-     return unittest.skipUnless(has_fork_support, "requires working os.fork()")
+@@ -644,7 +656,7 @@
+     return skipUnless(has_fork_support, "requires working os.fork()",
+                       label='requires_fork')
  
 -has_subprocess_support = not (
 +has_subprocess_support = sys.platform != 'monty' and not (
      # WASM and Apple mobile platforms do not support subprocesses.
      is_emscripten
      or is_wasi
-@@ -653,7 +666,7 @@
-     return unittest.skipUnless(has_subprocess_support, "requires subprocess support")
+@@ -662,7 +674,7 @@
+                       label='requires_subprocess')
  
  # Emscripten's socket emulation and WASI sockets have limitations.
 -has_socket_support = not (
@@ -163,7 +172,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
      is_emscripten
      or is_wasi
  )
-@@ -817,7 +830,7 @@
+@@ -917,7 +929,7 @@
      raise TestFailed('invalid resource %r' % fn)
  
  
@@ -172,7 +181,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  def captured_output(stream_name):
      """Return a context manager used by captured_stdout/stdin/stderr
      that temporarily replaces the sys stream *stream_name* with a StringIO."""
-@@ -875,7 +888,7 @@
+@@ -975,7 +987,7 @@
      gc.collect()
      gc.collect()
  
@@ -181,7 +190,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  def disable_gc():
      import gc
      have_gc = gc.isenabled()
-@@ -886,7 +899,7 @@
+@@ -986,7 +998,7 @@
          if have_gc:
              gc.enable()
  
@@ -190,7 +199,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  def gc_threshold(*args):
      import gc
      old_threshold = gc.get_threshold()
-@@ -937,7 +950,8 @@
+@@ -1037,7 +1049,8 @@
      return '--enable-bolt' in config_args
  
  
@@ -200,7 +209,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  
  def requires_gil_enabled(msg="needs the GIL enabled"):
      """Decorator for skipping tests on the free-threaded build."""
-@@ -949,12 +963,13 @@
+@@ -1049,12 +1062,13 @@
          return unittest.expectedFailure
      return lambda test_case: test_case
  
@@ -220,7 +229,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  
  def calcobjsize(fmt):
      import struct
-@@ -1032,7 +1047,7 @@
+@@ -1132,7 +1146,7 @@
  # Decorator/context manager for running a code in a different locale,
  # correctly resetting it afterwards.
  
@@ -229,16 +238,38 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  def run_with_locale(catstr, *locales):
      try:
          import locale
-@@ -1126,7 +1141,7 @@
-                 return func(*args, **kwds)
-             finally:
-                 if orig_tz is None:
--                    del os.environ['TZ']
-+                    operator.delitem(os.environ, 'TZ')
-                 else:
-                     os.environ['TZ'] = orig_tz
-                 time.tzset()
-@@ -1382,7 +1397,8 @@
+@@ -1333,6 +1347,8 @@
+ 
+ def nomemtest(test):
+     """Check that we can use this test with `_testcapi.set_nomemory`."""
++    if sys.platform == 'monty':
++        return test  # The runner excludes tests that need CPython allocator fault injection.
+     from .import_helper import import_module
+ 
+     @functools.wraps(test)
+@@ -1378,7 +1394,9 @@
+     line with ``--label name=value``.
+     """
+     def decorator(test):
+-        setattr(test, f'_label_{label}', value)
++        # Monty functions take no attributes, and only regrtest reads labels.
++        if sys.platform != 'monty':
++            setattr(test, f'_label_{label}', value)
+         return test
+     return decorator
+ 
+@@ -1458,7 +1476,9 @@
+           if check_impl_detail(cpython=False):  # everywhere except on CPython
+     """
+     guards, default = _parse_guards(guards)
+-    return guards.get(sys.implementation.name, default)
++    # Monty has no sys.implementation.
++    name = 'monty' if sys.platform == 'monty' else sys.implementation.name
++    return guards.get(name, default)
+ 
+ 
+ def no_tracing(func):
+@@ -1532,7 +1552,8 @@
  
  # Windows build doesn't support --disable-test-modules feature, so there's no
  # 'TEST_MODULES' var in config
@@ -248,7 +279,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  
  def requires_specialization(test):
      return unittest.skipUnless(
-@@ -1399,7 +1415,8 @@
+@@ -1544,7 +1565,8 @@
      f.__code__ = f.__code__.replace()
      return f
  
@@ -258,33 +289,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  
  #=======================================================================
  # Check for the presence of docstrings.
-@@ -1410,15 +1427,16 @@
- def _check_docstrings():
-     """Just used to check if docstrings are enabled"""
- 
--MISSING_C_DOCSTRINGS = (check_impl_detail() and
--                        sys.platform != 'win32' and
--                        not sysconfig.get_config_var('WITH_DOC_STRINGS'))
--
--HAVE_PY_DOCSTRINGS = _check_docstrings.__doc__ is not None
--HAVE_DOCSTRINGS = (HAVE_PY_DOCSTRINGS and not MISSING_C_DOCSTRINGS)
--
--requires_docstrings = unittest.skipUnless(HAVE_DOCSTRINGS,
--                                          "test requires docstrings")
-+if sys.platform != 'monty':
-+    MISSING_C_DOCSTRINGS = (check_impl_detail() and
-+                            sys.platform != 'win32' and
-+                            not sysconfig.get_config_var('WITH_DOC_STRINGS'))
-+
-+    HAVE_PY_DOCSTRINGS = _check_docstrings.__doc__ is not None
-+    HAVE_DOCSTRINGS = (HAVE_PY_DOCSTRINGS and not MISSING_C_DOCSTRINGS)
-+
-+    requires_docstrings = unittest.skipUnless(HAVE_DOCSTRINGS,
-+                                              "test requires docstrings")
- 
- 
- #=======================================================================
-@@ -1441,7 +1459,8 @@
+@@ -1586,7 +1608,8 @@
  
  # bpo-39983: Store the original sys.stderr at Python startup to be able to
  # log warnings even if sys.stderr is captured temporarily by a test.
@@ -294,7 +299,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  
  
  # Flag used by saved_test_environment of test.libregrtest.save_env,
-@@ -1493,7 +1512,7 @@
+@@ -1638,7 +1661,7 @@
          set_environment_altered("reaped child process")
  
  
@@ -303,7 +308,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  def swap_attr(obj, attr, new_val):
      """Temporary swap out an attribute with a new object.
  
-@@ -1524,7 +1543,7 @@
+@@ -1669,7 +1692,7 @@
              if hasattr(obj, attr):
                  delattr(obj, attr)
  
@@ -312,16 +317,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  def swap_item(obj, item, new_val):
      """Temporary swap out an item with a new object.
  
-@@ -1553,7 +1572,7 @@
-             yield
-         finally:
-             if item in obj:
--                del obj[item]
-+                operator.delitem(obj, item)
- 
- def args_from_interpreter_flags():
-     """Return a list of command-line arguments reproducing the current
-@@ -1638,8 +1657,8 @@
+@@ -1783,8 +1806,8 @@
  
          self._platform_specific()
  
@@ -332,17 +328,17 @@ Use equivalent deletion calls and move the symlink platform check into a method 
              import glob
              import _winapi
  
-@@ -1665,9 +1684,6 @@
-             self._env["PYTHONHOME"] = os.path.dirname(self.real)
+@@ -1811,9 +1834,6 @@
              if sysconfig.is_python_build():
-                 self._env["PYTHONPATH"] = STDLIB_DIR
+                 home = os.path.join(home, sysconfig.get_config_var('VPATH'))
+             self._env["PYTHONHOME"] = home
 -    else:
 -        def _platform_specific(self):
 -            pass
  
      def __enter__(self):
          os.symlink(self.real, self.link)
-@@ -1957,7 +1973,7 @@
+@@ -2103,7 +2123,7 @@
      setattr(object_to_patch, attr_name, new_value)
  
  
@@ -351,7 +347,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  def patch_list(orig):
      """Like unittest.mock.patch.dict, but for lists."""
      try:
-@@ -2105,7 +2121,7 @@
+@@ -2251,7 +2271,7 @@
      return page_size
  
  
@@ -360,7 +356,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  def disable_faulthandler():
      import faulthandler
  
-@@ -2202,29 +2218,30 @@
+@@ -2348,29 +2368,30 @@
  
  NEVER_EQ = _NEVER_EQ()
  
@@ -414,7 +410,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  
  def maybe_get_event_loop_policy():
      """Return the global event loop policy if one is set, else return None."""
-@@ -2232,8 +2249,9 @@
+@@ -2378,8 +2399,9 @@
      return asyncio.events._event_loop_policy
  
  # Helpers for testing hashing.
@@ -426,16 +422,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  
  # Return mean and sdev of number of collisions when tossing nballs balls
  # uniformly at random into nbins bins.  By definition, the number of
-@@ -2314,7 +2332,7 @@
- 
-     def __exit__(self, *exc_info):
-         sys.unraisablehook = self._old_hook
--        del self.unraisable
-+        delattr(self, 'unraisable')
- 
- 
- def wait_process(pid, *, exitcode, timeout=None):
-@@ -2446,7 +2464,7 @@
+@@ -2592,7 +2614,7 @@
      depth = get_recursion_depth()
      return limit - depth
  
@@ -444,7 +431,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  def set_recursion_limit(limit):
      """Temporarily change the recursion limit."""
      original_limit = sys.getrecursionlimit()
-@@ -2541,7 +2559,7 @@
+@@ -2687,7 +2709,7 @@
  
  # Context manager that creates a virtual environment, install setuptools in it,
  # and returns the paths to the venv directory and the python executable
@@ -453,7 +440,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  def setup_venv_with_pip_setuptools(venv_dir):
      import subprocess
      from .os_helper import temp_cwd
-@@ -2739,7 +2757,7 @@
+@@ -2885,7 +2907,7 @@
          return result
  
  
@@ -462,7 +449,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  def adjust_int_max_str_digits(max_digits):
      """Temporarily change the integer string conversion length limit."""
      current = sys.get_int_max_str_digits()
-@@ -2846,14 +2864,16 @@
+@@ -2992,14 +3014,16 @@
  
  
  # Windows doesn't have os.uname() but it doesn't support s390x.
@@ -484,7 +471,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  
  
  _BASE_COPY_SRC_DIR_IGNORED_NAMES = frozenset({
-@@ -2975,13 +2995,14 @@
+@@ -3121,13 +3145,14 @@
  
  
  # XXX Move this to the inspect module?
@@ -506,7 +493,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  
  
  # XXX The return value should always be exactly the same...
-@@ -3053,7 +3074,7 @@
+@@ -3199,7 +3224,7 @@
              yield name, True
  
  
@@ -515,7 +502,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  def force_color(color: bool):
      import _colorize
      from .os_helper import EnvironmentVarGuard
-@@ -3219,9 +3240,10 @@
+@@ -3372,9 +3397,10 @@
          coro.close()
  
  
@@ -529,9 +516,9 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  
  
  def run_yielding_async_fn(async_fn, /, *args, **kwargs):
-@@ -3361,9 +3383,10 @@
-         raise unittest.SkipTest('gh-150436: DLL init failed, likely because '
-                                 'of low desktop heap memory')
+@@ -3500,9 +3526,10 @@
+     return [chr(c) for c in range(0x00, 0x20)] + ["\x7F"]
+ 
  
 -_ROOT_IN_POSIX = hasattr(os, 'geteuid') and os.geteuid() == 0
 -requires_root_user = unittest.skipUnless(_ROOT_IN_POSIX, "test needs root privilege")
@@ -542,8 +529,8 @@ Use equivalent deletion calls and move the symlink platform check into a method 
 +    requires_non_root_user = unittest.skipIf(_ROOT_IN_POSIX, "test needs non-root account")
  
  
- def built_with_c_assertions():
-@@ -3392,7 +3415,7 @@
+ STATUS_DLL_INIT_FAILED = 0xC0000142
+@@ -3546,7 +3573,7 @@
      _testcapi.set_nomemory(start, stop)
  
  
@@ -552,10 +539,10 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  def inject_memory_error_cm(start=0, stop=0):
      """
      Similar to inject_memory_error() but can be used as a context manager.
-@@ -3409,3 +3432,8 @@
-         yield
-     finally:
-         _testcapi.remove_mem_hooks()
+@@ -3570,3 +3597,8 @@
+     if not perf_trampoline:
+         return False
+     return int(perf_trampoline) == 1
 +
 +
 +if sys.platform == 'monty':

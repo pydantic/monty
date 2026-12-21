@@ -166,7 +166,7 @@ pub(super) fn execute(
         FsRequest::Rmdir { path } => rmdir(state, &relative_path(&path, ctx)?, ctx, &path),
         FsRequest::Iterdir { path } => iterdir(state, &relative_path(&path, ctx)?, ctx, &path),
         FsRequest::Stat { path } => stat(state, &relative_path(&path, ctx)?, ctx, &path),
-        FsRequest::Rename { src, dst } => rename(state, &src, &dst, ctx),
+        FsRequest::Rename { src, dst } => rename(state, &src, &dst, ctx).map_err(|err| err.for_rename(&src, &dst)),
         FsRequest::Resolve { path } | FsRequest::Absolute { path } => {
             Ok(MontyObject::path(normalize_virtual_path(&path).into_owned()))
         }

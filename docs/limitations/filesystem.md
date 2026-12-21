@@ -13,7 +13,7 @@ Inside the sandbox, paths use forward slashes regardless of host OS.
 path `C:/Users/foo`. Path repr is always `PosixPath(...)`.
 
 Bytes paths are accepted but decoded as strict UTF-8 (no `surrogateescape`
-/ PEP 383 round-tripping). See [open.md](open.md) for the full rationale.
+/ PEP 383 round-tripping); see [open.md](open.md).
 
 A host entry whose name is not valid UTF-8 (possible on Linux, not on macOS or Windows) is left out of
 `os.listdir`, `os.scandir`, `os.walk`, `Path.iterdir`, `Path.walk` and `Path.glob`.

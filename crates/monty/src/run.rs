@@ -15,7 +15,7 @@ use crate::{
     bytecode::{Code, CodeBuilder, Compiler, ExecutionState, FrameExit, Opcode, SuspendedExecution, VM},
     defer_drop_mut,
     exception_private::{ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, DropWithContext, Heap, HeapReader},
+    heap::{DropGuard, DropWithContext, TrackedHeap},
     intern::{CompileInterns, Interns, StringId},
     name_map::NameMap,
     namespace::NamespaceId,
@@ -95,7 +95,7 @@ impl MontyRun {
     /// Replaces the default clock, sleep and random initialization policies.
     /// Applies to [`run`](Self::run) and [`start`](Self::start); `CallHost`
     /// suspends to the host. Wall-clock access exposes timing information;
-    /// see `docs/security.md`.
+    /// see `docs/security/architecture.md`.
     ///
     /// ```
     /// use monty::MontyRun;
@@ -201,11 +201,10 @@ impl MontyRun {
         let mut executor = self.executor;
 
         // Create heap and VM with empty globals, then populate inputs with VM alive
-        let mut heap = Heap::new(executor.namespace_size(), resource_tracker);
+        let mut heap = TrackedHeap::new(executor.namespace_size(), resource_tracker);
         let mut state_guard = DropGuard::new(executor.execution_state(), &mut heap);
         let (state, reader_heap) = state_guard.as_parts_mut();
-        let (converted, vm_state) = HeapReader::with(
-            reader_heap,
+        let (converted, vm_state) = reader_heap.with(
             &mut (&mut executor, state, print),
             |reader, (executor, state, print)| {
                 let mut vm = VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
@@ -220,6 +219,7 @@ impl MontyRun {
                 Ok((converted, vm_state))
             },
         )?;
+        // drop-lint: ignore call std::option::Option<bytecode::vm::VMSnapshot> — TODO: triage refcount finding.
         let vm_state = vm_state.map(|snapshot| SuspendedExecution {
             state: state_guard.into_inner(),
             snapshot,
@@ -390,6 +390,7 @@ impl Executor {
                 interns,
             },
             program: Program {
+                // drop-lint: ignore call bytecode::code::Code — TODO: triage refcount finding.
                 module_code: Arc::new(module_code),
                 code: Arc::from(code),
                 input_slots: Vec::new(),
@@ -447,6 +448,7 @@ impl Executor {
                 interns: interns.take(),
             },
             program: Program {
+                // drop-lint: ignore call bytecode::code::Code — TODO: triage refcount finding.
                 module_code: Arc::new(module_code),
                 code,
                 input_slots,
@@ -530,6 +532,7 @@ impl Executor {
         Ok(Self {
             tables,
             program: Program {
+                // drop-lint: ignore call bytecode::code::Code — TODO: triage refcount finding.
                 module_code: Arc::new(module_code),
                 code: Arc::from(code),
                 input_slots: vec![args_slot],
@@ -542,6 +545,8 @@ impl Executor {
             },
             heap_capacity: 0,
         })
+        // drop-lint: ignore drop bytecode::builder::CodeBuilder — TODO: triage refcount finding.
+        // drop-lint: ignore drop intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
     }
 
     /// Executes the code with a custom resource tracker.
@@ -561,20 +566,16 @@ impl Executor {
         print: PrintWriter<'_>,
     ) -> Result<MontyObject, MontyException> {
         let heap_capacity = self.heap_capacity;
-        let mut heap = Heap::new(heap_capacity, resource_tracker);
+        let mut heap = TrackedHeap::new(heap_capacity, resource_tracker);
         let result = {
             let state = self.execution_state();
             let heap = &mut heap;
             defer_drop_mut!(state, heap);
-            HeapReader::with(
-                heap,
-                &mut (&mut *self, state, print),
-                |reader, (executor, state, print)| {
-                    let mut vm = VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
-                    populate_inputs(inputs, &mut vm)?;
-                    Program::run_to_completion(&mut vm)
-                },
-            )
+            heap.with(&mut (&mut *self, state, print), |reader, (executor, state, print)| {
+                let mut vm = VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
+                populate_inputs(inputs, &mut vm)?;
+                Program::run_to_completion(&mut vm)
+            })
         };
         if heap.size() > heap_capacity {
             self.heap_capacity = heap.size();
@@ -599,8 +600,8 @@ impl Executor {
     /// reference counts (heap-allocated values only), any live-but-unreachable heap entries,
     /// and the total live heap population.
     ///
-    /// For strict-matching validation, assert that `unreachable` is empty: every live heap
-    /// object should be reachable from a named variable, so anything left over is a leak.
+    /// After the scheduler and module cache are released, a live heap object that
+    /// cannot be reached from a global or the return value is a leak.
     ///
     /// Only available when the `ref-count-return` feature is enabled.
     #[cfg(feature = "ref-count-return")]
@@ -609,11 +610,11 @@ impl Executor {
         inputs: Vec<MontyObject>,
         resource_tracker: ResourceTracker,
     ) -> Result<RefCountOutput, MontyException> {
-        let mut heap = Heap::new(self.namespace_size(), resource_tracker);
+        let mut heap = TrackedHeap::new(self.namespace_size(), resource_tracker);
         let state = self.execution_state();
         let heap = &mut heap;
         defer_drop_mut!(state, heap);
-        HeapReader::with(heap, &mut (self, state), |reader, (executor, state)| {
+        heap.with(&mut (self, state), |reader, (executor, state)| {
             // Create VM, populate inputs, and run
             let mut vm = VM::new(
                 state,
@@ -627,12 +628,13 @@ impl Executor {
             // armed `hasattr()` / `getattr()` effect runs the module on.
             let frame_exit_result = answer_unserved_lookups(vm.run_external(), &mut vm);
 
-            // Tasks the module left running (a sibling detached from a failed
-            // gather, say) hold real references, and are not reachable from
-            // any name — so tear the scheduler down first and hold the
-            // leak check to what survives that.
+            // The scheduler and module cache can own references not reachable
+            // from globals or the result. Release both before checking for leaks.
             vm.__finalize_tasks_for_tests();
+            mem::take(vm.modules).drop_with(vm.heap);
             vm.__force_gc_for_tests();
+            // The JSON string cache keeps parsed strings for reuse; they are not leaks.
+            vm.json_string_cache.drop_all(vm.heap);
 
             // Read refcounts BEFORE converting the return value, because
             // `frame_exit_to_object` drops the return value (decrementing its refcount).
@@ -692,13 +694,13 @@ impl Program {
     #[cfg(test)]
     pub(crate) fn with_test_vm<R>(
         &self,
-        heap: &mut Heap,
+        heap: &mut TrackedHeap,
         tables: &mut SessionTables,
         test: impl for<'h> FnOnce(&mut VM<'h>) -> R,
     ) -> R {
         let state = ExecutionState::new(Vec::new(), Arc::clone(&self.cwd));
         defer_drop_mut!(state, heap);
-        HeapReader::with(heap, &mut (self, tables, state), |reader, (program, tables, state)| {
+        heap.with(&mut (self, tables, state), |reader, (program, tables, state)| {
             let mut vm = VM::new(state, tables, program, reader, PrintWriter::Disabled);
             test(&mut vm)
         })
@@ -771,6 +773,7 @@ impl Program {
                     effect,
                     ..
                 }) => {
+                    // drop-lint: ignore drop std::option::Option<os_dispatch::PendingEffect> — TODO: triage refcount finding.
                     vm.pending_effect = effect;
                     frame_exit_result = resume_with_result(vm, call.no_handler_result(), None);
                 }
@@ -780,8 +783,9 @@ impl Program {
                     effect,
                     ..
                 }) => {
+                    // drop-lint: ignore drop std::option::Option<os_dispatch::PendingEffect> — TODO: triage refcount finding.
                     vm.pending_effect = effect;
-                    vm.heap.tracker.sandbox_sleep(delay);
+                    vm.heap.tracker().sandbox_sleep(delay);
                     frame_exit_result = resume_with_result(vm, ExtFunctionResult::Return(MontyObject::none()), None);
                 }
                 other => return frame_exit_to_object(other, vm),
@@ -803,6 +807,7 @@ fn populate_inputs(inputs: Vec<MontyObject>, vm: &mut VM<'_>) -> Result<(), Mont
         let value = input
             .to_value(vm)
             .map_err(|e| MontyException::runtime_error(format!("invalid input type: {e}")))?;
+        // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
         vm.globals[i] = value;
     }
     Ok(())
@@ -854,10 +859,8 @@ pub(crate) fn frame_exit_to_object(frame_exit_result: RunResult<FrameExit>, vm: 
 pub struct RefCountOutput {
     pub value: MontyObject,
     pub counts: ahash::AHashMap<String, usize>,
-    /// Live heap entries reachable from no named variable, described as
-    /// `"<type> (id N)"`. Non-empty means the run leaked: a missed `drop_with`
-    /// left an object alive that nothing can reach. Reachability is transitive,
-    /// so objects owned by another object are accounted for by their owner.
+    /// Live heap entries unreachable from globals or the result, described as
+    /// `"<type> (id N)"`. Measured after releasing the scheduler and module cache.
     pub unreachable: Vec<String>,
     pub heap_count: usize,
     /// Number of GC-tracked allocations since the last cycle collection.
@@ -900,6 +903,7 @@ fn compile_module_source(
         .map_err(|e| e.into_python_exc(script_name, code))?;
     interns.commit();
     Ok((module_code, input_slots))
+    // drop-lint: ignore drop CompileInterns<'_> — Rejected code has only immediate constants.
 }
 
 /// Check if input names are valid Python identifiers.

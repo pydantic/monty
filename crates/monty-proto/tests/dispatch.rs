@@ -29,6 +29,7 @@ fn start_external_call(worker: &mut Worker, code: &str) -> WireFunctionCall {
         cwd: "/".to_owned(),
         async_functions: Vec::new().into(),
         stream_async_calls: false,
+        resolve_type_check_imports: false,
     }));
     let (bytes, _) = dispatch_frame(worker, &request);
     let (_, event) = split_turn(&bytes);
@@ -283,6 +284,7 @@ fn feed_with_cwd(worker: &mut Worker, code: &str, cwd: &str) -> (Vec<pb::Print>,
         cwd: cwd.to_owned(),
         async_functions: Vec::new().into(),
         stream_async_calls: false,
+        resolve_type_check_imports: false,
     }));
     let (bytes, outcome) = dispatch_frame(worker, &request);
     assert_eq!(outcome, HandleOutcome::Continue);
@@ -428,6 +430,7 @@ fn inputs_are_injected() {
         cwd: "/".to_owned(),
         async_functions: Vec::new().into(),
         stream_async_calls: false,
+        resolve_type_check_imports: false,
     }));
     let (bytes, outcome) = dispatch_frame(&mut worker, &request);
     assert_eq!(outcome, HandleOutcome::Continue);
@@ -681,6 +684,7 @@ fn turn_events_carry_the_suspension_budget() {
         cwd: "/".to_owned(),
         async_functions: Vec::new().into(),
         stream_async_calls: false,
+        resolve_type_check_imports: false,
     }));
     let (bytes, _) = dispatch_frame(&mut worker, &request);
     let events = decode_full_events(&bytes);
@@ -693,9 +697,15 @@ fn turn_events_carry_the_suspension_budget() {
 // ---------------------------------------------------------------------------
 
 fn configure(worker: &mut Worker, type_check: bool) {
+    configure_with_prelude(worker, type_check, false);
+}
+
+/// [`configure`] with `Configure.import_prelude`, which pool clients set by default.
+fn configure_with_prelude(worker: &mut Worker, type_check: bool, import_prelude: bool) {
     let request = frame_request(pb::client_request::Kind::Configure(pb::Configure {
         script_name: "main.py".to_owned(),
         type_check,
+        import_prelude,
         type_check_format: pb::TypeCheckFormat::Concise.into(),
         monty_version: MONTY_VERSION.to_owned(),
         protocol_version: PROTOCOL_VERSION,
@@ -861,6 +871,7 @@ fn only_host_modules_of_a_type_checked_feed_are_asked_for() {
         cwd: String::new(),
         async_functions: Vec::new().into(),
         stream_async_calls: false,
+        resolve_type_check_imports: false,
     }));
     let (bytes, _) = dispatch_frame(&mut worker, &request);
     assert_eq!(expect_import(split_turn(&bytes).1), "tools");
@@ -1065,6 +1076,44 @@ fn a_repeated_import_rebinds_its_name() {
     insta::assert_snapshot!(expect_typing_error(event), @"main.py:1:1: error[missing-attribute] Module `math` has no member `loads`");
 }
 
+/// The prelude binds its modules without loading them, and the checker resolves the same names.
+#[test]
+fn the_import_prelude_binds_lazy_modules() {
+    let mut worker = Worker::default();
+    configure_with_prelude(&mut worker, true, true);
+    let (_, event) = feed(
+        &mut worker,
+        "import sys\n'json' in sys.modules, 'json' in sys.lazy_modules",
+    );
+    assert_eq!(
+        expect_complete(event),
+        MontyObject::tuple([MontyObject::bool(false), MontyObject::bool(true)])
+    );
+    let (_, event) = feed(&mut worker, "math.sqrt(json.loads('81'))");
+    assert_eq!(expect_complete(event), MontyObject::float(9.0));
+    let (_, event) = feed(&mut worker, "'json' in sys.modules, 'json' in sys.lazy_modules");
+    assert_eq!(
+        expect_complete(event),
+        MontyObject::tuple([MontyObject::bool(true), MontyObject::bool(false)])
+    );
+    let (_, event) = feed(&mut worker, "math.sqrt('4')");
+    insta::assert_snapshot!(expect_typing_error(event), @r#"main.py:1:11: error[invalid-argument-type] Argument to function `sqrt` is incorrect: Expected `SupportsFloat | SupportsIndex`, found `Literal["4"]`"#);
+    // a later binding shadows the prelude's, for the checker as at runtime
+    let (_, event) = feed(&mut worker, "json = 5\njson + 1");
+    assert_eq!(expect_complete(event), MontyObject::int(6));
+}
+
+/// An older client omits `Configure.import_prelude`, so its sessions keep explicit imports.
+#[test]
+fn omitted_import_prelude_requires_explicit_imports() {
+    let mut worker = Worker::default();
+    configure(&mut worker, true);
+    let (_, event) = feed(&mut worker, "math.sqrt(4)");
+    insta::assert_snapshot!(expect_typing_error(event), @"main.py:1:1: error[unresolved-reference] Name `math` used when not defined");
+    let (_, event) = feed(&mut worker, "import math\nmath.sqrt(4)");
+    assert!(matches!(event, pb::worker_event::Kind::Complete(_)), "{event:?}");
+}
+
 #[test]
 fn a_committed_import_carries_into_the_next_feed() {
     let mut worker = Worker::default();
@@ -1216,6 +1265,7 @@ fn feed_inputs(worker: &mut Worker, code: &str, inputs: Vec<(&str, MontyObject)>
         cwd: "/".to_owned(),
         async_functions: Vec::new().into(),
         stream_async_calls: true,
+        resolve_type_check_imports: false,
     }));
     decode_events(&dispatch_frame(worker, &request).0)
 }

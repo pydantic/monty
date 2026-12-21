@@ -2,7 +2,7 @@
 
 Monty implements the `time` module's clocks, `sleep()`, the conversion functions and the four zone constants
 `timezone`, `altzone`, `daylight` and `tzname`.
-The session's [OS policy](../security.md#the-clock) selects the clock, zone, sleep and process-clock
+The session's [OS policy](../security/architecture.md#the-clock) selects the clock, zone, sleep and process-clock
 behavior.
 
 `asyncio.sleep()` is documented in [asyncio.md](asyncio.md); it shares
@@ -143,7 +143,7 @@ Sleep suspensions pause `max_feed_duration` and `max_turn_duration`.
 The pools and CLI instead enforce `max_suspensions` and, for system sleeps, `max_total_sleep`.
 Non-suspending `MontyRun::run` waits inline and enforces neither limit.
 Zero-mode sleeps and zero-delay system `asyncio.sleep()` do not suspend.
-See [resource_limits.md](resource_limits.md#sleep) for accounting and errors.
+See [sleep limits](../resource-limits.md#sleep) for accounting and errors.
 
 ## `time.sleep()` arguments
 

@@ -2,11 +2,12 @@ use std::{
     borrow::Cow,
     fmt::{self, Display, Write},
     mem,
-    num::NonZeroU64,
+    sync::Arc,
 };
 
-use monty_types::{ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject};
-use smallvec::smallvec;
+use monty_types::{
+    ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject, ValidationErrorData,
+};
 
 use crate::{
     args::ArgValues,
@@ -14,15 +15,17 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     fstring::{FormatError, ascii_escape},
-    heap::{
-        ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadOutput,
-    },
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadOutput},
     intern::{Interns, StaticStrings, StringId},
-    modules::copy::{Memo, PyDeepCopy, deep_copy, deep_copy_pair},
+    modules::{
+        copy::{Memo, PyDeepCopy, deep_copy, deep_copy_pair},
+        pydantic,
+    },
     parse::CodeRange,
     source_map::{SourceMap, StackFrameExt},
+    string_builder::StringBuilder,
     types::{
-        BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, TupleVec, Type, TypeRef, allocate_tuple,
+        BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Tuple, TupleVec, Type, TypeRef,
         dict::DictEntry,
         hash_table::{PyHashTable, TableCursor, TableSource},
         instance::{call_class_member, class_lookup, implicit_receiver, is_method_value},
@@ -37,6 +40,13 @@ use crate::{
 pub type RunResult<T> = Result<T, RunError>;
 
 pub use monty_types::{ExcType, unicode_decode_error_msg};
+
+/// Charges diagnostic growth to the tracker and transfers the buffer to the exception.
+pub(crate) fn checked_type_error<T>(vm: &VM<'_>, args: fmt::Arguments<'_>) -> RunResult<T> {
+    let mut message = StringBuilder::new(vm.heap.tracker());
+    message.push_fmt(args)?;
+    Err(SimpleException::new(ExcType::TypeError, Some(message.finish_raw()?)).into())
+}
 
 /// Crate-internal error constructors on [`ExcType`].
 ///
@@ -70,7 +80,7 @@ pub(crate) trait ExcTypeExt: Sized {
         );
         RunError::Exc(ExceptionRaise {
             exc,
-            carried_id: None,
+            instance: None,
             frame: None,
             snippet_frame: None,
             hide_caret: true, // CPython doesn't show carets for attribute GET errors
@@ -108,7 +118,7 @@ pub(crate) trait ExcTypeExt: Sized {
         );
         RunError::Exc(ExceptionRaise {
             exc,
-            carried_id: None,
+            instance: None,
             frame: None,
             snippet_frame: None,
             hide_caret: true, // CPython doesn't show carets for attribute GET errors
@@ -147,7 +157,7 @@ pub(crate) trait ExcTypeExt: Sized {
         let exc = SimpleException::new_msg(ExcType::AttributeError, msg);
         RunError::Exc(ExceptionRaise {
             exc,
-            carried_id: None,
+            instance: None,
             frame: None,
             snippet_frame: None,
             hide_caret: true, // CPython doesn't show carets for attribute GET errors
@@ -397,6 +407,7 @@ pub(crate) trait ExcTypeExt: Sized {
             }
             Err(err @ RunError::UncatchableExc(_)) => err,
             Err(_) => SimpleException::new_msg(ExcType::KeyError, format!("<{}>", key.py_type_name(vm))).into(),
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage RunError discard
         }
     }
 
@@ -983,6 +994,19 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
+    /// Creates CPython's `PurePath` segment TypeError:
+    /// `argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{type}'`.
+    #[must_use]
+    fn type_error_pathlike_str(type_name: &str) -> RunError {
+        SimpleException::new_msg(
+            ExcType::TypeError,
+            format!(
+                "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{type_name}'"
+            ),
+        )
+        .into()
+    }
+
     /// Creates the `dir_fd` converter TypeError:
     /// `argument should be integer or None, not {type}`
     #[must_use]
@@ -1100,22 +1124,16 @@ pub(crate) trait ExcTypeExt: Sized {
 
     /// Creates a TypeError for **kwargs argument that is not a mapping.
     ///
-    /// Matches CPython's format: `{name}() argument after ** must be a mapping, not {type_name}`
     #[must_use]
-    fn type_error_kwargs_not_mapping(name: &str, type_name: &str) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("{name}() argument after ** must be a mapping, not {type_name}"),
-        )
-        .into()
+    fn type_error_kwargs_not_mapping(type_name: &str) -> RunError {
+        Self::type_error(format!("Value after ** must be a mapping, not {type_name}"))
     }
 
     /// Creates a TypeError for `{**x}` dict-literal unpacking where `x` is not a mapping.
     ///
     /// Matches CPython's format: `'{type_name}' object is not a mapping`
     ///
-    /// Note: this differs from [`type_error_kwargs_not_mapping`] which is used for
-    /// function-call `**kwargs` and includes the function name in the message.
+    /// Unlike [`Self::type_error_kwargs_not_mapping`], this is for literals rather than calls.
     #[must_use]
     fn type_error_not_mapping(type_: &str) -> RunError {
         SimpleException::new_msg(ExcType::TypeError, format!("'{type_}' object is not a mapping")).into()
@@ -1198,8 +1216,10 @@ pub(crate) trait ExcTypeExt: Sized {
         let repr = match key.py_repr(vm) {
             Ok(repr_value) => {
                 defer_drop!(repr_value, vm);
+                // drop-lint: ignore call std::result::Result<&str, exception_private::RunError> -- TODO: triage
                 repr_value
                     .try_as_str(vm)
+                    // drop-lint: ignore drop RunError -- TODO: triage
                     .map_or_else(|_| format!("<{}>", key.py_type_name(vm)), str::to_owned)
             }
             Err(err) => return err,
@@ -1219,6 +1239,20 @@ pub(crate) trait ExcTypeExt: Sized {
     /// A datetime or time component outside Python's non-leap-second range.
     fn second_out_of_range(second: impl fmt::Display) -> RunError {
         Self::value_error(format_args!("second must be in 0..59, not {second}"))
+    }
+
+    /// A bytearray cannot change size while a caller holds its buffer.
+    fn buffer_error_resize() -> RunError {
+        SimpleException::new_msg(
+            ExcType::BufferError,
+            "Existing exports of data: object cannot be re-sized",
+        )
+        .into()
+    }
+
+    /// Reading or assigning a byte outside the buffer.
+    fn index_error_bytearray_out_of_range() -> RunError {
+        Self::index_error("bytearray index out of range")
     }
 
     /// Creates a generic `IndexError` with a custom message.
@@ -1374,7 +1408,7 @@ pub(crate) trait ExcTypeExt: Sized {
     /// Creates the ValueError `itertools.tee` raises for a negative `n`.
     #[must_use]
     fn tee_negative_n() -> RunError {
-        Self::value_error("n must be >= 0")
+        Self::value_error("n cannot be negative")
     }
 
     /// Creates the ValueError `itertools.product` raises for a negative `repeat`.
@@ -1476,15 +1510,13 @@ pub(crate) trait ExcTypeExt: Sized {
     }
 
     /// Creates a TypeError for a user `__iter__` returning a non-iterator.
-    ///
-    /// Matches CPython's format: `TypeError: iter() returned non-iterator of type '{type}'`
     #[must_use]
-    fn type_error_iter_returned_non_iterator(type_: &str) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("iter() returned non-iterator of type '{type_}'"),
-        )
-        .into()
+    fn type_error_iter_returned_non_iterator(iterable: Option<&str>, result: &str) -> RunError {
+        Self::type_error(if let Some(iterable) = iterable {
+            format!("{iterable}.__iter__() must return an iterator, not {result}")
+        } else {
+            format!("iter() returned non-iterator of type '{result}'")
+        })
     }
 
     /// Creates a TypeError for non-iterable type in PEP 448 `*value` literal unpack.
@@ -1522,8 +1554,13 @@ pub(crate) trait ExcTypeExt: Sized {
 
     /// Reports an invalid result from an integer conversion hook.
     #[must_use]
-    fn type_error_non_int_return(dunder: &str, type_: &str) -> RunError {
-        Self::type_error(format!("{dunder} returned non-int (type {type_})"))
+    fn type_error_bad_dunder_return(
+        owner: impl fmt::Display,
+        dunder: &str,
+        expected: &str,
+        got: impl fmt::Display,
+    ) -> RunError {
+        Self::type_error(format!("{owner}.{dunder}() must return {expected}, not {got}"))
     }
 
     /// Reports a non-numeric argument to a real-valued math function.
@@ -1607,18 +1644,6 @@ pub(crate) trait ExcTypeExt: Sized {
     #[must_use]
     fn value_error_slice_step_zero() -> RunError {
         SimpleException::new_msg(ExcType::ValueError, "slice step cannot be zero").into()
-    }
-
-    /// Creates a TypeError for slice indices that are not integers or None.
-    ///
-    /// Matches CPython's format: `TypeError: slice indices must be integers or None or have an __index__ method`
-    #[must_use]
-    fn type_error_slice_indices() -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            "slice indices must be integers or None or have an __index__ method",
-        )
-        .into()
     }
 
     /// Creates a RuntimeError for dict mutation during iteration.
@@ -1802,13 +1827,6 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::ValueError, message).into()
     }
 
-    /// C's `PyArg_ParseTuple` arity error for a fixed-arity method: `function takes
-    /// exactly 2 arguments (1 given)`.
-    fn type_error_function_exact(expected: usize, actual: usize) -> RunError {
-        let plural = if expected == 1 { "argument" } else { "arguments" };
-        Self::type_error(format!("function takes exactly {expected} {plural} ({actual} given)"))
-    }
-
     /// Creates an IndexError for list index out of range (getitem).
     ///
     /// Matches CPython's format: `IndexError('list index out of range')`
@@ -1931,7 +1949,7 @@ pub(crate) trait ExcTypeExt: Sized {
         let exc = SimpleException::new_msg(ExcType::ModuleNotFoundError, msg).with_name(module_name);
         RunError::Exc(ExceptionRaise {
             exc,
-            carried_id: None,
+            instance: None,
             frame: None,
             snippet_frame: None,
             hide_caret: true, // CPython doesn't show carets for module not found errors
@@ -1961,6 +1979,16 @@ pub(crate) trait ExcTypeExt: Sized {
     #[must_use]
     fn zero_division() -> SimpleException {
         SimpleException::new_msg(ExcType::ZeroDivisionError, "division by zero")
+    }
+
+    /// A user `__len__` returned a negative integer, including one beyond i64.
+    fn value_error_negative_len() -> RunError {
+        Self::value_error("__len__() should return >= 0")
+    }
+
+    /// An explicit `__bool__ = None` opts out of truth testing.
+    fn type_error_not_boolean(type_name: &str) -> RunError {
+        Self::type_error(format!("'{type_name}' cannot be interpreted as a boolean"))
     }
 
     /// Creates an OverflowError for an int too large for an index-sized integer.
@@ -2123,13 +2151,16 @@ pub(crate) trait ExcTypeExt: Sized {
     /// Matches CPython 3.11+'s `sys.int_max_str_digits` error message.
     #[must_use]
     fn value_error_int_too_large_for_str() -> RunError {
-        SimpleException::new_msg(
-            ExcType::ValueError,
-            format!(
-                "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit"
-            ),
+        SimpleException::new_msg(ExcType::ValueError, Self::int_too_large_for_str_message()).into()
+    }
+
+    /// The message of [`value_error_int_too_large_for_str`](Self::value_error_int_too_large_for_str),
+    /// for errors that quote it.
+    #[must_use]
+    fn int_too_large_for_str_message() -> String {
+        format!(
+            "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit"
         )
-        .into()
     }
 
     /// Creates a ValueError when a decimal string has too many digits for `int()` conversion.
@@ -2240,6 +2271,11 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::OverflowError, msg).into()
     }
 
+    /// `OverflowError: Python int too large for C size_t`, from Argument Clinic.
+    fn overflow_c_size_t() -> RunError {
+        Self::overflow_error("Python int too large for C size_t")
+    }
+
     /// `OverflowError: Python int too large for C unsigned long`, from Argument
     /// Clinic's `unsigned_long` converter on an int beyond `u64`.
     #[must_use]
@@ -2316,18 +2352,6 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(
             ExcType::TypeError,
             format!("'{type_}' object cannot be interpreted as an integer"),
-        )
-        .into()
-    }
-
-    /// The `TypeError` CPython's `_PyTime_FromSecondsObject` raises for a
-    /// non-numeric length (`time.sleep`): `'{type}' object cannot be
-    /// interpreted as an integer or float`.
-    #[must_use]
-    fn type_error_not_integer_or_float(type_: &str) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("'{type_}' object cannot be interpreted as an integer or float"),
         )
         .into()
     }
@@ -2428,6 +2452,14 @@ pub(crate) trait ExcTypeExt: Sized {
             format!("sequence item {index}: expected str instance, {item_type} found"),
         )
         .into()
+    }
+
+    /// Creates a TypeError when a bytes join encounters an incompatible item.
+    #[must_use]
+    fn type_error_bytes_join_item(index: usize, item_type: &str) -> RunError {
+        Self::type_error(format!(
+            "sequence item {index}: expected a bytes-like object, {item_type} found"
+        ))
     }
 
     /// Creates a TypeError for `str.translate()` when a mapping returns something other than an int, `None` or str.
@@ -2785,6 +2817,23 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::RePatternError, msg).into()
     }
 
+    /// The error for a regex subject that is neither a string nor a bytes-like object.
+    #[must_use]
+    fn re_subject_type(type_name: impl fmt::Display) -> RunError {
+        Self::type_error(format_args!("expected string or bytes-like object, got '{type_name}'"))
+    }
+
+    /// Creates the mixed `str`/`bytes` error raised by regex matching.
+    #[must_use]
+    fn re_subject_mismatch(bytes_pattern: bool) -> RunError {
+        let msg = if bytes_pattern {
+            "cannot use a bytes pattern on a string-like object"
+        } else {
+            "cannot use a string pattern on a bytes-like object"
+        };
+        Self::type_error(msg)
+    }
+
     /// Creates a `json.JSONDecodeError` with CPython-compatible location suffix,
     /// formatted as `{message}: line {line} column {column} (char {index})`.
     ///
@@ -2923,14 +2972,9 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
-    /// Creates a TypeError for slice indices that are not integers, where `None`
-    /// is *not* accepted either.
-    ///
-    /// Used by `index()`-style bounds (`deque.index`), which — unlike real slicing —
-    /// treat an explicit `None` as a bad argument rather than "use the default".
-    /// Matches CPython's format: `TypeError: slice indices must be integers or have an __index__ method`
+    /// Creates a TypeError for an invalid slice index or sequence-search bound.
     #[must_use]
-    fn type_error_slice_indices_no_none() -> RunError {
+    fn type_error_slice_indices() -> RunError {
         SimpleException::new_msg(
             ExcType::TypeError,
             "slice indices must be integers or have an __index__ method",
@@ -3063,20 +3107,17 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
+    /// `TypeError: 'X' object is not an instance of 'Y'`, PyO3's wording for a
+    /// failed downcast in pydantic-core; `None` reads `'None' is not an instance of 'Y'`.
+    #[must_use]
+    fn type_error_not_instance(type_: &str, expected: &str) -> RunError {
+        SimpleException::new_msg(ExcType::TypeError, not_instance_msg(type_, expected)).into()
+    }
+
     /// `TypeError: integer argument expected, got 'X'` — `BytesIO.readlines(hint)`.
     #[must_use]
     fn type_error_integer_argument_expected(type_: &str) -> RunError {
         SimpleException::new_msg(ExcType::TypeError, format!("integer argument expected, got '{type_}'")).into()
-    }
-
-    /// `TypeError: a bytes-like object is required, not 'X'`.
-    #[must_use]
-    fn type_error_bytes_like_required(type_: &str) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("a bytes-like object is required, not '{type_}'"),
-        )
-        .into()
     }
 
     /// `TypeError: string argument expected, got 'X'` — `StringIO.write()`.
@@ -3139,14 +3180,43 @@ pub(crate) trait ExcTypeExt: Sized {
     fn type_error_takes_no_arguments(name: &str) -> RunError {
         SimpleException::new_msg(ExcType::TypeError, format!("{name}() takes no arguments")).into()
     }
+
+    /// `OverflowError: can't convert negative int to unsigned`, for a negative unsigned argument.
+    #[must_use]
+    fn overflow_error_negative_unsigned() -> RunError {
+        SimpleException::new_msg(ExcType::OverflowError, "can't convert negative int to unsigned").into()
+    }
+
+    /// [`Self::type_error_not_instance`] for a named argument: `argument 'a': 'X' object is not ...`.
+    #[must_use]
+    fn type_error_arg_not_instance(arg: &str, type_: &str, expected: &str) -> RunError {
+        SimpleException::new_msg(
+            ExcType::TypeError,
+            format!("argument '{arg}': {}", not_instance_msg(type_, expected)),
+        )
+        .into()
+    }
+}
+
+/// The body of PyO3's downcast error, which names `None` without "object".
+fn not_instance_msg(type_: &str, expected: &str) -> String {
+    if type_ == "NoneType" {
+        format!("'None' is not an instance of '{expected}'")
+    } else {
+        format!("'{type_}' object is not an instance of '{expected}'")
+    }
 }
 
 impl ExcTypeExt for ExcType {}
 
 /// The constructor of every native exception class, for the native type table.
 pub(crate) fn exc_new(ty: Type, vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let (pos_vec, kwargs) = args.into_vec_parts();
     let exc_type = ty.exc_type().expect("exception types carry their ExcType");
+    if matches!(exc_type, ExcType::PydanticUserError | ExcType::PydanticSchemaGenerationError) {
+        let exc = pydantic::errors::new_user_error(exc_type, args, vm)?;
+        return Ok(Value::allocate(PyException::from_simple_exception(&exc, vm), vm.heap));
+    }
+    let (pos_vec, kwargs) = args.into_vec_parts();
     let exc = PyException {
         class: OwnedTypeRef::Native(ty),
         exc_type,
@@ -3196,6 +3266,16 @@ pub(crate) struct ExceptionChain {
     pub(crate) context: Option<HeapId>,
     /// Set by `raise ... from`, hiding the context in a chained traceback.
     pub(crate) suppress_context: bool,
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for ExceptionChain {
+    fn drop_with(self, ctx: &mut C) {
+        let Self { cause, context, .. } = self;
+        for id in cause.into_iter().chain(context) {
+            ctx.dec_ref(id);
+        }
+        // drop-lint: ignore drop ExceptionChain -- Both owned IDs were released above.
+    }
 }
 
 impl fmt::Display for SimpleException {
@@ -3280,6 +3360,20 @@ impl SimpleException {
 
     /// Returns the exception formatted as Python would repr it.
     pub fn py_repr_fmt(&self, f: &mut impl Write) -> fmt::Result {
+        // pydantic's `ValidationError.__repr__` is its `__str__`: the error listing.
+        if self.exc_type == ExcType::ValidationError
+            && let Some(message) = &self.arg
+        {
+            return f.write_str(message);
+        }
+        // A `PydanticUserError` shows its class name and `message`, without the URL `str()` adds.
+        if let ExcData::PydanticUser(data) = &self.data {
+            let type_str: &'static str = self.exc_type.into();
+            let class_name = type_str.rsplit('.').next().unwrap_or(type_str);
+            write!(f, "{class_name}(")?;
+            string_repr_fmt(&data.message, f)?;
+            return f.write_char(')');
+        }
         let type_str: &'static str = self.exc_type.into();
         write!(f, "{type_str}(")?;
 
@@ -3329,7 +3423,7 @@ impl ExceptionArgs {
             1 => Self::OneValue(values.remove(0)),
             _ => {
                 let items = TupleVec::from_vec(values);
-                let tuple_val = allocate_tuple(items, vm.heap);
+                let tuple_val = Tuple::allocate(items, vm.heap);
                 let tuple_id = tuple_val.into_ref_id().expect("tuple is a heap reference");
                 Self::Tuple(tuple_id)
             }
@@ -3337,13 +3431,13 @@ impl ExceptionArgs {
     }
 
     /// Clones the exception args, incrementing heap refcounts if needed.
-    pub(crate) fn clone_with_heap(&self, heap: &Heap) -> Self {
+    pub(crate) fn clone_with_heap(&self, heap: &impl ContainsHeap) -> Self {
         match self {
             Self::Empty => Self::Empty,
             Self::OneStr(s) => Self::OneStr(s.clone()),
             Self::OneValue(v) => Self::OneValue(v.clone_with_heap(heap)),
             Self::Tuple(id) => {
-                heap.inc_ref(*id);
+                heap.heap().inc_ref(*id);
                 Self::Tuple(*id)
             }
         }
@@ -3372,7 +3466,7 @@ impl ExceptionArgs {
                         }
                         Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => Err(err),
                         Err(RunError::Exc(exc)) => {
-                            vm.discard_carried_exception(&exc);
+                            exc.drop_with(vm);
                             Ok(Some("<exception str() failed>".to_owned()))
                         }
                     }
@@ -3407,7 +3501,7 @@ impl ExceptionArgs {
                                 }
                                 Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => Err(err),
                                 Err(RunError::Exc(exc)) => {
-                                    vm.discard_carried_exception(&exc);
+                                    exc.drop_with(vm);
                                     Ok(Some("<exception str() failed>".to_owned()))
                                 }
                             }
@@ -3424,7 +3518,7 @@ impl ExceptionArgs {
                             }
                             Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => Err(err),
                             Err(RunError::Exc(exc)) => {
-                                vm.discard_carried_exception(&exc);
+                                exc.drop_with(vm);
                                 Ok(Some("<exception str() failed>".to_owned()))
                             }
                         }
@@ -3432,6 +3526,7 @@ impl ExceptionArgs {
                 }
             }
         }
+        // drop-lint: ignore 3 drop std::result::Result<value::Value, exception_private::RunError> -- inner value/error consumed in every arm
     }
 }
 
@@ -3440,8 +3535,9 @@ impl<C: ContainsHeap> DropWithContext<C> for ExceptionArgs {
         match self {
             Self::Empty | Self::OneStr(_) => {}
             Self::OneValue(v) => v.drop_with(context),
-            Self::Tuple(id) => context.heap_mut().dec_ref(id),
+            Self::Tuple(id) => context.dec_ref(id),
         }
+        // drop-lint: ignore drop ExceptionArgs -- DropWithContext::drop_with consumes self
     }
 }
 
@@ -3508,6 +3604,7 @@ impl From<DumpedPyException> for PyException {
             chain: dumped.chain,
             attrs: dumped.attrs,
         }
+        // drop-lint: ignore drop std::boxed::Box<value::Value> -- *value moved into ExceptionArgs::OneValue
     }
 }
 
@@ -3549,7 +3646,10 @@ impl PyException {
             let dict = attrs.get_or_insert_with(Dict::new);
             let key = Value::from_str("name", vm.heap);
             let val = Value::from_str(name.as_str(), vm.heap);
-            let _ = dict.set_without_growth_check(key, val, vm);
+            match dict.set_without_growth_check(key, val, vm) {
+                Ok(old) => old.drop_with(vm),
+                Err(err) => err.drop_with(vm),
+            }
         }
         if let Some(arg) = exc.arg.as_deref() {
             let attr_name = match exc.exc_type {
@@ -3561,7 +3661,10 @@ impl PyException {
                 let dict = attrs.get_or_insert_with(Dict::new);
                 let key = Value::from_str(attr_name, vm.heap);
                 let val = Value::from_str(arg, vm.heap);
-                let _ = dict.set_without_growth_check(key, val, vm);
+                match dict.set_without_growth_check(key, val, vm) {
+                Ok(old) => old.drop_with(vm),
+                Err(err) => err.drop_with(vm),
+            }
             }
         }
         Self {
@@ -3588,7 +3691,10 @@ impl PyException {
         args.drop_with(vm);
         let arg = match res {
             Ok(s) => s,
-            Err(RunError::Exc(_)) => Some("<exception str() failed>".to_owned()),
+            Err(RunError::Exc(exc)) => {
+                exc.drop_with(vm);
+                Some("<exception str() failed>".to_owned())
+            }
             Err(terminal) => return Err(terminal),
         };
         Ok(SimpleException {
@@ -3715,7 +3821,10 @@ impl PyException {
         } else {
             let mut dict = Dict::new();
             let key = Value::from_str("value", vm.heap);
-            let _ = dict.set_without_growth_check(key, value.clone_with_heap(vm.heap), vm);
+            match dict.set_without_growth_check(key, value.clone_with_heap(vm.heap), vm) {
+                Ok(old) => old.drop_with(vm),
+                Err(err) => err.drop_with(vm),
+            }
             (ExceptionArgs::OneValue(value), Some(dict))
         };
         Self {
@@ -3755,7 +3864,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 exc.attrs.as_ref().map(Dict::has_refs),
             )
         };
-        vm.heap.tracker.check_allocation(extra_bytes)?;
+        vm.heap.tracker().check_allocation(extra_bytes)?;
         let attrs = if let Some(contains_refs) = contains_refs {
             let table = ExceptionAttrsSource(self).copy_table(vm)?;
             Some(Dict::from_table(table, contains_refs))
@@ -3775,7 +3884,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
 
     /// Computes `str(exc)` as a Python `str` `Value`.
     fn py_str_value(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        vm.heap.tracker.check_memory_time()?;
+        vm.heap.tracker().check_memory_time()?;
         let (exc_type, args_copy) = {
             let exc = self.get(vm.heap);
             (exc.exc_type, exc.args.clone_with_heap(vm.heap))
@@ -3786,10 +3895,10 @@ impl<'h> HeapObjectRead<'h, PyException> {
             ExceptionArgs::OneStr(s) => {
                 if exc_type == ExcType::KeyError {
                     let repr_str = StringRepr(s).to_string();
-                    vm.heap.tracker.check_allocation(repr_str.len())?;
+                    vm.heap.tracker().check_allocation(repr_str.len())?;
                     Ok(Value::from_str(repr_str, vm.heap))
                 } else {
-                    vm.heap.tracker.check_allocation(s.len())?;
+                    vm.heap.tracker().check_allocation(s.len())?;
                     Ok(Value::from_str(s.clone(), vm.heap))
                 }
             }
@@ -3797,7 +3906,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 if let Some(s) = v.as_str(vm) {
                     if exc_type == ExcType::KeyError {
                         let repr_str = StringRepr(s).to_string();
-                        vm.heap.tracker.check_allocation(repr_str.len())?;
+                        vm.heap.tracker().check_allocation(repr_str.len())?;
                         Ok(Value::from_str(repr_str, vm.heap))
                     } else {
                         Ok(v.clone_with_heap(vm.heap))
@@ -3830,7 +3939,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
                         if let Some(s) = item.as_str(vm) {
                             if exc_type == ExcType::KeyError {
                                 let repr_str = StringRepr(s).to_string();
-                                vm.heap.tracker.check_allocation(repr_str.len())?;
+                                vm.heap.tracker().check_allocation(repr_str.len())?;
                                 Ok(Value::from_str(repr_str, vm.heap))
                             } else {
                                 Ok(item.clone_with_heap(vm.heap))
@@ -3860,8 +3969,8 @@ impl<'h> HeapObjectRead<'h, PyException> {
 
     /// Formats `repr(exc)` into a writer.
     fn repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        vm.heap.tracker.check_memory_time()?;
-        let (type_name, args_copy) = {
+        vm.heap.tracker().check_memory_time()?;
+        let (type_name, args_copy, data_copy) = {
             let exc = self.get(vm.heap);
             let name = match exc.class {
                 OwnedTypeRef::Native(ty) => ty.name().to_owned(),
@@ -3870,9 +3979,22 @@ impl<'h> HeapObjectRead<'h, PyException> {
                     _ => "Exception".to_owned(),
                 },
             };
-            (name, exc.args.clone_with_heap(vm.heap))
+            (name, exc.args.clone_with_heap(vm.heap), exc.data.clone())
         };
         defer_drop!(args_copy, vm);
+        // pydantic's `ValidationError.__repr__` is its `__str__`: the error listing.
+        if self.get(vm.heap).exc_type == ExcType::ValidationError
+            && let ExceptionArgs::OneStr(message) = &args_copy
+        {
+            return Ok(f.write_str(message)?);
+        }
+        // A `PydanticUserError` shows its class name and `message`, without the URL `str()` adds.
+        if let ExcData::PydanticUser(data) = &data_copy {
+            let class_name = type_name.rsplit('.').next().unwrap_or(&type_name);
+            write!(f, "{class_name}(")?;
+            string_repr_fmt(&data.message, f)?;
+            return Ok(f.write_char(')')?);
+        }
         write!(f, "{type_name}(")?;
         match args_copy {
             ExceptionArgs::Empty => {}
@@ -3893,7 +4015,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 };
                 let mut all_strings = true;
                 for i in 0..len {
-                    vm.heap.tracker.check_memory_time_every(i)?;
+                    vm.heap.tracker().check_memory_time_every(i)?;
                     let is_str = match vm.heap.get(*id) {
                         HeapData::Tuple(t) => t.as_slice()[i].as_str(vm).is_some(),
                         _ => false,
@@ -3905,7 +4027,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 }
                 if all_strings {
                     for i in 0..len {
-                        vm.heap.tracker.check_memory_time_every(i)?;
+                        vm.heap.tracker().check_memory_time_every(i)?;
                         if i > 0 {
                             f.write_str(", ")?;
                         }
@@ -3919,7 +4041,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
                     let mut guard = vm.recursion_guard()?;
                     let vm = &mut *guard;
                     for i in 0..len {
-                        vm.heap.tracker.check_memory_time_every(i)?;
+                        vm.heap.tracker().check_memory_time_every(i)?;
                         if i > 0 {
                             f.write_str(", ")?;
                         }
@@ -4025,7 +4147,24 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 {
                     return Some(CallResult::Value(Value::None));
                 }
-                return None;
+                return match &exc.data {
+                    ExcData::Validation(data) => pydantic::errors::getattr(data, attr, vm),
+                    ExcData::PydanticUser(data) => pydantic::errors::user_error_getattr(data, attr, vm),
+                    _ => None,
+                }
+                .map(CallResult::Value);
+            }
+        }
+
+        {
+            let exc = self.get(vm.heap);
+            match &exc.data {
+                ExcData::Validation(_) => return Some(CallResult::Value(vm.heap.get_empty_tuple())),
+                ExcData::PydanticUser(data) => {
+                    let msg = Value::from_str(data.message.as_str(), vm.heap);
+                    return Some(CallResult::Value(Tuple::allocate(smallvec::smallvec![msg], vm.heap)));
+                }
+                _ => {}
             }
         }
 
@@ -4036,7 +4175,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
         let tuple_val = match old_args {
             ExceptionArgs::Tuple(id) => {
                 let exc = self.get_mut(vm.heap);
-                exc.args = ExceptionArgs::Tuple(id);
+                mem::replace(&mut exc.args, ExceptionArgs::Tuple(id)).drop_with(vm);
                 vm.heap.inc_ref(id);
                 Value::Ref(id)
             }
@@ -4044,26 +4183,26 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 let t = vm.heap.get_empty_tuple();
                 if let Value::Ref(id) = t {
                     let exc = self.get_mut(vm.heap);
-                    exc.args = ExceptionArgs::Tuple(id);
+                    mem::replace(&mut exc.args, ExceptionArgs::Tuple(id)).drop_with(vm);
                     vm.heap.inc_ref(id);
                 }
                 t
             }
             ExceptionArgs::OneStr(s) => {
                 let str_val = Value::from_str(s, vm.heap);
-                let t = allocate_tuple(smallvec![str_val], vm.heap);
+                let t = Tuple::allocate(smallvec::smallvec![str_val], vm.heap);
                 if let Value::Ref(id) = t {
                     let exc = self.get_mut(vm.heap);
-                    exc.args = ExceptionArgs::Tuple(id);
+                    mem::replace(&mut exc.args, ExceptionArgs::Tuple(id)).drop_with(vm);
                     vm.heap.inc_ref(id);
                 }
                 t
             }
             ExceptionArgs::OneValue(val) => {
-                let t = allocate_tuple(smallvec![val], vm.heap);
+                let t = Tuple::allocate(smallvec::smallvec![val], vm.heap);
                 if let Value::Ref(id) = t {
                     let exc = self.get_mut(vm.heap);
-                    exc.args = ExceptionArgs::Tuple(id);
+                    mem::replace(&mut exc.args, ExceptionArgs::Tuple(id)).drop_with(vm);
                     vm.heap.inc_ref(id);
                 }
                 t
@@ -4077,7 +4216,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
         let name_str = name.as_str(vm);
         if name_str == "args" {
             let items: TupleVec = collect_owned_iterable(value, vm)?;
-            let tuple_val = allocate_tuple(items, vm.heap);
+            let tuple_val = Tuple::allocate(items, vm.heap);
             let tuple_id = tuple_val.into_ref_id().expect("tuple is a heap reference");
             let old_args = {
                 let exc = self.get_mut(vm.heap);
@@ -4152,13 +4291,13 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 Ok(old) => old,
                 Err(err) => {
                     let exc = self.get_mut(vm.heap);
-                    exc.attrs = Some(attrs);
+                    mem::replace(&mut exc.attrs, Some(attrs)).drop_with(vm);
                     return Err(err);
                 }
             };
             {
                 let exc = self.get_mut(vm.heap);
-                exc.attrs = Some(attrs);
+                mem::replace(&mut exc.attrs, Some(attrs)).drop_with(vm);
             }
             if let Some(old) = old_val {
                 old.drop_with(vm);
@@ -4171,10 +4310,6 @@ impl<'h> HeapObjectRead<'h, PyException> {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, PyException> {
     fn py_type(&self, vm: &VM<'h>) -> TypeRef {
         self.get(vm.heap).class.borrow()
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(None)
     }
 
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -4241,7 +4376,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, PyException> {
                 exc_ref.attrs.as_ref().map(Dict::len),
             )
         };
-        vm.heap.tracker.check_allocation(extra_bytes)?;
+        vm.heap.tracker().check_allocation(extra_bytes)?;
         let (class, args_to_copy, data) = {
             let exc_ref = self.get(vm.heap);
             (
@@ -4273,13 +4408,11 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, PyException> {
                     HeapData::Tuple(t) => t.as_slice().len(),
                     _ => 0,
                 };
-                vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
+                vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
                 let mut copied_items = TupleVec::with_capacity(len);
                 for i in 0..len {
-                    if let Err(err) = vm.heap.tracker.check_memory_time_every(i) {
-                        for c in copied_items {
-                            c.drop_with(vm);
-                        }
+                    if let Err(err) = vm.heap.tracker().check_memory_time_every(i) {
+                        copied_items.drop_with(vm);
                         return Err(err.into());
                     }
                     let item = match vm.heap.get(*tuple_id) {
@@ -4291,28 +4424,27 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, PyException> {
                     match res {
                         Ok(copied) => copied_items.push(copied),
                         Err(err) => {
-                            for c in copied_items {
-                                c.drop_with(vm);
-                            }
+                            copied_items.drop_with(vm);
                             return Err(err);
                         }
                     }
                 }
-                let tuple_val = allocate_tuple(copied_items, vm.heap);
+                let tuple_val = Tuple::allocate(copied_items, vm.heap);
                 let copied_id = tuple_val.into_ref_id().expect("tuple is a heap reference");
                 ExceptionArgs::Tuple(copied_id)
             }
         };
 
         // Attach args & data early so they are freed on error
-        {
+        let prev_args = {
             let HeapReadOutput::Exception(copy_exc) = vm.heap.read(copy_id) else {
                 unreachable!("allocated an exception");
             };
             let exc_mut = copy_exc.get_mut(vm.heap);
-            exc_mut.args = copied_args;
             exc_mut.data = data;
-        }
+            mem::replace(&mut exc_mut.args, copied_args)
+        };
+        prev_args.drop_with(vm);
 
         // 2. Deep-copy attrs if any
         if let Some(expected_len) = attrs_len {
@@ -4320,17 +4452,18 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, PyException> {
                 let HeapReadOutput::Exception(copy_exc) = vm.heap.read(copy_id) else {
                     unreachable!("allocated an exception");
                 };
-                copy_exc.get_mut(vm.heap).attrs = Some(Dict::new());
+                mem::replace(&mut copy_exc.get_mut(vm.heap).attrs, Some(Dict::new())).drop_with(vm);
             }
             if expected_len > 0 {
                 let mut cursor = TableCursor::new(expected_len);
                 for index in 0.. {
-                    vm.heap.tracker.check_time_every(index)?;
+                    vm.heap.tracker().check_time_every(index)?;
                     let opt_pair = {
                         let exc_ref = self.get(vm.heap);
                         exc_ref
                             .attrs
                             .as_ref()
+                            // drop-lint: ignore call std::result::Result<std::option::Option<(value::Value, value::Value)>, exception_private::RunError> -- Option::transpose preserves ownership
                             .and_then(|d| d.clone_next_pair(&mut cursor, vm.heap).transpose())
                     };
                     let Some(pair_res) = opt_pair else {
@@ -4349,7 +4482,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, PyException> {
                         let HeapReadOutput::Exception(copy_exc) = vm.heap.read(copy_id) else {
                             unreachable!("allocated an exception");
                         };
-                        copy_exc.get_mut(vm.heap).attrs = Some(attrs);
+                        mem::replace(&mut copy_exc.get_mut(vm.heap).attrs, Some(attrs)).drop_with(vm);
                     }
                     if let Some(replaced) = set_res? {
                         replaced.drop_with(vm);
@@ -4366,6 +4499,43 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, PyException> {
     }
 }
 
+impl<'h> HeapObjectRead<'h, PyException> {
+    /// Returns the single string argument if this exception holds one.
+    pub(crate) fn simple_arg(&self, vm: &VM<'h>) -> Option<String> {
+        let exc = self.get(vm.heap);
+        match &exc.args {
+            ExceptionArgs::OneStr(s) => Some(s.clone()),
+            ExceptionArgs::OneValue(v) => v.as_str(vm).map(str::to_owned),
+            ExceptionArgs::Tuple(id) => match vm.heap.get(*id) {
+                HeapData::Tuple(t) => match t.as_slice() {
+                    [single] => single.as_str(vm).map(str::to_owned),
+                    _ => None,
+                },
+                _ => None,
+            },
+            ExceptionArgs::Empty => None,
+        }
+    }
+
+    /// Share the payload so validation methods can allocate while reading it.
+    /// Host exceptions without structured data must fail before argument binding.
+    pub(crate) fn validation_data(
+        &self,
+        method: &str,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<(Arc<ValidationErrorData>, ArgValues)> {
+        let exc = self.get(vm.heap);
+        if let ExcData::Validation(data) = &exc.data {
+            Ok((Arc::clone(data), args))
+        } else {
+            let type_name: &'static str = exc.exc_type.into();
+            args.drop_with(vm);
+            Err(ExcType::attribute_error(type_name, method))
+        }
+    }
+}
+
 /// A new reference to a chained exception, or `None`.
 fn chained_value(id: Option<HeapId>, vm: &VM<'_>) -> Value {
     match id {
@@ -4379,16 +4549,15 @@ fn chained_value(id: Option<HeapId>, vm: &VM<'_>) -> Value {
 
 /// A raised exception with optional stack frame for traceback.
 ///
-/// `carried_id` is set only while a live heap exception crosses a synchronous
-/// Rust boundary (a nested `evaluate_function` call returning `Err`); the `Value`
-/// itself stays on [`VM`](crate::bytecode::VM) so dropping `ExceptionRaise`
-/// without `drop_with` cannot leak.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+/// `instance` is set only while a live heap exception crosses a synchronous
+/// Rust boundary (a nested `evaluate_function` call returning `Err`), and must
+/// be released with `drop_with` if swallowed.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ExceptionRaise {
     pub exc: SimpleException,
-    /// Token identifying the live exception `Value` held on the [`VM`](crate::bytecode::VM).
+    /// Owned reference to the live exception object, released with `drop_with`.
     #[serde(skip)]
-    pub(crate) carried_id: Option<NonZeroU64>,
+    pub(crate) instance: Option<Box<Value>>,
     /// Innermost executed frame, with callers linked as parents.
     pub frame: Option<RawStackFrame>,
     /// Resolved innermost location of a rejected snippet, independent of its discarded intern IDs.
@@ -4401,11 +4570,38 @@ pub struct ExceptionRaise {
     pub hide_caret: bool,
 }
 
+/// Copies never own the instance: a stored or re-raised copy must not become a
+/// second, uncounted owner.
+impl Clone for ExceptionRaise {
+    fn clone(&self) -> Self {
+        debug_assert!(
+            self.instance.is_none(),
+            "cloned an ExceptionRaise that owns its instance"
+        );
+        Self {
+            exc: self.exc.clone(),
+            instance: None,
+            frame: self.frame.clone(),
+            snippet_frame: self.snippet_frame.clone(),
+            hide_caret: self.hide_caret,
+        }
+    }
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for ExceptionRaise {
+    fn drop_with(mut self, ctx: &mut C) {
+        if let Some(val) = self.instance.take() {
+            val.drop_with(ctx);
+        }
+        // drop-lint: ignore drop ExceptionRaise -- DropWithContext::drop_with consumes self
+    }
+}
+
 impl From<SimpleException> for ExceptionRaise {
     fn from(exc: SimpleException) -> Self {
         Self {
             exc,
-            carried_id: None,
+            instance: None,
             frame: None,
             snippet_frame: None,
             hide_caret: false,
@@ -4417,7 +4613,7 @@ impl From<MontyException> for ExceptionRaise {
     fn from(exc: MontyException) -> Self {
         Self {
             exc: exc.into(),
-            carried_id: None,
+            instance: None,
             frame: None,
             snippet_frame: None,
             hide_caret: false,
@@ -4426,6 +4622,15 @@ impl From<MontyException> for ExceptionRaise {
 }
 
 impl ExceptionRaise {
+    pub(crate) fn take_instance(&mut self) -> Option<Value> {
+        self.instance.take().map(|boxed| *boxed)
+    }
+
+    pub(crate) fn set_instance(&mut self, instance: Value) {
+        // drop-lint: ignore drop std::option::Option<std::boxed::Box<value::Value>> -- instance is None before set_instance
+        self.instance = Some(Box::new(instance));
+    }
+
     /// Heap bytes a clone allocates for the message, structured payload, and frames.
     fn clone_allocation_size(&self) -> usize {
         self.exc
@@ -4530,13 +4735,17 @@ impl ExceptionRaise {
         }
 
         MontyException::with_traceback(self.exc.exc_type, self.exc.arg, traceback).with_data(self.exc.data)
+        // drop-lint: ignore drop std::option::Option<std::boxed::Box<value::Value>> -- instance is None when escaping sandbox
     }
 }
 
 /// Heap bytes a clone of `data` allocates for its boxed structured payload.
 fn exc_data_clone_size(data: &ExcData) -> usize {
     match data {
-        ExcData::None => 0,
+        ExcData::None | ExcData::Validation(_) => 0,
+        ExcData::PydanticUser(data) => mem::size_of_val(&**data)
+            .saturating_add(data.message.len())
+            .saturating_add(data.code.as_ref().map_or(0, String::len)),
         ExcData::Unicode(data) => mem::size_of::<UnicodeErrorData>()
             .saturating_add(data.encoding.len())
             .saturating_add(data.reason.len())
@@ -4617,6 +4826,15 @@ pub(crate) enum RunError {
     UncatchableExc(ExceptionRaise),
 }
 
+impl<C: ContainsHeap> DropWithContext<C> for RunError {
+    fn drop_with(self, heap: &mut C) {
+        match self {
+            Self::Exc(raise) | Self::UncatchableExc(raise) => raise.drop_with(heap),
+            Self::Internal(message) => drop(message),
+        }
+    }
+}
+
 impl From<ExceptionRaise> for RunError {
     fn from(exc: ExceptionRaise) -> Self {
         Self::Exc(exc)
@@ -4648,10 +4866,8 @@ impl From<FormatError> for RunError {
 impl From<fmt::Error> for RunError {
     /// Converts a `fmt::Error` into a `RunError`.
     ///
-    /// In practice, writing to a `String` buffer never fails, so `fmt::Error` only
-    /// arises from our explicit error returns (e.g. INT_MAX_STR_DIGITS checks in
-    /// `py_repr_fmt`). This impl exists so `write!()?` in `py_repr_fmt` auto-converts
-    /// when the method returns `RunResult<()>`.
+    /// A fallible writer can carry more specific information. In particular,
+    /// `StringBuilder::finish_raw` returns the original resource error.
     fn from(err: fmt::Error) -> Self {
         Self::internal(format!("unexpected formatting error: {err}"))
     }
@@ -4732,7 +4948,7 @@ fn import_error_without_caret(msg: String) -> RunError {
 fn without_caret(exc: SimpleException) -> RunError {
     RunError::Exc(ExceptionRaise {
         exc,
-        carried_id: None,
+        instance: None,
         frame: None,
         snippet_frame: None,
         hide_caret: true,
@@ -4766,7 +4982,7 @@ mod tests {
     use super::*;
     use crate::{
         defer_drop,
-        heap::HeapReader,
+        heap::{Heap, HeapReader},
         modules::copy::Memo,
         run::{CompileOptions, Executor},
         types::Class,
@@ -4776,11 +4992,13 @@ mod tests {
     #[test]
     fn py_deep_copy_preserves_class_ref_and_refcounts() {
         let mut executor = Executor::new("pass".to_owned(), "test.py", Vec::new(), CompileOptions::default()).unwrap();
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = Heap::new(16);
+        let tracker = ResourceTracker::default();
         let mut state = executor.execution_state();
 
         HeapReader::with(
             &mut heap,
+            &tracker,
             &mut (&mut executor, &mut state),
             |reader, (executor, state)| {
                 let vm = &mut VM::new(
@@ -4819,11 +5037,13 @@ mod tests {
     #[test]
     fn getattr_and_call_attr_on_class_backed_exception() {
         let mut executor = Executor::new("pass".to_owned(), "test.py", Vec::new(), CompileOptions::default()).unwrap();
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = Heap::new(16);
+        let tracker = ResourceTracker::default();
         let mut state = executor.execution_state();
 
         HeapReader::with(
             &mut heap,
+            &tracker,
             &mut (&mut executor, &mut state),
             |reader, (executor, state)| {
                 let vm = &mut VM::new(
@@ -4856,5 +5076,62 @@ mod tests {
             },
         );
         state.clear_heap_values(&mut heap);
+    }
+
+    #[test]
+    fn dumped_py_exception_decodes_legacy_shapes() {
+        #[derive(serde::Serialize)]
+        struct LegacyException {
+            exc_type: ExcType,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            arg: Option<&'static str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            chain: Option<ExceptionChain>,
+            #[serde(rename = "V", skip_serializing_if = "Option::is_none")]
+            value: Option<Value>,
+        }
+
+        // 1. Legacy empty exception
+        let empty_bytes = minicbor_serde::to_vec(&LegacyException {
+            exc_type: ExcType::ValueError,
+            arg: None,
+            chain: None,
+            value: None,
+        })
+        .unwrap();
+        let empty_exc: PyException = minicbor_serde::from_slice(&empty_bytes).unwrap();
+        assert_eq!(empty_exc.exc_type(), ExcType::ValueError);
+        assert_eq!(empty_exc.class(), OwnedTypeRef::Native(Type::ValueError));
+        assert!(matches!(empty_exc.args, ExceptionArgs::Empty));
+        assert!(empty_exc.chain.is_none());
+
+        // 2. Legacy string `arg` + `chain`
+        let chained_bytes = minicbor_serde::to_vec(&LegacyException {
+            exc_type: ExcType::RuntimeError,
+            arg: Some("boom"),
+            chain: Some(ExceptionChain {
+                cause: None,
+                context: None,
+                suppress_context: true,
+            }),
+            value: None,
+        })
+        .unwrap();
+        let chained_exc: PyException = minicbor_serde::from_slice(&chained_bytes).unwrap();
+        assert_eq!(chained_exc.exc_type(), ExcType::RuntimeError);
+        assert!(matches!(chained_exc.args, ExceptionArgs::OneStr(ref s) if s == "boom"));
+        assert!(chained_exc.suppress_context());
+
+        // 3. Legacy `StopIteration` with both `arg` and `V` prioritizes `V`
+        let stop_bytes = minicbor_serde::to_vec(&LegacyException {
+            exc_type: ExcType::StopIteration,
+            arg: Some("done"),
+            chain: None,
+            value: Some(Value::Int(42)),
+        })
+        .unwrap();
+        let stop_exc: PyException = minicbor_serde::from_slice(&stop_bytes).unwrap();
+        assert_eq!(stop_exc.exc_type(), ExcType::StopIteration);
+        assert!(matches!(stop_exc.args, ExceptionArgs::OneValue(Value::Int(42))));
     }
 }

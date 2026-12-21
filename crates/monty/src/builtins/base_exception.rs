@@ -92,51 +92,44 @@ pub(crate) fn init_exception_instance(
             return Err(ExcType::type_error("keywords must be strings"));
         };
         let key_str = s.as_str(vm.heap, vm.interns).to_owned();
+        s.drop_with(vm);
         key.drop_with(vm);
 
         if (is_attr_err || is_name_err || is_import_err) && key_str == "name" {
-            if let Some(old) = name_val.replace(val) {
-                old.drop_with(vm);
-            }
+            name_val.replace(val).drop_with(vm);
         } else if is_attr_err && key_str == "obj" {
-            if let Some(old) = obj_val.replace(val) {
-                old.drop_with(vm);
-            }
+            obj_val.replace(val).drop_with(vm);
         } else if is_import_err && key_str == "path" {
-            if let Some(old) = path_val.replace(val) {
-                old.drop_with(vm);
-            }
+            path_val.replace(val).drop_with(vm);
         } else {
             val.drop_with(vm);
             iter.drop_with(vm);
             args.drop_with(vm);
-            if let Some(n) = name_val {
-                n.drop_with(vm);
-            }
-            if let Some(o) = obj_val {
-                o.drop_with(vm);
-            }
-            if let Some(p) = path_val {
-                p.drop_with(vm);
-            }
+            name_val.drop_with(vm);
+            obj_val.drop_with(vm);
+            path_val.drop_with(vm);
             if is_attr_err || is_name_err || is_import_err {
                 return Err(ExcType::type_error_unexpected_keyword(&type_name, &key_str));
             }
             return Err(ExcType::type_error_no_kwargs(&type_name));
         }
     }
+    iter.drop_with(vm);
 
     let new_args = ExceptionArgs::from_values(args, vm);
-    let mut attrs_to_set = Vec::new();
+    let mut attrs_to_set: Vec<(&str, Value)> = Vec::new();
     if is_attr_err {
-        attrs_to_set.push(("name", name_val.unwrap_or(Value::None)));
-        attrs_to_set.push(("obj", obj_val.unwrap_or(Value::None)));
+        attrs_to_set.push(("name", name_val.take().unwrap_or(Value::None)));
+        attrs_to_set.push(("obj", obj_val.take().unwrap_or(Value::None)));
     } else if is_name_err {
-        attrs_to_set.push(("name", name_val.unwrap_or(Value::None)));
+        attrs_to_set.push(("name", name_val.take().unwrap_or(Value::None)));
     } else if is_import_err {
-        attrs_to_set.push(("name", name_val.unwrap_or(Value::None)));
-        attrs_to_set.push(("path", path_val.unwrap_or(Value::None)));
+        attrs_to_set.push(("name", name_val.take().unwrap_or(Value::None)));
+        attrs_to_set.push(("path", path_val.take().unwrap_or(Value::None)));
     }
+    name_val.drop_with(vm);
+    obj_val.drop_with(vm);
+    path_val.drop_with(vm);
     if is_stop_iter {
         let first = match &new_args {
             ExceptionArgs::OneValue(v) => Some(v.clone_with_heap(vm.heap)),
@@ -183,7 +176,10 @@ pub(crate) fn init_exception_instance(
         };
         let set_result = dict.set(key, val, vm);
         match vm.heap.read(heap_id) {
-            HeapReadOutput::Exception(exc) => exc.get_mut(vm.heap).attrs = Some(dict),
+            HeapReadOutput::Exception(exc) => {
+                let prev = std::mem::replace(&mut exc.get_mut(vm.heap).attrs, Some(dict));
+                prev.drop_with(vm);
+            }
             _ => unreachable!(),
         }
         match set_result {
@@ -206,6 +202,7 @@ pub(crate) fn init_exception_instance(
     old_args.drop_with(vm);
 
     Ok(())
+    // drop-lint: ignore 3 drop std::option::Option<value::Value> -- consumed via take() and dropped above
 }
 
 /// `BaseException.__new__(cls, /, *args, **kwargs)`
@@ -250,6 +247,7 @@ pub(crate) fn builtin_base_exception_new(vm: &mut VM<'_>, args: ArgValues) -> Ru
     // (distinguishing them from legacy dumps whose `attrs` is `None`).
     if Type::from(exc_type).is_subclass_of(Type::StopIteration) || Type::from(exc_type).is_subclass_of(Type::SystemExit)
     {
+        // drop-lint: ignore drop std::option::Option<types::dict::Dict> -- freshly constructed PyException has attrs: None
         exc.attrs = Some(Dict::new());
     }
     let heap_id = vm.heap.allocate(HeapData::Exception(Box::new(exc)));

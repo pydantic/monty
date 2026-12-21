@@ -90,7 +90,7 @@ class Table:
     def __getitem__(self, key):
         if key == 97:
             return 'A'
-        raise KeyError('missing')
+        raise KeyError('missing') from ValueError('cause')
 
 
 assert 'abca'.translate(Table()) == 'AbcA'

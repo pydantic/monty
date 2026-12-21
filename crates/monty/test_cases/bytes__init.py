@@ -118,6 +118,14 @@ def check_exc(fn, exc_type, msg):
         assert str(e) == msg, f'unexpected message: got {str(e)!r}, expected {msg!r}'
 
 
+# Only TypeError from __index__ permits the iterable fallback.
+class BadSize(FallbackIter):
+    def __index__(self):
+        raise ValueError('bad size')
+
+
+check_exc(lambda: bytes(BadSize()), ValueError, 'bad size')
+
 # Range errors on elements
 check_exc(lambda: bytes([256]), ValueError, 'bytes must be in range(0, 256)')
 check_exc(lambda: bytes([-1]), ValueError, 'bytes must be in range(0, 256)')
@@ -139,7 +147,7 @@ class NonIntIndex:
         return 'not an int'
 
 
-check_exc(lambda: bytes([NonIntIndex()]), TypeError, '__index__ returned non-int (type str)')
+check_exc(lambda: bytes([NonIntIndex()]), TypeError, 'NonIntIndex.__index__() must return an int, not str')
 
 
 # Argument type errors
@@ -150,6 +158,13 @@ class PlainObj:
 check_exc(lambda: bytes(1.5), TypeError, "cannot convert 'float' object to bytes")
 check_exc(lambda: bytes(None), TypeError, "cannot convert 'NoneType' object to bytes")
 check_exc(lambda: bytes(PlainObj()), TypeError, "cannot convert 'PlainObj' object to bytes")
+
+
+class DisabledIter:
+    __iter__ = None
+
+
+check_exc(lambda: bytes(DisabledIter()), TypeError, "cannot convert 'DisabledIter' object to bytes")
 
 
 class BadIter:

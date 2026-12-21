@@ -46,7 +46,7 @@ impl VM<'_> {
             total_len = total_len.saturating_add(s.len());
         }
 
-        this.heap.tracker.check_allocation(total_len)?;
+        this.heap.tracker().check_allocation(total_len)?;
         let mut result = String::with_capacity(total_len);
 
         for part in parts.as_slice() {
@@ -133,7 +133,7 @@ impl VM<'_> {
     }
 
     /// Formats an already-converted string from a runtime format spec.
-    pub(crate) fn format_runtime_string(&mut self, value: &str, format_spec: &str) -> Result<String, RunError> {
+    pub(crate) fn format_runtime_string(&self, value: &str, format_spec: &str) -> Result<String, RunError> {
         let spec = self.parse_runtime_spec(format_spec, "str")?;
         self.format_parsed_string(value, &spec)
     }
@@ -182,7 +182,7 @@ impl VM<'_> {
     /// Formats a string from a parsed format spec.
     fn format_parsed_string(&self, value: &str, spec: &ParsedFormatSpec) -> Result<String, RunError> {
         validate_string_spec(spec)?;
-        format_string(value, spec, &self.heap.tracker)
+        format_string(value, spec, self.heap.tracker())
     }
 
     /// Applies the f-string and `str.format()` conversion flags to a value.
@@ -197,7 +197,7 @@ impl VM<'_> {
                 if value.is_ascii() {
                     Ok(value)
                 } else {
-                    escape_non_ascii(&value, &self.heap.tracker)
+                    escape_non_ascii(&value, self.heap.tracker())
                 }
             }
             // No conversion and `!s` both use `str()`.
@@ -225,11 +225,11 @@ impl VM<'_> {
         }
 
         let formatted = match self.heap.read(id) {
-            HeapReadOutput::Date(d) => format_date_strftime(*d.get(self.heap), spec_str, &self.heap.tracker),
-            HeapReadOutput::DateTime(d) => format_datetime_strftime(d.get(self.heap), spec_str, &self.heap.tracker),
+            HeapReadOutput::Date(d) => format_date_strftime(*d.get(self.heap), spec_str, self.heap.tracker()),
+            HeapReadOutput::DateTime(d) => format_datetime_strftime(d.get(self.heap), spec_str, self.heap.tracker()),
             HeapReadOutput::Time(t) => {
                 let tz = attached_timezone(t.get(self.heap), self.heap);
-                format_time_strftime(t.get(self.heap), tz.as_ref(), spec_str, &self.heap.tracker)
+                format_time_strftime(t.get(self.heap), tz.as_ref(), spec_str, self.heap.tracker())
             }
             _ => unreachable!("temporal-ness checked above"),
         };
@@ -259,7 +259,7 @@ impl VM<'_> {
             Ok(parsed) => return Ok(parsed),
             Err(reason) => reason,
         };
-        let mut message = StringBuilder::new(&self.heap.tracker);
+        let mut message = StringBuilder::new(self.heap.tracker());
         match &reason {
             ParseFormatSpecReason::Malformed => {
                 message.push_str("Invalid format specifier '")?;

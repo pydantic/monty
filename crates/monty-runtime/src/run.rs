@@ -8,6 +8,7 @@
 #[cfg(feature = "telemetry")]
 use std::env;
 use std::{
+    collections::BTreeMap,
     fmt, fs, io,
     process::ExitCode,
     thread,
@@ -25,11 +26,12 @@ use monty::{
     type_check_nesting_exception,
 };
 use monty_fs::{MountCallOutcome, MountMode, MountTable, OverlayState};
-use monty_type_checking::{SourceFile, TypeChecker};
+use monty_type_checking::{SourceFile, TypeCheckContext, TypeChecker, resolve_import_files};
 use monty_types::{
-    CallArgs, CompileOptions, DEFAULT_MAX_SUSPENSIONS, ExcType, ExtFunctionResult, MontyException, MontyObject,
-    NameLookupResult, OsFunctionCall, OsPolicy, PrintWriter, ResourceLimits, ResourceTracker, SOURCE_SCAN_THRESHOLD,
-    SleepMode, TypeCheckingConfig, find_module_file, memory_limit_with_headroom, validate_cwd,
+    CallArgs, CompileOptions, DEFAULT_MAX_SUSPENSIONS, ExcType, ExtFunctionResult, ImportArgs, ModuleFile,
+    MontyException, MontyObject, NameLookupResult, OsFunctionCall, OsPolicy, PrintWriter, ResourceLimits,
+    ResourceTracker, SOURCE_SCAN_THRESHOLD, SleepMode, TypeCheckingConfig, find_module_file, find_module_type_file,
+    memory_limit_with_headroom, validate_cwd,
 };
 use rustyline::{DefaultEditor, error::ReadlineError};
 #[cfg(feature = "telemetry")]
@@ -129,6 +131,7 @@ fn run_cli(cli: Cli) -> ExitCode {
     };
     let host = HostOs {
         mounts,
+        checked_files: BTreeMap::new(),
         max_sleep,
         sleep_budget: limits.max_total_sleep.map(SleepBudget::new),
     };
@@ -220,19 +223,37 @@ fn run_script(
             return ExitCode::FAILURE;
         }
         let start = Instant::now();
+        let files = match host.type_check_files(&code, cwd) {
+            Ok(files) => files,
+            Err(err) => {
+                eprintln!("{BOLD_RED}error{BOLD_RED:#}:\n{err}");
+                return ExitCode::FAILURE;
+            }
+        };
         let mut checker = TypeChecker::default();
-        if let Some(failure) = checker.run(&SourceFile::new(&code, file_path), None, config).unwrap() {
-            let elapsed = start.elapsed();
-            eprintln!(
-                "{DIM}{}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {BOLD_RED}type check failed{BOLD_RED:#}:\n{failure}",
-                FormattedDuration(elapsed)
-            );
-        } else {
-            let elapsed = start.elapsed();
-            eprintln!(
-                "{DIM}{}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {BOLD_GREEN}type check passed{BOLD_GREEN:#}",
-                FormattedDuration(elapsed)
-            );
+        let checked = checker.run_with_imports(
+            &SourceFile::new(&code, file_path),
+            &TypeCheckContext::default(),
+            &files,
+            config,
+        );
+        let elapsed = FormattedDuration(start.elapsed());
+        match checked {
+            Err(err) => {
+                eprintln!("{BOLD_RED}error{BOLD_RED:#}:\n{err}");
+                return ExitCode::FAILURE;
+            }
+            Ok(Some(failure)) => {
+                eprintln!(
+                    "{DIM}{elapsed}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {BOLD_RED}type check failed{BOLD_RED:#}:\n{failure}"
+                );
+            }
+            Ok(None) => {
+                eprintln!(
+                    "{DIM}{elapsed}{DIM:#} {BOLD_CYAN}{ARROW}{BOLD_CYAN:#} {BOLD_GREEN}type check passed{BOLD_GREEN:#}"
+                );
+                host.checked_files = files;
+            }
         }
     }
 
@@ -655,6 +676,7 @@ impl SuspensionBudget {
 /// Handles CLI mounts and sleeps, enforcing per-sleep and total sleep limits.
 struct HostOs {
     mounts: Option<MountTable>,
+    checked_files: BTreeMap<String, ModuleFile>,
     /// Longest wait a sleep performs; longer ones are cut short.
     max_sleep: Duration,
     sleep_budget: Option<SleepBudget>,
@@ -696,11 +718,19 @@ impl HostOs {
         }
         // The CLI has no host modules: an import is a file on the mounts or nothing.
         if let OsFunctionCall::Import(args) = &call {
-            return self
-                .mounts
-                .as_mut()
-                .and_then(|mounts| find_module_file(args, |path| mounts.read_module(path)))
-                .unwrap_or_else(|| call.no_handler_result());
+            let result = self.find_import_file(args).unwrap_or_else(|| call.no_handler_result());
+            return if let Some(expected) = self.checked_files.get(&args.module).filter(|file| !file.is_stub())
+                && let ExtFunctionResult::ModuleFile(actual) = &result
+                && actual != expected
+            {
+                MontyException::new(
+                    ExcType::RuntimeError,
+                    Some(format!("module '{}' changed after type checking", args.module)),
+                )
+                .into()
+            } else {
+                result
+            };
         }
         match self.mounts.as_mut() {
             Some(mounts) => match mounts.handle_os_call(call) {
@@ -709,6 +739,27 @@ impl HostOs {
                 MountCallOutcome::NotHandled(call) => call.no_handler_result(),
             },
             None => call.no_handler_result(),
+        }
+    }
+
+    /// Reads the same file candidates for preflight and runtime imports.
+    fn find_import_file(&mut self, args: &ImportArgs) -> Option<ExtFunctionResult> {
+        let mounts = self.mounts.as_mut()?;
+        find_module_file(args, |path| mounts.read_module(path))
+    }
+
+    /// Resolves static dependencies of a one-shot script without running them.
+    fn type_check_files(&mut self, code: &str, cwd: &str) -> Result<BTreeMap<String, ModuleFile>, MontyException> {
+        if let Some(mounts) = &mut self.mounts {
+            resolve_import_files(
+                code,
+                None,
+                cwd,
+                |args| find_module_type_file(args, |path| mounts.read_module(path)),
+                |file| type_check_nesting_exception(&file.source, &file.path, SOURCE_SCAN_THRESHOLD),
+            )
+        } else {
+            Ok(BTreeMap::new())
         }
     }
 }

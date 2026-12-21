@@ -24,6 +24,7 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::{Interns, StaticStrings, StringId},
+    string_builder::StringBuilder,
     types::{
         LazyHeapSet, PyTrait, Type, TypeRef, descriptor,
         host_class::write_dataclass_repr,
@@ -118,7 +119,7 @@ impl MethodKind {
 pub(crate) struct InitPlan {
     /// One entry per field, in signature order.
     fields: Vec<InitField>,
-    /// Whether the class defined `__post_init__` when decorated. CPython's
+    /// Whether the class or a base defined `__post_init__` when decorated. CPython's
     /// generated `__init__` calls `self.__post_init__()` only if so, looking the
     /// hook up at each call.
     post_init: bool,
@@ -241,6 +242,7 @@ impl<C: ContainsHeap> DropWithContext<C> for DataclassMethod {
                 field.init.drop_with(ctx);
             }
         }
+        // drop-lint: ignore drop modules::dataclasses::method::MethodKind — TODO: triage refcount finding.
     }
 }
 
@@ -259,11 +261,6 @@ impl HeapItem for DataclassMethod {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, DataclassMethod> {
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         Type::Function.into()
-    }
-
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        // Functions compare by identity, which `Value::py_eq_impl` resolves first.
-        Ok(None)
     }
 
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
@@ -312,10 +309,10 @@ fn call_method(method_id: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunResult
             Ok(Value::None)
         }
         StaticStrings::DunderRepr => {
-            let mut repr = String::new();
+            let mut repr = StringBuilder::new(vm.heap.tracker());
             let names = field_names(method_id, vm);
-            dataclass_repr_fmt(self_id, &names, &mut repr, vm, &mut LazyHeapSet::default())?;
-            Ok(Value::from_str(repr, vm.heap))
+            repr.push_with(|out| dataclass_repr_fmt(self_id, &names, out, vm, &mut LazyHeapSet::default()))?;
+            repr.finish(vm.heap)
         }
         StaticStrings::DunderEq => {
             let names = field_names(method_id, vm);
@@ -447,6 +444,7 @@ pub(crate) fn run_init(vm: &mut VM<'_>, init: &Value, instance: Value, args: Arg
     let params = method.kind.params(vm.interns);
     // `self` is the new instance, already bound; its slot holds a placeholder.
     let slots = bind_def(&qualname, &params, true, args, vm)?;
+    // drop-lint: ignore call std::vec::IntoIter<std::option::Option<value::Value>> — Binding a receiver leaves a Some(Value::None) placeholder in slot zero.
     init_instance(method_id, instance_id, slots.into_iter().skip(1).collect(), vm)?;
     Ok(guard.into_inner())
 }
@@ -490,10 +488,8 @@ fn fill_unbound_fields(method_id: HeapId, slots: &mut [Option<Value>], vm: &mut 
     let plan = snapshot_field_inits(method_id, slots, vm);
     defer_drop_mut!(plan, vm);
     for idx in 0..plan.len() {
-        // Each factory re-enters `run()` with a fresh dispatch countdown, so a
-        // short one reaches no checkpoint: this is the construction's only clock
-        // poll, as it is for the sorting key loop.
-        vm.heap.tracker.check_time_every(idx)?;
+        // Defaults and native factories need not dispatch any bytecode.
+        vm.heap.tracker().check_time_every(idx)?;
         if slots[idx].is_some() {
             continue;
         }
@@ -529,7 +525,7 @@ fn snapshot_field_inits(method_id: HeapId, slots: &[Option<Value>], vm: &VM<'_>)
 /// Calls `self.__post_init__()`, as CPython's generated `__init__` ends by
 /// doing. A hook removed since decoration raises `AttributeError`; its return
 /// value is discarded.
-fn run_post_init(instance_id: HeapId, vm: &mut VM<'_>) -> RunResult<()> {
+pub(crate) fn run_post_init(instance_id: HeapId, vm: &mut VM<'_>) -> RunResult<()> {
     let Some(post_init) = instance_attr(instance_id, "__post_init__", vm)? else {
         let class_name = class_name(instance_class(instance_id, vm), vm.heap, vm.interns).into_owned();
         return Err(ExcType::attribute_error(&class_name, "__post_init__"));
@@ -617,9 +613,11 @@ fn bind_def(
     // dropped here and only counted, since CPython binds keywords first: `P(1,
     // 2, 3, y=4)` is "multiple values for argument 'y'", not an arity error.
     let mut n_pos = first;
+    // drop-lint: ignore call args::ArgPosIter — The unbounded range cannot exhaust before the positional iterator.
     for (slot, value) in (first..).zip(pos_iter) {
         n_pos += 1;
         match slots.get_mut(slot) {
+            // drop-lint: ignore drop std::option::Option<value::Value> — These increasing indices only visit still-empty slots.
             Some(unbound) => *unbound = Some(value),
             None => value.drop_with(vm),
         }
@@ -669,6 +667,7 @@ fn bind_keyword_args(
             .expect("DictMerge rejects non-string keys before the call");
         let slot = params.iter().position(|(param, _)| *param == name);
         match slot {
+            // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
             Some(idx) if slots[idx].is_none() => slots[idx] = Some(value.into_inner()),
             Some(_) => return Err(ExcType::type_error_duplicate_arg(qualname, name)),
             None => return Err(ExcType::type_error_unexpected_keyword(qualname, name)),

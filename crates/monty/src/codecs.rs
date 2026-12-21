@@ -1,8 +1,8 @@
 //! Text codec registry and implementations backing `str.encode()` and
 //! `bytes.decode()`.
 //!
-//! Monty implements a fixed, small set of codecs (UTF-8, ASCII, UTF-16 and
-//! UTF-32 families) rather than CPython's full `codecs`/`encodings` registry.
+//! Monty implements a fixed, small set of codecs (UTF-8, ASCII, Latin-1,
+//! and the UTF-16/32 families) rather than CPython's full `codecs`/`encodings` registry.
 //! [`Codec::find`] resolves user-supplied encoding names using CPython's
 //! normalization rules and alias table; [`Codec::encode`] / [`Codec::decode`]
 //! implement the conversions with CPython-matching error handler semantics
@@ -22,7 +22,7 @@ pub use monty_types::utf8_error_reason;
 
 use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    string_builder::StringBuilder,
+    string_builder::{BytesBuilder, StringBuilder},
 };
 
 /// A supported text codec, resolved from a user-supplied encoding name via
@@ -31,6 +31,7 @@ use crate::{
 pub(crate) enum Codec {
     Utf8,
     Ascii,
+    Latin1,
     /// `None` is the bare `utf-16` variant: encode prepends a BOM, decode
     /// consumes one (defaulting to little-endian when absent — see
     /// `limitations/encoding.md`). `Some` variants never touch a BOM.
@@ -58,6 +59,7 @@ impl Codec {
         match name {
             "utf-8" | "utf8" => Some(Self::Utf8),
             "ascii" => Some(Self::Ascii),
+            "latin-1" | "latin1" | "ISO-8859-1" => Some(Self::Latin1),
             "utf-16" => Some(Self::Utf16(None)),
             "utf-32" => Some(Self::Utf32(None)),
             _ => Self::find_normalized(name),
@@ -71,6 +73,8 @@ impl Codec {
             "utf_8" | "utf8" | "utf" | "u8" | "cp65001" | "utf8_ucs2" | "utf8_ucs4" => Some(Self::Utf8),
             "ascii" | "646" | "us" | "us_ascii" | "cp367" | "ibm367" | "csascii" | "ansi_x3.4_1968"
             | "ansi_x3_4_1968" | "ansi_x3.4_1986" | "iso646_us" | "iso_646.irv_1991" | "iso_ir_6" => Some(Self::Ascii),
+            "latin_1" | "latin1" | "latin" | "l1" | "8859" | "cp819" | "csisolatin1" | "ibm819" | "iso8859"
+            | "iso8859_1" | "iso_8859_1" | "iso_8859_1_1987" | "iso_ir_100" => Some(Self::Latin1),
             "utf_16" | "u16" | "utf16" => Some(Self::Utf16(None)),
             "utf_16_le" | "utf_16le" | "unicodelittleunmarked" => Some(Self::Utf16(Some(Endian::Little))),
             "utf_16_be" | "utf_16be" | "unicodebigunmarked" => Some(Self::Utf16(Some(Endian::Big))),
@@ -81,41 +85,37 @@ impl Codec {
         }
     }
 
-    /// Encodes `s` to bytes. The `errors` handler name is validated lazily —
-    /// only consulted when a character actually can't be encoded, matching
-    /// CPython's `codecs.lookup_error` semantics. Only the ASCII codec can
-    /// fail: UTF-8 is the native representation, and every Monty string is
-    /// encodable as UTF-16/32 (no lone surrogates can exist).
-    ///
-    /// Like [`Codec::decode`], output is bounded by a small constant multiple
-    /// of the (already resource-tracked) input — ≤2x for UTF-16, ≤4x for
-    /// UTF-32, plus a BOM — so those paths need no tracked builder; only the
-    /// ASCII error handlers can amplify further, and they build through the
-    /// tracker.
+    /// Encodes `s` to bytes, validating `errors` only when a character cannot be encoded.
+    /// Only ASCII and Latin-1 can raise `UnicodeEncodeError`; every codec can raise `MemoryError`.
+    /// Preflights the encoded size while the input is live, including any BOM.
+    /// ASCII error handlers build incrementally through the tracker.
     pub(crate) fn encode(self, s: &str, errors: &str, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
         match self {
-            Self::Utf8 => Ok(s.as_bytes().to_vec()),
-            Self::Ascii => encode_ascii(s, errors, tracker),
+            Self::Utf8 => {
+                tracker.check_allocation(s.len())?;
+                Ok(s.as_bytes().to_vec())
+            }
+            Self::Ascii => encode_single_byte(s, errors, tracker, "ascii", 0x7f, "ordinal not in range(128)"),
+            Self::Latin1 => encode_single_byte(s, errors, tracker, "latin-1", 0xff, "ordinal not in range(256)"),
             // Bare utf-16/utf-32 write a BOM and use little-endian (CPython
             // uses the platform's native order — identical on all LE hosts).
-            Self::Utf16(endian) => Ok(encode_utf16(s, endian.unwrap_or(Endian::Little), endian.is_none())),
-            Self::Utf32(endian) => Ok(encode_utf32(s, endian.unwrap_or(Endian::Little), endian.is_none())),
+            Self::Utf16(endian) => encode_utf16(s, endian.unwrap_or(Endian::Little), endian.is_none(), tracker),
+            Self::Utf32(endian) => encode_utf32(s, endian.unwrap_or(Endian::Little), endian.is_none(), tracker),
         }
     }
 
     /// Decodes `bytes` to a string. The `errors` handler name is validated
     /// lazily, as in [`Codec::encode`].
     ///
-    /// Every decode path bounds its output by a small constant multiple of
-    /// the (already resource-tracked) input — at most 4x, from
-    /// `backslashreplace`'s `\xNN` escape per byte — so plain `String`
-    /// accumulators are safe without `StringBuilder` tracking.
-    pub(crate) fn decode(self, bytes: &[u8], errors: &str) -> RunResult<String> {
+    /// Latin-1 preflights its exact UTF-8 size. The other decoders check
+    /// the initial reservation and any growth from conversion or error handlers.
+    pub(crate) fn decode(self, bytes: &[u8], errors: &str, tracker: &ResourceTracker) -> RunResult<String> {
         match self {
-            Self::Utf8 => decode_utf8(bytes, errors),
-            Self::Ascii => decode_ascii(bytes, errors),
-            Self::Utf16(Some(endian)) => decode_utf16(bytes, 0, endian, errors),
-            Self::Utf32(Some(endian)) => decode_utf32(bytes, 0, endian, errors),
+            Self::Utf8 => decode_utf8(bytes, errors, tracker),
+            Self::Ascii => decode_ascii(bytes, errors, tracker),
+            Self::Latin1 => decode_latin1(bytes, tracker),
+            Self::Utf16(Some(endian)) => decode_utf16(bytes, 0, endian, errors, tracker),
+            Self::Utf32(Some(endian)) => decode_utf32(bytes, 0, endian, errors, tracker),
             // The bare variants consume a leading BOM and adopt its byte
             // order; with no BOM, CPython assumes the platform's native order
             // while Monty always uses little-endian for cross-platform
@@ -123,17 +123,26 @@ impl Codec {
             // offsets into the full input, so the payload start index is
             // passed through rather than slicing the BOM off.
             Self::Utf16(None) => match bytes {
-                [0xFF, 0xFE, ..] => decode_utf16(bytes, 2, Endian::Little, errors),
-                [0xFE, 0xFF, ..] => decode_utf16(bytes, 2, Endian::Big, errors),
-                _ => decode_utf16(bytes, 0, Endian::Little, errors),
+                [0xFF, 0xFE, ..] => decode_utf16(bytes, 2, Endian::Little, errors, tracker),
+                [0xFE, 0xFF, ..] => decode_utf16(bytes, 2, Endian::Big, errors, tracker),
+                _ => decode_utf16(bytes, 0, Endian::Little, errors, tracker),
             },
             Self::Utf32(None) => match bytes {
-                [0xFF, 0xFE, 0x00, 0x00, ..] => decode_utf32(bytes, 4, Endian::Little, errors),
-                [0x00, 0x00, 0xFE, 0xFF, ..] => decode_utf32(bytes, 4, Endian::Big, errors),
-                _ => decode_utf32(bytes, 0, Endian::Little, errors),
+                [0xFF, 0xFE, 0x00, 0x00, ..] => decode_utf32(bytes, 4, Endian::Little, errors, tracker),
+                [0x00, 0x00, 0xFE, 0xFF, ..] => decode_utf32(bytes, 4, Endian::Big, errors, tracker),
+                _ => decode_utf32(bytes, 0, Endian::Little, errors, tracker),
             },
         }
     }
+}
+
+/// Converts Latin-1 to UTF-8, reserving one extra byte per non-ASCII character.
+fn decode_latin1(bytes: &[u8], tracker: &ResourceTracker) -> RunResult<String> {
+    let len = bytes.len() + bytes.iter().filter(|b| !b.is_ascii()).count();
+    tracker.check_allocation(len)?;
+    let mut decoded = String::with_capacity(len);
+    decoded.extend(bytes.iter().copied().map(char::from));
+    Ok(decoded)
 }
 
 /// Normalizes an encoding name for lookup, mirroring the combination of
@@ -235,7 +244,7 @@ impl<'a> LazyHandler<'a> {
 fn handle_decode_error(
     handler: ErrorHandler,
     bad: &[u8],
-    out: &mut String,
+    out: &mut StringBuilder<'_>,
     is_surrogate: bool,
     strict_err: impl FnOnce() -> RunError,
 ) -> RunResult<()> {
@@ -243,12 +252,12 @@ fn handle_decode_error(
         ErrorHandler::Strict => Err(strict_err()),
         ErrorHandler::Ignore => Ok(()),
         ErrorHandler::Replace => {
-            out.push('\u{FFFD}');
+            out.push('\u{FFFD}')?;
             Ok(())
         }
         ErrorHandler::Backslashreplace => {
             for &byte in bad {
-                write!(out, "\\x{byte:02x}").expect("writing to a String is infallible");
+                out.push_fmt(format_args!("\\x{byte:02x}"))?;
             }
             Ok(())
         }
@@ -267,56 +276,49 @@ fn handle_decode_error(
 }
 
 // ============================================================================
-// ASCII
+// Single-byte codecs
 // ============================================================================
 
-/// Encodes `s` as ASCII bytes, applying `errors` to any non-ASCII characters.
-///
-/// `ignore`, `replace`, `backslashreplace`, `xmlcharrefreplace`, and
-/// `namereplace` substitute, while `strict`, `surrogateescape`, and
-/// `surrogatepass` raise `UnicodeEncodeError` — the latter two only
-/// special-case lone surrogates, which a Monty string (strict UTF-8) can
-/// never contain, so they re-raise exactly like `strict`, matching CPython.
-///
-/// Builds into a tracker-protected [`StringBuilder`] rather than a `Vec<u8>` —
-/// every byte pushed is itself valid ASCII, so the accumulator is always valid
-/// UTF-8 and `into_bytes()` at the end is free. The tracking matters because
-/// `namereplace` amplifies a single character into up to ~90 bytes
-/// (`\N{LONGEST UNICODE NAME...}`), so an untracked accumulator could grow
-/// far past the memory limit before the final allocation was checked.
-fn encode_ascii(s: &str, errors: &str, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
-    // Fast path for the overwhelmingly common all-ASCII case: `is_ascii` is
-    // SIMD-vectorized in std, and the output is byte-for-byte the (already
-    // tracked) input, so a bulk copy needs no StringBuilder.
+/// Encodes ASCII or Latin-1, applying `errors` to code points above `max`.
+fn encode_single_byte(
+    s: &str,
+    errors: &str,
+    tracker: &ResourceTracker,
+    encoding: &str,
+    max: u32,
+    reason: &str,
+) -> RunResult<Vec<u8>> {
+    // Both codecs leave ASCII unchanged.
     if s.is_ascii() {
+        tracker.check_allocation(s.len())?;
         return Ok(s.as_bytes().to_vec());
     }
     let mut handler = LazyHandler::new(errors);
-    let mut out = StringBuilder::with_capacity(s.len(), tracker)?;
+    let mut out = BytesBuilder::with_capacity(s.chars().count(), tracker)?;
+    let mut escape = String::new();
     let mut chars = s.chars().enumerate().peekable();
     while let Some((idx, c)) = chars.next() {
-        if c.is_ascii() {
-            out.push(c)?;
+        if u32::from(c) <= max {
+            let byte = u8::try_from(c).expect("single-byte codec limit fits in u8");
+            out.push_slice(&[byte])?;
             continue;
         }
         match handler.get()? {
             ErrorHandler::Ignore => {}
-            ErrorHandler::Replace => out.push('?')?,
-            // A failed `write!` stashes the tracker error on the builder and
-            // short-circuits later writes; `finish_raw` below surfaces it.
-            ErrorHandler::Backslashreplace => {
-                let _ = write_backslash_escape(&mut out, c);
-            }
-            ErrorHandler::Xmlcharrefreplace => {
-                let _ = write!(out, "&#{};", c as u32);
-            }
-            ErrorHandler::Namereplace => {
-                // Characters without a Unicode name (e.g. C1 controls) fall
-                // back to backslash escapes, matching CPython.
-                let _ = match unicode_names2::name(c) {
-                    Some(name) => write!(out, "\\N{{{name}}}"),
-                    None => write_backslash_escape(&mut out, c),
-                };
+            ErrorHandler::Replace => out.push_slice(b"?")?,
+            handler
+            @ (ErrorHandler::Backslashreplace | ErrorHandler::Xmlcharrefreplace | ErrorHandler::Namereplace) => {
+                escape.clear();
+                match handler {
+                    ErrorHandler::Xmlcharrefreplace => write!(escape, "&#{};", u32::from(c)),
+                    ErrorHandler::Namereplace => match unicode_names2::name(c) {
+                        Some(name) => write!(escape, "\\N{{{name}}}"),
+                        None => write_backslash_escape(&mut escape, c),
+                    },
+                    _ => write_backslash_escape(&mut escape, c),
+                }
+                .expect("writing to a String is infallible");
+                out.push_slice(escape.as_bytes())?;
             }
             // surrogateescape/surrogatepass only substitute lone surrogates,
             // which can't occur here, so they re-raise like strict.
@@ -326,30 +328,23 @@ fn encode_ascii(s: &str, errors: &str, tracker: &ResourceTracker) -> RunResult<V
                 // one `position start-end` range.
                 let mut end = idx + 1;
                 while let Some(&(_, next_c)) = chars.peek() {
-                    if next_c.is_ascii() {
+                    if u32::from(next_c) <= max {
                         break;
                     }
                     chars.next();
                     end += 1;
                 }
-                return Err(ExcType::unicode_encode_error(
-                    "ascii",
-                    s,
-                    c,
-                    idx,
-                    end,
-                    "ordinal not in range(128)",
-                ));
+                return Err(ExcType::unicode_encode_error(encoding, s, c, idx, end, reason));
             }
         }
     }
-    Ok(out.finish_raw()?.into_bytes())
+    Ok(out.finish())
 }
 
 /// Writes the `backslashreplace` escape for a non-ASCII character: `\xNN` for
 /// codepoints <= 0xFF, `\uNNNN` up to the BMP, `\UNNNNNNNN` beyond. Shared by
 /// the `backslashreplace` handler and `namereplace`'s unnamed-character
-/// fallback in [`encode_ascii`].
+/// fallback in [`encode_single_byte`].
 fn write_backslash_escape(out: &mut impl fmt::Write, c: char) -> fmt::Result {
     let code = c as u32;
     if code <= 0xFF {
@@ -364,26 +359,25 @@ fn write_backslash_escape(out: &mut impl fmt::Write, c: char) -> fmt::Result {
 /// Decodes `bytes` as ASCII text, applying `errors` to any byte >= 0x80.
 /// `surrogatepass` re-raises like `strict` (with the ASCII codec it only
 /// special-cases surrogate sequences in the UTF codecs), matching CPython.
-fn decode_ascii(bytes: &[u8], errors: &str) -> RunResult<String> {
+fn decode_ascii(bytes: &[u8], errors: &str, tracker: &ResourceTracker) -> RunResult<String> {
+    let mut out = StringBuilder::with_capacity(bytes.len(), tracker)?;
     // Fast path for the overwhelmingly common all-clean case: `is_ascii` is
     // SIMD-vectorized in std, and all-ASCII bytes are valid UTF-8 as-is.
     if bytes.is_ascii() {
-        return Ok(str::from_utf8(bytes)
-            .expect("all-ASCII bytes are valid UTF-8")
-            .to_owned());
+        out.push_str(str::from_utf8(bytes).expect("all-ASCII bytes are valid UTF-8"))?;
+        return out.finish_raw();
     }
     let mut handler = LazyHandler::new(errors);
-    let mut out = String::with_capacity(bytes.len());
     for (idx, &byte) in bytes.iter().enumerate() {
         if byte.is_ascii() {
-            out.push(byte as char);
+            out.push(byte as char)?;
         } else {
             handle_decode_error(handler.get()?, &bytes[idx..=idx], &mut out, false, || {
                 ExcType::unicode_decode_error("ascii", bytes, idx, idx + 1, "ordinal not in range(128)")
             })?;
         }
     }
-    Ok(out)
+    out.finish_raw()
 }
 
 // ============================================================================
@@ -394,14 +388,14 @@ fn decode_ascii(bytes: &[u8], errors: &str) -> RunResult<String> {
 /// subpart (the same "substitution of maximal subparts" policy CPython uses,
 /// which `str::from_utf8`'s `error_len` reports directly — so `replace`
 /// yields exactly one U+FFFD per subpart in both).
-fn decode_utf8(bytes: &[u8], errors: &str) -> RunResult<String> {
+fn decode_utf8(bytes: &[u8], errors: &str, tracker: &ResourceTracker) -> RunResult<String> {
     let mut handler = LazyHandler::new(errors);
-    let mut out = String::with_capacity(bytes.len());
+    let mut out = StringBuilder::with_capacity(bytes.len(), tracker)?;
     let mut pos = 0;
     while pos < bytes.len() {
         match str::from_utf8(&bytes[pos..]) {
             Ok(valid) => {
-                out.push_str(valid);
+                out.push_str(valid)?;
                 break;
             }
             Err(err) => {
@@ -410,7 +404,7 @@ fn decode_utf8(bytes: &[u8], errors: &str) -> RunResult<String> {
                     Some(len) => bad_start + len,
                     None => bytes.len(),
                 };
-                out.push_str(str::from_utf8(&bytes[pos..bad_start]).expect("prefix validated by from_utf8"));
+                out.push_str(str::from_utf8(&bytes[pos..bad_start]).expect("prefix validated by from_utf8"))?;
                 let reason = utf8_error_reason(bytes[bad_start], err.error_len());
                 // CPython's surrogatepass decodes a CESU-8 surrogate triple
                 // (ED A0..BF 80..BF) to a lone surrogate; it re-raises for
@@ -427,7 +421,7 @@ fn decode_utf8(bytes: &[u8], errors: &str) -> RunResult<String> {
             }
         }
     }
-    Ok(out)
+    out.finish_raw()
 }
 
 /// Returns true if `rest` starts with a complete CESU-8-encoded surrogate
@@ -441,16 +435,14 @@ fn is_cesu8_surrogate(rest: &[u8]) -> bool {
 // UTF-16 / UTF-32
 // ============================================================================
 
-/// Encodes `s` as UTF-16 in the given byte order, optionally prepending a
-/// BOM (the bare `utf-16` codec writes one even for an empty string,
-/// matching CPython). Infallible: every char has a UTF-16 encoding.
-///
-/// The exact output size is computed up front (2 bytes per UTF-16 code unit,
-/// at most 4 bytes per input char), so the untracked `Vec` is bounded by a
-/// small constant multiple of the already-tracked input.
-fn encode_utf16(s: &str, endian: Endian, with_bom: bool) -> Vec<u8> {
+/// Budgets two bytes per UTF-16 code unit, plus a BOM for the bare codec (even for empty input).
+fn encode_utf16(s: &str, endian: Endian, with_bom: bool, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
     let units: usize = s.chars().map(char::len_utf16).sum::<usize>() + usize::from(with_bom);
-    let mut out = Vec::with_capacity(units * 2);
+    let size = units.checked_mul(2).ok_or_else(ExcType::allocation_too_large)?;
+    tracker.check_allocation(size)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(size)
+        .map_err(|_| ExcType::allocation_too_large())?;
     if with_bom {
         push_u16(&mut out, 0xFEFF, endian);
     }
@@ -460,20 +452,24 @@ fn encode_utf16(s: &str, endian: Endian, with_bom: bool) -> Vec<u8> {
             push_u16(&mut out, unit, endian);
         }
     }
-    out
+    Ok(out)
 }
 
-/// Encodes `s` as UTF-32 (4 bytes per char), optionally prepending a BOM.
-/// Infallible; same size-bounding rationale as [`encode_utf16`].
-fn encode_utf32(s: &str, endian: Endian, with_bom: bool) -> Vec<u8> {
-    let mut out = Vec::with_capacity((s.chars().count() + usize::from(with_bom)) * 4);
+/// Budgets four bytes per Unicode scalar, plus an optional BOM.
+fn encode_utf32(s: &str, endian: Endian, with_bom: bool, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
+    let units = s.chars().count() + usize::from(with_bom);
+    let size = units.checked_mul(4).ok_or_else(ExcType::allocation_too_large)?;
+    tracker.check_allocation(size)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(size)
+        .map_err(|_| ExcType::allocation_too_large())?;
     if with_bom {
         push_u32(&mut out, 0xFEFF, endian);
     }
     for c in s.chars() {
         push_u32(&mut out, c as u32, endian);
     }
-    out
+    Ok(out)
 }
 
 /// Decodes UTF-16 payload starting at byte index `start` (2 when a BOM was
@@ -484,13 +480,19 @@ fn encode_utf32(s: &str, endian: Endian, with_bom: bool) -> Vec<u8> {
 /// the whole 2–3 byte tail ONE `unexpected end of data` unit; a high
 /// surrogate followed by a non-low-surrogate unit is an `illegal UTF-16
 /// surrogate`; a lone low surrogate is an `illegal encoding`.
-fn decode_utf16(bytes: &[u8], start: usize, endian: Endian, errors: &str) -> RunResult<String> {
+fn decode_utf16(
+    bytes: &[u8],
+    start: usize,
+    endian: Endian,
+    errors: &str,
+    tracker: &ResourceTracker,
+) -> RunResult<String> {
     let codec = match endian {
         Endian::Little => "utf-16-le",
         Endian::Big => "utf-16-be",
     };
     let mut handler = LazyHandler::new(errors);
-    let mut out = String::with_capacity(bytes.len());
+    let mut out = StringBuilder::with_capacity(bytes.len(), tracker)?;
     let mut i = start;
     while i < bytes.len() {
         if bytes.len() - i == 1 {
@@ -501,7 +503,7 @@ fn decode_utf16(bytes: &[u8], start: usize, endian: Endian, errors: &str) -> Run
         }
         let unit = read_u16(bytes, i, endian);
         if !(0xD800..0xE000).contains(&unit) {
-            out.push(char::from_u32(u32::from(unit)).expect("non-surrogate BMP code unit is a valid char"));
+            out.push(char::from_u32(u32::from(unit)).expect("non-surrogate BMP code unit is a valid char"))?;
             i += 2;
         } else if unit >= 0xDC00 {
             // low surrogate with no preceding high surrogate
@@ -521,7 +523,7 @@ fn decode_utf16(bytes: &[u8], start: usize, endian: Endian, errors: &str) -> Run
             let low = read_u16(bytes, i + 2, endian);
             if (0xDC00..0xE000).contains(&low) {
                 let code = 0x10000 + ((u32::from(unit) - 0xD800) << 10) + (u32::from(low) - 0xDC00);
-                out.push(char::from_u32(code).expect("surrogate pair decodes to a valid char"));
+                out.push(char::from_u32(code).expect("surrogate pair decodes to a valid char"))?;
                 i += 4;
             } else {
                 handle_decode_error(handler.get()?, &bytes[i..i + 2], &mut out, true, || {
@@ -531,19 +533,25 @@ fn decode_utf16(bytes: &[u8], start: usize, endian: Endian, errors: &str) -> Run
             }
         }
     }
-    Ok(out)
+    out.finish_raw()
 }
 
 /// Decodes UTF-32 payload starting at byte index `start` (4 when a BOM was
 /// consumed). Error units are single 4-byte code points (surrogate or
 /// out-of-range values) or the truncated 1–3 byte tail.
-fn decode_utf32(bytes: &[u8], start: usize, endian: Endian, errors: &str) -> RunResult<String> {
+fn decode_utf32(
+    bytes: &[u8],
+    start: usize,
+    endian: Endian,
+    errors: &str,
+    tracker: &ResourceTracker,
+) -> RunResult<String> {
     let codec = match endian {
         Endian::Little => "utf-32-le",
         Endian::Big => "utf-32-be",
     };
     let mut handler = LazyHandler::new(errors);
-    let mut out = String::with_capacity(bytes.len());
+    let mut out = StringBuilder::with_capacity(bytes.len(), tracker)?;
     let mut i = start;
     while i < bytes.len() {
         if bytes.len() - i < 4 {
@@ -555,7 +563,7 @@ fn decode_utf32(bytes: &[u8], start: usize, endian: Endian, errors: &str) -> Run
         }
         let code = read_u32(bytes, i, endian);
         if let Some(c) = char::from_u32(code) {
-            out.push(c);
+            out.push(c)?;
         } else {
             let (reason, is_surrogate) = if (0xD800..0xE000).contains(&code) {
                 ("code point in surrogate code point range(0xd800, 0xe000)", true)
@@ -568,7 +576,7 @@ fn decode_utf32(bytes: &[u8], start: usize, endian: Endian, errors: &str) -> Run
         }
         i += 4;
     }
-    Ok(out)
+    out.finish_raw()
 }
 
 /// Appends one UTF-16 code unit in the given byte order.

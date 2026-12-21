@@ -292,112 +292,193 @@ assert '%c' % 'x'.upper() == 'X'
 assert ('%' + '5.2f') % 3.14159 == ' 3.14'
 assert ('%(' + 'A)s') % {'a'.upper(): 1} == '1'
 assert ('é%s' + 'é') % 'x' == 'éxé'
-assert capture_error('%' + 'z', 1) == ('ValueError', "unsupported format character 'z' (0x7a) at index 1")
-assert capture_error('abc'.upper(), 'x') == ('TypeError', 'not all arguments converted during string formatting')
-assert capture_error('%s %s' * 1, name) == ('TypeError', 'not enough arguments for format string')
+assert capture_error('%' + 'z', 1) == ('ValueError', 'unsupported format %z at position 0')
+assert capture_error('abc'.upper(), 'x') == (
+    'TypeError',
+    'not all arguments converted during string formatting (required 0, got 1)',
+)
+assert capture_error('%s %s' * 1, name) == ('TypeError', 'not enough arguments for format string (got 1)')
 
 # === Argument count errors ===
-assert capture_error('%s %s', 'a') == ('TypeError', 'not enough arguments for format string')
-assert capture_error('%s %s', ('a',)) == ('TypeError', 'not enough arguments for format string')
-assert capture_error('%s', ()) == ('TypeError', 'not enough arguments for format string')
-assert capture_error('%s %s', {'a': 1}) == ('TypeError', 'not enough arguments for format string')
-assert capture_error('%(a)s %s', {'a': 1}) == ('TypeError', 'not enough arguments for format string')
-assert capture_error('%(a)*s', {'a': 1}) == ('TypeError', 'not enough arguments for format string')
-assert capture_error('%(n).*f', {'n': 2}) == ('TypeError', 'not enough arguments for format string')
-assert capture_error('%*d', (5,)) == ('TypeError', 'not enough arguments for format string')
-assert capture_error('%.*f', (2,)) == ('TypeError', 'not enough arguments for format string')
-assert capture_error('%5%', ()) == ('TypeError', 'not enough arguments for format string')
-assert capture_error('%*%', (5,)) == ('TypeError', 'not enough arguments for format string')
-assert capture_error('%s', ('a', 'b')) == ('TypeError', 'not all arguments converted during string formatting')
-assert capture_error('%d %s', (1, 'x', 'y')) == ('TypeError', 'not all arguments converted during string formatting')
-assert capture_error('%%', 5) == ('TypeError', 'not all arguments converted during string formatting')
-assert capture_error('%%s', 'x') == ('TypeError', 'not all arguments converted during string formatting')
-assert capture_error('abc', 5) == ('TypeError', 'not all arguments converted during string formatting')
-assert capture_error('abc', 'x') == ('TypeError', 'not all arguments converted during string formatting')
-assert capture_error('abc', None) == ('TypeError', 'not all arguments converted during string formatting')
-assert capture_error('abc', 1.5) == ('TypeError', 'not all arguments converted during string formatting')
-assert capture_error('abc', set()) == ('TypeError', 'not all arguments converted during string formatting')
-assert capture_error('abc', deque()) == ('TypeError', 'not all arguments converted during string formatting')
-assert capture_error('abc', Shown()) == ('TypeError', 'not all arguments converted during string formatting')
+assert capture_error('%s %s', 'a') == ('TypeError', 'not enough arguments for format string (got 1)')
+assert capture_error('%s %s', ('a',)) == ('TypeError', 'not enough arguments for format string (got 1)')
+assert capture_error('%s', ()) == ('TypeError', 'not enough arguments for format string (got 0)')
+assert capture_error('%s %s', {'a': 1}) == ('TypeError', 'not enough arguments for format string (got 1)')
+assert capture_error('%(a)s %s', {'a': 1}) == (
+    'ValueError',
+    'format requires a parenthesised mapping key at position 6',
+)
+assert capture_error('%(a)*s', {'a': 1}) == (
+    'ValueError',
+    '* cannot be used with a parenthesised mapping key at position 0',
+)
+assert capture_error('%(n).*f', {'n': 2}) == (
+    'ValueError',
+    '* cannot be used with a parenthesised mapping key at position 0',
+)
+assert capture_error('%*d', (5,)) == ('TypeError', 'not enough arguments for format string (got 1)')
+assert capture_error('%.*f', (2,)) == ('TypeError', 'not enough arguments for format string (got 1)')
+assert capture_error('%5%', ()) == ('TypeError', 'not enough arguments for format string (got 0)')
+assert capture_error('%*%', (5,)) == ('TypeError', 'not enough arguments for format string (got 1)')
+assert capture_error('%s', ('a', 'b')) == (
+    'TypeError',
+    'not all arguments converted during string formatting (required 1, got 2)',
+)
+assert capture_error('%d %s', (1, 'x', 'y')) == (
+    'TypeError',
+    'not all arguments converted during string formatting (required 2, got 3)',
+)
+assert capture_error('%%', 5) == (
+    'TypeError',
+    'not all arguments converted during string formatting (required 0, got 1)',
+)
+assert capture_error('%%s', 'x') == (
+    'TypeError',
+    'not all arguments converted during string formatting (required 0, got 1)',
+)
+assert capture_error('abc', 5) == (
+    'TypeError',
+    'not all arguments converted during string formatting (required 0, got 1)',
+)
+assert capture_error('abc', 'x') == (
+    'TypeError',
+    'not all arguments converted during string formatting (required 0, got 1)',
+)
+assert capture_error('abc', None) == (
+    'TypeError',
+    'not all arguments converted during string formatting (required 0, got 1)',
+)
+assert capture_error('abc', 1.5) == (
+    'TypeError',
+    'not all arguments converted during string formatting (required 0, got 1)',
+)
+assert capture_error('abc', set()) == (
+    'TypeError',
+    'not all arguments converted during string formatting (required 0, got 1)',
+)
+assert capture_error('abc', deque()) == (
+    'TypeError',
+    'not all arguments converted during string formatting (required 0, got 1)',
+)
+assert capture_error('abc', Shown()) == (
+    'TypeError',
+    'not all arguments converted during string formatting (required 0, got 1)',
+)
 
 # === Mapping errors ===
 assert capture_error('%(a)s', {'b': 1}) == ('KeyError', "'a'")
 assert capture_error('%(a)', {}) == ('KeyError', "'a'")
-assert capture_error('%(a)s', (1,)) == ('TypeError', 'format requires a mapping')
-assert capture_error('%(a)s', 'x') == ('TypeError', 'format requires a mapping')
-assert capture_error('%(a)s', 5) == ('TypeError', 'format requires a mapping')
-assert capture_error('%(a)s', 3.5) == ('TypeError', 'format requires a mapping')
-assert capture_error('%(a)s', Shown()) == ('TypeError', 'format requires a mapping')
+assert capture_error('%(a)s', (1,)) == ('TypeError', 'format requires a mapping, not tuple')
+assert capture_error('%(a)s', 'x') == ('TypeError', 'format requires a mapping, not str')
+assert capture_error('%(a)s', 5) == ('TypeError', 'format requires a mapping, not int')
+assert capture_error('%(a)s', 3.5) == ('TypeError', 'format requires a mapping, not float')
+assert capture_error('%(a)s', Shown()) == ('TypeError', 'format requires a mapping, not Shown')
 assert capture_error('%(a)s', [1]) == ('TypeError', 'list indices must be integers or slices, not str')
-assert capture_error('%(a', {'a': 1}) == ('ValueError', 'incomplete format key')
-assert capture_error('%(', {}) == ('ValueError', 'incomplete format key')
-assert capture_error('%(a)', {'a': 1}) == ('ValueError', 'incomplete format')
-assert capture_error('%(a)5', {'a': 1}) == ('ValueError', 'incomplete format')
-assert capture_error('%(a)%', {'a': 1}) == ('ValueError', "unsupported format character '%' (0x25) at index 4")
-assert capture_error('%(a).*s', {'a': 'xyz'}) == ('TypeError', '* wants int')
+assert capture_error('%(a', {'a': 1}) == ('ValueError', 'stray % or incomplete format key at position 0')
+assert capture_error('%(', {}) == ('ValueError', 'stray % or incomplete format key at position 0')
+assert capture_error('%(a)', {'a': 1}) == ('ValueError', 'stray % at position 0')
+assert capture_error('%(a)5', {'a': 1}) == ('ValueError', 'stray % at position 0')
+assert capture_error('%(a)%', {'a': 1}) == (
+    'ValueError',
+    "stray % at position 0 or unexpected format character '%' at position 4",
+)
+assert capture_error('%(a).*s', {'a': 'xyz'}) == (
+    'ValueError',
+    '* cannot be used with a parenthesised mapping key at position 0',
+)
 
 # === Malformed directives ===
-assert capture_error('%', ()) == ('ValueError', 'incomplete format')
-assert capture_error('%s %', 'a') == ('ValueError', 'incomplete format')
-assert capture_error('%s%', 'x') == ('ValueError', 'incomplete format')
-assert capture_error('%%%', 1) == ('ValueError', 'incomplete format')
-assert capture_error('%-', 1) == ('ValueError', 'incomplete format')
-assert capture_error('%5', 1) == ('ValueError', 'incomplete format')
-assert capture_error('%5.', 1) == ('ValueError', 'incomplete format')
-assert capture_error('%.', 1) == ('ValueError', 'incomplete format')
-assert capture_error('%l', 1) == ('ValueError', 'incomplete format')
-assert capture_error('%*', (1,)) == ('ValueError', 'incomplete format')
-assert capture_error('%.*', (1,)) == ('ValueError', 'incomplete format')
-assert capture_error('%z', 1) == ('ValueError', "unsupported format character 'z' (0x7a) at index 1")
-assert capture_error('%y', 1) == ('ValueError', "unsupported format character 'y' (0x79) at index 1")
-assert capture_error('%b', 5) == ('ValueError', "unsupported format character 'b' (0x62) at index 1")
-assert capture_error('%n', 5) == ('ValueError', "unsupported format character 'n' (0x6e) at index 1")
-assert capture_error('%ll', 1) == ('ValueError', "unsupported format character 'l' (0x6c) at index 2")
-assert capture_error('%hhd', 5) == ('ValueError', "unsupported format character 'h' (0x68) at index 2")
-assert capture_error('%5%', 5) == ('ValueError', "unsupported format character '%' (0x25) at index 2")
-assert capture_error('%-5%|', 5) == ('ValueError', "unsupported format character '%' (0x25) at index 3")
-assert capture_error('%é', 1) == ('ValueError', "unsupported format character '?' (0xe9) at index 1")
-assert capture_error('%☃', 1) == ('ValueError', "unsupported format character '?' (0x2603) at index 1")
-assert capture_error('é%z', 1) == ('ValueError', "unsupported format character 'z' (0x7a) at index 2")
-assert capture_error('%99999999999999999999d', 1) == ('ValueError', 'width too big')
-assert capture_error('%.99999999999999999999d', 1) == ('ValueError', 'precision too big')
-assert capture_error('%*d', ('a', 3)) == ('TypeError', '* wants int')
-assert capture_error('%*d', (10**30, 3)) == ('OverflowError', 'Python int too large to convert to C ssize_t')
-assert capture_error('%.*s', (10**30, 'x')) == ('OverflowError', 'Python int too large to convert to C int')
-assert capture_error('%.*s', (2**31, 'x')) == ('OverflowError', 'Python int too large to convert to C int')
+assert capture_error('%', ()) == ('ValueError', 'stray % at position 0')
+assert capture_error('%s %', 'a') == ('ValueError', 'stray % at position 3')
+assert capture_error('%s%', 'x') == ('ValueError', 'stray % at position 2')
+assert capture_error('%%%', 1) == ('ValueError', 'stray % at position 2')
+assert capture_error('%-', 1) == ('ValueError', 'stray % at position 0')
+assert capture_error('%5', 1) == ('ValueError', 'stray % at position 0')
+assert capture_error('%5.', 1) == ('ValueError', 'stray % at position 0')
+assert capture_error('%.', 1) == ('ValueError', 'stray % at position 0')
+assert capture_error('%l', 1) == ('ValueError', 'stray % at position 0')
+assert capture_error('%*', (1,)) == ('ValueError', 'stray % at position 0')
+assert capture_error('%.*', (1,)) == ('ValueError', 'stray % at position 0')
+assert capture_error('%z', 1) == ('ValueError', 'unsupported format %z at position 0')
+assert capture_error('%y', 1) == ('ValueError', 'unsupported format %y at position 0')
+assert capture_error('%b', 5) == ('ValueError', 'unsupported format %b at position 0')
+assert capture_error('%n', 5) == ('ValueError', 'unsupported format %n at position 0')
+assert capture_error('%ll', 1) == ('ValueError', 'unsupported format %l at position 0')
+assert capture_error('%hhd', 5) == ('ValueError', 'unsupported format %h at position 0')
+assert capture_error('%5%', 5) == (
+    'ValueError',
+    "stray % at position 0 or unexpected format character '%' at position 2",
+)
+assert capture_error('%-5%|', 5) == (
+    'ValueError',
+    "stray % at position 0 or unexpected format character '%' at position 3",
+)
+assert capture_error('%é', 1) == (
+    'ValueError',
+    "stray % at position 0 or unexpected format character 'é' (U+00E9) at position 1",
+)
+assert capture_error('%☃', 1) == (
+    'ValueError',
+    "stray % at position 0 or unexpected format character '☃' (U+2603) at position 1",
+)
+assert capture_error('é%z', 1) == ('ValueError', 'unsupported format %z at position 1')
+assert capture_error('%99999999999999999999d', 1) == ('ValueError', 'width too big at position 0')
+assert capture_error('%.99999999999999999999d', 1) == ('ValueError', 'precision too big at position 0')
+assert capture_error('%*d', ('a', 3)) == ('TypeError', 'format argument 1: * requires int, not str')
+assert capture_error('%*d', (10**30, 3)) == ('OverflowError', 'format argument 1: too big for width')
+assert capture_error('%.*s', (10**30, 'x')) == ('OverflowError', 'format argument 1: too big for precision')
+assert capture_error('%.*s', (2**31, 'x')) == ('OverflowError', 'format argument 1: too big for precision')
 assert '%.*s' % (2**31 - 1, 'x') == 'x'
 # the float conversion caps the precision at INT_MAX - 1024, finite or not
 assert '%.2147482623g' % 1.0 == '1'
 assert capture_error('%.2147482624g', 1.0) == ('ValueError', 'precision too big')
 assert capture_error('%.*f', (2147482624, float('inf'))) == ('ValueError', 'precision too big')
 assert capture_error('%.2147483647e', float('nan')) == ('ValueError', 'precision too big')
-assert capture_error('%.3000000000d', 1) == ('ValueError', 'precision too big')
+assert capture_error('%.3000000000d', 1) == ('ValueError', 'precision too big at position 0')
 assert capture_error('%.2147483645d', 1) == ('OverflowError', 'precision too large')
 assert capture_error('%.2147483647x', -1) == ('OverflowError', 'precision too large')
 assert capture_error('%.*o', (2147483647, 1)) == ('OverflowError', 'precision too large')
-assert capture_error('%.2147483647d', 'x') == ('TypeError', '%d format: a real number is required, not str')
+assert capture_error('%.2147483647d', 'x') == ('TypeError', 'format argument: %d requires a real number, not str')
 assert capture_error('%.2147483647d', 10**5000) == ('OverflowError', 'precision too large')
-assert capture_error('%\x1f', 1) == ('ValueError', "unsupported format character '\x1f' (0x1f) at index 1")
-assert capture_error('%\x1e', 1) == ('ValueError', "unsupported format character '?' (0x1e) at index 1")
-assert capture_error('%\x7f', 1) == ('ValueError', "unsupported format character '?' (0x7f) at index 1")
+assert capture_error('%\x1f', 1) == (
+    'ValueError',
+    'stray % at position 0 or unexpected format character U+001F at position 1',
+)
+assert capture_error('%\x1e', 1) == (
+    'ValueError',
+    'stray % at position 0 or unexpected format character U+001E at position 1',
+)
+assert capture_error('%\x7f', 1) == (
+    'ValueError',
+    'stray % at position 0 or unexpected format character U+007F at position 1',
+)
 
 # === Operand type errors ===
-assert capture_error('%d', 'x') == ('TypeError', '%d format: a real number is required, not str')
-assert capture_error('%i', 'x') == ('TypeError', '%i format: a real number is required, not str')
-assert capture_error('%d', None) == ('TypeError', '%d format: a real number is required, not NoneType')
-assert capture_error('%d', Shown()) == ('TypeError', '%d format: a real number is required, not Shown')
-assert capture_error('%x', 3.5) == ('TypeError', '%x format: an integer is required, not float')
-assert capture_error('%o', 3.5) == ('TypeError', '%o format: an integer is required, not float')
-assert capture_error('%X', 'x') == ('TypeError', '%X format: an integer is required, not str')
-assert capture_error('%f', 'x') == ('TypeError', 'must be real number, not str')
-assert capture_error('%f', None) == ('TypeError', 'must be real number, not NoneType')
-assert capture_error('%e', [1]) == ('TypeError', 'must be real number, not list')
-assert capture_error('%c', 'AB') == ('TypeError', '%c requires an int or a unicode character, not a string of length 2')
-assert capture_error('%c', '') == ('TypeError', '%c requires an int or a unicode character, not a string of length 0')
-assert capture_error('%c', 3.5) == ('TypeError', '%c requires an int or a unicode character, not float')
-assert capture_error('%c', 0x110000) == ('OverflowError', '%c arg not in range(0x110000)')
-assert capture_error('%c', -1) == ('OverflowError', '%c arg not in range(0x110000)')
-assert capture_error('%c', 2**70) == ('OverflowError', '%c arg not in range(0x110000)')
+assert capture_error('%d', 'x') == ('TypeError', 'format argument: %d requires a real number, not str')
+assert capture_error('%i', 'x') == ('TypeError', 'format argument: %i requires a real number, not str')
+assert capture_error('%d', None) == ('TypeError', 'format argument: %d requires a real number, not NoneType')
+assert capture_error('%d', Shown()) == ('TypeError', 'format argument: %d requires a real number, not Shown')
+assert capture_error('%x', 3.5) == ('TypeError', 'format argument: %x requires an integer, not float')
+assert capture_error('%o', 3.5) == ('TypeError', 'format argument: %o requires an integer, not float')
+assert capture_error('%X', 'x') == ('TypeError', 'format argument: %X requires an integer, not str')
+assert capture_error('%f', 'x') == ('TypeError', 'format argument: %f requires a real number, not str')
+assert capture_error('%f', None) == ('TypeError', 'format argument: %f requires a real number, not NoneType')
+assert capture_error('%e', [1]) == ('TypeError', 'format argument: %e requires a real number, not list')
+assert capture_error('%c', 'AB') == (
+    'TypeError',
+    'format argument: %c requires an integer or a unicode character, not a string of length 2',
+)
+assert capture_error('%c', '') == (
+    'TypeError',
+    'format argument: %c requires an integer or a unicode character, not a string of length 0',
+)
+assert capture_error('%c', 3.5) == (
+    'TypeError',
+    'format argument: %c requires an integer or a unicode character, not float',
+)
+assert capture_error('%c', 0x110000) == ('OverflowError', 'format argument: %c argument not in range(0x110000)')
+assert capture_error('%c', -1) == ('OverflowError', 'format argument: %c argument not in range(0x110000)')
+assert capture_error('%c', 2**70) == ('OverflowError', 'format argument: %c argument not in range(0x110000)')
 assert capture_error('%d', float('inf')) == ('OverflowError', 'cannot convert float infinity to integer')
 assert capture_error('%d', float('nan')) == ('ValueError', 'cannot convert float NaN to integer')
 assert capture_error('%f', 10**400) == ('OverflowError', 'int too large to convert to float')

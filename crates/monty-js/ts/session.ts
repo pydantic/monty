@@ -840,8 +840,13 @@ class TurnAnswerer {
    * mounts. A call with no search path, from a worker predating file imports,
    * gets not-found.
    */
-  private async answerImportFile(name: string, searchPath: unknown, onPrint: PrintCallback): Promise<object> {
-    for (const path of importCandidates(name, searchPath)) {
+  private async answerImportFile(
+    name: string,
+    searchPath: unknown,
+    onPrint: PrintCallback,
+    stubs = false,
+  ): Promise<object> {
+    for (const path of importCandidates(name, searchPath, stubs)) {
       const read = await this.readImportCandidate(path, onPrint)
       switch (read.kind) {
         case 'moduleText':
@@ -899,6 +904,9 @@ class TurnAnswerer {
   private async answerImportStubs(call: OsCallTurn, onPrint: PrintCallback): Promise<object> {
     const [args] = restoreCallArgs(call, this.instances)
     const names = args[0]
+    if (typeof names === 'string') {
+      return this.answerImportFile(names, args[1], onPrint, true)
+    }
     if (!Array.isArray(names) || !names.every((name) => typeof name === 'string')) {
       return this.native.resumeNotFound(onPrint)
     }
@@ -1845,7 +1853,7 @@ const MISSING_FILE_ERRORS = new Set(['FileNotFoundError', 'NotADirectoryError', 
  * paths are built one at a time, so a long name times many directories never
  * sits in memory, and kept as sent, so mounts check them before collapsing `..`.
  */
-function* importCandidates(name: string, searchPath: unknown): Generator<string> {
+function* importCandidates(name: string, searchPath: unknown, stubs: boolean): Generator<string> {
   if (!Array.isArray(searchPath) || !name.split('.').every((part) => IDENTIFIER.test(part))) {
     return
   }
@@ -1858,7 +1866,9 @@ function* importCandidates(name: string, searchPath: unknown): Generator<string>
     if (typeof dir === 'string' && dir.startsWith('/') && !dir.includes('\0')) {
       searched++
       const base = dir.endsWith('/') ? dir.slice(0, -1) : dir
+      if (stubs) yield `${base}/${leaf}/__init__.pyi`
       yield `${base}/${leaf}/__init__.py`
+      if (stubs) yield `${base}/${leaf}.pyi`
       yield `${base}/${leaf}.py`
     }
   }

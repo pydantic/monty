@@ -94,7 +94,7 @@ pub(crate) trait FromValue: Sized {
     ///
     /// Takes `&mut VM` so impls can both inspect the heap (for type coercion)
     /// and call `drop_with` on the input; this also lets `LaxBool` route
-    /// through `PyTrait::py_bool`.
+    /// through `PyTrait::py_bool_sync`.
     fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail>;
 
     /// The error for a [`FromValueFail::WrongType`] failure at a site with no
@@ -172,12 +172,13 @@ pub(crate) trait FromValue: Sized {
 
     /// Coerce `value` into `Self` and store it in `slot`, applying `ctx`'s
     /// CPython `_PyArg_BadArgument` wording to `WrongType` failures.
-    ///
-    /// This is what `#[derive(FromArgs)]` calls for every positional/keyword
-    /// argument in the general binder loop.
+    /// On success, releases any previous value in `slot`.
     #[inline]
     fn extract_into(value: Value, slot: &mut Option<Self>, vm: &mut VM<'_>, ctx: ArgErrCtx) -> RunResult<()> {
-        *slot = Some(Self::extract(value, vm, ctx)?);
+        let extracted = Self::extract(value, vm, ctx)?;
+        if let Some(previous) = slot.replace(extracted) {
+            previous.drop_extracted(vm);
+        }
         Ok(())
     }
 }
@@ -207,6 +208,33 @@ impl FromValue for i32 {
             _ if value.as_long_int(vm).is_some() => {
                 value.drop_with(vm);
                 Err(FromValueFail::Raise(ExcType::overflow_c_long()))
+            }
+            other => Err(FromValueFail::WrongType(other)),
+        }
+    }
+
+    fn type_error(got: &str) -> RunError {
+        ExcType::type_error_not_integer(got)
+    }
+}
+
+/// C `int` converted through `PyLong_AsInt` rather than `PyArg_Parse`'s `i` format.
+#[derive(Default)]
+pub(crate) struct CInt(pub(crate) i32);
+
+impl FromValue for CInt {
+    const EXPECTED_TYPE_NAME: Option<&'static str> = Some("int");
+
+    fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail> {
+        let value = resolve_index_dunder(value, vm)?;
+        match value {
+            Value::Bool(b) => Ok(Self(i32::from(b))),
+            Value::Int(i) => i32::try_from(i)
+                .map(Self)
+                .map_err(|_| FromValueFail::Raise(ExcType::overflow_c_int())),
+            _ if value.as_long_int(vm).is_some() => {
+                value.drop_with(vm);
+                Err(FromValueFail::Raise(ExcType::overflow_c_int()))
             }
             other => Err(FromValueFail::WrongType(other)),
         }
@@ -276,7 +304,7 @@ fn resolve_index_dunder(value: Value, vm: &mut VM<'_>) -> Result<Value, FromValu
     if matches!(value, Value::Int(_) | Value::Bool(_)) {
         return Ok(value);
     }
-    match value.py_index_impl(vm) {
+    match value.py_index_impl_sync(vm) {
         Ok(Some(index)) => {
             value.drop_with(vm);
             Ok(index)
@@ -438,7 +466,7 @@ pub(crate) struct LaxBool(bool);
 
 impl FromValue for LaxBool {
     fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail> {
-        let result = value.py_bool(vm);
+        let result = value.py_bool_sync(vm);
         value.drop_with(vm);
         result.map(Self).map_err(FromValueFail::Raise)
     }

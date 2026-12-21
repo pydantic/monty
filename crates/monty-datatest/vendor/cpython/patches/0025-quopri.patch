@@ -1,0 +1,50 @@
+Defer subprocess to CPython so the suite loads on Monty, where support.requires_subprocess() skips the script tests. Skip them on CPython too when sys.executable is not an interpreter, as in the embedded datatest harness. Monty function names are read-only, so leave the wrapper unnamed there.
+
+--- a/test/test_quopri.py
++++ b/test/test_quopri.py
+@@ -1,9 +1,14 @@
+ import unittest
+ 
+-import sys, io, subprocess
++import sys, io
+ import quopri
+ 
+ from test import support
++
++if sys.platform != 'monty':
++    # Monty has no subprocess; requires_subprocess() skips the script tests there.
++    import os
++    import subprocess
+ 
+ 
+ ENCSAMPLE = b"""\
+@@ -59,7 +64,8 @@
+             finally:
+                 quopri.b2a_qp = oldencode
+                 quopri.a2b_qp = olddecode
+-    newtest.__name__ = testfunc.__name__
++    if sys.platform != 'monty':  # Monty function names are read-only
++        newtest.__name__ = testfunc.__name__
+     return newtest
+ 
+ class QuopriTestCase(unittest.TestCase):
+@@ -183,6 +189,9 @@
+ 
+     @support.requires_subprocess()
+     def test_scriptencode(self):
++        # The datatest harness embeds CPython, so sys.executable is the harness binary and cannot run `-m quopri`.
++        if not os.path.basename(sys.executable).startswith('python'):
++            self.skipTest('sys.executable is not a Python interpreter')
+         (p, e) = self.STRINGS[-1]
+         process = subprocess.Popen([sys.executable, "-mquopri"],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+@@ -200,6 +209,9 @@
+ 
+     @support.requires_subprocess()
+     def test_scriptdecode(self):
++        # The datatest harness embeds CPython, so sys.executable is the harness binary and cannot run `-m quopri`.
++        if not os.path.basename(sys.executable).startswith('python'):
++            self.skipTest('sys.executable is not a Python interpreter')
+         (p, e) = self.STRINGS[-1]
+         process = subprocess.Popen([sys.executable, "-mquopri", "-d"],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE)

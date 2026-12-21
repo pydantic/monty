@@ -6,7 +6,8 @@
 use monty_pool::{ResumeValue, TurnEvent};
 use monty_proto::python::InstanceStore;
 use monty_types::{
-    CallArgs, ExtFunctionResult, IMPORT_CALL, ImportArgs, ModuleFile, ModuleRead, MontyPath, OsFunctionCall,
+    CallArgs, ExtFunctionResult, IMPORT_CALL, IMPORT_STUBS_CALL, ImportArgs, ModuleFile, ModuleRead, MontyPath,
+    OsFunctionCall,
 };
 use pyo3::{exceptions::PyRuntimeError, prelude::*};
 
@@ -18,8 +19,14 @@ use crate::{
     pool::{OsDispatch, SharedCheckout, block_on_sync, dispatch_os_parts, pool_err_to_py},
 };
 
+/// A file lookup for execution or type checking.
+pub(crate) struct ImportFileSearch {
+    args: ImportArgs,
+    stubs: bool,
+}
+
 /// [`import_search`] for a drive loop's suspension event.
-pub(crate) fn module_import_search(event: &TurnEvent) -> Option<ImportArgs> {
+pub(crate) fn module_import_search(event: &TurnEvent) -> Option<ImportFileSearch> {
     match event {
         TurnEvent::OsCall {
             function_name, args, ..
@@ -28,13 +35,16 @@ pub(crate) fn module_import_search(event: &TurnEvent) -> Option<ImportArgs> {
     }
 }
 
-/// The search an `import` call asks for, when it has a search path: a call
-/// from a sandbox predating file imports has none, and gets no file.
-pub(crate) fn import_search(function_name: &str, args: &CallArgs) -> Option<ImportArgs> {
-    (function_name == IMPORT_CALL)
-        .then(|| ImportArgs::from_call_args(args))
-        .flatten()
-        .filter(|search| !search.search_path.is_empty())
+/// Reads either file-search form; host module declarations have no search path.
+pub(crate) fn import_search(function_name: &str, args: &CallArgs) -> Option<ImportFileSearch> {
+    if !matches!(function_name, IMPORT_CALL | IMPORT_STUBS_CALL) {
+        return None;
+    }
+    let args = ImportArgs::from_call_args(args)?;
+    (!args.search_path.is_empty()).then_some(ImportFileSearch {
+        args,
+        stubs: function_name == IMPORT_STUBS_CALL,
+    })
 }
 
 /// Searches for `search`'s file for the sync `Monty` drives. An async `os=`
@@ -42,12 +52,12 @@ pub(crate) fn import_search(function_name: &str, args: &CallArgs) -> Option<Impo
 /// Call with the suspension's span activated, as for `os=` calls.
 pub(crate) fn find_import_file_sync(
     py: Python<'_>,
-    search: &ImportArgs,
+    search: &ImportFileSearch,
     os: Option<&Py<PyAny>>,
     instances: &InstanceStore,
     checkout: &SharedCheckout,
 ) -> PyResult<ResumeValue> {
-    for path in search.candidates() {
+    for path in search.args.candidates_with_stubs(search.stubs) {
         let read = match dispatch_os_parts(py, READ_TEXT, &read_text_args(&path), os, instances, false) {
             OsDispatch::Answer(answer) => read_from_answer(answer),
             OsDispatch::Coroutine(coro) => {
@@ -71,13 +81,13 @@ pub(crate) fn find_import_file_sync(
 /// async `os=` handler's answer in place. Each handler call runs under
 /// the suspension's span; the awaits and mount reads run outside its guard.
 pub(crate) async fn find_import_file_async(
-    search: &ImportArgs,
+    search: &ImportFileSearch,
     os: Option<&Py<PyAny>>,
     instances: &InstanceStore,
     checkout: &SharedCheckout,
     native: &opentelemetry::Context,
 ) -> PyResult<ResumeValue> {
-    for path in search.candidates() {
+    for path in search.args.candidates_with_stubs(search.stubs) {
         let dispatched = Python::attach(|py| {
             let _guard = callback_context::enter(py, native);
             PyResult::Ok(dispatch_os_parts(

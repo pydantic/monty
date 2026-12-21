@@ -1,7 +1,7 @@
 # Classes
 
 Sandboxed Python code in Monty can define simple classes. A `class`
-statement with instance methods, `__init__`, `__eq__`, `__repr__`/`__str__`,
+statement with instance methods, `__init__`, rich comparisons, `__repr__`/`__str__`,
 and class variables works. The class body has a real scope (like CPython's
 class-body code object), so class variables may be arbitrary expressions
 and may reference earlier class variables:
@@ -37,8 +37,8 @@ and function-attributes-become-methods), bound methods, class variables
 (arbitrary expressions, evaluated in a real suspendable class-body scope),
 nested class definitions,
 class and method decorators (including `property`, `classmethod`, and `staticmethod`),
-`__repr__`/`__str__`/`__enter__`/`__exit__`/`__eq__`/`__hash__` dispatch,
-`__call__`, `__getitem__`/`__setitem__`/`__delitem__`, unary `+`/`-`, and binary numeric operators
+`__repr__`/`__str__`/`__enter__`/`__exit__`/`__hash__`, all six rich comparison dunders,
+`__bool__`/`__len__`, `__call__`, `__getitem__`/`__setitem__`/`__delitem__`, unary `+`/`-`, and binary numeric operators
 (including `@`, `divmod()` and `pow()`) with their reflected forms,
 `obj.__class__`, `Foo.__name__`, `Foo.__qualname__`, `Foo.__module__`/`obj.__module__`, `Foo.__doc__`/`obj.__doc__`,
 `Foo.__annotations__` (evaluated lazily, see [typing.md](typing.md#annotations)),
@@ -54,19 +54,31 @@ it. `isinstance`, `issubclass`,
 subclass-first rule for reflected operators and `==` all follow CPython.
 `super()` searches that same MRO and binds descriptors to the receiver and its most-derived class.
 
+For `C[key]`, Monty calls `__getitem__` on the metaclass of `C` if defined.
+Otherwise, Monty calls `C.__class_getitem__(key)` if the hook exists and is not `None`.
+A plain function defined as `__class_getitem__` in the class body becomes a class method automatically.
+
 ## Inheritance
 
-- **Only classes and `object` can be bases.** Subclassing a native type CPython
+- **Native bases are limited to `object` and `type`.** Subclassing a native type CPython
     allows (`int`, `list`, `dict`, `Exception`, `ValueError`, `datetime.date`, a
     `namedtuple` class, a host class, ...) raises
-    `TypeError: Monty does not support subclassing 'int': classes can only inherit from classes defined in Python and object`.
+    `TypeError: Monty does not support subclassing 'int': classes can only inherit from classes defined in Python, object and type`.
     Types CPython refuses (`bool`, `range`, ...) raise CPython's
     `type 'bool' is not an acceptable base type`. In particular there are no
     user-defined exception classes yet (see [exceptions.md](exceptions.md)).
 - **`super` uses the actual type of its receiver.** Unlike CPython, it does not fall back to a receiver's overridden `__class__` attribute.
     Unbound `super` objects do not act as descriptors when stored on a class, and `super.__get__` is not exposed.
-- **No metaclasses**: `class Foo(metaclass=M)` and `**kwargs` unpacking in a
-    class statement are rejected at parse time.
+- **Some custom metaclass hooks raise `NotImplementedError`.**
+    A custom `__prepare__` raises before the class body runs.
+    Class allocation rejects metaclasses that override `__new__`, `__init__` or `mro`.
+    Calling a class rejects an override of `__call__` on its metaclass.
+    Apart from class subscription, Monty ignores metaclass operator overrides.
+    Ordinary class attribute lookup does not expose arbitrary metaclass attributes.
+    When an ordinary class's `__new__` returns a class object, Monty returns it directly.
+    CPython may run its metaclass's `__init__` when the result is an instance of the class being called.
+- **Callable factories used as metaclasses raise `NotImplementedError`** before the class body runs.
+- **`**kwargs` unpacking in a class header raises `NotImplementedError`** at parse time.
 - **`__bases__` cannot be reassigned**: `Foo.__bases__ = (...)` and
     `Foo.__class__ = ...` raise `TypeError: type controls __class__ and __bases__`.
     CPython allows a compatible `__bases__` assignment.
@@ -86,12 +98,12 @@ The 3-arg `type()` form creates classes at runtime with CPython's validation
 order and error wording, but with these divergences:
 
 - **`bases` follows the class-statement rules** in "Inheritance" above. A base
-    that is not a type raises CPython's metaclass-conflict message, since Monty
-    has no metaclass to consult.
+    that is not a type raises a metaclass-conflict error.
 - Only `__doc__`, `__module__` (and `__hash__ = None` beside an `__eq__`) are synthesized into
     the namespace when absent, matching CPython. `Foo.__qualname__` resolves to `Foo.__name__` unless bound in the
     namespace. CPython also exposes `__dict__`, `__weakref__`, etc.; those attributes raise `AttributeError`
     in Monty, as for compiled classes.
+- The namespace must be a `dict`; CPython 3.15 also accepts a `frozendict`, which Monty does not implement.
 - **Non-string namespace keys raise `TypeError`**
     (`non-string key (int) in the namespace of class 'A'`). CPython accepts
     them with only a `RuntimeWarning`; Monty has no warnings machinery, so it
@@ -110,11 +122,6 @@ order and error wording, but with these divergences:
 - **Python-defined bound methods report `function`, not `method`.** `type(obj.method)` is
     `<class 'function'>` where CPython says `<class 'method'>`; Monty has no
     dedicated `method` type.
-- **Ordering comparisons on instances raise, but a user `__lt__`/`__gt__`/… is
-    not dispatched.** `a < b` on instances of a class with no comparison dunders
-    raises `TypeError: '<' not supported between instances of 'Foo' and 'Foo'`
-    (matching CPython). A class that *defines* `__lt__` etc. still raises: those
-    dunders are not dispatched (see the not-dispatched dunder list below).
 - **`__repr__`/`__str__` cannot suspend**: they are run to completion
     synchronously, so a `__repr__`/`__str__` that calls an external/OS function
     raises rather than yielding to the host. `__init__` and regular methods
@@ -126,19 +133,22 @@ order and error wording, but with these divergences:
     runs to completion synchronously, so it cannot yield to the host, and an
     external-function `__init__` raises `NotImplementedError` rather than
     suspending.
-- **`__eq__`/`__hash__`/`__index__` cannot suspend**: like `__repr__`/`__str__`
-    they run to completion synchronously, so one that calls an external/OS
-    function raises rather than yielding to the host. An exception raised by
-    `__eq__` terminates the run instead of being catchable by a `try` around the
-    comparison.
+- **Rich comparison dunders and `__hash__` cannot suspend**: like `__repr__`/`__str__`, they run synchronously.
+    An external or OS call raises rather than yielding to the host.
+    Native index consumers (such as subscripting and `range()`) also require a synchronous `__index__`.
+    Length-result coercion is an exception: its `__index__` can suspend wherever the length hook can.
 - **Arithmetic, conversion, rounding and subscript dunders cannot suspend.**
     `__neg__`, `__pos__`, `__abs__`, `__invert__`, `__int__`, `__float__`, `__round__`, `__floor__`, `__ceil__`,
     `__trunc__`, binary numeric dunders (including reflected forms), and `__getitem__`, `__setitem__` and `__delitem__`
-    run synchronously.
+    run synchronously. This includes `__class_getitem__` during class subscription (`C[key]`).
     An external or OS call raises `NotImplementedError` rather than yielding to the host.
     `__call__` uses the ordinary suspendable call path.
-- **Ordering dunders are still not dispatched**; see the entry above.
-    Instances are always truthy (no `__bool__`/`__len__` dispatch).
+- **Native consumers require synchronous length and truth hooks.**
+    Inside native algorithms such as `any()`, `all()`, container comparisons, `random` sequence operations and the native fast path for `filter(None, iterable)`,
+    an external or OS call from `__bool__`, `__len__` or its `__index__` conversion raises `NotImplementedError` at that call site.
+    Direct `len()` and `bool()` calls, conditions, boolean operators, assertions, comparison-result truth tests and context-manager suppression can suspend.
+- **Length limits are fixed at signed 64 bits**, including on 32-bit WebAssembly.
+    CPython uses its platform's `Py_ssize_t` width.
 - **Python-defined bound methods compare and hash by identity**: each `obj.method` access
     creates a fresh object, so `obj.method == obj.method` is `False` and two
     accesses hash differently. CPython compares/hashes bound methods by
@@ -151,48 +161,25 @@ order and error wording, but with these divergences:
     keep the original name while instances see the member. `Foo.__qualname__`
     defaults to the bare class name (not a dotted path for nested classes) unless
     `__qualname__` is bound in the class's own namespace.
-- **Recursive/deep `__repr__`/`__str__` raises `RecursionError` earlier than
-    CPython.** A `__repr__` (or `__str__`) that reprs `self`, or a deep chain of
-    instances whose reprs nest (e.g. a long linked list), re-enters the
-    interpreter on the native Rust call stack once per nesting level, unlike
-    ordinary Python-level recursion, which lives on a heap-allocated frame stack
-    and is bounded at 1000 by the normal recursion limit. A native stack overflow
-    would abort the native process (the caller for direct Rust use, otherwise the worker) or trap a WASM worker.
-    This native re-entry is capped independently at a much lower, fixed depth, raising a catchable `RecursionError` once exceeded. So
-    infinite `__repr__` recursion raises `RecursionError` (matching CPython's
-    outcome, though not its exact depth), but a deep-but-finite chain that
-    CPython's default 1000-frame limit would still render may raise
-    `RecursionError` in Monty. The same cap applies to synchronous callback
-    evaluation such as `list(map(f, xs))`, `list(filter(f, xs))`, `sorted()`/`list.sort(key=...)`,
-    `min()`/`max(key=...)`, arithmetic and subscript dunders, and exotic `__init__` recursion.
-    A chain of callable instances stored as class-level `__call__` members also has this cap;
-    descriptor-mediated chains instead use the separate internal-frame cap, and
-    ordinary Python-function `__call__` recursion uses the normal frame limit
-    (see the "Recursion" section of [resource_limits.md](resource_limits.md)).
-- **Comprehensions in the class body** can see class variables, because Monty
-    inlines comprehensions into the enclosing scope. In CPython a comprehension
-    has its own scope that skips the class scope, so only the *leftmost iterable*
-    is evaluated in class scope and the body cannot see class variables
-    (`[n + offset for n in nums]` referencing a class variable `offset` raises
-    `NameError` in CPython but succeeds in Monty).
+- **Recursive `__repr__` and `__str__` raise `RecursionError` sooner than in CPython.**
+    For example, Monty may reject a nested repr of a long linked list that CPython can render.
+    The same fixed limit applies to synchronous callbacks (such as `sorted(key=...)`), arithmetic and subscript
+    dunders, and chains of callable instances stored as class-level `__call__` members.
+    Descriptor-mediated chains have [a separate limit](../resource-limits.md#recursion); recursion through a Python
+    function used as `__call__` counts against the ordinary Python recursion limit.
 - **Same-name collision is rejected, not resolved.** When an enclosing-function
     local and a class variable share a name *and* a method or nested class
     captures the enclosing one (e.g. `def f(): x = 1; class Outer: x = 2; class Inner: y = x`),
-    CPython keeps the two distinct (a class-dict entry vs. a closure cell).
-    Monty maps one name to a single slot and so cannot represent both; it raises
-    `NotImplementedError` at compile time ("class member 'x' that shadows a
-    captured variable of the same name from an enclosing scope") rather than
-    miscompiling. Distinct names work fine.
+    CPython keeps the two distinct. Monty raises `NotImplementedError` at compile time:
+    "class member 'x' that shadows a captured variable of the same name from an enclosing scope".
 
 ## Crossing the host boundary (`pydantic_monty` / `@pydantic/monty`)
 
 A sandbox-defined class **instance** crosses out structurally: the host
 receives a read-only `MontyClassProxy` with `.name`, `.is_dataclass`, `.id`
 and `.attributes` (the instance `__dict__`, converted; the JS package spells
-these `.name` / `.isDataclass` / `.id` / `.attributes`). The host cannot call
-methods on it — the methods are defined only inside the sandbox, and the proxy holds
-no live object. The instance and its class carry worker-generated uuids (stored
-on the heap objects, so stable across crossings and dump/restore). Passing the
+these `.name` / `.isDataclass` / `.id` / `.attributes`). The host cannot call methods on the proxy.
+The instance and class UUIDs are stable across crossings and dump/restore. Passing the
 proxy back into the sandbox (as an input or an external-function result) hands
 over the **original object** — `back is foo` and `isinstance(back, Foo)` hold —
 with these divergences:
@@ -361,19 +348,17 @@ value). Divergences from real CPython objects:
     Each separate feed or call allocates its own proxy, so `a is b` across feeds is `False` even though the two are
     equal (same class uuid + attrs).
 - **Instance ids are per wrapper; class ids are per process** (host
-    classes) — Python keys class ids by `module.qualname` in
-    `pydantic_monty.class_instance.type_id_cache`, JS by class object — so
+    classes) — Python keys class ids by `module.qualname`, JS by class object — so
     instances of the same host class compare equal by type across sessions in
     one process. In a fresh process the ids differ unless pinned explicitly
-    (`ClassType(..., id=...)`, or pre-seeding the cache) — required when
+    (`ClassType(..., id=...)`) — required when
     restoring a dump there. Because the Python key is the name, two distinct
     class objects sharing a `module.qualname` (a class redefined in a notebook
     cell, or built by a factory function) get the same default id, and sending
     both into one session raises `ValueError` rather than silently aliasing
     them — give one an explicit `id`. JS validates an explicit `id` as a
     canonical uuid and stores it lowercased, so `wrapper.id` may differ in case
-    from the value passed. Sandbox-defined uuids live in the heap and survive
-    dump/restore.
+    from the value passed.
 - **Inheritance is not modelled**: a host class's bases are not sent, so
     base-class attributes and methods are not consulted, and `__bases__`
     raises `AttributeError`.
@@ -435,14 +420,11 @@ every construction request. Divergences:
     with the number of eager class attrs): a non-empty set replaces the
     sandbox copy, an empty set leaves it alone, so re-sending cannot clear it;
     a re-send also overwrites the class name and `is_dataclass` flag.
-- Dumps written before the shared-type-object layout (dump format version 8)
-    are rejected on load.
 
 ## What does NOT exist for user code
 
 - Subclassing native types and exceptions (see "Inheritance" above).
-- Metaclasses and any other metaclass-driven namespace
-    customization.
+- Custom class namespace preparation (see "Inheritance" above).
 - `__slots__`.
 - Abstract base classes (`abc.ABC`, `@abstractmethod`).
 - **Classes are barely introspectable**: `__dict__` and `dir()` are
@@ -454,11 +436,9 @@ every construction request. Divergences:
     `...<N lines>...`), where CPython pins the individual decorator that raised.
     Every decorator in a stack reports that same location; only the callee frame
     identifies which one raised.
-- Dunder protocols not dispatched for user-defined instances include `__new__`, `__ne__`, ordering comparisons,
-    `__bool__`, `__len__`, `__complex__`, `__format__`, and all in-place arithmetic dunders (`__iadd__`, etc.).
-    Augmented assignment falls back to binary arithmetic rather than calling an in-place dunder,
-    except `@=`, which is rejected at compile time.
-    `__ne__` is always the negation of `__eq__`, so a custom `__ne__` is ignored.
+- Dunder protocols not dispatched for user-defined instances include `__complex__`, `__format__`,
+    and all in-place arithmetic dunders (`__iadd__`, etc.).
+    Augmented assignment falls back to binary arithmetic rather than calling an in-place dunder.
 - **Returning `bool` from `__int__` or `__index__` does not emit a `DeprecationWarning`.**
 - **Subscript assignment does not dispatch `__index__`.** `lst[obj] = x` raises
     `TypeError: list indices must be integers or slices, not Foo` where CPython
@@ -480,40 +460,25 @@ every construction request. Divergences:
     indexing is unaffected: `[1, 2, 3][10**30]` raises `IndexError` as CPython
     does.
 - `__contains__` cannot suspend on an external or OS call; it raises `NotImplementedError` inside the method.
-    `__iter__` and `__next__` have the same restriction in collection constructors and synchronous native iterator
-    adaptors, but not in `for`, comprehensions, direct `iter()`/`next()`, or `functools.reduce()` calls.
+    `__iter__` and `__next__` have the same restriction in synchronous native iterator consumers such as `sorted()`.
+    These methods can suspend in collection constructors, `for` loops, comprehensions, direct `iter()` and `next()` calls,
+    and `functools.reduce()`.
     See [iter.md](iter.md) for other iteration restrictions.
-    Two related protocols are still not dispatched:
-    - the legacy `__getitem__`-only fallback: CPython iterates a class defining
-        `__getitem__` but not `__iter__` from index 0 until `IndexError`, while
-        Monty reports it as not iterable. (`monty -t` accepts `iter(obj)` for
-        such a class, so this fails only at runtime, see [iter.md](iter.md).)
-    - `__reversed__`, so `reversed(obj)` on any user instance raises
-        `TypeError: '{cls}' object is not reversible`. That matches CPython for a
-        class defining neither `__reversed__` nor `__len__` + `__getitem__`, and
-        diverges for one that does.
-- `__next__` is looked up on the class only, never the instance `__dict__`.
-- **A `__contains__` returning a user instance is always `True`.** The result is
-    coerced by Monty's truthiness, which reports every instance as truthy (see
-    above), where CPython's `PyObject_IsTrue` consults the returned object's
-    `__bool__`/`__len__`. Every other return type coerces as CPython does.
+- `reversed(obj)` raises `TypeError: '{cls}' object is not reversible` for user instances,
+    even if the class defines `__reversed__` or both `__len__` and `__getitem__`.
 - Attribute-access hooks are **never** dispatched: `__getattr__`,
     `__getattribute__`, `__setattr__`, `__delattr__`, and `__del__`. A missing
     attribute always raises the default `AttributeError` even when the class
-    defines `__getattr__`, and attribute writes always go straight to the
-    instance `__dict__`. The one exception is the `__setattr__` that
+    defines `__getattr__`. The one exception is the `__setattr__` that
     `@dataclass(frozen=True)` generates, which assignment honours (see
     [dataclasses.md](dataclasses.md)).
     `object.__setattr__` exists (see below) and, since there are no hooks to skip, differs from a plain `obj.x = v` only on a
     `@dataclass(frozen=True)` instance, which it writes to and `obj.x = v`
     refuses — the same escape hatch CPython's generated `__init__` uses. On a
     class object it does not write at all, where `Foo.x = v` sets a class member.
-- Introspection attributes other than `__name__`, `__qualname__`, `__module__`, `__doc__`, `__annotations__`
-    and `obj.__class__`: `Foo.__dict__`, `obj.__dict__`,
-    `Foo.__annotate__` of a compiled class
-    (a `type()` namespace may bind its own; see [typing.md](typing.md#annotations)), and explicit
-    `obj.__repr__()` / `obj.__str__()` calls when the class defines none, all
-    raise `AttributeError`.
+- `Foo.__dict__` and `obj.__dict__` raise `AttributeError`, as do explicit `obj.__repr__()` and `obj.__str__()`
+    calls when the class does not define those methods.
+    See [typing.md](typing.md#annotations) for `Foo.__annotate__`.
 - Class-body statements other than a `def`, a nested `class`, a simple
     `name [: T] = <expr>` variable assignment, `del`, `pass`, `...`, or a docstring,
     e.g. `if`/`for`/`while` in the class body, or tuple/multiple assignment
@@ -562,13 +527,16 @@ of `AttributeError`, so `except AttributeError:` catches it, as in CPython's
 
 - Direct calls (`obj.attr(...)`) evaluate arguments before descriptor binding.
     Read the attribute into a variable first when binding order matters.
-- `property` does not infer `__doc__` from its getter; pass `doc=` explicitly.
-    `__doc__` and `__name__` cannot be reassigned on the property object.
-- `classmethod` and `staticmethod` expose `__func__`, `__wrapped__`, and `__name__`, but do not copy
-    other function metadata (including `__doc__`) or expose a writable wrapper `__dict__`.
-- Descriptor types cannot be subclassed, since sandbox classes can only inherit from other sandbox classes and `object`.
+- `__doc__` and `__name__` cannot be reassigned on a `property` object.
+- `classmethod` and `staticmethod` expose `__func__` and `__wrapped__`, plus `__name__`, `__qualname__`, `__module__`
+    and `__doc__` when they wrap a `def` or `lambda`, but not `__annotations__` or a writable wrapper `__dict__`, and
+    their `repr()` omits the function: `<staticmethod object>` where CPython gives
+    `<staticmethod(<function f at 0x...>)>`.
+- Metadata is only taken from a wrapped `def` or `lambda`: `staticmethod(len).__name__` raises `AttributeError`
+    where CPython gives `'len'`, and `property(len).__doc__` is `None` where CPython gives `len`'s docstring.
+- Descriptor types cannot be subclassed, since sandbox classes can only inherit from other sandbox classes, `object` and `type`.
 - Native operations that already run Python hooks synchronously, including dataclass comparison and repr,
     also require descriptor reads to finish synchronously.
     Data-descriptor setters in the synthesized dataclass initializer also cannot suspend; see [dataclasses.md](dataclasses.md).
-- Explicit `property.__get__` and other methods on the descriptor *type* are unavailable;
-    access the methods on the descriptor object instead (`descriptor.__get__(obj, cls)`).
+- Calling a descriptor method with the wrong receiver, such as `staticmethod.__get__(1, None)`,
+    raises `TypeError: invalid descriptor receiver` instead of naming the expected and actual types.
