@@ -710,6 +710,26 @@ def test_external_lookup_mixed_function_and_value(monty_run: RunMonty):
     assert monty_run('double(n)', external_lookup={'double': double, 'n': 21}) == snapshot(42)
 
 
+def test_external_lookup_builtin(session: MontySession):
+    def custom_len(_items: list[int]) -> int:
+        return 99
+
+    assert session.feed_run('len([0])', external_lookup={'len': custom_len}) == 99
+    session.feed_run('def f(): return len([0])')
+    assert session.feed_run('f()', external_lookup={'len': custom_len}) == 99
+    assert session.feed_run('f()') == 1
+    assert session.feed_run('import builtins\nbuiltins.len([0])', external_lookup={'len': custom_len}) == 1
+
+
+def test_external_lookup_cached_global(session: MontySession):
+    assert session.feed_run('len', external_lookup={'len': 1}) == 1
+    assert session.feed_run('len') == 1
+    assert session.feed_run('len', external_lookup={'len': 2}) == 1
+    assert session.feed_run('del len\nlen', external_lookup={'len': 3}) == 3
+    assert session.feed_run('len', inputs={'len': 4}, external_lookup={'len': 5}) == 4
+    assert session.feed_run('del len\nlen([])') == 0
+
+
 def test_external_lookup_value_repeated_reference(monty_run: RunMonty):
     """Referencing the same lazily-resolved name twice in one feed works. The
     worker caches the resolved value, but dict reads are not observable

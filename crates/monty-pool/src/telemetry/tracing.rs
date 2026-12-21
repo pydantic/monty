@@ -1613,6 +1613,7 @@ mod tests {
             async_functions: Vec::new().into(),
             stream_async_calls: false,
             resolve_type_check_imports: false,
+            external_names: Default::default(),
         })));
         recorder.event(&event(pb::worker_event::Kind::FunctionCall(WireFunctionCall::new(
             "double".to_owned(),
@@ -1906,6 +1907,7 @@ mod tests {
             async_functions: Vec::new().into(),
             stream_async_calls: false,
             resolve_type_check_imports: false,
+            external_names: Default::default(),
         })));
         recorder.event(&event(pb::worker_event::Kind::Complete(pb::Complete::from(
             MontyObject::int(1),
@@ -2057,6 +2059,7 @@ mod tests {
             async_functions: Vec::new().into(),
             stream_async_calls: false,
             resolve_type_check_imports: false,
+            external_names: Default::default(),
         })));
         recorder.event(&event(pb::worker_event::Kind::Complete(pb::Complete::from(
             MontyObject::int(1),

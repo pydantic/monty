@@ -344,6 +344,13 @@ static DEFAULT_OS_POLICY: LazyLock<OsPolicy> = LazyLock::new(OsPolicy::default);
 /// The sandbox working directory used until a host sets one.
 pub(crate) const DEFAULT_CWD: &str = "/";
 
+/// Host bindings visible when preparing a snippet. Only eager inputs need
+/// slots for injection, but both kinds can shadow compiler-known builtins.
+pub(crate) struct HostBindings<'a> {
+    pub(crate) inputs: Vec<String>,
+    pub(crate) externals: &'a [String],
+}
+
 /// Session identity a REPL snippet executor inherits: the user-facing script
 /// name and the working directory the snippet starts in. Both are shared
 /// (`Arc`) so building a snippet executor allocates neither.
@@ -378,7 +385,10 @@ impl Executor {
             script_name,
             &mut globals,
             CompileInterns::direct(&mut interns),
-            input_names,
+            HostBindings {
+                inputs: input_names,
+                externals: &[],
+            },
             options,
             false,
         )?;
@@ -420,11 +430,11 @@ impl Executor {
         script_name: &str,
         globals: &mut NameMap,
         interns: &mut Interns,
-        input_names: &[String],
+        bindings: HostBindings<'_>,
         options: CompileOptions,
         session: ReplSession<'_>,
     ) -> Result<Self, MontyException> {
-        check_identifier(input_names)?;
+        check_identifier(&bindings.inputs)?;
 
         // Preparation assigns provisional global slots alongside the private intern IDs.
         let globals_len = globals.len();
@@ -433,7 +443,7 @@ impl Executor {
             script_name,
             globals,
             CompileInterns::new(interns),
-            input_names,
+            bindings,
             options,
             session.future_annotations,
         );
@@ -882,18 +892,23 @@ fn compile_module_source(
     script_name: &str,
     globals: &mut NameMap,
     mut interns: CompileInterns<'_>,
-    input_names: impl IntoIterator<Item = impl AsRef<str>>,
+    bindings: HostBindings<'_>,
     options: CompileOptions,
     future_annotations: bool,
 ) -> Result<(Code, Vec<NamespaceId>), MontyException> {
-    let input_names = input_names.into_iter();
-    let mut input_slots = Vec::with_capacity(input_names.size_hint().0);
-    for name in input_names {
-        let name_id = interns.intern(name.as_ref());
-        let slot = globals
-            .ensure_slot(name_id, CodeRange::default())
-            .map_err(|e| e.into_python_exc(script_name, code))?;
-        input_slots.push(slot);
+    let mut reserve = |name: &str| {
+        globals
+            .ensure_slot(interns.intern(name), CodeRange::default())
+            .map_err(|e| e.into_python_exc(script_name, code))
+    };
+    let input_slots = bindings
+        .inputs
+        .into_iter()
+        .map(|name| reserve(&name))
+        .collect::<Result<Vec<_>, _>>()?;
+    // Prevent the compiler from inlining a shadowed builtin.
+    for name in bindings.externals {
+        reserve(name)?;
     }
     let parsed = parse_with_interner(code, script_name, &mut interns, future_annotations)
         .map_err(|e| e.into_python_exc(script_name, code))?;

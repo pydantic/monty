@@ -466,6 +466,12 @@ test('externalLookup mixes a function and a value', async () => {
   t.is(await run('double(n)', { externalLookup: { double, n: 21 } }), 42)
 })
 
+test('externalLookup shadows builtins but yields to globals and inputs', async () => {
+  t.is(await run('len([0])', { externalLookup: { len: () => 99 } }), 99)
+  t.is(await run('len', { inputs: { len: 7 }, externalLookup: { len: 42 } }), 7)
+  t.is(await run('len = 8\nlen', { externalLookup: { len: 42 } }), 8)
+})
+
 test('externalLookup caches a resolved value within a feed', async () => {
   // the monty worker caches a resolved name in its namespace slot, so the
   // second reference must not re-read the lookup — a getter observes the reads

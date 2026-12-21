@@ -389,6 +389,7 @@ export interface FeedRequest {
   inputs: Array<NamedValue>
   values: Arena
   skipTypeCheck: boolean
+  externalNames: Array<string>
   cwd: string
 }
 export interface RaisedError {

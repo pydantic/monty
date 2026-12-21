@@ -951,6 +951,11 @@ pub struct Feed {
     /// Allow the file-search form of ImportStubs before type checking this feed.
     #[prost(bool, tag = "8")]
     pub resolve_type_check_imports: bool,
+    /// Names supplied by the host for this feed. They shadow builtins only when the global is unbound.
+    #[prost(string, repeated, tag = "9")]
+    pub external_names: crate::budgeted_prost::alloc::vec::Vec<
+        crate::budgeted_prost::alloc::string::String,
+    >,
 }
 /// Ends a pending suspension by raising `exception` uncatchably at its site.
 /// The session returns ready in an `Error` event. Hosts use this to stop a feed,

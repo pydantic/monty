@@ -281,6 +281,8 @@ pub struct Worker {
     /// The current feed's `Feed.async_functions`: calls to these names start
     /// like calls to an async host function value. Replaced by every `Feed`.
     feed_async_functions: HashSet<String>,
+    /// Held through type checking until the VM takes ownership.
+    feed_external_names: Vec<String>,
     /// Calls this session has started without suspending, held under
     /// `max_suspensions` as the client holds its suspension count.
     calls_streamed: usize,
@@ -303,6 +305,7 @@ impl Default for Worker {
             accepts_streamed_calls: false,
             feed_streams_async_calls: false,
             feed_async_functions: HashSet::new(),
+            feed_external_names: Vec::new(),
             calls_streamed: 0,
         }
     }
@@ -731,6 +734,7 @@ impl Worker {
         let SessionState::Ready(mut repl) = mem::replace(&mut self.state, SessionState::Configured(None)) else {
             unreachable!("checked Ready above");
         };
+        self.feed_external_names = feed.external_names.into_inner();
         self.feed_streams_async_calls = feed.stream_async_calls;
         self.feed_async_functions = feed.async_functions.into_inner().into_iter().collect();
         // Check nesting before the import scan, ty or the compiler parses the snippet.
@@ -835,7 +839,12 @@ impl Worker {
             }
         }
         let mut print = ProtoPrint::new(sink, self.print_flush_interval);
-        let result = repl.feed_start_checked(checked, inputs, PrintWriter::Callback(&mut print));
+        let result = repl.feed_start_checked_with_externals(
+            checked,
+            inputs,
+            mem::take(&mut self.feed_external_names),
+            PrintWriter::Callback(&mut print),
+        );
         let event = self.drive(result, &mut print);
         print.drain();
         event
@@ -1520,6 +1529,7 @@ impl Worker {
         self.accepts_streamed_calls = false;
         self.feed_streams_async_calls = false;
         self.feed_async_functions.clear();
+        self.feed_external_names.clear();
         self.calls_streamed = 0;
     }
 }

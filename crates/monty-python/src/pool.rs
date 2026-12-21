@@ -328,6 +328,7 @@ impl PyMontySession {
             &self.instances,
             code,
             inputs,
+            external_lookup,
             print_callback,
             mount,
             cwd,
@@ -375,6 +376,7 @@ impl PyMontySession {
             &self.instances,
             code,
             inputs,
+            external_lookup,
             print_callback,
             mount,
             cwd,
@@ -990,6 +992,7 @@ impl PyAsyncMontySession {
             &self.instances,
             code,
             inputs,
+            external_lookup,
             print_callback,
             mount,
             cwd,
@@ -1027,6 +1030,7 @@ impl PyAsyncMontySession {
             &self.instances,
             code,
             inputs,
+            external_lookup,
             print_callback,
             mount,
             cwd,
@@ -1570,6 +1574,7 @@ pub(crate) struct FeedArgs {
     pub(crate) turn: TurnOptions,
     pub(crate) code: String,
     pub(crate) inputs: NamedValues,
+    pub(crate) external_names: Vec<String>,
     pub(crate) mounts: Vec<MountSpec>,
     /// Explicit sandbox working directory for the feed; `None` takes the
     /// pool default (first mount, else `/`).
@@ -1589,6 +1594,7 @@ impl FeedArgs {
         instances: &InstanceStore,
         code: &Bound<'_, PyString>,
         inputs: Option<&Bound<'_, PyDict>>,
+        external_lookup: Option<&Bound<'_, PyDict>>,
         print_callback: Option<&Bound<'_, PyAny>>,
         mount: Option<&Bound<'_, PyAny>>,
         cwd: Option<String>,
@@ -1600,6 +1606,12 @@ impl FeedArgs {
             turn: capture_turn_options(py),
             code: extract_source_code(py, code)?,
             inputs: extract_repl_inputs(inputs, instances)?,
+            external_names: external_lookup.map_or_else(Vec::new, |lookup| {
+                lookup
+                    .iter()
+                    .filter_map(|(key, _)| key.extract::<String>().ok())
+                    .collect()
+            }),
             mounts: extract_mount_specs(mount)?,
             cwd,
             skip_type_check,
@@ -1622,6 +1634,7 @@ fn drive_sync(py: Python<'_>, args: FeedArgs, names: &HostNames) -> PyResult<Py<
         turn,
         code,
         inputs,
+        external_names,
         mounts,
         cwd,
         skip_type_check,
@@ -1641,6 +1654,7 @@ fn drive_sync(py: Python<'_>, args: FeedArgs, names: &HostNames) -> PyResult<Py<
         turn_fn(move |c, p| {
             Box::pin(async move {
                 // coroutine functions cannot run here, so their calls suspend as any call
+                c.set_external_names(external_names);
                 c.set_async_functions(None);
                 c.feed_with(code, inputs, mounts, cwd.as_deref(), skip_type_check, turn, p)
                     .await
@@ -1875,6 +1889,7 @@ async fn drive_async_inner(args: FeedArgs, names: HostNames, started: Arc<Atomic
         turn,
         code,
         inputs,
+        external_names,
         mounts,
         cwd,
         skip_type_check,
@@ -1900,6 +1915,7 @@ async fn drive_async_inner(args: FeedArgs, names: HostNames, started: Arc<Atomic
             // `AbandonGuard`)
             started.store(true, Ordering::Release);
             Box::pin(async move {
+                c.set_external_names(external_names);
                 c.set_async_functions(Some(async_functions));
                 c.set_streamed_call_handler(Some(handler));
                 c.feed_with(code, inputs, mounts, cwd.as_deref(), skip_type_check, turn, p)

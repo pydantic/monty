@@ -1,7 +1,7 @@
 //! The persisted `vm_state` map predates the split between turn-local and
 //! session state. Keep the two together on disk, not in the live VM.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
@@ -39,7 +39,11 @@ impl<'a> SnapshotDumpRef<'a> {
 
 impl Serialize for SnapshotDumpRef<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_struct("VMSnapshot", 12)?;
+        let mut map =
+            serializer.serialize_struct("VMSnapshot", 12 + usize::from(!self.snapshot.externals.is_empty()))?;
+        if !self.snapshot.externals.is_empty() {
+            map.serialize_field("externals", &self.snapshot.externals)?;
+        }
         map.serialize_field("stack", &self.snapshot.stack)?;
         map.serialize_field("globals", &self.state.globals)?;
         map.serialize_field("frames", &self.snapshot.frames)?;
@@ -68,6 +72,8 @@ struct DumpedExecution {
     scheduler: Scheduler,
     pending_effect: Option<PendingEffect>,
     pending_lookup_effect: Option<super::PendingLookupEffect>,
+    #[serde(default)]
+    externals: BTreeSet<String>,
     cwd: Arc<str>,
     random: SessionRandom,
     #[serde(default)]
@@ -94,6 +100,7 @@ impl From<DumpedExecution> for SuspendedExecution {
                 scheduler: dump.scheduler,
                 pending_effect: dump.pending_effect,
                 pending_lookup_effect: dump.pending_lookup_effect,
+                externals: dump.externals,
             },
         }
     }

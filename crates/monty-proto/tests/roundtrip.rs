@@ -900,6 +900,7 @@ fn deep_values_cross_the_wire() {
             async_functions: Vec::new().into(),
             stream_async_calls: false,
             resolve_type_check_imports: false,
+            external_names: Default::default(),
         })),
         traceparent: None,
     };
