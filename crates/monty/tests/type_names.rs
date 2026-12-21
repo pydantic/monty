@@ -1,4 +1,5 @@
-use monty_types::{ExcType, MontyType};
+use monty::MontyRun;
+use monty_types::{CompileOptions, ExcType, MontyObject, MontyType};
 use strum::IntoEnumIterator;
 
 /// `MontyType::from_type_name` must be the exact inverse of `Display`/`name()`
@@ -48,4 +49,13 @@ fn exception_type_names_round_trip() {
 fn class_names_do_not_parse_as_types() {
     assert_eq!(MontyType::from_type_name("Foo"), None);
     assert_eq!(MontyType::from_type_name("object"), Some(MontyType::Object));
+}
+
+/// A user sequence's iterator type crosses the host boundary as the generic iterator type.
+#[test]
+fn sequence_iterator_type_export() {
+    let code = "class Sequence:\n    def __getitem__(self, index):\n        raise IndexError\n\ntype(iter(Sequence()))";
+    let mut runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let result = runner.run_no_limits(vec![]).unwrap();
+    assert_eq!(result, MontyObject::type_object(MontyType::Iterator));
 }

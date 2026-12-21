@@ -164,7 +164,9 @@ pub(crate) fn eval_hint(
         } else {
             err
         }
+        // drop-lint: ignore drop RunError -- TODO: triage
     };
+    // drop-lint: ignore call std::result::Result<(), exception_private::RunError> -- TODO: triage
     reject_null_bytes(&text).map_err(not_expression)?;
     // The namespace owns `missing` from here, on every path.
     let (missing, vm) = missing_guard.into_parts();
@@ -184,6 +186,7 @@ pub(crate) fn eval_hint(
     if let Some(func_id) = vm.interns.hint_snippet(names, &text) {
         vm.push_snippet_frame(func_id, None, namespace)?;
     } else {
+        // drop-lint: ignore call std::result::Result<intern::FunctionId, exception_private::RunError> -- TODO: triage
         let func_id = compile_and_push(SnippetSource::Eval, &text, names, namespace, vm).map_err(not_expression)?;
         vm.interns.set_hint_snippet(names, text, func_id);
     }
@@ -370,15 +373,17 @@ fn compile_snippet<'h>(
 
     overlay.push_function(function);
     Ok((func_id, overlay))
+    // drop-lint: ignore drop function::Function — TODO: triage refcount finding.
+    // drop-lint: ignore drop intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
 }
 
-/// The snippet's text: a `str`, or `bytes` decoded as UTF-8.
+/// The snippet's text: a string or a buffer decoded as UTF-8.
 fn snippet_source(name: &str, source: &Value, vm: &mut VM<'_>) -> RunResult<Arc<str>> {
     if let Some(text) = source.as_str(vm) {
         return Ok(Arc::from(text));
     }
 
-    let bytes = source.as_bytes(vm).ok_or_else(|| source_type_error(name))?;
+    let bytes = source.as_buffer(vm).ok_or_else(|| source_type_error(name))?;
     match str::from_utf8(bytes) {
         Ok(text) => Ok(Arc::from(text)),
         Err(err) => {

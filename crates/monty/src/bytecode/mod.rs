@@ -29,8 +29,8 @@ pub(crate) use op::{
     NAME_REQUIRE_BINDING, Opcode,
 };
 pub(crate) use vm::{
-    CallResult, ContainsVM, ExecutionState, FrameGlobals, FrameNamespace, Generator, MissingNames, ModuleCache,
-    PendingImport, PendingLookupEffect, PyGeneratorImpl, RecursionToken, RunReentryGuard, SnapshotDumpRef,
+    CallResult, ContainsVM, ExecutionState, FrameGlobals, FrameNamespace, Generator, LazyImports, MissingNames,
+    ModuleCache, PendingImport, PendingLookupEffect, PyGeneratorImpl, RecursionToken, RunReentryGuard, SnapshotDumpRef,
     SuspendedExecution, compile_iteration_catcher, unpack_exact,
 };
 pub use vm::{FrameExit, VM, VMSnapshot};

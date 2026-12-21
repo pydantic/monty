@@ -373,11 +373,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, OpenFile> {
         self.get(vm.heap).file_type().into()
     }
 
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        // File objects use identity equality (handled before the heap read).
-        Ok(None)
-    }
-
     fn py_is_iterable(&self, _vm: &VM<'h>) -> bool {
         true
     }
@@ -669,17 +664,18 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
         let data = args.get_one_arg("write", vm.heap)?;
         let payload = {
             defer_drop!(data, vm);
-            let binary = self.get(vm.heap).mode.is_binary();
-            validate_write_data(data, binary, vm)?;
-            self.check_writable(vm)?;
-            let tracker = vm.heap.tracker();
-            if binary {
-                let bytes = data.as_bytes(vm).expect("validated bytes");
-                check_estimated_size(bytes.len(), tracker)?;
+            // Check the argument type before the stream state, and only then budget the copy.
+            if self.get(vm.heap).mode.is_binary() {
+                let bytes = data.try_as_buffer(vm)?;
+                self.check_writable(vm)?;
+                check_estimated_size(bytes.len(), vm.heap.tracker())?;
                 WritePayload::Bytes(bytes.to_vec())
             } else {
-                let text = data.as_str(vm).expect("validated str");
-                check_estimated_size(text.len(), tracker)?;
+                let text = data.as_str(vm).ok_or_else(|| {
+                    ExcType::type_error(format!("write() argument must be str, not {}", data.py_type_name(vm)))
+                })?;
+                self.check_writable(vm)?;
+                check_estimated_size(text.len(), vm.heap.tracker())?;
                 WritePayload::Text(text.to_owned())
             }
         };
@@ -1626,6 +1622,8 @@ fn populate_buffer_meta<'h>(file: &HeapReadMut<'h, OpenFile>, vm: &mut VM<'h>) -
 /// matches CPython's `invalid whence` message.
 fn parse_seek_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(i64, i64)> {
     let (offset, maybe_whence) = args.get_one_two_args("seek", vm.heap)?;
+    defer_drop!(offset, vm);
+    defer_drop!(maybe_whence, vm);
     let offset_int = offset.as_int(vm)?;
     let whence_int = match maybe_whence {
         Some(w) => w.as_int(vm)?,
@@ -1670,41 +1668,11 @@ fn empty_result(binary: bool, vm: &VM<'_>) -> Value {
     }
 }
 
-/// Validates that `write()` receives text for text files and bytes for binary files.
-fn validate_write_data(data: &Value, binary: bool, vm: &VM<'_>) -> RunResult<()> {
-    if binary {
-        if is_bytes(data, vm.heap) {
-            Ok(())
-        } else {
-            Err(ExcType::type_error(format!(
-                "a bytes-like object is required, not '{}'",
-                data.py_type_name(vm)
-            )))
-        }
-    } else if data.is_str(vm.heap) {
-        Ok(())
-    } else {
-        Err(ExcType::type_error(format!(
-            "write() argument must be str, not {}",
-            data.py_type_name(vm)
-        )))
-    }
-}
-
 /// An owned copy of a Python `str`, or `None` for any other type.
 pub(crate) fn extract_str_payload(data: &Value, vm: &VM<'_>) -> Option<String> {
     match data.py_value(vm) {
         PyValue::Str(text) => Some(text.as_str(vm).to_owned()),
         _ => None,
-    }
-}
-
-/// Returns whether a value is a Python `bytes` object.
-fn is_bytes(data: &Value, heap: &Heap) -> bool {
-    match data {
-        Value::InternBytes(_) => true,
-        Value::Ref(id) => matches!(heap.get(*id), HeapData::Bytes(_)),
-        _ => false,
     }
 }
 

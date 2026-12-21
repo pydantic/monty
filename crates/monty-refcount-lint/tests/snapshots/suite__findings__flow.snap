@@ -1,0 +1,17 @@
+---
+source: crates/monty-refcount-lint/tests/suite/findings.rs
+expression: "Fixture::new(program).findings(policy)"
+---
+lib.rs:6:9 loop_carries_owner: abandon (std::option::Option<Ticket>)
+lib.rs:9:2 loop_carries_owner: abandon (std::option::Option<Ticket>)
+lib.rs:19:2 release: abandon (Ticket)
+lib.rs:23:2 loan_is_not_a_transfer: abandon (Ticket)
+lib.rs:26:5 opaque_move_is_reported_once: unmodeled call copy _2 (Ticket)
+lib.rs:31:2 opaque_mutation_keeps_the_owner: abandon (Ticket)
+lib.rs:39:19 literal_is_not_an_operand: unmodeled ownership transfer (Ticket)
+lib.rs:41:2 literal_is_not_an_operand: abandon (Ticket)
+lib.rs:48:2 projected_read_is_not_a_move: abandon (std::option::Option<Ticket>)
+lib.rs:61:5 stale_tag: abandon (Option<Ticket>)
+lib.rs:66:2 stale_tag: abandon (Option<Ticket>)
+lib.rs:78:2 reborrowed_field_abandoned: abandon (std::option::Option<Ticket>)
+lib.rs:111:2 wide_join: abandon (Ticket)

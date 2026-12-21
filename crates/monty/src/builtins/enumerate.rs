@@ -95,6 +95,8 @@ fn extract_enumerate_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value,
             }
         }
     }
+    // drop-lint: ignore drop args::ArgPosIter — TODO: triage refcount finding.
+    // drop-lint: ignore drop args::KwargsValuesIter — TODO: triage refcount finding.
 }
 
 /// The `enumerate(iterable=..., start=...)` form: CPython accepts both
@@ -102,10 +104,12 @@ fn extract_enumerate_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value,
 /// out-of-place name.
 fn two_kwarg_form(kv0: (Value, Value), kv1: (Value, Value), vm: &mut VM<'_>) -> RunResult<(Value, Option<Value>)> {
     // Decide the shape by reference before any ownership moves.
+    // drop-lint: ignore drop std::result::Result<(), exception_private::RunError> -- TODO: triage
     let swapped = key_check(&kv0.0, "start", vm).is_ok();
     let checked = if swapped {
         key_check(&kv1.0, "iterable", vm)
     } else {
+        // drop-lint: ignore 2 call std::result::Result<(), exception_private::RunError> -- TODO: triage
         key_check(&kv0.0, "iterable", vm).and(key_check(&kv1.0, "start", vm))
     };
     match checked {

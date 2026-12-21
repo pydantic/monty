@@ -2589,6 +2589,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "monty-refcount-lint"
+version = "1.8.0-beta.2"
+dependencies = [
+ "insta",
+ "proc-macro2",
+ "regex",
+ "serde",
+ "syn 3.0.10",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "monty-runtime"
 version = "1.8.0-beta.2"
 dependencies = [

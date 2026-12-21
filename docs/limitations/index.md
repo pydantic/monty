@@ -28,14 +28,16 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
     Monty does not support custom metaclass `__init__` or `mro` hooks or callable factory metaclasses.
     See [class limitations](classes.md#inheritance).
 - Decorators on functions and classes
-- Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, `__eq__`/`__hash__`, `__iter__`/`__next__`,
-    `__contains__`, `__bool__`/`__len__`, `__index__`, `__int__`/`__float__`, `__abs__`, `__round__`,
-    `__floor__`/`__ceil__`/`__trunc__`, `__call__`, `__class_getitem__`, `__getitem__`/`__setitem__`/`__delitem__`,
+- Native descriptors on [`complex`](complex.md#members) and [`decimal.Context`](decimal.md#contexts)
+- Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, all six rich comparison dunders, `__hash__`,
+    `__iter__`/`__next__`, `__contains__`, `__bool__`/`__len__`, `__index__`, `__int__`/`__float__`, `__abs__`,
+    `__round__`, `__floor__`/`__ceil__`/`__trunc__`, `__call__`, `__class_getitem__`, `__getitem__`/`__setitem__`/`__delitem__`,
     unary `+`/`-`/`~`, binary arithmetic and reflected operators, class variables, nested classes, multiple inheritance,
     and `super()` including the zero-argument form (see [classes.md](classes.md#inheritance))
 - `@dataclass`, with the `eq=` and `frozen=` options only (every other option raises `NotImplementedError`),
     `field()` (with `default=...` / `default_factory=...`) and `__post_init__`, but no `fields()` or `asdict()`, plus host
     class instances passed in and out (and host classes the sandbox may instantiate when granted)
+- Mutable `bytearray` buffers; see [builtins.md](builtins.md#bytearray) for unsupported operations
 - List, dict and set comprehensions
 - `try` / `except` / `else` / `finally`, `raise ... from ...`
 - `IOError` and `EnvironmentError` as aliases of `OSError`; see [exceptions.md](exceptions.md) for the supported exception classes and constructor limitations.
@@ -55,6 +57,8 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
     see [modules.md](modules.md#host-modules), which may answer with the module's `.py` file from the working
     directory instead, see [modules from files](modules.md#modules-from-files).
     Modules in a file package can use [relative imports](language.md#imports), such as `from . import sibling`.
+- Explicit lazy imports (`lazy import x`, `lazy import x.y`, `lazy import x.y as y`, `lazy from x import y`); see
+    [lazy imports](language.md#lazy-imports).
 - Starred unpacking in displays, assignments and calls
 - Runtime generic aliases (`list[int]`) and `|` unions (`int | None`), see [typing.md](typing.md)
 
@@ -65,7 +69,7 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 - PEP 695 `type` aliases
 - `async with`, `async for` and async comprehensions
 - t-strings
-- Python 3.15 lazy imports and unpacking in comprehension result expressions
+- Unpacking in comprehension result expressions
 
 **Missing in other ways:**
 
@@ -164,8 +168,7 @@ Each links to the page that owns it, which is where the full account lives:
     `sorted()` runs those callbacks synchronously ([iter.md](iter.md)).
 - **`re` is backed by Rust's `fancy-regex`**, not CPython's engine.
     The implemented functions accept `str` and `bytes`, but `finditer` returns a list ([re.md](re.md)).
-- **Only the class dunders listed above are dispatched.** Ordering operations ignore `__lt__` and related hooks,
-    raising `TypeError` as if undefined, while augmented assignment uses binary arithmetic instead of in-place dunders.
+- **Only the class dunders listed above are dispatched.** Augmented assignment uses binary arithmetic instead of in-place dunders.
     The `__getattr__` family is ignored silently ([classes.md](classes.md)).
 - **There is no event loop inside the sandbox.** `async` / `await` work, and `asyncio` exposes `run`, `gather`,
     `create_task`, `wait`, `sleep`, `Task`, `InvalidStateError` and the three `wait` constants; everything else

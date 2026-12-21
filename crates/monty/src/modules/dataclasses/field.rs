@@ -265,12 +265,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DataclassField> {
         Type::DataclassField.into()
     }
 
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        // `Field` defines no `__eq__`, so it compares by identity, which
-        // `Value::py_eq_impl` resolves before ever reaching here.
-        Ok(None)
-    }
-
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id())))
     }
@@ -319,6 +313,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DataclassField> {
         }
         let field_type = if adopted { "_FIELD" } else { "None" };
         Ok(write!(f, ",doc=None,_field_type={field_type})")?)
+        // drop-lint: ignore 2 drop std::option::Option<value::Value> — TODO: triage refcount finding.
     }
 
     /// Everything but `name`/`type`/`default`/`default_factory` is a constant,

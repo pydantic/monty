@@ -40,7 +40,6 @@ use crate::{
     heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    py_value::PyValue,
     types::{Bytes, LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
     value::Value,
 };
@@ -442,10 +441,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HashObject> {
         self.get(vm.heap).algorithm.py_type().into()
     }
 
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     /// Hash objects hash by identity, as any class without `__eq__` does.
     fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id())))
@@ -523,12 +518,14 @@ fn xof_length(length: u64, bytes_per_output: usize, vm: &VM<'_>) -> RunResult<us
 
 /// Borrows the bytes a hash accepts, with the two messages `_hashlib` uses:
 /// `str` is told to encode first, anything else is not a buffer.
-pub(crate) fn hash_input<'a, 'h>(value: &'a PyValue<'h>, vm: &'a VM<'h>) -> RunResult<&'a [u8]> {
-    match value {
-        PyValue::Str(_) => Err(ExcType::type_error("Strings must be encoded before hashing")),
-        PyValue::Bytes(bytes) => Ok(bytes.as_slice(vm)),
-        _ => Err(ExcType::type_error("object supporting the buffer API required")),
-    }
+pub(crate) fn hash_input<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
+    value.as_buffer(vm).ok_or_else(|| {
+        if value.is_str(vm.heap) {
+            ExcType::type_error("Strings must be encoded before hashing")
+        } else {
+            ExcType::type_error("object supporting the buffer API required")
+        }
+    })
 }
 
 pub(crate) struct PyHashImpl;
@@ -552,11 +549,10 @@ impl<'heap> PyAttrs<'heap> for PyHashImpl {
             }
             let data = args.get_one_arg(&method("update"), vm.heap)?;
             defer_drop!(data, vm);
-            let data = data.py_value(vm);
             // The input borrows the heap, so the state is lifted out while
             // it is absorbed and put back on every path.
             let mut hash = mem::take(this.get_mut(vm.heap));
-            let absorbed = hash_input(&data, vm).and_then(|input| hash.update(input, vm.heap.tracker()));
+            let absorbed = hash_input(data, vm).and_then(|input| hash.update(input, vm.heap.tracker()));
             *this.get_mut(vm.heap) = hash;
             absorbed.map(|()| CallResult::Value(Value::None))
         }

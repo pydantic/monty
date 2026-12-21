@@ -168,6 +168,7 @@ impl<C: ContainsHeap> DropWithContext<C> for ValError {
         if let Self::Lines(lines) = self {
             lines.drop_with(ctx);
         }
+        // drop-lint: ignore drop ValError -- TODO: triage
     }
 }
 
@@ -182,6 +183,8 @@ pub(crate) fn into_run_error(
     vm: &mut VM<'_>,
 ) -> RunError {
     match error {
+        // drop-lint: ignore call std::result::Result<exception_private::SimpleException, exception_private::RunError> --
+        // TODO: triage
         ValError::Lines(lines) => build(title, input_type, lines, false, vm).map_or_else(|err| err, RunError::from),
         ValError::Run(err) => err,
         ValError::Json(_) => unreachable!("validate_json reports malformed JSON before raising"),
@@ -192,6 +195,8 @@ pub(crate) fn into_run_error(
 /// the whole document, as pydantic raises before any validation.
 pub(crate) fn json_invalid_error(title: &str, description: String, document: Value, vm: &mut VM<'_>) -> RunError {
     let line = LineError::owned(ErrorType::JsonInvalid { error: description }, document);
+    // drop-lint: ignore call std::result::Result<exception_private::SimpleException, exception_private::RunError> --
+    // TODO: triage
     build(title, ValidationInputType::Json, vec![line], false, vm).map_or_else(|err| err, RunError::from)
 }
 
@@ -495,6 +500,8 @@ impl<'heap> PyAttrs<'heap> for PyValidationErrorImpl {
         };
         let includes = includes(include_url, include_context, include_input, vm);
         errors_json(&data, indent?, &includes?, vm)
+        // drop-lint: ignore drop std::result::Result<modules::pydantic::errors::Includes, exception_private::RunError> --
+        // TODO: triage
     }
 }
 

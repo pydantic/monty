@@ -31,8 +31,8 @@ use crate::{
     modules::{asyncio, collections, csv, hashlib, itertools, pydantic},
     py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
-        Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone, Tuple,
-        TypeAdapter, builtin_descriptor, complex, date, datetime, decimal,
+        ByteArray, Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone,
+        Tuple, TypeAdapter, builtin_descriptor, complex, date, datetime, decimal,
         io::{BytesIo, PyBytesIoImpl, PyStringIoImpl, StringIo},
         iter::IteratorMethods,
         long_int, numeric,
@@ -479,6 +479,12 @@ impl Type {
             Self::PydanticSerializationError => 176,
             Self::PydanticUserError => 177,
             Self::PydanticSchemaGenerationError => 178,
+            Self::MemberDescriptor => 179,
+            Self::GetSetDescriptor => 180,
+            Self::SequenceIterator => 181,
+            Self::ByteArray => 182,
+            Self::ByteArrayIterator => 183,
+            Self::BufferError => 184,
         }
     }
 
@@ -775,9 +781,13 @@ native_types! {
     Function("function"),
     BuiltinFunction("builtin_function_or_method"),
     Cell("cell"),
+    // The builtin's name and identity are persisted in existing dumps.
     Iterator("iterator")
         .builtin_as("iter")
         .ctor(Constructor::Call(builtin_iter)),
+    SequenceIterator("iterator")
+        .iterator()
+        .attrs(IteratorMethods::TABLE),
     ListIterator("list_iterator")
         .iterator()
         .sync_iterable()
@@ -827,6 +837,7 @@ native_types! {
         .ctor(Constructor::Value(Path::init)),
     /// A property descriptor - displays as "property"
     Property("property")
+        .attrs(<builtin_descriptor::PyPropertyImpl as PyAttrs<'static>>::TABLE)
         .ctor(Constructor::Value(builtin_descriptor::property_init))
         .builtin()
         .basetype(),
@@ -1355,10 +1366,12 @@ native_types! {
     InvalidStateError("asyncio.exceptions.InvalidStateError", Exception)
         .exc(ExcType::InvalidStateError),
     ClassMethod("classmethod")
+        .attrs(<builtin_descriptor::PyFunctionDescriptorImpl as PyAttrs<'static>>::TABLE)
         .builtin()
         .basetype()
         .ctor(Constructor::Value(builtin_descriptor::classmethod_init)),
     StaticMethod("staticmethod")
+        .attrs(<builtin_descriptor::PyFunctionDescriptorImpl as PyAttrs<'static>>::TABLE)
         .builtin()
         .basetype()
         .ctor(Constructor::Value(builtin_descriptor::staticmethod_init)),
@@ -1381,6 +1394,22 @@ native_types! {
     /// `pydantic.errors.PydanticSchemaGenerationError`, for a type with no schema.
     PydanticSchemaGenerationError("pydantic.errors.PydanticSchemaGenerationError", PydanticUserError)
         .exc(ExcType::PydanticSchemaGenerationError),
+    MemberDescriptor("member_descriptor")
+        .attrs(<builtin_descriptor::PyAccessorDescriptorImpl as PyAttrs<'static>>::TABLE),
+    GetSetDescriptor("getset_descriptor")
+        .attrs(<builtin_descriptor::PyAccessorDescriptorImpl as PyAttrs<'static>>::TABLE),
+    ByteArray("bytearray")
+        .attrs(<ByteArray as PyAttrs<'static>>::TABLE)
+        .builtin()
+        .basetype()
+        .sequence_repeat()
+        .sync_iterable()
+        .ctor(Constructor::Value(ByteArray::init)),
+    ByteArrayIterator("bytearray_iterator")
+        .iterator()
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
+    BufferError("BufferError", Exception).builtin().exc(ExcType::BufferError),
 }
 
 #[cfg(test)]
@@ -1513,6 +1542,7 @@ mod tests {
                 assert_eq!(Type::callable_from_u8(operand), Some(ty));
             }
         }
-        assert_eq!(Type::callable_from_u8(17), None);
+        assert_eq!(Type::callable_from_u8(17), Some(Type::ByteArray));
+        assert_eq!(Type::callable_from_u8(18), None);
     }
 }

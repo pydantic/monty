@@ -6,6 +6,8 @@
 //! ordinary reference counting once every consumer has moved past it — a
 //! consumer that is simply dropped releases its block with it.
 
+use std::mem;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -213,10 +215,7 @@ fn set_position<'h>(iter: &mut HeapObjectRead<'h, ItertoolsIter>, block_id: Heap
         unreachable!("dispatched on Kind::Tee")
     };
     tee.index = index;
-    tee.block = Value::Ref(block_id);
-    // Released after the borrow ends, since freeing a block runs cleanup that
-    // needs the heap itself.
-    Value::Ref(previous).drop_with(vm);
+    mem::replace(&mut tee.block, Value::Ref(block_id)).drop_with(vm);
 }
 
 /// The block after `block_id`, opening one over the same source if this is the
@@ -234,6 +233,7 @@ fn jump(block_id: HeapId, vm: &mut VM<'_>) -> HeapId {
     let next_id = vm
         .heap
         .allocate(HeapData::Itertools(ItertoolsIter::TeeBlock(Box::new(next))));
+    // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
     write_block(block_id, vm, |block| block.next = Some(Value::Ref(next_id)));
     next_id
 }

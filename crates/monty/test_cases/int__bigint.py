@@ -538,6 +538,19 @@ assert (-1) ** 10000000 == 1
 assert (-1) ** 10000001 == -1
 assert 0 << 10000000 == 0
 
+# === Shift counts beyond 64 bits ===
+# zero stays zero, and a right shift past every bit leaves only the sign
+assert 0 << 2**64 == 0
+assert False << 2**100 == 0
+assert 2**100 >> 2**64 == 0
+assert -(2**100) >> 2**64 == -1
+huge = 2**100
+huge >>= 2**70
+assert huge == 0
+huge = -(2**100)
+huge >>= 2**70
+assert huge == -1
+
 # === LongInt in range() ===
 # Note: Monty raises OverflowError immediately for range(10**100), while CPython
 # only raises when iterating or calling len(). We accept this difference for safety.

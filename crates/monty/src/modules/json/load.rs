@@ -14,11 +14,12 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{ContainsHeap, DropGuard, HeapData, HeapId, HeapReadOutput, HeapReader},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
     intern::StaticStrings,
     os_dispatch::PostConversionEffect,
     types::{
         Dict, List, LongInt, PyTrait,
+        bytes::copy_buffer,
         file::apply_buffer_store,
         list::ListBuilder,
         long_int::{check_decimal_digit_count, decimal_digit_count_ascii},
@@ -170,8 +171,9 @@ fn json_input_bytes<'a, 'h: 'a>(value: &'a Value, vm: &VM<'h>) -> RunResult<Cow<
         Value::InlineString(text) => (Cow::Borrowed(text.as_str().as_bytes()), true),
         Value::InternBytes(bytes_id) => (Cow::Borrowed(vm.interns.get_bytes(*bytes_id)), false),
         Value::Ref(heap_id) => match vm.heap.get(*heap_id) {
-            HeapData::Str(s) => (Cow::Owned(s.as_str().as_bytes().to_vec()), true),
-            HeapData::Bytes(b) => (Cow::Owned(b.as_slice().to_vec()), false),
+            HeapData::Str(s) => (Cow::Owned(copy_buffer(s.as_str().as_bytes(), vm.heap)?), true),
+            HeapData::Bytes(b) => (Cow::Owned(copy_buffer(b.as_slice(), vm.heap)?), false),
+            HeapData::ByteArray(b) => (Cow::Owned(copy_buffer(b.as_slice(), vm.heap)?), false),
             _ => return Err(ExcType::json_loads_type_error(&value.py_type_name(vm))),
         },
         _ => return Err(ExcType::json_loads_type_error(&value.py_type_name(vm))),
@@ -207,8 +209,8 @@ fn parse_json_bytes(bytes: &[u8], hooks: &NumberHooks<'_>, vm: &mut VM<'_>) -> R
     // without conflicting borrows. `mem::take` leaves `Default` in its place.
     let mut cache = mem::take(&mut vm.json_string_cache);
     let result = parse_json_value(&mut jiter, 0, &mut cache, hooks, vm);
-    // Always restore the cache before returning, regardless of success/failure.
-    vm.json_string_cache = cache;
+    // A numeric hook can re-enter `json.loads` and populate the VM's cache.
+    mem::replace(&mut vm.json_string_cache, cache).drop_with(vm.heap);
     let value = result.map_err(|error| match error {
         JsonLoadError::Parse(error) => json_number_out_of_range_to_run_error(&error, bytes)
             .unwrap_or_else(|| json_error_to_run_error(&error, bytes)),
@@ -237,7 +239,7 @@ pub(crate) fn materialize_json_value(
     let hooks = NumberHooks::default();
     let mut cache = mem::take(&mut vm.json_string_cache);
     let result = parse_json_value_from_peek(peek, jiter, depth, &mut cache, &hooks, vm);
-    vm.json_string_cache = cache;
+    mem::replace(&mut vm.json_string_cache, cache).drop_with(vm.heap);
     result
 }
 
@@ -273,6 +275,7 @@ fn parse_json_value_from_peek(
             jiter.known_null()?;
             Ok(Value::None)
         }
+        // drop-lint: ignore call std::result::Result<value::Value, jiter::JiterError> -- TODO: triage
         Peek::True | Peek::False => jiter.known_bool(peek).map(Value::Bool).map_err(Into::into),
         Peek::String => Ok(allocate_cached_string(parse_json_string(jiter)?, cache, vm.heap)),
         Peek::Array => parse_json_array(jiter, depth, cache, hooks, vm),

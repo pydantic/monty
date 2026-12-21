@@ -18,7 +18,8 @@ pub use monty_types::{StringRepr, string_repr_fmt};
 
 use self::fast_offsets::Anchor;
 use super::{
-    Bytes, CmpOrder, Dict, PyTrait,
+    Bytes, Dict, PyTrait,
+    bytes::contains_subsequence,
     unicode_type::{casefold, is_space, lowercase, map_case, type_record, uppercase},
     unicode_type_data::TypeRecord,
 };
@@ -26,6 +27,7 @@ use crate::{
     args::{ArgValues, FromArgs, FromValue, FromValueFail, StrArg},
     bytecode::{CallResult, VM},
     codecs::Codec,
+    comparison::{RichCompareOp, compare_str},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, checked_type_error},
     hash::{HashValue, hash_python_str},
@@ -94,7 +96,7 @@ impl<'h> PyStr<'h> {
             return Err(ExcType::type_error_decoding_str_not_supported());
         }
         let bytes = object
-            .as_bytes(vm)
+            .as_buffer(vm)
             .ok_or_else(|| ExcType::type_error_decoding_need_bytes(object.py_type_name(vm)))?;
         let encoding = ctor_str_arg(encoding.as_ref(), "utf-8", vm)?;
         let errors = ctor_str_arg(errors.as_ref(), "strict", vm)?;
@@ -459,8 +461,8 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
         percent_format(&template, other, vm).map(Some)
     }
 
-    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        Ok(CmpOrder::Ordered(self.as_str(vm).cmp(other.as_str(vm))))
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        Ok(compare_str(self.as_str(vm), other, op, vm))
     }
 }
 
@@ -592,6 +594,7 @@ pub fn allocate_string_on_heap(s: impl Into<Box<str>>, heap: &Heap) -> Value {
 /// Repeats a string after checking its total length and allocation size.
 fn repeat_str<'h>(value: &PyStr<'h>, count: usize, vm: &VM<'h>) -> RunResult<Value> {
     let text = value.as_str(vm);
+    // drop-lint: ignore drop RunError -- TODO: triage
     let total = repeated_len(text.len(), count, 1).map_err(|_| ExcType::repeated_string_too_long())?;
     if total == 0 {
         return Ok(Value::InternString(StringId::EMPTY));
@@ -759,6 +762,8 @@ fn dict_pairs(x: &Value, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
     Ok(guard.into_inner())
 }
 
+// drop-lint: ignore call std::result::Result<std::option::Option<value::Value>, exception_private::RunError> --
+// The __mod__ adapter forwards Err and Some(value), substituting NotImplemented only for None.
 #[pyattrs(pytrait_adapters(
     __len__,
     __iter__,
@@ -813,8 +818,15 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             // `None` is a lookup miss, which keeps the character.
             let mapped = match table.py_getitem(&key, vm) {
                 Ok(mapped) => Some(mapped),
-                Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::LookupError) => None,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    if matches!(&error, RunError::Exc(raise) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::LookupError))
+                    {
+                        error.drop_with(vm);
+                        None
+                    } else {
+                        return Err(error);
+                    }
+                }
             };
             defer_drop!(mapped, vm);
             match mapped {
@@ -1983,29 +1995,21 @@ fn split_whitespace_n(mut remaining: &str, mut maxsplit: usize, reverse: bool) -
 /// Supports both positional and keyword arguments for keepends.
 fn parse_splitlines_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<bool> {
     let SplitlinesArgs { keepends } = SplitlinesArgs::from_args(args, vm)?;
-    let result = keepends.as_ref().is_some_and(value_is_truthy);
+    let Some(keepends) = keepends else {
+        return Ok(false);
+    };
+    let result = keepends.py_bool_sync(vm);
     keepends.drop_with(vm.heap);
-    Ok(result)
+    result
 }
 
-/// Argument shape for `str.splitlines(keepends=False)`. CPython evaluates
-/// `keepends` for truthiness rather than strict-typing, so the field stays as
-/// a raw `Value` for `value_is_truthy` to inspect.
+/// Argument shape for `str.splitlines(keepends=False)`. CPython accepts any
+/// value and tests its truthiness.
 #[derive(FromArgs)]
 #[from_args(name = "splitlines", at_most_total)]
 struct SplitlinesArgs {
     #[from_args(default)]
     keepends: Option<Value>,
-}
-
-/// Checks if a value is truthy for bool conversion.
-fn value_is_truthy(v: &Value) -> bool {
-    match v {
-        Value::Bool(b) => *b,
-        Value::Int(i) => *i != 0,
-        Value::None => false,
-        _ => true, // Most other values are truthy
-    }
 }
 
 // =============================================================================
@@ -2124,7 +2128,7 @@ pub(crate) fn str_isidentifier(s: &str) -> bool {
 /// A non-str probe reports its own type, as CPython does.
 pub(crate) fn str_contains(container_str: &str, item: &Value, vm: &VM<'_>) -> RunResult<bool> {
     if let Some(text) = item.as_str_heap(vm.heap, vm.interns) {
-        Ok(super::bytes::contains_subsequence(
+        Ok(contains_subsequence(
             container_str.as_bytes(),
             text.as_bytes(),
             vm.heap.tracker(),
@@ -2179,7 +2183,7 @@ mod tests {
                     assert!(string.py_is_iterable(vm));
                     if let PyStr::Heap(heap_string) = &string {
                         assert_eq!(heap_string.get(vm.heap).cached_hash.get(), expected_hash);
-                        let mut read = crate::py_value::PyValue::from(vm.heap.read(heap_string.id()));
+                        let mut read = PyValue::from_heap(heap_string.id(), vm.heap);
                         assert_eq!(
                             read.py_len_impl_sync(vm).unwrap(),
                             Some(i64::try_from(text.chars().count()).unwrap())
@@ -2194,9 +2198,7 @@ mod tests {
                     }
 
                     let iterator = match &string {
-                        PyStr::Heap(heap_string) => {
-                            crate::py_value::PyValue::from(vm.heap.read(heap_string.id())).py_iter(vm)
-                        }
+                        PyStr::Heap(heap_string) => PyValue::from_heap(heap_string.id(), vm.heap).py_iter(vm),
                         _ => string.py_iter(vm),
                     }
                     .unwrap()
@@ -2566,9 +2568,22 @@ mod tests {
                     let view = PyStr::from_value(lhs, vm).unwrap();
                     assert_eq!(view.py_eq_impl(rhs, vm).unwrap(), Some(expected));
                     let order = lhs.as_str(vm).unwrap().cmp(rhs.as_str(vm).unwrap());
-                    let other_view = PyStr::from_value(rhs, vm).unwrap();
-                    assert_eq!(view.py_cmp(&other_view, vm).unwrap(), CmpOrder::Ordered(order));
-                    assert_eq!(lhs.py_cmp(rhs, vm).unwrap(), CmpOrder::Ordered(order));
+                    for op in [
+                        RichCompareOp::Eq,
+                        RichCompareOp::Ne,
+                        RichCompareOp::Lt,
+                        RichCompareOp::Le,
+                        RichCompareOp::Gt,
+                        RichCompareOp::Ge,
+                    ] {
+                        let expected = op.apply(Some(order)).py_bool_sync(vm).unwrap();
+                        let result = view.py_richcompare_impl(rhs, op, vm).unwrap();
+                        defer_drop!(result, vm);
+                        assert!(matches!(result, Value::Bool(value) if *value == expected));
+                        let result = lhs.py_richcompare_impl(rhs, op, vm).unwrap();
+                        defer_drop!(result, vm);
+                        assert!(matches!(result, Value::Bool(value) if *value == expected));
+                    }
                 }
                 assert_eq!(lhs.py_eq_impl(&Value::Int(7), vm).unwrap(), None);
                 let view = PyStr::from_value(lhs, vm).unwrap();

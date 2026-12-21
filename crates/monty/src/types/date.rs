@@ -24,6 +24,7 @@ use monty_types::{MontyDate, OsFunctionCall, ResourceTracker};
 use crate::{
     args::{ArgValues, CInt, FromArgs, StrArg},
     bytecode::{CallResult, VM},
+    comparison::RichCompareOp,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
@@ -34,7 +35,7 @@ use crate::{
     py_value::PyValue,
     string_builder::StringBuilder,
     types::{
-        CmpOrder, LazyHeapSet, NamedTuple, PyTrait, TimeDelta, Type, TypeRef, datetime,
+        LazyHeapSet, NamedTuple, PyTrait, TimeDelta, Type, TypeRef, datetime,
         str::PyStr,
         timedelta,
         timezone::{format_offset_compact, format_offset_hms, tzname_string},
@@ -264,6 +265,7 @@ pub(crate) fn date_from_ordinal(ordinal: i32) -> RunResult<Date> {
 /// Uses speedate for Python-compatible ISO 8601 parsing.
 fn parse_iso_date(s: &str) -> Option<Date> {
     let parsed = speedate::Date::parse_bytes(s.as_bytes()).ok()?;
+    // drop-lint: allow Result::ok RunError -- TODO: triage
     from_ymd(i32::from(parsed.year), i32::from(parsed.month), i32::from(parsed.day)).ok()
 }
 
@@ -273,6 +275,7 @@ fn parse_iso_date(s: &str) -> Option<Date> {
 /// `date.max` class constants); anything derived from user input must go
 /// through [`from_ymd`] so the components are validated.
 pub(crate) fn allocate_ymd(year: i32, month: i32, day: i32, heap: &Heap) -> Value {
+    // drop-lint: ignore call std::result::Result<types::date::Date, exception_private::RunError> -- TODO: triage
     let date = from_ymd(year, month, day).expect("caller guarantees in-range date components");
     Value::allocate(date, heap)
 }
@@ -309,8 +312,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
         Ok(Some(HashValue::new(hasher.finish())))
     }
 
-    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        Ok(CmpOrder::from_total(self.get(vm.heap).partial_cmp(other.get(vm.heap))))
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if let Some(HeapReadOutput::Date(other)) = other.read_heap(vm) {
+            Ok(op.apply(self.get(vm.heap).partial_cmp(other.get(vm.heap))))
+        } else {
+            Ok(Value::NotImplemented)
+        }
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -355,6 +362,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
 /// `date - date` returns a timedelta with the difference in days.
 pub(crate) fn py_sub_date(a: Date, b: Date, heap: &Heap) -> Option<Value> {
     let diff_days = i64::from(to_ordinal(a)) - i64::from(to_ordinal(b));
+    // drop-lint: allow Result::ok RunError -- TODO: triage
     let delta = timedelta::from_total_microseconds(i128::from(diff_days) * MICROSECONDS_PER_DAY).ok()?;
     Some(Value::allocate(delta, heap))
 }

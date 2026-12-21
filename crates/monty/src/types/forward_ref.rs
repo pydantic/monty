@@ -808,7 +808,7 @@ fn write_call<'h>(
     write_callee(text, vm)?;
     text.push('(')?;
     render_items(positional.as_slice(), vm, text)?;
-    for (index, pair) in keywords.by_ref().enumerate() {
+    for (index, pair) in keywords.enumerate() {
         defer_drop!(pair, vm);
         let (name, value) = pair;
         vm.heap.tracker().check_memory_time_every(index)?;

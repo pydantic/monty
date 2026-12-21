@@ -63,9 +63,12 @@ Rust uses [`monty_types::ResourceLimits`](api/rust/monty-types.md#resourcelimits
 
 ## Cooperative checks
 
-Memory-intensive operations generally try to raise `MemoryError` rather than terminate the worker when they exceed the memory budget.
+The interpreter polls resource usage at checkpoints so it can report a limit error before the worker exits.
+When finer-grained polling would add significant overhead, native operations may check less often or rely on the subprocess hard limits.
+If a hard limit fires first, the worker can exit and the session is lost.
+
+Memory-intensive operations generally check the memory budget so they can raise `MemoryError` in the interpreter.
 Native operations that run in linear time over existing inputs may skip time checks for performance, allowing a limited overrun of the time budget.
-The host-side backstops still apply when a native operation cannot be interrupted.
 
 ## Memory
 
@@ -121,7 +124,7 @@ The pool can terminate a worker if either of these deadlines expires first:
     Each defaults to 1 second; `None` (`null` in JavaScript) disables that backstop without disabling the sandbox limit or `request_timeout`.
 
 Neither backstop covers [host mount I/O](filesystem.md#io-timeouts-and-cancellation).
-The [system sleep cap](security.md#waiting) is separate from `request_timeout`.
+The [system sleep cap](security/architecture.md#waiting) is separate from `request_timeout`.
 
 ### CPU execution clock
 

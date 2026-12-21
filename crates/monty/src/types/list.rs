@@ -1,4 +1,4 @@
-use std::{cmp::Ordering, fmt::Write, mem};
+use std::{fmt::Write, mem};
 
 use monty_macros::pyattrs;
 use monty_types::ResourceTracker;
@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 use super::{
-    CmpOrder, PyTrait,
+    PyTrait,
     iter::{collect_owned_iterable, collect_python_iterator},
 };
 #[cfg(feature = "test-hooks")]
@@ -14,6 +14,7 @@ use crate::intern::StaticStrings;
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
+    comparison::RichCompareOp,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     frozen::FrozenFunction,
@@ -30,7 +31,7 @@ use crate::{
         LazyHeapSet, Slice, Type, TypeRef,
         repr::repr_sequence_fmt,
         sequence::SequenceItems,
-        slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator},
+        slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator, slice_len},
     },
     value::{VALUE_SIZE, Value},
     vec_builder::VecBuilder,
@@ -55,6 +56,8 @@ impl<'h> ListBuilder<'h> {
     /// Checks growth after producing the item, so the check includes its allocations.
     pub(crate) fn push(&mut self, value: Value, heap: &mut HeapReader<'h>) -> RunResult<()> {
         let value = DropGuard::new(value, heap);
+        // drop-lint: ignore transfer heap_traits::DropGuard<'_, heap::HeapReader<'_>, value::Value> --
+        // Reservation failure drops the closure and its guard; on success the vector takes the value.
         self.items.push_with(|| Ok(value.into_inner()))
     }
 
@@ -67,8 +70,12 @@ impl<'h> ListBuilder<'h> {
         self.items.as_mut_slice().reverse();
     }
 
+    pub(crate) fn into_vec(self) -> Vec<Value> {
+        self.items.into_vec()
+    }
+
     pub(crate) fn finish(self, heap: &HeapReader<'h>) -> Value {
-        List::allocate(self.items.into_vec(), heap)
+        List::allocate(self.into_vec(), heap)
     }
 }
 
@@ -201,6 +208,7 @@ impl<'h> HeapReadMut<'h, List> {
                         } else {
                             error
                         }
+                        // drop-lint: ignore drop RunError -- TODO: triage
                     })?;
                 collect_python_iterator(iterator, vm)?
             }
@@ -209,14 +217,7 @@ impl<'h> HeapReadMut<'h, List> {
 
         // Iteration may have changed the target list's length.
         let (start, stop, step) = slice.indices(self.get(vm.heap).len())?;
-        let count = if step > 0 && start < stop {
-            usize::try_from((stop - start - 1) / step + 1).expect("slice length fits usize")
-        } else if step < 0 && start > stop {
-            usize::try_from((start - stop - 1).unsigned_abs() / step.unsigned_abs() + 1)
-                .expect("slice length fits usize")
-        } else {
-            0
-        };
+        let count = slice_len(start, stop, step);
 
         // Only step 1 permits resizing; other steps require one value per selected position.
         if step != 1 && items.len() != count {
@@ -251,6 +252,7 @@ impl<'h> HeapReadMut<'h, List> {
             let list = self.get_mut(vm.heap);
             list.contains_refs |= items.iter().any(|item| matches!(item, Value::Ref(_)));
             let start = usize::try_from(start).expect("positive slice start is non-negative");
+            // drop-lint: ignore call std::vec::Drain<'_, value::Value> — TODO: triage refcount finding.
             let removed: Vec<Value> = list.items.splice(start..start + count, items.drain(..)).collect();
             removed.drop_with(vm);
         }
@@ -276,6 +278,8 @@ impl<'h> HeapReadMut<'h, List> {
             if step.unsigned_abs() == 1 {
                 let end = if step > 0 { stop } else { start + 1 };
                 let end = usize::try_from(end).expect("slice end is non-negative");
+                // drop-lint: allow std::mem::drop std::vec::Drain<'_, value::Value> --
+                // The removed values have been released and replaced with Undefined.
                 drop(items.drain(first..end));
             } else {
                 let mut write = first;
@@ -285,6 +289,7 @@ impl<'h> HeapReadMut<'h, List> {
                         write += 1;
                     }
                 }
+                // drop-lint: allow Vec::truncate value::Value -- Compaction leaves only Undefined in the suffix.
                 items.truncate(write);
             }
         }
@@ -436,51 +441,27 @@ impl<'h> HeapRead<'h, List> {
             .map(|item| item.clone_with_heap(vm.heap))
     }
 
-    /// Lexicographic comparison for lists — the ordering behind `<`/`<=`/`>`/`>=`.
-    ///
-    /// Element-by-element left-to-right; the first non-equal pair decides. If all
-    /// compared elements are equal, the shorter list is less (`[1] < [1, 2]`).
-    /// The first differing pair's [`CmpOrder`] propagates: a `NaN` element makes
-    /// the list [`CmpOrder::Unordered`] (`[nan] < [1]` is `False`), a
-    /// type-mismatched element makes it [`CmpOrder::Incomparable`] (`[1] < ['a']`
-    /// raises `TypeError`). Mirrors [`Tuple::py_cmp`](super::Tuple) — the
-    /// `ListIter` holds the recursion token that bounds nested-container depth.
-    pub(crate) fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        let a_len = self.get(vm.heap).items.len();
-        let b_len = other.get(vm.heap).items.len();
-        let min_len = a_len.min(b_len);
+    /// Lexicographic ordering: skip identical or equal elements, then preserve
+    /// the first unequal pair's rich result.
+    fn compare_items(&self, other: &Self, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
         let iter = self.iter(vm)?;
         defer_drop_mut!(iter, vm);
         while let Some((i, av)) = iter.next_with_index(vm)? {
-            if i >= min_len {
-                break;
-            }
             // `other` may have been shrunk past `i` by a user comparison on a
             // previous iteration; CPython stops at whichever list ran out.
             let Some(bv) = other.try_clone_item(i, vm) else {
                 break;
             };
             defer_drop!(bv, vm);
-            match av.py_cmp(bv, vm)? {
-                CmpOrder::Ordered(Ordering::Equal) => {}
-                CmpOrder::Ordered(ord) => return Ok(CmpOrder::Ordered(ord)),
-                // A `NaN` element is never `==`-equal, so it is the first
-                // differing pair and the list is unordered (yields `False`).
-                CmpOrder::Unordered => return Ok(CmpOrder::Unordered),
-                // CPython checks `__eq__` first and only orders non-equal pairs, so
-                // equal-but-unorderable elements (e.g. `None == None`) don't block.
-                CmpOrder::Incomparable => {
-                    if !av.py_eq(bv, vm)? {
-                        return Ok(CmpOrder::Incomparable);
-                    }
-                }
+            if !av.py_eq_for_ordering(bv, vm)? {
+                return av.py_richcompare(bv, op, vm);
             }
         }
         // Re-read: a user comparison may have resized either list, and CPython
         // settles an all-equal prefix on the lengths as they are now.
         let a_len = self.get(vm.heap).items.len();
         let b_len = other.get(vm.heap).items.len();
-        Ok(CmpOrder::Ordered(a_len.cmp(&b_len)))
+        Ok(op.apply(Some(a_len.cmp(&b_len))))
     }
 
     /// Clones all items from this list with proper refcount management.
@@ -523,7 +504,7 @@ impl<'h> HeapRead<'h, List> {
 /// [`defer_drop_mut!`] so the token (and any in-flight item) is released on
 /// every exit path (success, early `return`, error via `?`). The token is
 /// intentionally non-optional — every iteration of a Python container can
-/// transitively trigger `py_eq` / `py_hash` / `py_repr` / `py_cmp` /
+/// transitively trigger `py_eq` / `py_hash` / `py_repr` / `py_richcompare` /
 /// dict-or-set membership, all of which recurse on cyclic structures.
 ///
 /// **Mutation safety.** The list length is re-read on every call to `next`,
@@ -624,8 +605,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
             .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
-    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        HeapRead::py_cmp(self, other, vm)
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            Ok(op.equality_result(self.py_eq_impl(other, vm)?))
+        } else if let Some(HeapReadOutput::List(other)) = other.read_heap(vm) {
+            self.compare_items(&other, op, vm)
+        } else {
+            Ok(Value::NotImplemented)
+        }
     }
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -944,6 +931,10 @@ impl HeapItem for ListIterator {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, ListIterator> {
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        self.get(vm.heap).size_hint(vm.heap)
+    }
+
     fn py_is_iterator(&self, _: &VM<'h>) -> bool {
         true
     }
@@ -954,10 +945,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ListIterator> {
 
     fn py_type(&self, _: &VM<'h>) -> TypeRef {
         Type::ListIterator.into()
-    }
-
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
     }
 
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
@@ -1329,7 +1316,7 @@ mod tests {
                 assert!(left.py_eq(&right, vm).unwrap());
             }
             assert!(matches!(
-                left.py_cmp(&right, vm),
+                left.py_lt_operator(&right, vm),
                 Err(RunError::UncatchableExc(raise)) if raise.exc.exc_type() == ExcType::TimeoutError
             ));
         });
@@ -1369,7 +1356,7 @@ items";
             assert!(matches!(list.items.as_slice(), [Value::Int(1), Value::Int(2)]));
             assert!(!list.contains_refs);
         });
-        state.clear_heap_values(&mut heap);
+        state.drop_with(&mut heap);
     }
 
     /// Creates a heap with a list and a LongInt index, bypassing into_value() demotion.

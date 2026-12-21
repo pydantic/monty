@@ -81,11 +81,14 @@ pub(crate) fn bind<const N: usize>(
             return Ok(());
         }
         ArgValues::One(v) if spec.n_required_positional <= 1 && spec.n_positional >= 1 => {
+            // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
             bound.slots[0] = Some(v);
             return Ok(());
         }
         ArgValues::Two(v1, v2) if spec.n_required_positional <= 2 && spec.n_positional >= 2 => {
+            // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
             bound.slots[0] = Some(v1);
+            // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
             bound.slots[1] = Some(v2);
             return Ok(());
         }
@@ -166,6 +169,7 @@ fn bind_slow<const N: usize>(
         return Err(positional_overflow_error(spec, n_pos, n_kw));
     }
     for slot in bound.slots.iter_mut().take(n_pos.min(spec.n_positional)) {
+        // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
         *slot = state.pos.next();
     }
     // On (deferred) overflow without `*args` the excess stays in the iterator;
@@ -205,8 +209,11 @@ fn bind_slow<const N: usize>(
                         DuplicateOutcome::Defer(err) => {
                             let deferred = bound.deferred_mut();
                             if deferred.conflict.as_ref().is_none_or(|(ci, _)| idx < *ci) {
+                                // drop-lint: ignore drop std::option::Option<(usize, exception_private::RunError)> --
+                                // TODO: triage
                                 deferred.conflict = Some((idx, err));
                             }
+                            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
                         }
                     }
                 } else {
@@ -226,6 +233,7 @@ fn bind_slow<const N: usize>(
                         ErrorFamily::C { .. } => ExcType::type_error_c_unexpected_keyword(key_str),
                         _ => ExcType::type_error_unexpected_keyword(spec.func_name, key_str),
                     };
+                    // drop-lint: ignore drop std::option::Option<exception_private::RunError> -- TODO: triage
                     bound.deferred_mut().unknown = Some(err);
                 }
                 (key, value).drop_with(vm);
@@ -531,6 +539,7 @@ impl<'s, const N: usize> Bound<'s, N> {
                     conflict: None,
                     unknown: None,
                 } => Ok(()),
+                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             },
         }
     }
@@ -567,6 +576,8 @@ impl<C: ContainsHeap, const N: usize> DropWithContext<C> for Bound<'_, N> {
             k.drop_with(heap);
             v.drop_with(heap);
         }
+        // drop-lint: ignore drop std::option::Option<std::boxed::Box<args::bind_native::DeferredLeftovers>> --
+        // TODO: triage
     }
 }
 

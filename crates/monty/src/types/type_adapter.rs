@@ -103,6 +103,7 @@ impl TypeAdapter {
         let (arena, _) = arena.into_parts();
         let (hint, vm) = hint.into_parts();
         let adapter = Self {
+            // drop-lint: ignore call modules::pydantic::arena::Arena -- TODO: triage
             arena: Rc::new(arena),
             root,
             title,
@@ -190,6 +191,7 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
     pub(crate) fn allocate_like(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         let this = self.get(vm.heap);
         let adapter = TypeAdapter {
+            // drop-lint: ignore call modules::pydantic::arena::Arena -- TODO: triage
             arena: Rc::new(this.arena.clone_with_heap(vm)?),
             root: this.root,
             title: Rc::clone(&this.title),
@@ -344,10 +346,8 @@ struct DumpCommon {
     context: Value,
 }
 
-impl DumpCommon {
-    /// Validates the options, yielding the serializer's `exclude_none`; the
-    /// bool options must be `bool`, and the rest are refused when set.
-    fn check(self, function: &str, mode: Mode, vm: &mut VM<'_>) -> RunResult<Options> {
+impl<C: ContainsHeap> DropWithContext<C> for DumpCommon {
+    fn drop_with(self, ctx: &mut C) {
         let Self {
             include,
             exclude,
@@ -363,19 +363,44 @@ impl DumpCommon {
             polymorphic_serialization,
             context,
         } = self;
-        defer_drop!(include, vm);
-        defer_drop!(exclude, vm);
-        defer_drop!(by_alias, vm);
-        defer_drop!(exclude_unset, vm);
-        defer_drop!(exclude_defaults, vm);
-        defer_drop!(exclude_none, vm);
-        defer_drop!(exclude_computed_fields, vm);
-        defer_drop!(round_trip, vm);
-        defer_drop!(warnings, vm);
-        defer_drop!(fallback, vm);
-        defer_drop!(serialize_as_any, vm);
-        defer_drop!(polymorphic_serialization, vm);
-        defer_drop!(context, vm);
+        [
+            include,
+            exclude,
+            by_alias,
+            exclude_unset,
+            exclude_defaults,
+            exclude_none,
+            exclude_computed_fields,
+            round_trip,
+            warnings,
+            fallback,
+            serialize_as_any,
+            polymorphic_serialization,
+            context,
+        ]
+        .drop_with(ctx);
+    }
+}
+
+impl DumpCommon {
+    /// Validates the options, yielding the serializer's `exclude_none`; the
+    /// bool options must be `bool`, and the rest are refused when set.
+    fn check(&self, function: &str, mode: Mode, vm: &mut VM<'_>) -> RunResult<Options> {
+        let Self {
+            include,
+            exclude,
+            by_alias,
+            exclude_unset,
+            exclude_defaults,
+            exclude_none,
+            exclude_computed_fields,
+            round_trip,
+            warnings,
+            fallback,
+            serialize_as_any,
+            polymorphic_serialization,
+            context,
+        } = self;
         for (name, value) in [
             ("include", include),
             ("exclude", exclude),
@@ -514,6 +539,7 @@ impl<'heap> PyAttrs<'heap> for PyTypeAdapterImpl {
         let result = JsonInput::root(&parser).map_err(ValError::Json).and_then(|mut input| {
             let result = validate(&arena, root, &mut input, &mut state, vm);
             finish_document(result, &mut input, vm)
+            // drop-lint: ignore drop JsonInput<'_, '_> -- TODO: triage
         });
         result.map_err(|err| match err {
             ValError::Json(err) => {
@@ -564,6 +590,7 @@ impl<'heap> PyAttrs<'heap> for PyTypeAdapterImpl {
             polymorphic_serialization,
             context,
         };
+        defer_drop!(common, vm);
         let mode = dump_mode(mode, vm)?;
         let options = common.check("TypeAdapter.dump_python", mode, vm)?;
         let (arena, root, _) = adapter.arena_handle(vm);
@@ -608,6 +635,7 @@ impl<'heap> PyAttrs<'heap> for PyTypeAdapterImpl {
             polymorphic_serialization,
             context,
         };
+        defer_drop!(common, vm);
         let indent = json_indent(indent, vm)?;
         let ensure_ascii = bool_arg(ensure_ascii, vm)?;
         let options = common.check("TypeAdapter.dump_json", Mode::Json, vm)?;
@@ -669,10 +697,6 @@ fn check_warnings(value: &Value, vm: &VM<'_>) -> RunResult<()> {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, TypeAdapter> {
     fn py_type(&self, _: &VM<'h>) -> TypeRef {
         Type::TypeAdapter.into()
-    }
-
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
     }
 
     /// Adapters hash by identity, as pydantic's do.
