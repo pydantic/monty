@@ -54,6 +54,23 @@ await session.feedRun('x = 21')
 console.log(await session.feedRun('x * 2')) // 42
 ```
 
+## Import prelude
+
+A session starts with a lazy import of [common modules](../limitations/modules.md#import-prelude), so code that
+forgets `import json` still runs:
+
+```ts
+import { Monty } from '@pydantic/monty'
+
+await using pool = await Monty.create()
+await using session = await pool.checkout()
+
+console.log(await session.feedRun("math.sqrt(json.loads('81'))")) // 9
+```
+
+Assignments and `inputs` rebind those names, but `externalLookup` is not asked for a name while its prelude binding stands.
+Pass `pool.checkout({ importPrelude: false })` to require explicit imports.
+
 ## Getting values in
 
 `inputs` binds values as globals eagerly.
