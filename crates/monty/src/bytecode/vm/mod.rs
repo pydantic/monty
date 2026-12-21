@@ -331,6 +331,8 @@ pub(crate) enum FrameResult {
     LazyImport(LazyBinding),
     /// Check for pending descendants before publishing a lazily loaded submodule.
     LazySubmodule,
+    /// Bind an implicitly imported module's global slot once its body has run.
+    ImplicitImport(u16),
 }
 
 /// A single function activation record.
@@ -2074,6 +2076,9 @@ impl<'h> VM<'h> {
                             self,
                             self.finish_module_init(matches!(result, FrameResult::LazySubmodule))
                         );
+                        if let FrameResult::ImplicitImport(slot) = result {
+                            self.bind_implicit_import(slot);
+                        }
                     } else if matches!(result, FrameResult::MatchAttr) && !stop {
                         let Value::Ref(id) = &value else {
                             unreachable!("match continuation returns a tuple")

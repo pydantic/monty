@@ -168,8 +168,9 @@ impl CallResult {
                             vm.push(value);
                         }
                         exit => {
-                            let error = vm.unsupported_frame_exit(exit);
-                            if let Some(error) = vm.handle_exception(error) {
+                            if let Err(error) = vm.finish_exit_without_host(exit)
+                                && let Some(error) = vm.handle_exception(error)
+                            {
                                 return Err(error);
                             }
                         }
@@ -695,6 +696,18 @@ impl<'h> VM<'h> {
         };
         result.drop_with(self);
         error.into()
+    }
+
+    /// Settles a suspension where no host can answer: an undefined global goes straight to its
+    /// implicit import, and anything else is the synchronous-context error.
+    pub(crate) fn finish_exit_without_host(&mut self, exit: FrameExit) -> RunResult<()> {
+        match self.load_implicit_import_for(&exit) {
+            Ok(false) => Err(self.unsupported_frame_exit(exit)),
+            imported => {
+                exit.drop_with(self);
+                imported.map(|_| ())
+            }
+        }
     }
 
     /// Converts a nested VM suspension into a specific synchronous-context error.

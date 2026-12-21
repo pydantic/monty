@@ -54,6 +54,24 @@ await session.feedRun('x = 21')
 console.log(await session.feedRun('x * 2')) // 42
 ```
 
+## Implicit imports
+
+A session imports [common modules](../limitations/modules.md#implicit-imports) on first use of their bare name, so code that
+forgets `import json` still runs:
+
+```ts
+import { Monty } from '@pydantic/monty'
+
+await using pool = await Monty.create()
+await using session = await pool.checkout()
+
+console.log(await session.feedRun("math.sqrt(json.loads('81'))")) // 9
+```
+
+Assignments, `inputs` and `externalLookup` all take precedence: the module is imported only for a name the host
+leaves undefined.
+Pass `pool.checkout({ implicitImports: false })` to require explicit imports.
+
 ## Getting values in
 
 `inputs` binds values as globals eagerly.

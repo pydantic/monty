@@ -90,6 +90,12 @@ export interface CheckoutOptions {
   limits?: ResourceLimits
   /** Type-check each fed snippet before executing it (default false). */
   typeCheck?: boolean
+  /**
+   * Import [common modules](https://pydantic.dev/docs/monty/limitations/modules/#implicit-imports) such as `json`
+   * on first use of their bare name (default true). Assignments, `inputs` and `externalLookup` all take
+   * precedence over an implicit import. Set to false to require explicit imports.
+   */
+  implicitImports?: boolean
   /** Global type-checking stubs. Supply module stubs through `ExternalModule.stubs` in `externalModules`. */
   typeCheckStubs?: string
   /**
@@ -279,6 +285,7 @@ export function nativeCheckoutOptions(options: CheckoutOptions): Record<string, 
     scriptName: options.scriptName ?? 'main.py',
     ...(options.limits !== undefined ? { limits: options.limits } : {}),
     typeCheck: options.typeCheck ?? false,
+    implicitImports: options.implicitImports ?? true,
     ...(options.typeCheckStubs !== undefined ? { typeCheckStubs: options.typeCheckStubs } : {}),
     ...(options.typeCheckFormat !== undefined ? { typeCheckFormat: options.typeCheckFormat } : {}),
     ...(options.typeCheckColor !== undefined ? { typeCheckColor: options.typeCheckColor } : {}),

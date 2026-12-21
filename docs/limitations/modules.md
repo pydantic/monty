@@ -12,6 +12,42 @@ Native, vendored and file modules are cached for the session; [`sys.modules`](sy
 Assigning a native module's attributes raises `AttributeError`, as in `sys.x = 1`.
 [Host modules](#host-modules) are not cached.
 
+## Implicit imports
+
+Pool sessions import these modules on first use of their bare name, without an `import` statement:
+
+`asyncio`, `base64`, `bisect`, `collections`, `copy`, `csv`, `dataclasses`, `datetime`, `decimal`, `functools`,
+`hashlib`, `heapq`, `io`, `itertools`, `json`, `math`, `os`, `random`, `re`, `statistics`, `textwrap`, `time`, `typing`.
+
+CPython raises `NameError` for `json.loads(s)` with no `import json`.
+An implicit import is the last place a global name is looked up, after the session's globals, the builtins and the
+host's [name lookup](../host-functions.md#inputs-versus-external_lookup).
+A host value for `time` therefore wins over the `time` module.
+
+- **The import binds the global.**
+    Reading an unbound `json` that the host leaves undefined runs `import json` at that point, so later reads find the
+    module in the session's globals and do not ask the host again.
+- **The first binding lasts for the session.**
+    Once an implicit import has bound `json`, a host value for `json` first offered by a later feed is not consulted, as
+    after an explicit `import json`.
+    `inputs` and assignments still rebind the name, and `del json` unbinds it so the next read starts the lookup again.
+- **Only reads of a global name import.**
+    A call of the bare name, as in `time()`, is a host function call and raises `NameError` when the host has no such
+    function.
+    Function locals follow Python's scope rules, and code run by `exec()` or `eval()` with its own globals dict raises
+    `NameError`, since neither asks the host.
+- **Imported file modules get none.**
+    Only the session's own globals import implicitly.
+    A [module from a file](#modules-from-files) that reads `json` without importing it raises `NameError`, at import or
+    when the function reading it is called, even after the session itself has bound `json`.
+- **`datetime` is the module.**
+    `datetime.now()` raises `AttributeError`; write `datetime.datetime.now()`.
+
+The CLI and the in-process Rust interpreter require explicit imports unless implicit imports are switched on
+(`--implicit-imports`, `CompileOptions::implicit_imports`).
+A restored session keeps the setting it was saved with, and a dump written before the option existed has none.
+A worker older than the option ignores it, so its sessions raise `NameError`.
+
 ## Modules available
 
 | Module          | See                                   |

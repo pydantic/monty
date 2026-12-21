@@ -75,6 +75,10 @@ Operations under `AsyncMonty` or `AsyncMontyRemote` return coroutines, not eager
 Await them directly or schedule them with `asyncio.create_task()` if you need a task to cancel.
 Blocking callbacks block the event loop; see [async host functions](https://pydantic.dev/docs/monty/concepts/host-functions/#async-host-functions).
 
+By default a session of any pool, local or remote, [implicitly imports](https://pydantic.dev/docs/monty/limitations/modules/#implicit-imports) modules such as
+`json` on first use of their bare name, after `inputs` and `external_lookup` have had the name.
+Pass `checkout(implicit_imports=False)` to require explicit imports.
+
 ## Host decode budget
 
 `AsyncMontyRemote(max_decode_bytes=...)` can lower the default 1 GiB allocation budget for each decoded protocol frame.
@@ -93,6 +97,7 @@ Resolve the pending calls manually with `await snapshot.resume({call_id: {'retur
 
 Host objects and classes cross the boundary through the `ClassInstance` / `ClassType` wrappers; see the
 `pydantic-monty` README.
+
 `external_modules` on `checkout()` maps import names to entries for every feed of the session, each either an
 `ExternalModule` or a zero-argument factory returning one; the mapping is read live and each entry validated at its
 first import, and a factory runs once, when a feed first needs it, and may be async under `AsyncMonty`.

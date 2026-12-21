@@ -298,6 +298,9 @@ interface worker {
         script-name: string,
         limits: option<resource-limits>,
         type-check: bool,
+        /// Import a listed stdlib module for an unbound global the host leaves undefined.
+        /// The host always supplies the flag and chooses its own default.
+        implicit-imports: bool,
         type-check-stubs: option<string>,
         assert-message-annotations: option<u32>,
         type-check-format: type-check-format,

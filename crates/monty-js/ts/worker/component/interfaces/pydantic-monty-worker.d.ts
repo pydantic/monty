@@ -377,6 +377,7 @@ export interface ConfigureRequest {
   scriptName: string
   limits?: ResourceLimits
   typeCheck: boolean
+  implicitImports: boolean
   typeCheckStubs?: string
   assertMessageAnnotations?: number
   typeCheckFormat: TypeCheckFormat

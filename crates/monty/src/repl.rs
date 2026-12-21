@@ -502,10 +502,11 @@ impl MontyRepl {
                                     vm.push(value);
                                     vm.run_external()
                                 }
-                                Ok(exit) => {
-                                    let error = vm.unsupported_frame_exit(exit);
-                                    vm.resume_with_exception(error)
-                                }
+                                // Nor does it answer a name lookup, which leaves the implicit import.
+                                Ok(exit) => match vm.export_on_clock(|vm| vm.finish_exit_without_host(exit)) {
+                                    Ok(()) => vm.run_external(),
+                                    Err(error) => vm.resume_with_exception(error),
+                                },
                                 Err(error) => {
                                     break Err(error.into_python_exception(vm.interns, |fname| {
                                         self.sources.get(fname).map(|source| &**source)

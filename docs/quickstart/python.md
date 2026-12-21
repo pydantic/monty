@@ -74,6 +74,24 @@ with Monty() as pool:
 
 When the `with` block on the session exits, the worker goes back to the pool and the session state is gone.
 
+## Implicit imports
+
+A session imports [common modules](../limitations/modules.md#implicit-imports) on first use of their bare name, so code that
+forgets `import json` still runs:
+
+```python
+from pydantic_monty import Monty
+
+with Monty() as pool:
+    with pool.checkout() as session:
+        print(session.feed_run("math.sqrt(json.loads('81'))"))
+        #> 9.0
+```
+
+Assignments, `inputs` and `external_lookup` all take precedence: the module is imported only for a name the host
+leaves undefined.
+Pass `pool.checkout(implicit_imports=False)` to require explicit imports.
+
 ## Getting values in
 
 There are two ways to give the sandbox values from the host.
