@@ -246,11 +246,22 @@ impl Type {
             }
             // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
             "__init_subclass__" => bind_init_subclass(Value::from(self), self.class_constant(attr, vm)?, vm.heap),
-            _ => match py_attrs::read_class_member(self, attr, vm) {
-                Some(value) => value,
-                // `type`'s own methods bind to the class; `type` defines no accessors that could fail.
-                None => py_attrs::read_member(Self::Type, attr, &Value::from(self), vm)?.ok()?,
-            },
+            // `type`'s own methods bind to the class; `type` defines no accessors that could fail.
+            _ => {
+                if let Some(value) = py_attrs::read_class_member(self, attr, vm) {
+                    value
+                } else {
+                    let class = Value::from(self);
+                    defer_drop!(class, vm);
+                    match py_attrs::read_member(Self::Type, attr, class, vm)? {
+                        Ok(value) => value,
+                        Err(error) => {
+                            error.drop_with(vm);
+                            return None;
+                        }
+                    }
+                }
+            }
         })
     }
 

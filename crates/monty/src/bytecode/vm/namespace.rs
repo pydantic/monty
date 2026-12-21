@@ -580,7 +580,10 @@ impl<'h> VM<'h> {
             mapping.drop_with(self);
             return match result {
                 // CPython's DELETE_NAME replaces any Python exception from __delitem__.
-                Err(RunError::Exc(_)) => Err(ExcType::name_error(self.interns.get_str(name_id)).into()),
+                Err(error @ RunError::Exc(_)) => {
+                    error.drop_with(self);
+                    Err(ExcType::name_error(self.interns.get_str(name_id)).into())
+                }
                 other => other,
             };
         }
@@ -729,7 +732,10 @@ impl<'h> VM<'h> {
         }
         match mapping.py_getitem(&Value::InternString(name_id), vm) {
             Ok(value) => Ok(Some(value)),
-            Err(error) if error.is_catchable(ExcType::KeyError) => Ok(None),
+            Err(error) if error.is_catchable(ExcType::KeyError) => {
+                error.drop_with(vm);
+                Ok(None)
+            }
             Err(error) => Err(error),
         }
     }
