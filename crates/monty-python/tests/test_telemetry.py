@@ -7,15 +7,29 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from threading import Barrier
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from inline_snapshot import snapshot
 from opentelemetry import baggage, context, trace
-from opentelemetry._logs import SeverityNumber
 from opentelemetry.context import Context
-from opentelemetry.sdk._logs import LoggerProvider
-from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+
+if TYPE_CHECKING:
+    from opentelemetry._logs import SeverityNumber
+    from opentelemetry.sdk._logs import LoggerProvider
+    from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+else:
+    try:
+        from opentelemetry.logs import SeverityNumber
+    except ImportError:
+        from opentelemetry._logs import SeverityNumber
+
+    try:
+        from opentelemetry.sdk.logs import LoggerProvider
+        from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+    except ImportError:
+        from opentelemetry.sdk._logs import LoggerProvider
+        from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace import TracerProvider
@@ -110,6 +124,80 @@ except ValueError as exc:
     assert str(exc) == 'at least one OpenTelemetry component is required'
 else:
     raise AssertionError('expected telemetry installation to fail')
+""",
+        ],
+        check=True,
+    )
+
+
+def test_telemetry_uses_undeprecated_logs_module():
+    subprocess.run(
+        [
+            sys.executable,
+            '-c',
+            """
+import sys
+import warnings
+from types import ModuleType
+
+with warnings.catch_warnings():
+    warnings.simplefilter('ignore')
+    import opentelemetry._logs as real_logs
+
+# Simulate opentelemetry-api 1.46: `opentelemetry.logs` replaces the
+# deprecated `opentelemetry._logs` alias, which warns when used.
+sys.modules['opentelemetry.logs'] = real_logs
+legacy = ModuleType('opentelemetry._logs')
+
+
+def __getattr__(name):
+    warnings.warn(
+        'The opentelemetry._logs module is deprecated since version 1.46.0 and will be removed in a future release. Use opentelemetry.logs instead.',
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return getattr(real_logs, name)
+
+
+legacy.__getattr__ = __getattr__
+sys.modules['opentelemetry._logs'] = legacy
+
+from opentelemetry import trace
+from pydantic_monty import Monty, instrument_telemetry
+
+warnings.simplefilter('error')
+instrument_telemetry(tracer=trace.get_tracer('test'))
+with Monty() as pool:
+    with pool.checkout() as session:
+        assert session.feed_run('1 + 2') == 3
+""",
+        ],
+        check=True,
+    )
+
+
+def test_telemetry_falls_back_to_legacy_logs_module():
+    subprocess.run(
+        [
+            sys.executable,
+            '-c',
+            """
+import sys
+import warnings
+
+with warnings.catch_warnings():
+    warnings.simplefilter('ignore')
+    import opentelemetry._logs
+
+# Hide `opentelemetry.logs` to simulate opentelemetry-api below 1.46.
+sys.modules['opentelemetry.logs'] = None
+
+from opentelemetry import trace
+from pydantic_monty import instrument_telemetry
+
+with warnings.catch_warnings():
+    warnings.simplefilter('ignore', DeprecationWarning)
+    instrument_telemetry(tracer=trace.get_tracer('test'))
 """,
         ],
         check=True,
