@@ -527,6 +527,11 @@ function pyTypeName(value: unknown): string {
         const name = typeof classType === 'object' && classType !== null ? readMarker(classType, 'name') : undefined
         return typeof name === 'string' ? name : 'dict'
       }
+      if (marker === 'StatResult') return 'StatResult'
+      if (marker === 'NamedTuple') {
+        const typeName = readMarker(value, 'typeName')
+        return typeof typeName === 'string' && typeName.length > 0 ? typeName : 'namedtuple'
+      }
       return typeof marker === 'string' ? (MARKED_TYPE_NAMES[marker] ?? 'dict') : 'dict'
     }
     default:
