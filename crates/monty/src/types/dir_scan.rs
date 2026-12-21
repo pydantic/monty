@@ -367,12 +367,10 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                     let RunError::Exc(mut raise) = error else {
                         return Err(error);
                     };
-                    let exc = raise
-                        .take_instance()
-                        .unwrap_or_else(|| {
-                            let py_exc = PyException::from_simple_exception(&raise.exc, vm);
-                            Value::allocate(py_exc, vm.heap)
-                        });
+                    let exc = raise.take_instance().unwrap_or_else(|| {
+                        let py_exc = PyException::from_simple_exception(&raise.exc, vm);
+                        Value::allocate(py_exc, vm.heap)
+                    });
                     raise.drop_with(vm);
                     let result = vm.evaluate_function(onerror, ArgValues::One(exc))?;
                     result.drop_with(vm);

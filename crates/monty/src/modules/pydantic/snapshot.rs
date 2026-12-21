@@ -25,7 +25,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{ContainsHeap, HeapData, HeapId, HeapReadOutput},
+    heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapReadOutput},
     modules::pydantic::MAX_NATIVE_DEPTH,
     object_bridge::MontyObjectExt,
     types::{PyTrait, date as date_type, datetime as datetime_type, time as time_type, timedelta as timedelta_type},
@@ -347,8 +347,13 @@ fn check_large_text(len: usize, tracker: &ResourceTracker) -> RunResult<()> {
 /// is hit again at the next checkpoint. Prefer [`try_repr_string`] where the
 /// caller can propagate.
 pub(crate) fn repr_string(value: &Value, vm: &mut VM<'_>) -> String {
-    // drop-lint: ignore drop RunError -- TODO: triage
-    try_repr_string(value, vm).unwrap_or_else(|_| format!("<unprintable {} object>", value.py_type_name(vm)))
+    match try_repr_string(value, vm) {
+        Ok(s) => s,
+        Err(err) => {
+            err.drop_with(vm);
+            format!("<unprintable {} object>", value.py_type_name(vm))
+        }
+    }
 }
 
 /// `repr(value)` as a Rust string; a Python exception from `__repr__` gives
@@ -361,10 +366,13 @@ pub(crate) fn try_repr_string(value: &Value, vm: &mut VM<'_>) -> RunResult<Strin
             check_large_text(text.len(), vm.heap.tracker())?;
             Ok(text.to_owned())
         }
-        Err(RunError::Exc(_)) => Ok(format!("<unprintable {} object>", value.py_type_name(vm))),
+        Err(RunError::Exc(exc)) => {
+            exc.drop_with(vm);
+            Ok(format!("<unprintable {} object>", value.py_type_name(vm)))
+        }
         Err(err) => Err(err),
-        // drop-lint: ignore drop exception_private::RunError -- TODO: triage RunError discard
     }
+    // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> -- inner value/error consumed in every arm
 }
 
 /// `str(value)` as a Rust string.

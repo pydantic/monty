@@ -3212,7 +3212,10 @@ impl ExcTypeExt for ExcType {}
 /// The constructor of every native exception class, for the native type table.
 pub(crate) fn exc_new(ty: Type, vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let exc_type = ty.exc_type().expect("exception types carry their ExcType");
-    if matches!(exc_type, ExcType::PydanticUserError | ExcType::PydanticSchemaGenerationError) {
+    if matches!(
+        exc_type,
+        ExcType::PydanticUserError | ExcType::PydanticSchemaGenerationError
+    ) {
         let exc = pydantic::errors::new_user_error(exc_type, args, vm)?;
         return Ok(Value::allocate(PyException::from_simple_exception(&exc, vm), vm.heap));
     }
@@ -3662,9 +3665,9 @@ impl PyException {
                 let key = Value::from_str(attr_name, vm.heap);
                 let val = Value::from_str(arg, vm.heap);
                 match dict.set_without_growth_check(key, val, vm) {
-                Ok(old) => old.drop_with(vm),
-                Err(err) => err.drop_with(vm),
-            }
+                    Ok(old) => old.drop_with(vm),
+                    Err(err) => err.drop_with(vm),
+                }
             }
         }
         Self {
