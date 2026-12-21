@@ -11,7 +11,7 @@ use super::{CallFrame, CallResult, FrameGlobals, FrameNamespace, FrameResult, Op
 use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     function::LazyImportSpec,
-    heap::{DropGuard, HeapData, HeapId, HeapReadOutput},
+    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::{FunctionId, Interns, StringId},
     types::{Module, Set, str::PyStr},
     value::Value,
@@ -303,16 +303,20 @@ impl<'h> VM<'h> {
     }
 
     /// A relative target may have no package. Leave its error for the first use.
-    fn lazy_target_module(&self, spec: &LazyImportSpec) -> RunResult<Option<String>> {
+    fn lazy_target_module(&mut self, spec: &LazyImportSpec) -> RunResult<Option<String>> {
         let path = self.interns.get_str(spec.module);
         let suffix = path.trim_start_matches('.');
         let level = path.len() - suffix.len();
         let (base, suffix) = if level == 0 {
             (path, "")
-        } else if let Ok(base) = self.relative_base(level) {
-            (base, suffix)
         } else {
-            return Ok(None);
+            match self.relative_base(level) {
+                Ok(base) => (base, suffix),
+                Err(error) => {
+                    error.drop_with(self);
+                    return Ok(None);
+                }
+            }
         };
         self.copy_lazy_path(base, suffix).map(Some)
     }
@@ -431,9 +435,11 @@ impl<'h> VM<'h> {
         let path = self.interns.get_str(spec.module);
         let (root, rest) = path.split_once('.').expect("unaliased dotted import");
         let child = rest.split_once('.').map_or(rest, |(child, _)| child);
-        value.get_as::<Module>(self.heap).map_or(Ok(()), |module| {
+        if let Some(module) = value.get_as::<Module>(self.heap) {
             self.check_lazy_package(module, &path[..root.len() + 1 + child.len()])
-        })
+        } else {
+            Ok(())
+        }
     }
 
     /// Validates the next component while leaving the submodule itself deferred.

@@ -22,6 +22,7 @@ use crate::{
     bytecode::VM,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    heap::DropWithContext,
     types::long_int::i64_cmp_f64,
     value::Value,
 };
@@ -124,6 +125,7 @@ pub fn sort_indices_by<'h>(
     lt: impl FnMut(usize, usize, &mut VM<'h>) -> RunResult<bool>,
 ) -> RunResult<()> {
     with_reversal(indices, reverse, |indices| {
+        // drop-lint: ignore transfer sorting::Comparer<'_, '_> -- `finish` consumes the comparer after `timsort`
         let mut context = IndexSort {
             cmp: Comparer::new(vm),
             lt,
@@ -233,7 +235,7 @@ impl<'h, F: FnMut(usize, usize, &mut VM<'h>) -> RunResult<bool>> SortContext for
                     .try_reserve_exact(target - scratch.len())
                     .map_err(|_| ExcType::allocation_too_large())
             });
-        self.cmp.record(result)
+        result.map_err(|error| self.cmp.record(error))
     }
 }
 
@@ -268,20 +270,25 @@ impl<'v, 'h> Comparer<'v, 'h> {
             Ok(()) => lt(self.vm),
             Err(e) => Err(e.into()),
         };
-        self.record(lt)
+        lt.map_err(|error| self.record(error))
     }
 
     /// Saves the VM error without passing it through the sort's hot path.
-    fn record<T>(&mut self, result: RunResult<T>) -> Result<T, SortAborted> {
-        result.map_err(|e| {
-            self.error = Some(e);
-            SortAborted
-        })
+    fn record(&mut self, error: RunError) -> SortAborted {
+        self.error.replace(error).drop_with(self.vm);
+        SortAborted
     }
 
     /// Turns the sort's outcome back into the error that stopped it, if any.
     fn finish(self, sorted: Result<(), SortAborted>) -> RunResult<()> {
-        sorted.map_err(|SortAborted| self.error.expect("a sort abort stashes its error first"))
+        let Self { error, vm, .. } = self;
+        match sorted {
+            Ok(()) => {
+                error.drop_with(vm);
+                Ok(())
+            }
+            Err(SortAborted) => Err(error.expect("a sort abort stashes its error first")),
+        }
     }
 }
 

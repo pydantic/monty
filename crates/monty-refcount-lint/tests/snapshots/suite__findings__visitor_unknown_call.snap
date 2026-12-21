@@ -1,0 +1,5 @@
+---
+source: crates/monty-refcount-lint/tests/suite/findings.rs
+expression: "fixture.describe(&text, \"owned = ['Owner']\", ScanMode::WholeCrate, false)"
+---
+lib.rs:22:1 sample::_::<impl>::deserialize::<impl>::visit_map: drop (std::result::Result<Owner, ()>)

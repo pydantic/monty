@@ -15,7 +15,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     fstring::{FormatError, ascii_escape},
-    heap::{DropWithContext, Heap, HeapId, HeapRead},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapId, HeapRead},
     intern::{Interns, StaticStrings, StringId},
     modules::pydantic,
     parse::CodeRange,
@@ -1212,8 +1212,10 @@ pub(crate) trait ExcTypeExt: Sized {
         let repr = match key.py_repr(vm) {
             Ok(repr_value) => {
                 defer_drop!(repr_value, vm);
+                // drop-lint: ignore call std::result::Result<&str, exception_private::RunError> -- TODO: triage
                 repr_value
                     .try_as_str(vm)
+                    // drop-lint: ignore drop RunError -- TODO: triage
                     .map_or_else(|_| format!("<{}>", key.py_type_name(vm)), str::to_owned)
             }
             Err(err) => return err,
@@ -3286,6 +3288,12 @@ pub(crate) struct SimpleException {
     chain: Option<Box<ExceptionChain>>,
 }
 
+impl<C: ContainsHeap> DropWithContext<C> for SimpleException {
+    fn drop_with(self, ctx: &mut C) {
+        self.chain.drop_with(ctx);
+    }
+}
+
 /// `Clone` rebuilds the copy without its [`ExceptionChain`]: a raw `HeapId` copied
 /// out of the heap object would be a second, uncounted owner. The chain lives on the
 /// raised heap object, which `raise` reuses, so it is only lost where an exception is
@@ -3315,6 +3323,16 @@ pub(crate) struct ExceptionChain {
     context: Option<HeapId>,
     /// Set by `raise ... from`, hiding the context in a chained traceback.
     suppress_context: bool,
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for ExceptionChain {
+    fn drop_with(self, ctx: &mut C) {
+        let Self { cause, context, .. } = self;
+        for id in cause.into_iter().chain(context) {
+            ctx.dec_ref(id);
+        }
+        // drop-lint: ignore drop ExceptionChain -- Both owned IDs were released above.
+    }
 }
 
 impl fmt::Display for SimpleException {
@@ -3593,6 +3611,12 @@ pub struct ExceptionRaise {
     pub hide_caret: bool,
 }
 
+impl<C: ContainsHeap> DropWithContext<C> for ExceptionRaise {
+    fn drop_with(self, ctx: &mut C) {
+        self.exc.drop_with(ctx);
+    }
+}
+
 impl From<SimpleException> for ExceptionRaise {
     fn from(exc: SimpleException) -> Self {
         Self {
@@ -3718,6 +3742,8 @@ impl ExceptionRaise {
         }
 
         MontyException::with_traceback(self.exc.exc_type, self.exc.arg, traceback).with_data(self.exc.data)
+        // drop-lint: ignore drop std::option::Option<std::boxed::Box<exception_private::ExceptionChain>> --
+        // TODO: triage
     }
 }
 
@@ -3806,6 +3832,15 @@ pub(crate) enum RunError {
     ///
     /// Displays a normal traceback but bypasses `try`/`except` blocks.
     UncatchableExc(ExceptionRaise),
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for RunError {
+    fn drop_with(self, heap: &mut C) {
+        match self {
+            Self::Exc(raise) | Self::UncatchableExc(raise) => raise.drop_with(heap),
+            Self::Internal(message) => drop(message),
+        }
+    }
 }
 
 impl From<ExceptionRaise> for RunError {

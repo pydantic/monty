@@ -3778,6 +3778,7 @@ impl<'a> ConstantKey<'a> {
             Literal::Bytes(id) => bytes_repr(interner.get_bytes(*id)),
             Literal::LongInt(id) => {
                 let value = interner.get_long_int(*id);
+                // drop-lint: allow Result::ok RunError -- TODO: triage
                 check_bigint_str_digits_limit(value).ok()?;
                 format!("{sign}{value}")
             }

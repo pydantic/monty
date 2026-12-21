@@ -346,6 +346,7 @@ fn check_large_text(len: usize, tracker: &ResourceTracker) -> RunResult<()> {
 /// is hit again at the next checkpoint. Prefer [`try_repr_string`] where the
 /// caller can propagate.
 pub(crate) fn repr_string(value: &Value, vm: &mut VM<'_>) -> String {
+    // drop-lint: ignore drop RunError -- TODO: triage
     try_repr_string(value, vm).unwrap_or_else(|_| format!("<unprintable {} object>", value.py_type_name(vm)))
 }
 

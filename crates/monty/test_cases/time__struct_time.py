@@ -71,6 +71,7 @@ assert time.strptime('45', '%M')[:6] == (1900, 1, 1, 0, 45, 0)
 assert time.strptime('2024-06', '%Y-%m')[:6] == (2024, 6, 1, 0, 0, 0)
 assert time.strptime('120', '%H20')[:6] == (1900, 1, 1, 1, 0, 0)
 assert time.strptime('120', '%I20')[:6] == (1900, 1, 1, 1, 0, 0)
+assert time.strptime('120', '%M20')[:6] == (1900, 1, 1, 0, 1, 0)
 assert time.strptime('120', '%S20')[:6] == (1900, 1, 1, 0, 0, 1)
 assert time.strptime('1120', '%H%I20')[:6] == (1900, 1, 1, 1, 0, 0)
 assert time.strptime(' 1', '%H').tm_hour == 1

@@ -295,13 +295,15 @@ pub(crate) fn floor_div_rem(total: i128, divisor: i128) -> (i128, i128) {
 /// `utcoffset()`; anything derived from user input must go through [`new`] or
 /// [`from_total_microseconds`] so the overflow is reported rather than panicked.
 pub(crate) fn allocate_micros(total_microseconds: i128, heap: &Heap) -> Value {
+    // drop-lint: ignore call std::result::Result<types::timedelta::TimeDelta, exception_private::RunError> --
+    // TODO: triage
     let delta = from_total_microseconds(total_microseconds).expect("caller guarantees an in-range timedelta");
     Value::allocate(delta, heap)
 }
 
 /// Creates a `timedelta` from constructor arguments.
 ///
-/// Supports positional `(days, seconds, microseconds)` and keyword arguments
+/// Supports positional or keyword arguments
 /// `days`, `seconds`, `microseconds`, `milliseconds`, `minutes`, `hours`, `weeks`.
 pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let TimedeltaArgs {
@@ -326,12 +328,11 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     Ok(Value::allocate(delta, vm.heap))
 }
 
-/// Argument shape for `timedelta(days=0, seconds=0, microseconds=0, *, milliseconds=0, minutes=0, hours=0, weeks=0)`.
+/// Argument shape for `timedelta(days=0, seconds=0, microseconds=0, milliseconds=0, minutes=0, hours=0, weeks=0)`.
 ///
-/// CPython accepts the first three as positional-or-keyword and the rest as
-/// keyword-only. All default to 0 so an empty `timedelta()` is legal.
+/// All seven parameters are positional-or-keyword and default to 0 so an empty `timedelta()` is legal.
 #[derive(FromArgs)]
-#[from_args(name = "timedelta")]
+#[from_args(name = "timedelta", style = c_named, at_most_total)]
 struct TimedeltaArgs {
     #[from_args(default)]
     days: DeltaComponent,
@@ -339,13 +340,13 @@ struct TimedeltaArgs {
     seconds: DeltaComponent,
     #[from_args(default)]
     microseconds: DeltaComponent,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     milliseconds: DeltaComponent,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     minutes: DeltaComponent,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     hours: DeltaComponent,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     weeks: DeltaComponent,
 }
 

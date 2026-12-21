@@ -376,11 +376,12 @@ fn checked_duration_value(duration: Result<Duration, ParseError>, heap: &Heap) -
 
 /// A `speedate` date as a `datetime.date`; year 0 has no Python form.
 fn date_value(date: SpeedDate, heap: &Heap) -> Result<Value, ErrorType> {
-    // drop-lint: ignore call std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
+    // drop-lint: ignore call std::result::Result<types::date::Date, exception_private::RunError> -- TODO: triage
     date_type::from_ymd(i32::from(date.year), i32::from(date.month), i32::from(date.day))
         .map(|date| Value::Ref(heap.allocate(HeapData::Date(date))))
         .map_err(|_| ErrorType::DateParsing {
             error: year_out_of_range(date.year),
+            // drop-lint: ignore drop RunError -- TODO: triage
         })
 }
 

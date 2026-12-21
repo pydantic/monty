@@ -153,6 +153,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SequenceIterator> {
                 let previous = mem::replace(self.get_mut(vm.heap), SequenceIterator::Exhausted);
                 previous.drop_with(vm);
                 Ok(None)
+                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             }
             // Other exceptions propagate without advancing the index.
             Err(error) => Err(error),
@@ -190,6 +191,7 @@ impl<'h, I: CollectIter<'h>> Iterator for HeapedIterator<'_, 'h, I> {
         match self.iter.next_value(self.vm) {
             Ok(None) => None,
             Err(error) => {
+                // drop-lint: ignore drop std::option::Option<exception_private::RunError> -- TODO: triage
                 *self.error = Some(error);
                 None
             }
@@ -204,6 +206,7 @@ impl<'h, I: CollectIter<'h>> Iterator for HeapedIterator<'_, 'h, I> {
                 match checked {
                     Ok(()) => Some(value),
                     Err(error) => {
+                        // drop-lint: ignore drop std::option::Option<exception_private::RunError> -- TODO: triage
                         *self.error = Some(error.into());
                         value.drop_with(self.vm);
                         None

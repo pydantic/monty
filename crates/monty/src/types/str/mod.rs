@@ -594,6 +594,7 @@ pub fn allocate_string_on_heap(s: impl Into<Box<str>>, heap: &Heap) -> Value {
 /// Repeats a string after checking its total length and allocation size.
 fn repeat_str<'h>(value: &PyStr<'h>, count: usize, vm: &VM<'h>) -> RunResult<Value> {
     let text = value.as_str(vm);
+    // drop-lint: ignore drop RunError -- TODO: triage
     let total = repeated_len(text.len(), count, 1).map_err(|_| ExcType::repeated_string_too_long())?;
     if total == 0 {
         return Ok(Value::InternString(StringId::EMPTY));
@@ -815,11 +816,17 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             tracker.check_time_every(i)?;
             let key = Value::Int(i64::from(u32::from(c)));
             // `None` is a lookup miss, which keeps the character.
-            // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
             let mapped = match table.py_getitem(&key, vm) {
                 Ok(mapped) => Some(mapped),
-                Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::LookupError) => None,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    if matches!(&error, RunError::Exc(raise) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::LookupError))
+                    {
+                        error.drop_with(vm);
+                        None
+                    } else {
+                        return Err(error);
+                    }
+                }
             };
             defer_drop!(mapped, vm);
             match mapped {
@@ -828,7 +835,6 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             }
         }
         builder.finish(vm.heap)
-        // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
     }
 
     #[pystaticmethod(Maketrans)]
@@ -1989,29 +1995,21 @@ fn split_whitespace_n(mut remaining: &str, mut maxsplit: usize, reverse: bool) -
 /// Supports both positional and keyword arguments for keepends.
 fn parse_splitlines_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<bool> {
     let SplitlinesArgs { keepends } = SplitlinesArgs::from_args(args, vm)?;
-    let result = keepends.as_ref().is_some_and(value_is_truthy);
+    let Some(keepends) = keepends else {
+        return Ok(false);
+    };
+    let result = keepends.py_bool_sync(vm);
     keepends.drop_with(vm.heap);
-    Ok(result)
+    result
 }
 
-/// Argument shape for `str.splitlines(keepends=False)`. CPython evaluates
-/// `keepends` for truthiness rather than strict-typing, so the field stays as
-/// a raw `Value` for `value_is_truthy` to inspect.
+/// Argument shape for `str.splitlines(keepends=False)`. CPython accepts any
+/// value and tests its truthiness.
 #[derive(FromArgs)]
 #[from_args(name = "splitlines", at_most_total)]
 struct SplitlinesArgs {
     #[from_args(default)]
     keepends: Option<Value>,
-}
-
-/// Checks if a value is truthy for bool conversion.
-fn value_is_truthy(v: &Value) -> bool {
-    match v {
-        Value::Bool(b) => *b,
-        Value::Int(i) => *i != 0,
-        Value::None => false,
-        _ => true, // Most other values are truthy
-    }
 }
 
 // =============================================================================

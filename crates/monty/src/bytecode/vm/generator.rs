@@ -265,6 +265,22 @@ impl<C: ContainsHeap> DropWithContext<C> for GeneratorRole {
 pub(crate) struct RunningGenerator(HeapId);
 
 impl RunningGenerator {
+    /// Marks the generator exhausted and releases its saved buffers.
+    fn complete(&self, heap: &mut HeapReader<'_>) {
+        let HeapReadOutput::Generator(generator) = heap.read(self.0) else {
+            unreachable!("a running generator frame owns its generator");
+        };
+        let state @ GeneratorState::Running { .. } = &mut generator.get_mut(heap).state else {
+            unreachable!("a generator frame's generator is running");
+        };
+        let previous = mem::replace(state, GeneratorState::Completed);
+        let GeneratorState::Running { stack, exceptions } = previous else {
+            unreachable!("just took a running generator's buffers");
+        };
+        drop(generator);
+        (stack, exceptions).drop_with(heap);
+    }
+
     /// Releases the frame's reference after its caller has set the generator state.
     fn release(self, heap: &mut impl ContainsHeap) {
         heap.dec_ref(self.0);
@@ -273,18 +289,9 @@ impl RunningGenerator {
 
 impl<C: ContainsHeap> DropWithContext<C> for RunningGenerator {
     fn drop_with(self, ctx: &mut C) {
-        ctx.with_reader(|heap| set_state(heap, self.0, GeneratorState::Completed));
+        ctx.with_reader(|heap| self.complete(heap));
         self.release(ctx);
     }
-}
-
-/// Replaces the state of a generator held by a running frame.
-fn set_state(heap: &mut HeapReader<'_>, id: HeapId, state: GeneratorState) {
-    if let HeapReadOutput::Generator(generator) = heap.read(id) {
-        // drop-lint: ignore drop bytecode::vm::generator::GeneratorState — TODO: triage refcount finding.
-        generator.get_mut(heap).state = state;
-    }
-    // drop-lint: ignore drop GeneratorState — TODO: triage refcount finding.
 }
 
 impl VM<'_> {
@@ -455,7 +462,7 @@ impl VM<'_> {
             .expect("generator return outside a generator frame");
         let delegate = self.current_frame.generator.is_delegate();
         let call_offset = self.current_frame.call_offset;
-        set_state(self.heap, running.0, GeneratorState::Completed);
+        running.complete(self.heap);
         let should_return = self.pop_frame();
         running.release(self.heap);
 
@@ -513,6 +520,7 @@ impl VM<'_> {
             Err(error) if error.is_stop_iteration() => {
                 self.finish_yield_from(Value::None);
                 Ok(None)
+                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             }
             Err(error) => Err(error),
             Ok(Some(other)) => {

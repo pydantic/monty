@@ -367,6 +367,17 @@ impl<'a> Callees<'a> {
             })
     }
 
+    /// A `Result` residual delegates error conversion to `From::from`.
+    /// Accept only a local body whose parameter is already tracked by the scanner.
+    pub(super) fn check_from(&self, source: &str, target: &str, owners: &Owners) -> bool {
+        let callee = format!("<{target} as From<{source}>>::from");
+        self.unique_signature(&callee).is_some_and(|body| {
+            body.vars.is_empty()
+                && same_spelling(body.result, target)
+                && matches!(body.parameters.as_slice(), [formal] if body.checked_parameter(formal, source, owners))
+        })
+    }
+
     pub(super) fn all_named_bodies(&self, callee: &str, mut check: impl FnMut(&str) -> bool) -> bool {
         let mut matches = self.named_signatures(callee).peekable();
         matches.peek().is_some() && matches.all(|sig| check(sig.name))

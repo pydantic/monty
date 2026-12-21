@@ -6,7 +6,7 @@
 
 use crate::{
     args::{ArgValues, FromArgs},
-    asyncio::{Awaiter, ExternalFutureState, TaskFuture, TaskFutureState},
+    asyncio::{Awaiter, Coroutine, ExternalFuture, ExternalFutureState, TaskFuture, TaskFutureState, WaitFuture},
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
@@ -34,10 +34,10 @@ pub(crate) fn create_task(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     let start = {
         let ((coro, _), vm) = args_guard.as_parts();
 
-        match coro {
-            Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Coroutine(_)) => TaskStart::Coroutine,
-            Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::ExternalFuture(_)) => TaskStart::ExternalFuture,
-            Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::WaitFuture(_)) => TaskStart::WaitFuture,
+        match coro.ref_id().map(|id| vm.heap.read(id)) {
+            Some(HeapReadOutput::Coroutine(coro)) => TaskStart::Coroutine(coro),
+            Some(HeapReadOutput::ExternalFuture(future)) => TaskStart::ExternalFuture(future),
+            Some(HeapReadOutput::WaitFuture(wait)) => TaskStart::WaitFuture(wait),
             _ => {
                 let rendered = coro.py_repr(vm)?;
                 defer_drop!(rendered, vm);
@@ -70,19 +70,19 @@ pub(crate) fn create_task(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
         .allocate(HeapData::Task(Box::new(TaskFuture::new(None, coro_id, name))));
 
     match start {
-        TaskStart::Coroutine => start_coroutine_task(vm, coro_id, handle),
-        TaskStart::ExternalFuture => start_external_future_task(vm, coro_id, handle),
-        TaskStart::WaitFuture => vm.start_wait_task(coro_id, handle)?,
+        TaskStart::Coroutine(coro) => start_coroutine_task(vm, coro.id(), handle),
+        TaskStart::ExternalFuture(future) => start_external_future_task(vm, &future, handle),
+        TaskStart::WaitFuture(wait) => vm.start_wait_task(wait, handle)?,
     }
 
     Ok(Value::Ref(handle))
 }
 
-/// How `create_task` starts the supplied awaitable.
-enum TaskStart {
-    Coroutine,
-    ExternalFuture,
-    WaitFuture,
+/// Typed access to the awaitable validated by `create_task`.
+enum TaskStart<'h> {
+    Coroutine(HeapObjectRead<'h, Coroutine>),
+    ExternalFuture(HeapObjectRead<'h, ExternalFuture>),
+    WaitFuture(HeapObjectRead<'h, WaitFuture>),
 }
 
 /// Task methods read the current state even when bound before the task finishes.
@@ -179,6 +179,7 @@ impl<'heap> PyAttrs<'heap> for PyTaskImpl {
                     .check_allocation(exception_value_allocation_size(error))?;
                 let error = error.clone();
                 Ok(exception_value(&error, vm))
+                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             }
         }
     }
@@ -202,46 +203,22 @@ fn start_coroutine_task(vm: &mut VM<'_>, coro_id: HeapId, handle: HeapId) {
 }
 
 /// Adopts a host future as the state source for a Python-visible task.
-fn start_external_future_task(vm: &mut VM<'_>, future_id: HeapId, handle: HeapId) {
-    let start = match vm.heap.get(future_id) {
-        HeapData::ExternalFuture(future) => match &future.state {
-            ExternalFutureState::Pending { awaiter: None } => ExternalStart::Pending,
-            ExternalFutureState::Pending { awaiter: Some(_) } => ExternalStart::Busy,
-            ExternalFutureState::Resolved(value) => ExternalStart::Resolved(value.clone_with_heap(vm.heap)),
-            ExternalFutureState::Failed(error) => ExternalStart::Failed(error.clone()),
-        },
-        _ => unreachable!("create_task accepted a non-coroutine, non-future value"),
+fn start_external_future_task<'h>(vm: &mut VM<'h>, future: &HeapObjectRead<'h, ExternalFuture>, handle: HeapId) {
+    let state = match &future.get(vm.heap).state {
+        ExternalFutureState::Pending { awaiter: None } => {
+            let awaiter = Awaiter::user_task(handle, vm.heap);
+            // drop-lint: ignore drop asyncio::ExternalFutureState -- `Pending { awaiter: None }` owns no refs.
+            future.get_mut(vm.heap).state = ExternalFutureState::Pending { awaiter: Some(awaiter) };
+            return;
+        }
+        ExternalFutureState::Pending { awaiter: Some(_) } => {
+            TaskFutureState::Failed(ExcType::cannot_reuse_already_awaited_future())
+        }
+        ExternalFutureState::Resolved(value) => TaskFutureState::Completed(value.clone_with_heap(vm.heap)),
+        ExternalFutureState::Failed(error) => TaskFutureState::Failed(error.clone()),
     };
 
-    match start {
-        ExternalStart::Pending => {
-            let HeapReadOutput::ExternalFuture(future) = vm.heap.read(future_id) else {
-                unreachable!("create_task's future disappeared")
-            };
-
-            let awaiter = Awaiter::user_task(handle, vm.heap);
-            // drop-lint: ignore drop asyncio::ExternalFutureState — TODO: triage refcount finding.
-            future.get_mut(vm.heap).state = ExternalFutureState::Pending { awaiter: Some(awaiter) };
-        }
-        ExternalStart::Busy => vm.settle_task_handle(
-            handle,
-            TaskFutureState::Failed(ExcType::cannot_reuse_already_awaited_future()),
-        ),
-        ExternalStart::Resolved(value) => vm.settle_task_handle(handle, TaskFutureState::Completed(value)),
-        ExternalStart::Failed(error) => vm.settle_task_handle(handle, TaskFutureState::Failed(error)),
-    }
-}
-
-/// How `create_task` starts a host-future-backed task.
-enum ExternalStart {
-    /// The future is pending with no awaiter.
-    Pending,
-    /// Somebody else already awaits the single-awaiter future.
-    Busy,
-    /// Already resolved; the new task starts completed with this value.
-    Resolved(Value),
-    /// Already failed; the new task starts failed with this error.
-    Failed(RunError),
+    vm.settle_task_handle(handle, state);
 }
 
 /// `asyncio.create_task(coro, *, name=None)` — a Python `def`, so `coro`

@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     collections::{BTreeSet, HashMap, HashSet},
+    path::Path,
     sync::LazyLock,
 };
 
@@ -15,18 +16,19 @@ use super::{
     flow::local_mentions,
     instances::Instance,
     obligations,
-    ownership::reachable_blocks,
-    places::Facts,
+    ownership::{ObserveReturn, reachable_blocks},
     policy::explicit_discard,
     predicates::{proven_sites, read_reference_tag, then_some_type},
+    probes::AdapterProbes,
     return_summaries::summarize,
     snapshot::{Factories, detached_place},
     storage::{Effect, TABLE_TAKE_ENTRIES, primitive_effect},
     syntax::{aggregate_fields, fields, split_top_level},
     tags::RuntimeTags,
     types::{
-        Locals, Owners, Ownership, aggregate_owners, basename, enum_owners, first_field, generic, is_local, locals,
-        mutable_borrow, operands, option_arg, place_type, regex, result_args, same_spelling, signature, type_tokens,
+        Locals, Owners, Ownership, Sum, aggregate_owners, basename, enum_owners, first_field, generic, is_local,
+        locals, mutable_borrow, operands, option_arg, place_type, regex, result_args, same_spelling, signature,
+        type_tokens,
     },
 };
 
@@ -119,15 +121,6 @@ static ARGS_MAP_OR: LazyLock<Regex> = LazyLock::new(|| {
         r"fn\((?:value::)?Value\) -> (?:args::)?ArgValues \{(?:args::)?ArgValues::One\}>\z"
     ))
 });
-static PAYLOAD_MAP: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"\A(?:(?:std::result::)?Result|(?:std::option::)?Option)::<.+>::map::<.+>\z"));
-static PAYLOAD_MAPPER: LazyLock<Regex> = LazyLock::new(|| {
-    regex(concat!(
-        r"(?:\{(?:bytecode::vm::call::)?CallResult::Value\}|\{(?:std::option::)?Option::<.+>::Some\}",
-        r"|\{<value::Value as (?:std::convert::)?Into<(?:bytecode::vm::call::)?CallResult>>::into\})>\z"
-    ))
-});
-static INTO_MAPPER: LazyLock<Regex> = LazyLock::new(|| regex(r"\{<(.+) as (?:std::convert::)?Into<(.+)>>::into\}>\z"));
 
 /// Select the ownership scope and checks to run before applying report policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,8 +147,9 @@ struct Policy {
     aggregate_storage: HashMap<String, HashMap<String, Vec<String>>>,
 }
 
-struct Verifier<'a> {
+struct Verifier<'a, 'p> {
     mode: ScanMode,
+    probes: &'p AdapterProbes,
     include_unwind: bool,
     pending: RefCell<BTreeSet<Instance>>,
     active_type: Option<String>,
@@ -169,7 +163,7 @@ struct Verifier<'a> {
     unmatched_slots: RefCell<BTreeSet<(&'a str, &'a str, &'a str)>>,
 }
 
-enum Handoff<'a> {
+pub(super) enum Handoff<'a> {
     Verified,
     Unknown(&'a str),
 }
@@ -193,6 +187,47 @@ pub fn scan_checked(
     policy: &str,
     mode: ScanMode,
     include_unwind: bool,
+) -> Result<(Vec<Finding>, Vec<String>), String> {
+    scan_checked_in(mir, policy, mode, include_unwind, Path::new("crates/monty/src"))
+}
+
+/// Scan MIR against the type declarations in the crate that emitted it.
+pub fn scan_checked_in(
+    mir: &Mir<'_>,
+    policy: &str,
+    mode: ScanMode,
+    include_unwind: bool,
+    source_root: &Path,
+) -> Result<(Vec<Finding>, Vec<String>), String> {
+    scan_with_probes_in(
+        mir,
+        policy,
+        mode,
+        include_unwind,
+        source_root,
+        &AdapterProbes::default(),
+    )
+}
+
+/// Scan Monty's MIR with ownership summaries from a separate probe build.
+pub fn scan_with_probes(
+    mir: &Mir<'_>,
+    policy: &str,
+    mode: ScanMode,
+    include_unwind: bool,
+    probes: &AdapterProbes,
+) -> Result<(Vec<Finding>, Vec<String>), String> {
+    scan_with_probes_in(mir, policy, mode, include_unwind, Path::new("crates/monty/src"), probes)
+}
+
+/// Scan with adapter probes and the type declarations from an explicit source root.
+pub fn scan_with_probes_in(
+    mir: &Mir<'_>,
+    policy: &str,
+    mode: ScanMode,
+    include_unwind: bool,
+    source_root: &Path,
+    probes: &AdapterProbes,
 ) -> Result<(Vec<Finding>, Vec<String>), String> {
     let transfers = mode != ScanMode::Drops;
     let policy: Policy = toml::from_str(policy).map_err(|error| error.to_string())?;
@@ -225,9 +260,9 @@ pub fn scan_checked(
         }
         owners.guards.clone_from(&policy.guards);
     }
-    let ref_tag = read_reference_tag();
+    let ref_tag = read_reference_tag(source_root);
     let (proven_sites, rejects_ref) = proven_sites(mir, ref_tag);
-    let mut tags = whole_crate.then(|| RuntimeTags::collect(mir, ref_tag, rejects_ref));
+    let mut tags = whole_crate.then(|| RuntimeTags::collect(mir, &owners, ref_tag, rejects_ref, source_root));
     if let Some(tags) = &tags {
         owners.fieldless.extend(
             tags.unit_enums
@@ -246,6 +281,7 @@ pub fn scan_checked(
     }
     let mut verifier = Verifier {
         mode,
+        probes,
         include_unwind,
         pending: RefCell::default(),
         active_type: None,
@@ -355,7 +391,7 @@ pub fn scan_checked(
     Ok((findings, policy_errors))
 }
 
-impl<'m> Verifier<'m> {
+impl<'m> Verifier<'m, '_> {
     fn check_instances(
         &mut self,
         mir: &Mir<'m>,
@@ -433,7 +469,7 @@ impl<'m> Verifier<'m> {
                     && callbacks.invoked_captures.contains(&finding.line))
         });
         if let Some((tags, factories)) = tags.zip(self.factories.as_ref())
-            && let Some(flow) = reachable_blocks(mir, body, locals, tags, factories, Facts::new(), false)
+            && let Some(flow) = reachable_blocks(mir, body, locals, tags, factories, ObserveReturn::No)
         {
             findings.retain(|finding| {
                 if explicit_discard(&finding.operation) {
@@ -445,11 +481,19 @@ impl<'m> Verifier<'m> {
                 }
                 !(finding.operation == "drop"
                     && (flow.empty_drops.contains(&finding.line)
-                        || template
-                            .zip(flow.drop_tags.get(&finding.line))
-                            .is_some_and(|(formal, tag)| {
-                                Instance::unchanged_result_arm(body, &finding.place, tag, formal, locals, &self.owners)
-                            }))
+                        || flow.drop_tags.get(&finding.line).is_some_and(|tag| {
+                            self.plain_sum_arm(&finding.ty, tag)
+                                || template.is_some_and(|formal| {
+                                    Instance::unchanged_result_arm(
+                                        body,
+                                        &finding.place,
+                                        tag,
+                                        formal,
+                                        locals,
+                                        &self.owners,
+                                    )
+                                })
+                        }))
                     || finding.operation.starts_with("unmodeled ")
                         && flow
                             .empty_moves
@@ -457,6 +501,20 @@ impl<'m> Verifier<'m> {
                             .is_some_and(|places| places.contains(finding.place.as_str())))
             });
         }
+    }
+
+    /// A known plain arm needs no cleanup, even if the other arm has opaque ownership.
+    fn plain_sum_arm(&self, ty: &str, tag: &str) -> bool {
+        let index = match tag {
+            "0" => 0,
+            "1" => 1,
+            _ => return false,
+        };
+        Sum::parse(ty).is_some_and(|sum| {
+            sum.arms()[index]
+                .1
+                .is_none_or(|payload| self.owners.classify(payload, false) == Ownership::Plain)
+        })
     }
 
     fn scan_body<'a>(
@@ -669,7 +727,14 @@ impl<'m> Verifier<'m> {
                     && ARGS_MAP_OR.is_match(call.callee))
                 || self.callees.as_ref().is_some_and(|callees| {
                     callees.forwards_native_pointer(mir, call, &moves, locals)
-                        || callees.follows_mapper(mir, call, &destination, &moves, &self.owners, &facts.borrowing)
+                        || callees.follows_unwrap_or_else(
+                            mir,
+                            call,
+                            &destination,
+                            &moves,
+                            &self.owners,
+                            &facts.borrowing,
+                        )
                         || callees.forwards_required(statement.line, mir, call, locals, &self.owners, &moves)
                         || callees.forwards(mir, call, &destination, &moves, locals, &self.owners)
                 })
@@ -680,7 +745,19 @@ impl<'m> Verifier<'m> {
                 return;
             }
             if let [(place, ty)] = moves.as_slice() {
-                match self.result_forward(mir, call, locals, place, ty, &destination) {
+                let arguments = mir.arguments(call);
+                let probed = if !self.include_unwind
+                    && let [source, ..] = arguments
+                    && matches!(source.kind, OperandKind::Move | OperandKind::Copy)
+                    && source.text == *place
+                    && let Some(callees) = &self.callees
+                    && let Some(requirements) = self.probes.requirements(call.callee, ty, &destination, arguments.len())
+                {
+                    callees.check_probe(&requirements, arguments, &self.owners, &facts.borrowing)
+                } else {
+                    None
+                };
+                match probed.or_else(|| self.result_unwrap(mir, call, locals, place, ty, &destination)) {
                     Some(Handoff::Verified) => return,
                     Some(Handoff::Unknown(error)) => unknown = Some(error.to_owned()),
                     None => (),
@@ -729,7 +806,13 @@ impl<'m> Verifier<'m> {
                 }
                 if RESULT_RESIDUAL.is_match(callee)
                     && matches!(source.0, "!" | "Infallible" | "std::convert::Infallible")
-                    && result_args(destination).is_some_and(|result| result.1 == source.1)
+                    && result_args(destination).is_some_and(|(_, target)| {
+                        target == source.1
+                            || self
+                                .callees
+                                .as_ref()
+                                .is_some_and(|callees| callees.check_from(source.1, target, &self.owners))
+                    })
                 {
                     return true;
                 }
@@ -752,13 +835,7 @@ impl<'m> Verifier<'m> {
             return matches!(generic(destination), Some(("Vec" | "std::vec::Vec", item)) if same_spelling(entry, item))
                 && self.owners.may_own(destination, true);
         }
-        if FORWARD.is_match(callee)
-            || (PAYLOAD_MAP.is_match(callee)
-                && (PAYLOAD_MAPPER.is_match(callee)
-                    || INTO_MAPPER
-                        .captures(callee)
-                        .is_some_and(|convert| convert[1] == convert[2])))
-        {
+        if FORWARD.is_match(callee) {
             return self.owners.may_own(destination, false);
         }
         if let Some(method) = OPTION_FORWARD.captures(callee) {
@@ -772,9 +849,8 @@ impl<'m> Verifier<'m> {
         false
     }
 
-    /// Check the returned `Ok` payload. A normal `map_err` return must also account for
-    /// its error; `expect` and `unwrap` can lose that arm only while panicking.
-    fn result_forward<'a>(
+    /// Check the returned `Ok` payload. The `Err` arm is lost only while panicking.
+    fn result_unwrap<'a>(
         &self,
         mir: &Mir<'_>,
         call: &Call<'_>,
@@ -804,17 +880,12 @@ impl<'m> Verifier<'m> {
             {
                 destination
             }
-            (m, [_]) => {
-                let (output, output_err) = result_args(destination)?;
-                let (mapper_result, _) = split_top_level(m.strip_prefix("::map_err::<")?.strip_suffix('>')?, ",")?;
-                same_spelling(output_err, mapper_result).then_some(output)?
-            }
             _ => return None,
         };
         if !same_spelling(ok, output) || !same_spelling(this_ok, output) {
             return None;
         }
-        if matches!(method, "::unwrap" | "::expect") && !self.include_unwind {
+        if !self.include_unwind {
             match self.owners.classify(output, false) {
                 Ownership::Owner => Some(Handoff::Verified),
                 Ownership::Plain => (!self.owners.may_own(ok, false)).then_some(Handoff::Verified),

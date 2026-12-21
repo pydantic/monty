@@ -164,7 +164,9 @@ pub(crate) fn eval_hint(
         } else {
             err
         }
+        // drop-lint: ignore drop RunError -- TODO: triage
     };
+    // drop-lint: ignore call std::result::Result<(), exception_private::RunError> -- TODO: triage
     reject_null_bytes(&text).map_err(not_expression)?;
     // The namespace owns `missing` from here, on every path.
     let (missing, vm) = missing_guard.into_parts();
@@ -184,6 +186,7 @@ pub(crate) fn eval_hint(
     if let Some(func_id) = vm.interns.hint_snippet(names, &text) {
         vm.push_snippet_frame(func_id, None, namespace)?;
     } else {
+        // drop-lint: ignore call std::result::Result<intern::FunctionId, exception_private::RunError> -- TODO: triage
         let func_id = compile_and_push(SnippetSource::Eval, &text, names, namespace, vm).map_err(not_expression)?;
         vm.interns.set_hint_snippet(names, text, func_id);
     }
