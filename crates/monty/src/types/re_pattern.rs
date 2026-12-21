@@ -12,7 +12,7 @@
 //! Custom serde serializes only the pattern source and flags, recompiling the regex
 //! on deserialization. This supports Monty's snapshot/restore feature.
 
-use std::{borrow::Cow, cell::OnceCell, cmp::Ordering, fmt::Write, iter, ops::Range, rc::Rc};
+use std::{borrow::Cow, cell::OnceCell, cmp::Ordering, fmt::Write, iter, ops::Range};
 
 use fancy_regex::{
     BytesMode, Captures, CompileError, Error as RegexError, Expr, Input, Regex, RegexInput, RegexOptionsBuilder,
@@ -65,7 +65,7 @@ pub(crate) struct RePattern {
     /// Lazy `(?:pattern)\z` variant for `fullmatch()`, run as an anchored search.
     compiled_fullmatch: OnceCell<Regex>,
     /// Lazy non-empty retry for a standalone pattern; `None` keeps it local to each scan.
-    compiled_nonempty: Option<OnceCell<Option<Rc<Regex>>>>,
+    compiled_nonempty: Option<OnceCell<Option<Regex>>>,
     /// The `delegate_size_limit` also applies to the lazy `fullmatch()` variant.
     /// `None` uses the engine's default limit. Restored patterns use that default.
     delegate_size_limit: Option<usize>,
@@ -530,16 +530,15 @@ impl RePattern {
     }
 
     /// Standalone patterns retain their retry across scans; module-cache entries do not.
-    fn nonempty_regex(&self, tracker: &ResourceTracker) -> RunResult<Option<Rc<Regex>>> {
-        let cache = self.compiled_nonempty.as_ref();
-        if let Some(regex) = cache.and_then(OnceCell::get) {
-            return Ok(regex.clone());
+    fn nonempty_regex(&self, tracker: &ResourceTracker) -> RunResult<Option<Cow<'_, Regex>>> {
+        let Some(cache) = &self.compiled_nonempty else {
+            return Ok(self.compile_nonempty(tracker)?.map(Cow::Owned));
+        };
+        if cache.get().is_none() {
+            let regex = self.compile_nonempty(tracker)?;
+            cache.get_or_init(|| regex);
         }
-        let regex = self.compile_nonempty(tracker)?.map(Rc::new);
-        if let Some(cache) = cache {
-            cache.get_or_init(|| regex.clone());
-        }
-        Ok(regex)
+        Ok(cache.get().and_then(Option::as_ref).map(Cow::Borrowed))
     }
 
     /// A pattern that can only match empty needs no retry engine.

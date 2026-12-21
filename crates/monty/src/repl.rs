@@ -43,6 +43,18 @@ use crate::{
     virtual_path::canonical_cwd,
 };
 
+// A paused session is held across `.await` like the run state in
+// `run_progress`, so it must stay `Send` too.
+const _: () = {
+    const fn assert_send<T: Send>() {}
+    assert_send::<MontyRepl>();
+    assert_send::<ReplProgress>();
+    assert_send::<ReplFunctionCall>();
+    assert_send::<ReplOsCall>();
+    assert_send::<ReplNameLookup>();
+    assert_send::<ReplResolveFutures>();
+};
+
 /// Stateful REPL session that executes snippets incrementally without replay.
 ///
 /// [`MontyRepl`] preserves heap and global variable state between snippets.
