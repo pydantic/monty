@@ -501,6 +501,13 @@ fn parse_int_from_str(value: &str, base: u32, heap: &Heap) -> RunResult<Value> {
     }
 }
 
+/// `int(text)` for the native compiler, for ASCII `text`: the two allocation-free paths of
+/// [`parse_int_from_str`]. `None` leaves anything else, errors included, to the interpreter.
+#[cfg(feature = "jit")]
+pub(crate) fn native_int_from_str(text: &str) -> Option<i64> {
+    text.parse().ok().or_else(|| text.trim().parse().ok())
+}
+
 /// Parses a Python `int()` bytes argument using ASCII whitespace rules.
 ///
 /// Unlike `str`, bytes must not treat UTF-8 encodings of Unicode whitespace as

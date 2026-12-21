@@ -54,6 +54,14 @@ impl VM<'_> {
     }
 
     /// The truth test implied by the default `__ne__` can suspend independently of `__eq__`.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn compare_ne(&mut self) -> RunResult<CallResult> {
         if self.compare_numeric(|ordering| ordering != Some(Ordering::Equal)) {
             return Ok(CallResult::Value(self.pop()));

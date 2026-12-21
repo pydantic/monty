@@ -8,6 +8,8 @@ mod location_table;
 
 use std::ops::Not;
 
+#[cfg(feature = "jit")]
+use crate::jit::{Region, Regions};
 use crate::{intern::StringId, parse::CodeRange, value::Value};
 
 /// Compiled bytecode for a function or module.
@@ -52,6 +54,14 @@ pub struct Code {
     /// definitions store PEP 563 strings, and `exec()` here inherits the flag.
     #[serde(rename = "U", default, skip_serializing_if = "Not::not")]
     future_annotations: bool,
+
+    /// Per-loop state of the native compiler, indexed by `TryNative`'s operand.
+    ///
+    /// Never dumped: native code is a cache, so a restored `Code` has no regions and its
+    /// `TryNative` instructions fall through to the bytecode.
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    jit_regions: Regions,
 }
 
 impl Code {
@@ -79,7 +89,29 @@ impl Code {
             exception_table,
             local_names,
             future_annotations: false,
+            #[cfg(feature = "jit")]
+            jit_regions: Regions::default(),
         }
+    }
+
+    /// Allocates native-compiler state for the `count` loops this code's `TryNative` operands index.
+    #[cfg(feature = "jit")]
+    #[must_use]
+    pub(crate) fn with_jit_regions(mut self, count: u16) -> Self {
+        self.jit_regions = Regions::new(count);
+        self
+    }
+
+    /// Returns the native-compiler state for a `TryNative` operand, if this code has any.
+    #[cfg(feature = "jit")]
+    pub(crate) fn jit_region(&self, index: u16) -> Option<&Region> {
+        self.jit_regions.get(index)
+    }
+
+    /// Returns the native-compiler state for calls of this code as a function.
+    #[cfg(feature = "jit")]
+    pub(crate) fn jit_entry(&self) -> Option<&Region> {
+        self.jit_regions.entry()
     }
 
     /// Marks the code as compiled under `from __future__ import annotations`.
@@ -104,6 +136,11 @@ impl Code {
     /// Returns the constant referenced by a `LoadConst` operand.
     /// Panics for an index not produced by this code's compiler.
     #[must_use]
+    #[cfg(feature = "jit")]
+    pub(crate) fn constants(&self) -> &[Value] {
+        &self.constants
+    }
+
     pub fn constant(&self, index: u16) -> &Value {
         &self.constants[usize::from(index)]
     }
@@ -164,6 +201,8 @@ impl Clone for Code {
             exception_table: self.exception_table.clone(),
             local_names: self.local_names.clone(),
             future_annotations: self.future_annotations,
+            #[cfg(feature = "jit")]
+            jit_regions: self.jit_regions.clone(),
         }
     }
 }

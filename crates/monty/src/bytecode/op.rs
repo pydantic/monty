@@ -104,7 +104,7 @@ pub fn decode_assert_flags(flags: u8) -> Option<Option<CmpOperator>> {
 /// Opcode bytes are part of Monty's serialized `Code` format. Explicit
 /// discriminants prevent source reordering or removal from changing that format
 /// accidentally; intentional renumbering requires a dump-format version bump.
-#[monty_macros::explicit_discriminants(checksum = 0xbb59_2d7f_05fa_66da)]
+#[monty_macros::explicit_discriminants(checksum = 0x0d9e_46da_a93a_ffa2)]
 #[repr(u8)]
 #[cfg_attr(test, derive(strum::EnumIter))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
@@ -652,6 +652,11 @@ pub enum Opcode {
     CallPreparedAttrExtended = 139,
     /// Push an unresolved import without running it. Operand: u16 resolver function ID.
     LoadLazyImport = 140,
+    /// Loop-header hook for the optimistic native compiler (`jit` feature). Operand: u16 region index.
+    ///
+    /// Runs native code for the loop when the live values have the compiled types, resuming bytecode
+    /// at the offset that code returns; otherwise it is a no-op and the bytecode after it runs.
+    TryNative = 141,
 }
 
 /// `LoadName` flag: the load is in call position, so an unresolved name under
@@ -790,6 +795,7 @@ impl Opcode {
             Self::LoadModule
             | Self::LoadLazyImport
             | Self::LoadConst
+            | Self::TryNative
             | Self::LoadLocalW
             | Self::StoreLocalW
             | Self::LoadGlobal
@@ -1032,6 +1038,7 @@ impl Opcode {
             (Reraise | ClearException | CheckExcMatch, Operand::None) => 0,
             (ReturnValue, Operand::None) => -1,
             (Nop, Operand::None) => 0,
+            (TryNative, Operand::U16(_)) => 0,
 
             // === Fixed-effect, I8 operand ===
             (LoadSmallInt, Operand::I8(_)) => 1,

@@ -61,6 +61,19 @@ impl StringIterator {
         }
     }
 
+    /// The characters not yet yielded, if the string is ASCII, for native code that advances
+    /// the iterator itself.
+    #[cfg(feature = "jit")]
+    pub(crate) fn native_suffix<'a>(&'a self, vm: &'a VM<'_>) -> Option<&'a str> {
+        self.ascii.then(|| self.as_str(vm))
+    }
+
+    /// Skips the characters native code consumed from an ASCII string.
+    #[cfg(feature = "jit")]
+    pub(crate) fn native_advance(&mut self, bytes: usize) {
+        self.byte_offset += bytes;
+    }
+
     /// Returns the number of Unicode code points not yet yielded.
     pub(crate) fn size_hint(&self, vm: &VM<'_>) -> usize {
         bytecount::num_chars(self.as_str(vm).as_bytes())

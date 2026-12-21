@@ -58,6 +58,8 @@ struct ExecArgs {
 /// Parses `source` as one expression and runs it in the given (or the
 /// caller's) namespace; the expression's value is the call's result.
 pub fn builtin_eval(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    #[cfg(feature = "jit")]
+    vm.jit_sync_globals();
     let EvalArgs {
         source,
         globals,
@@ -78,6 +80,8 @@ pub fn builtin_eval(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// Compiles `source` as a module and runs it in the given (or the caller's)
 /// namespace; the call's result is `None`.
 pub fn builtin_exec(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    #[cfg(feature = "jit")]
+    vm.jit_sync_globals();
     let ExecArgs {
         source,
         globals,

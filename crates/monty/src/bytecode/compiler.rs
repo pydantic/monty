@@ -3053,6 +3053,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
             break_jumps: Vec::new(),
         }));
 
+        #[cfg(feature = "jit")]
+        self.code.emit_try_native()?;
         let end_jump = self.code.emit_jump(Opcode::ForIter)?;
 
         // Store current value to target (handles both single identifiers and tuple unpacking)
@@ -3062,7 +3064,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         self.compile_block(body)?;
 
         // Jump back to loop start
-        self.code.emit_jump_to(Opcode::Jump, loop_start)?;
+        self.code.emit_loop_back(loop_start, self.interns)?;
         self.code.patch_jump(end_jump)?;
 
         // Pop loop block before compiling else block
@@ -3117,11 +3119,13 @@ impl<'a, 'i> Compiler<'a, 'i> {
             break_jumps: Vec::new(),
         }));
 
+        #[cfg(feature = "jit")]
+        self.code.emit_try_native()?;
         self.compile_expr_result(test, ExprResult::Truth)?;
         let end_jump = self.code.emit_jump(Opcode::JumpIfFalse)?;
 
         self.compile_block(body)?;
-        self.code.emit_jump_to(Opcode::Jump, loop_start)?;
+        self.code.emit_loop_back(loop_start, self.interns)?;
 
         self.code.patch_jump(end_jump)?;
         let loop_info = self

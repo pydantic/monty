@@ -58,6 +58,11 @@ jiff = { workspace = true }
 speedate = "0.18.0"
 zmij = "1.0"
 jiter = { version = "0.19.0", features = ["num-bigint"] }
+cranelift-codegen = { version = "0.138.2", optional = true }
+cranelift-frontend = { version = "0.138.2", optional = true }
+cranelift-jit = { version = "0.138.2", optional = true }
+cranelift-module = { version = "0.138.2", optional = true }
+cranelift-native = { version = "0.138.2", optional = true }
 
 [features]
 # ref-count-return changes behavior to return information on reference counts to check they're correct
@@ -71,6 +76,16 @@ memory-model-checks = []
 # test-hooks exposes small internal helpers needed by integration tests that
 # exercise production behavior without duplicating implementation details.
 test-hooks = ["monty-types/test-hooks"]
+# EXPERIMENTAL: compiles hot int/float loops to native code with Cranelift, falling back to
+# bytecode whenever a value has an unexpected type or an int leaves the i64 range.
+# Native-only (no wasm) and the one place the interpreter calls generated machine code.
+jit = [
+    "dep:cranelift-codegen",
+    "dep:cranelift-frontend",
+    "dep:cranelift-jit",
+    "dep:cranelift-module",
+    "dep:cranelift-native",
+]
 
 [dev-dependencies]
 monty-types = { workspace = true, features = ["tzdb"] }

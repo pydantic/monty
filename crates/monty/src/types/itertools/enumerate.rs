@@ -32,6 +32,18 @@ impl Enumerate {
         Self { source, index }
     }
 
+    /// The source iterator and the next index, for native code that advances both itself.
+    #[cfg(feature = "jit")]
+    pub(crate) fn native_state(&self) -> (&Value, &Value) {
+        (&self.source, &self.index)
+    }
+
+    /// Stores the index native code advanced the count to.
+    #[cfg(feature = "jit")]
+    pub(crate) fn set_native_index(&mut self, index: i64) {
+        self.index = Value::Int(index);
+    }
+
     /// Invokes `on_child` for each heap id this iterator owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
         for value in [&self.source, &self.index] {

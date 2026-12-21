@@ -8,7 +8,13 @@ use super::{
     compiler::CompileError,
     op::{Opcode, Operand},
 };
-use crate::{intern::StringId, parse::CodeRange, value::Value};
+#[cfg(feature = "jit")]
+use crate::jit;
+use crate::{
+    intern::{CompileInterns, StringId},
+    parse::CodeRange,
+    value::Value,
+};
 
 /// Builder for emitting bytecode during compilation.
 ///
@@ -46,6 +52,10 @@ pub struct CodeBuilder {
     /// Populated during compilation to enable proper NameError messages
     /// when accessing undefined local variables.
     local_names: Vec<Option<StringId>>,
+
+    /// Number of `TryNative` loop hooks emitted so far; the next hook's operand.
+    #[cfg(feature = "jit")]
+    jit_regions: u16,
 }
 
 impl CodeBuilder {
@@ -299,6 +309,29 @@ impl CodeBuilder {
         self.emit_with_operand(op, Operand::Offset(offset))
     }
 
+    /// Emits the jump that closes a loop whose first instruction is at `start`.
+    ///
+    /// With the `jit` feature, a loop no iteration of which can run natively jumps past its
+    /// `TryNative`, so only entering the loop executes that instruction.
+    #[cfg_attr(not(feature = "jit"), expect(unused_variables))]
+    pub fn emit_loop_back(&mut self, start: JumpTarget, interns: &CompileInterns<'_>) -> Result<(), CompileError> {
+        #[cfg(feature = "jit")]
+        let start = match start.0 {
+            Some(target)
+                if self.current_stack_depth.is_some()
+                    && self.bytecode.get(target.offset.0) == Some(&(Opcode::TryNative as u8))
+                    && !jit::loop_can_run_natively(&self.bytecode, &self.constants, interns, target.offset.0) =>
+            {
+                JumpTarget(Some(JumpTargetInner {
+                    offset: Offset(target.offset.0 + 3),
+                    ..target
+                }))
+            }
+            _ => start,
+        };
+        self.emit_jump_to(Opcode::Jump, start)
+    }
+
     /// Returns the current bytecode position as an opaque `Offset`.
     ///
     /// Use this to capture the bounds of try/except/finally regions for
@@ -461,13 +494,30 @@ impl CodeBuilder {
     pub fn build(self) -> Code {
         // Unnamed slots use the sentinel understood by local-name lookup.
         let local_names = self.local_names.into_iter().map(Option::unwrap_or_default).collect();
-        Code::new(
+        let code = Code::new(
             self.bytecode,
             self.constants,
             self.location_table,
             self.exception_table,
             local_names,
-        )
+        );
+        #[cfg(feature = "jit")]
+        let code = code.with_jit_regions(self.jit_regions);
+        code
+    }
+
+    /// Emits the loop-header hook that lets the native compiler take over a hot loop.
+    #[cfg(feature = "jit")]
+    pub fn emit_try_native(&mut self) -> Result<(), CompileError> {
+        // A body with more loops than fit the operand leaves the rest uncompiled.
+        if !self.is_dead()
+            && let Some(next) = self.jit_regions.checked_add(1)
+        {
+            let index = self.jit_regions;
+            self.jit_regions = next;
+            self.emit_u16(Opcode::TryNative, index)?;
+        }
+        Ok(())
     }
 
     /// Records the current location in the location table if set and not

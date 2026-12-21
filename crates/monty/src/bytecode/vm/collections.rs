@@ -17,6 +17,14 @@ use crate::{
 
 impl VM<'_> {
     /// Builds a list from the top n stack values.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn build_list(&mut self, count: usize) {
         let items = self.pop_n(count);
         self.push(List::allocate(items, self.heap));
@@ -26,6 +34,14 @@ impl VM<'_> {
     ///
     /// Uses the empty tuple singleton when count is 0, and SmallVec
     /// optimization for small tuples (≤2 elements).
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn build_tuple(&mut self, count: usize) {
         let start = self.stack.len() - count;
         let mut items = TupleVec::with_capacity(count);
@@ -39,6 +55,14 @@ impl VM<'_> {
     /// An insertion can raise — the key may be unhashable, or a colliding
     /// `__eq__` may raise — so both the pairs still on the way in and the
     /// half-built dict ride in guards until the dict reaches the heap.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn build_dict(&mut self, count: usize) -> Result<(), RunError> {
         let this = self;
         let items = this.pop_n(count * 2).into_iter();
@@ -72,6 +96,14 @@ impl VM<'_> {
     /// An insertion can raise — the item may be unhashable, or a colliding
     /// `__eq__` may raise — so both the items still on the way in and the
     /// half-built set ride in guards until the set reaches the heap.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn build_set(&mut self, count: usize) -> Result<(), RunError> {
         let this = self;
         let items = this.pop_n(count).into_iter();
@@ -93,6 +125,14 @@ impl VM<'_> {
     ///
     /// Stack: [start, stop, step] -> [slice]
     /// Each value can be None (for default) or an integer.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn build_slice(&mut self) -> Result<(), RunError> {
         let this = self;
 
@@ -390,6 +430,14 @@ impl VM<'_> {
     /// Stack: [..., list, iter1, ..., iterN, value] -> [..., list, iter1, ..., iterN]
     /// The `depth` parameter is the number of iterators between the list and the value.
     /// List is at stack position: len - 2 - depth (0-indexed from bottom).
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn list_append(&mut self, depth: usize) -> Result<(), RunError> {
         let value = self.pop();
         let stack_len = self.stack.len();
@@ -408,6 +456,14 @@ impl VM<'_> {
     /// Stack: [..., set, iter1, ..., iterN, value] -> [..., set, iter1, ..., iterN]
     /// The `depth` parameter is the number of iterators between the set and the value.
     /// May raise TypeError if value is unhashable.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn set_add(&mut self, depth: usize) -> Result<(), RunError> {
         let value = self.pop();
         let stack_len = self.stack.len();
@@ -428,6 +484,14 @@ impl VM<'_> {
     /// Stack: [..., dict, iter1, ..., iterN, key, value] -> [..., dict, iter1, ..., iterN]
     /// The `depth` parameter is the number of iterators between the dict and the key-value pair.
     /// May raise TypeError if key is unhashable.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn dict_set_item(&mut self, depth: usize) -> Result<(), RunError> {
         let value = self.pop();
         let key = self.pop();
@@ -458,6 +522,14 @@ impl VM<'_> {
     ///
     /// Accepts anything iterable, not a fixed set of sequence types — a `str`
     /// unpacks to its characters, a `dict` to its keys.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn unpack_sequence(&mut self, count: usize) -> Result<(), RunError> {
         let this = self;
 
@@ -494,6 +566,14 @@ impl VM<'_> {
     ///
     /// For example, `first, *rest, last = [1, 2, 3, 4, 5]` has before=1, after=1.
     /// After execution, the stack has: first (top), rest_list, last.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn unpack_ex(&mut self, before: usize, after: usize) -> Result<(), RunError> {
         let this = self;
 
