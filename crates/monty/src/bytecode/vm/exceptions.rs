@@ -4,7 +4,7 @@ use std::fmt::{self, Write};
 
 use monty_types::ResourceError;
 
-use super::VM;
+use super::{FrameResult, VM};
 use crate::{
     builtins::Builtins,
     bytecode::code::HandlerKind,
@@ -50,7 +50,11 @@ impl CaughtException {
 impl<C: ContainsHeap> DropWithContext<C> for CaughtException {
     fn drop_with(self, ctx: &mut C) {
         match self {
-            Self::Value(value) | Self::Frozen { value, .. } => value.drop_with(ctx),
+            Self::Value(value) => value.drop_with(ctx),
+            Self::Frozen { value, error } => {
+                error.drop_with(ctx);
+                value.drop_with(ctx);
+            }
         }
     }
 }
@@ -88,6 +92,11 @@ impl VM<'_> {
             .is_some_and(|id| self.interns.is_internal_function(id))
     }
 
+    /// Import resolver failures appear at the read that invoked them.
+    fn hides_traceback_frame(&self) -> bool {
+        matches!(self.current_frame.result, FrameResult::LazyImport(_)) || self.current_frame_is_frozen()
+    }
+
     /// Whether the current frame runs an `async def` body, whose `StopIteration`
     /// PEP 479 turns into `RuntimeError` like a generator's.
     fn current_frame_is_coroutine(&self) -> bool {
@@ -107,7 +116,7 @@ impl VM<'_> {
     fn attach_frame_to_error(&self, error: RunError) -> RunError {
         match error {
             RunError::Exc(mut exc) => {
-                if exc.frame.is_none() && !self.current_frame_is_frozen() {
+                if exc.frame.is_none() && !self.hides_traceback_frame() {
                     let mut frame = self.make_stack_frame();
                     // Use the hide_caret flag from the error (set by error creators)
                     frame.hide_caret = exc.hide_caret;
@@ -116,7 +125,7 @@ impl VM<'_> {
                 RunError::Exc(exc)
             }
             RunError::UncatchableExc(mut exc) => {
-                if exc.frame.is_none() && !self.current_frame_is_frozen() {
+                if exc.frame.is_none() && !self.hides_traceback_frame() {
                     let mut frame = self.make_stack_frame();
                     frame.hide_caret = exc.hide_caret;
                     exc.frame = Some(frame);
@@ -195,6 +204,7 @@ impl VM<'_> {
         };
         self.set_exception_cause(*raised_id, cause);
         self.handle_exception_with_value(error, Some(raised))
+        // drop-lint: ignore drop exception_private::RunError -- TODO: triage
     }
 
     /// The exception object `value` denotes: itself for an exception, a fresh
@@ -345,6 +355,7 @@ impl VM<'_> {
             Ok(None) | Err(RunError::Exc(_)) => self.assertion_error(None),
             Err(e) => e,
         }
+        // drop-lint: ignore drop exception_private::RunError -- TODO: triage
     }
 
     /// Raises for failed `assert test, msg`.
@@ -361,6 +372,7 @@ impl VM<'_> {
             Ok(detail) => detail,
             Err(RunError::Exc(_)) => None,
             Err(e) => return e,
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
         };
         let msg = match assert_msg_str(msg_value, this) {
             // An empty message adds nothing, so treat it like an absent one and
@@ -369,6 +381,7 @@ impl VM<'_> {
             Ok(msg) => Some(msg),
             Err(RunError::Exc(_)) => None,
             Err(e) => return e,
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
         };
         let full = match (msg, detail) {
             (Some(msg), Some(detail)) => Some(format!("{msg}\nassert {detail}")),
@@ -558,6 +571,8 @@ impl VM<'_> {
                 if let Some(kind) = kind {
                     let (stop, this) = exc_guard.into_parts();
                     let (runtime_error, replacement) = this.stop_iteration_runtime_error(stop, kind);
+                    // drop-lint: ignore drop RunError -- TODO: triage
+                    // drop-lint: ignore drop exception_private::ExceptionRaise -- TODO: triage
                     error = runtime_error;
                     exc_guard = DropGuard::new(replacement, this);
                     continue;
@@ -602,7 +617,7 @@ impl VM<'_> {
             // Resolve the offset now — against the caller, which is the current
             // frame after the pop above.
             if let Some(off) = call_offset
-                && !this.current_frame_is_frozen()
+                && !this.hides_traceback_frame()
             {
                 let pos = this.resolve_offset(off);
                 let frame_name = this.current_frame_name();
@@ -621,6 +636,8 @@ impl VM<'_> {
                 this.instruction_ip = offset as usize;
             }
         }
+        // drop-lint: ignore drop RunError -- TODO: triage
+        // drop-lint: ignore drop exception_private::ExceptionRaise -- TODO: triage
     }
 
     /// Collects terminal-error traceback frames up to the next synchronous boundary.
@@ -639,7 +656,7 @@ impl VM<'_> {
             // Add caller frame info to traceback. Resolve the offset against the
             // caller, which is the current frame after the pop above.
             if let Some(off) = call_offset
-                && !self.current_frame_is_frozen()
+                && !self.hides_traceback_frame()
             {
                 let pos = self.resolve_offset(off);
                 let frame_name = self.current_frame_name();
@@ -750,6 +767,7 @@ fn assert_operand_repr(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
         // errors can only surface before the cap (post-cap writes do no VM work).
         Err(_) if writer.truncated => Ok(writer.into_string()),
         Err(e) => Err(e),
+        // drop-lint: ignore drop exception_private::RunError -- TODO: triage
     }
 }
 

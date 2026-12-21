@@ -69,7 +69,7 @@ impl Signature<'_> {
                         && n.bytes().all(|b| b.is_ascii_digit())
                         && same_spelling(element, ty)
                 });
-        tracked && owners.may_own(formal.strip_prefix("&mut ").unwrap_or(formal), true)
+        tracked && owners.may_own(mutable_borrow(formal).unwrap_or(formal), true)
     }
 
     fn bindings<'s>(&'s self, callee: &'s str, target: Option<&'s str>) -> Option<Bindings<'s>> {
@@ -365,6 +365,17 @@ impl<'a> Callees<'a> {
                         && body.bindings(callee, None).is_some()
                         && inherited.is_none_or(|d| d.selects_override(self, body)))
             })
+    }
+
+    /// A `Result` residual delegates error conversion to `From::from`.
+    /// Accept only a local body whose parameter is already tracked by the scanner.
+    pub(super) fn check_from(&self, source: &str, target: &str, owners: &Owners) -> bool {
+        let callee = format!("<{target} as From<{source}>>::from");
+        self.unique_signature(&callee).is_some_and(|body| {
+            body.vars.is_empty()
+                && same_spelling(body.result, target)
+                && matches!(body.parameters.as_slice(), [formal] if body.checked_parameter(formal, source, owners))
+        })
     }
 
     pub(super) fn all_named_bodies(&self, callee: &str, mut check: impl FnMut(&str) -> bool) -> bool {

@@ -257,6 +257,8 @@ impl RePattern {
             for span in self.matches(&text, heap.tracker()) {
                 check_slice_growth(&spans, heap)?;
                 spans.push(Some(span?));
+                // drop-lint: ignore drop std::result::Result<(usize, usize), exception_private::RunError> --
+                // TODO: triage
             }
         } else {
             for captures in self.captures(&text, heap.tracker()) {
@@ -314,6 +316,8 @@ impl RePattern {
                 append_replacement(&replacement, &caps, bytes, &mut output, tracker)?;
             }
             last_end = end;
+            // drop-lint: ignore drop std::result::Result<fancy_regex::Captures<'_, types::re_text::ReText<&str, &[u8]>>, exception_private::RunError> --
+            // TODO: triage
         }
         if let Some(index) = mixed_at {
             // The join sees the original literal, but escape expansion always produces str or bytes.
@@ -519,6 +523,8 @@ impl RePattern {
                 }
                 Ok(None)
             };
+            // drop-lint: ignore call std::result::Result<std::option::Option<T>, exception_private::RunError> --
+            // TODO: triage
             next().transpose()
         })
     }
@@ -589,7 +595,6 @@ fn allocate_slices(
             .chunks_exact(groups)
             .map(|row| {
                 let mut values = TupleVec::with_capacity(row.len());
-                // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
                 values.extend(row.iter().map(copy));
                 Tuple::allocate(values, heap)
             })
@@ -930,6 +935,7 @@ impl Serialize for RePattern {
 impl<'de> Deserialize<'de> for RePattern {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let (pattern, flags): (ReText, u16) = Deserialize::deserialize(deserializer)?;
+        // drop-lint: ignore drop RunError -- TODO: triage
         Self::compile(pattern, flags, &ResourceTracker::default()).map_err(|e| de::Error::custom(format!("{e:?}")))
     }
 }

@@ -40,7 +40,7 @@ pub(super) struct Owners {
     pub(super) guards: HashSet<String>,
     qualified: HashSet<String>,
     pub(super) payload_products: HashSet<String>,
-    compound: HashSet<String>,
+    pub(super) compound: HashSet<String>,
     pub(super) fieldless: HashSet<String>,
     pub(super) configured: HashSet<String>,
 }
@@ -403,7 +403,61 @@ pub(super) fn aggregate_owners<'a>(
         })
         .collect();
     known.compound.extend(short);
+    qualify_lifetime_aggregates(mir, known);
     inferred.into_iter().collect()
+}
+
+/// Require a return signature and its `_0` declaration to witness the alias.
+/// A short name in a local declaration may belong to a distinct type.
+fn qualify_lifetime_aggregates(mir: &Mir<'_>, known: &mut Owners) {
+    let local_types: HashSet<_> = mir.locals.iter().map(|local| local.ty).collect();
+    let signature_types: HashSet<_> = mir
+        .bodies
+        .iter()
+        .filter_map(signature)
+        .flat_map(|(args, result)| [args, result])
+        .collect();
+    let mut names: HashMap<_, HashSet<_>> = HashMap::new();
+    // Opaque locals print their source bounds, not the concrete types in those bounds.
+    for name in local_types
+        .into_iter()
+        .filter(|ty| !ty.starts_with("impl "))
+        .flat_map(type_tokens)
+        .chain(
+            signature_types
+                .into_iter()
+                .flat_map(type_tokens)
+                .filter(|name| name.contains("::")),
+        )
+    {
+        names.entry(basename(name)).or_default().insert(name);
+    }
+    let aliases: HashSet<_> = mir
+        .bodies
+        .iter()
+        .filter_map(|body| {
+            let (_, result) = signature(body)?;
+            let (short, args) = generic(result)?;
+            if !LIFETIMES.is_match(args) || !TYPE_PATH.is_match(short) {
+                return None;
+            }
+            let local = mir.locals[body.locals.clone()]
+                .iter()
+                .find(|local| local.name == "_0")?;
+            let (full, full_args) = generic(local.ty)?;
+            (args == full_args
+                && known.compound.contains(local.ty)
+                && full.strip_suffix(short).is_some_and(|prefix| prefix.ends_with("::"))
+                && names.get(basename(short)).is_some_and(|paths| {
+                    paths
+                        .iter()
+                        .all(|path| path.contains("::") && same_spelling(path, full))
+                }))
+            .then(|| result.to_owned())
+        })
+        .collect();
+    known.qualified.extend(aliases.iter().cloned());
+    known.compound.extend(aliases);
 }
 
 pub(super) fn signature<'a>(body: &Body<'a>) -> Option<(&'a str, &'a str)> {
@@ -444,6 +498,10 @@ pub(super) fn owner_name(ty: &str) -> Option<&str> {
         name = inner.split_once('<').map_or(inner, |(name, _)| name);
     }
     (!container(name) && TYPE_PATH.is_match(name)).then_some(name)
+}
+
+pub(super) fn is_type_path(ty: &str) -> bool {
+    TYPE_PATH.is_match(ty)
 }
 
 pub(super) fn same_spelling(left: &str, right: &str) -> bool {

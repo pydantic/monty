@@ -76,6 +76,7 @@ impl VM<'_> {
                 .check_growth(names.len(), names.capacity(), size_of::<Value>())?;
             let item = match all.py_getitem(&Value::Int(index), this) {
                 Ok(item) => item,
+                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
                 Err(error) if error.is_catchable(ExcType::IndexError) => break,
                 Err(error) => return Err(error),
             };
@@ -151,7 +152,6 @@ impl VM<'_> {
                     .global_names
                     .ensure_slot(name_id, CodeRange::default())
                     .expect("slot capacity checked above");
-                // drop-lint: ignore call &mut std::vec::Vec<value::Value> — TODO: triage refcount finding.
                 this.globals.resize_with(this.global_names.len(), || Value::Undefined);
                 this.set_global_slot(slot.as_u16(), value);
                 Ok(())

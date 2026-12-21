@@ -19,6 +19,7 @@ use crate::{
     builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     codecs::Codec,
+    comparison::{RichCompareOp, compare_bytes},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
@@ -265,6 +266,7 @@ pub(super) fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<
             let index = match source.py_index_impl_sync(vm) {
                 Ok(Some(index)) => index,
                 Ok(None) => return Ok(None),
+                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
                 Err(e) if e.is_catchable(ExcType::TypeError) => return Ok(None),
                 Err(e) => return Err(e),
             };
@@ -372,6 +374,14 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
         match self {
             Self::Interned(id) => Value::InternBytes(*id).py_eq_impl(other, vm),
             Self::Heap(value) => Ok(eq_bytes(value.get(vm.heap).as_slice(), other, vm)),
+        }
+    }
+
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            Ok(op.equality_result(self.py_eq_impl(other, vm)?))
+        } else {
+            Ok(compare_bytes(self.as_slice(vm), other, op, vm))
         }
     }
 

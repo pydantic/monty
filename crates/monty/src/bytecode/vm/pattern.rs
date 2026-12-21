@@ -299,6 +299,7 @@ impl VM<'_> {
                 Err(RunError::internal("class pattern lookup escaped its continuation"))
             }
             Err(RunError::Exc(exc)) if exc.exc.exc_type() == ExcType::AttributeError => {
+                exc.drop_with(this);
                 this.push(Value::None);
                 Ok(CallResult::Value(Value::Bool(false)))
             }
@@ -386,7 +387,6 @@ fn class_pattern_names(
         } {
             MatchArgs::SelfMatch => names.push(Value::None),
             MatchArgs::Names(positional) => {
-                // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
                 // drop-lint: ignore call std::vec::Vec<value::Value> — TODO: triage refcount finding.
                 names.extend(positional);
             }

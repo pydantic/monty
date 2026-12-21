@@ -29,7 +29,8 @@ nav:
       - JavaScript: 'quickstart/javascript.md'
       - Rust: 'quickstart/rust.md'
   - Concepts:
-      - Security Model: 'security.md'
+      - Security Model: 'security/architecture.md'
+      - Threat Model: 'security/threat-model.md'
       - Host Functions: 'host-functions.md'
       - Host Objects: 'host-objects.md'
       - Resource Limits: 'resource-limits.md'

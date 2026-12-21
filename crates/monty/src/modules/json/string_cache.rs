@@ -82,7 +82,6 @@ impl JsonStringCache {
             return Value::from_str(s, heap.heap());
         }
 
-        // drop-lint: ignore call &mut std::option::Option<modules::json::string_cache::CacheInner> — TODO: triage refcount finding.
         let inner = self.inner.get_or_insert_with(CacheInner::new);
         inner.get_or_allocate(s, heap)
     }

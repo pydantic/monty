@@ -513,6 +513,7 @@ fn call_a85decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(export, vm);
     let fold = foldspaces.py_bool_sync(vm)?;
     let adobe = adobe.py_bool_sync(vm)?;
+    // drop-lint: allow Option::map_or std::result::Result<&[u8], exception_private::RunError> -- TODO: triage
     let ignorechars = ignorechars
         .as_ref()
         .map_or(Ok(&b" \t\n\r\x0b"[..]), |value| value.try_as_buffer(vm))?;

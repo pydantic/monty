@@ -1,0 +1,41 @@
+---
+source: crates/monty-refcount-lint/tests/suite/policy.rs
+expression: report
+---
+error[refcount]: cannot verify that this call handles ownership of `std::vec::Vec<Value>`
+  --> src/lib.rs:7:1
+  |
+7 | }
+  | ^
+if audited, add above the source line and supply a reason:
+// drop-lint: ignore 2 call std::vec::Vec<value::Value> --
+
+error[refcount]: cannot verify that this call handles ownership of `std::vec::Vec<Value>`
+  --> src/lib.rs:7:1
+  |
+7 | }
+  | ^
+if audited, add above the source line and supply a reason:
+// drop-lint: ignore 2 call std::vec::Vec<value::Value> --
+
+error[refcount]: `Option::map_or` may discard `Value` without `drop_with`
+  --> src/lib.rs:7:1
+  |
+7 | }
+  | ^
+if audited, add above the source line and supply a reason:
+// drop-lint: allow Option::map_or Value --
+
+error[refcount]: expected `ignore [count] <drop|call|transfer>` or `allow <explicit discard>` followed by `<type> -- <reason>`
+  --> src/lib.rs:5:1
+  |
+5 | // drop-lint: ignore call -- missing type
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[refcount]: missing drop-lint ignore reason
+  --> src/lib.rs:6:1
+  |
+6 | // drop-lint: allow Option::map_or Value --
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+5 errors; 1 ignored; 0 allowed

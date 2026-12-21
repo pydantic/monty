@@ -265,6 +265,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Super> {
             .and_then(|result| result.map(|result| result.require_synchronous(vm)).transpose())
         {
             Ok(hook) => hook,
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             Err(error) if error.is_catchable(ExcType::AttributeError) => None,
             Err(error) => return Err(error),
         };
@@ -296,10 +297,6 @@ impl HeapItem for Super {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Super> {
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         Type::Super.into()
-    }
-
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
     }
 
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {

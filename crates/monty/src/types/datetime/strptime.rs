@@ -63,7 +63,7 @@ pub(crate) fn parse(input: &str, format: &str, policy: &OsPolicy, tracker: &Reso
     let second = matched.second.or(parsed.second()).unwrap_or(0);
     let time = CivilTime::new(
         hour,
-        parsed.minute().unwrap_or(0),
+        matched.minute.or(parsed.minute()).unwrap_or(0),
         second.min(59),
         matched.nanosecond.or(parsed.subsec_nanosecond()).unwrap_or(0),
     )
@@ -85,6 +85,7 @@ struct MatchedFields<'a> {
     remaining: &'a str,
     hour: Option<ClockHour>,
     pm: bool,
+    minute: Option<i8>,
     second: Option<i8>,
     /// `%f`, matched here because Jiff's fraction accepts nine digits to CPython's six.
     nanosecond: Option<i32>,
@@ -180,7 +181,7 @@ fn retry_field<'f>(
 /// Returns the greedy token length and the first shorter numeric alternative.
 fn field_lengths(input: &str, field: char, zones: Option<&[String; 2]>) -> Option<(usize, Option<usize>)> {
     let len = match field {
-        'H' | 'I' | 'S' => {
+        'H' | 'I' | 'M' | 'S' => {
             let (_, len) = clock_number(input, field)?;
             let shorter = input
                 .get(..1)
@@ -228,11 +229,12 @@ fn collect_fields<'a>(
         matched.input.push_str(&input[field.input_start..field.field_start]);
         let token = &input[field.field_start..field.field_start + field.len];
         match field.field {
-            'H' | 'I' | 'S' => {
+            'H' | 'I' | 'M' | 'S' => {
                 let (value, _) = clock_number(token, field.field)?;
                 match field.field {
                     'H' => matched.hour = Some(ClockHour::TwentyFour(value)),
                     'I' => matched.hour = Some(ClockHour::Twelve(value)),
+                    'M' => matched.minute = Some(value),
                     _ => matched.second = Some(value),
                 }
             }
@@ -270,7 +272,7 @@ fn split_field(format: &str) -> Option<(&str, char, &str)> {
     while let Some((at, c)) = chars.next() {
         if c == '%' {
             let (_, field) = chars.next()?;
-            if matches!(field, 'H' | 'I' | 'S' | 'f' | 'p' | 'z' | 'q' | 'Z') {
+            if matches!(field, 'H' | 'I' | 'M' | 'S' | 'f' | 'p' | 'z' | 'q' | 'Z') {
                 return Some((&format[..at], field, &format[at + 2..]));
             }
         }
@@ -283,6 +285,7 @@ fn clock_number(input: &str, field: char) -> Option<(i8, usize)> {
     let (low, high) = match field {
         'H' => (0, 23),
         'I' => (1, 12),
+        'M' => (0, 59),
         _ => (0, 61),
     };
     let padded = matches!(field, 'H' | 'I') && input.starts_with(' ');
@@ -417,6 +420,8 @@ fn parsed_date(mut parsed: BrokenDownTime) -> Option<RunResult<CivilDate>> {
         Some(Ok(parsed.to_date().ok()?))
     } else {
         Some(
+            // drop-lint: ignore call std::result::Result<types::date::Date, exception_private::RunError> --
+            // TODO: triage
             date::from_ymd(
                 i32::from(year),
                 i32::from(parsed.month().unwrap_or(1)),

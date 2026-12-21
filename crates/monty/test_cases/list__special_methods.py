@@ -19,6 +19,23 @@ assert list.__le__(items, [3, 2]) is True
 assert list.__gt__(items, [3]) is True
 assert list.__ge__(items, [3, 2]) is True
 assert list.__lt__([float('nan')], [0.0]) is False
+
+result = []
+
+
+class Element:
+    def __lt__(self, other):
+        return result
+
+
+class Reflected:
+    def __gt__(self, other):
+        return result
+
+
+assert list.__lt__([Element()], [None]) is result
+assert list.__lt__(items, Reflected()) is NotImplemented
+assert (items < Reflected()) is result
 assert list.__repr__(items) == '[3, 2]'
 recursive = []
 recursive.append(recursive)

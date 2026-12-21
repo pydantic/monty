@@ -1752,6 +1752,46 @@ fn bytearray_append_avoids_doubling_capacity() {
     }
 }
 
+#[test]
+fn lazy_import_names_respect_the_memory_limit() {
+    let declaration = "exec('lazy from .suffix import value', {'__package__': pkg})";
+    for code in [declaration, "sys.lazy_modules"] {
+        let mut child = ChildProc::with_memory_limit(1_200_000);
+        child.feed_complete("import sys\npkg = 'p' * 300_000");
+        child.feed_complete(declaration);
+        child.feed_complete("padding = 'p' * 120_000");
+        let (_, event) = child.feed(code);
+        assert_eq!(expect_error(event).exc_type, "MemoryError", "{code}");
+        child.shutdown();
+    }
+}
+
+#[test]
+fn sys_modules_accounts_for_long_keys() {
+    let mut child = ChildProc::with_memory_limit(2_000_000);
+    let name = "m".repeat(100_000);
+    let (_, event) = child.feed(&format!("import sys\nimport {name} as module"));
+    let pb::worker_event::Kind::OsCall(call) = event else {
+        panic!("expected import, got {event:?}");
+    };
+    let (_, event) = child.resume_call(
+        call.call_id,
+        pb::ext_function_result::Kind::ModuleFile(pb::ModuleFile {
+            path: "/proj/module.py".into(),
+            source: String::new(),
+        }),
+    );
+    expect_complete(event);
+    assert_eq!(
+        child.feed_complete("sys.modules[module.__name__] is module"),
+        MontyObject::bool(true)
+    );
+    child.feed_complete("padding = 'p' * 1_375_000");
+    let (_, event) = child.feed("len(sys.modules)");
+    assert_eq!(expect_error(event).exc_type, "MemoryError");
+    child.shutdown();
+}
+
 /// Known large results are rejected against allocator usage before they can
 /// jump from below the soft limit past the hard ceiling. The reported figure is
 /// what each result really costs, so it pins down that the refusal accounted for
@@ -1807,6 +1847,8 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("x = [None] * 40_000\nx += x", 1_964_739),
         ("t = (None,) * 40_000\nt + t", 1_324_867),
         ("x = [None] * 40_000\nx.copy()", 1_324_869),
+        // Tuple elements take the index-sort path.
+        ("x = [()] * 45_000\nx.sort()", 1_124_869),
         // Container repr preflights output growth.
         ("x = [None] * 50_000\nlen(repr(x))", 1_107_067),
         (
@@ -1967,7 +2009,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         (
             "import _io\nb = _io.BytesIO()\nb.seek(600_000)\nb.write(b'x')\nb.seek(0)\nb.read()",
-            1_254_783,
+            1_255_908,
         ),
         (
             "import _io, copy\nb = _io.BytesIO()\nb.seek(600_000)\nb.write(b'x')\ncopy.copy(b)",
@@ -1979,7 +2021,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         (
             "import _io\ns = _io.StringIO()\ns.seek(600_000)\ns.write('x')\ns.seek(0)\ns.readline()",
-            1_246_578,
+            1_247_711,
         ),
         // `newline='\r\n'` can double the text it translates, so the copy and its translation are preflighted.
         (
@@ -2083,6 +2125,26 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
     }
 
     for (code, max_memory) in [
+        // The first comparison retains memory. The ensuing merge compares only native values,
+        // so the VM cannot see the temporary scratch allocation at a bytecode checkpoint.
+        (
+            r"class Allocate:
+    def __eq__(self, other):
+        global retained
+        if retained is None:
+            retained = b'x' * 280_000
+        return True
+
+retained = None
+low = (0, None)
+x = [(2, None)] * 40_000
+x[0] = (1, Allocate())
+x[1] = (1, None)
+for i in range(20_000, 40_000):
+    x[i] = low
+x.sort()",
+            1_365_000,
+        ),
         ("(0).to_bytes(64 * 1024 * 1024)", 24 * 1024 * 1024),
         ("s = 'x' * (16 * 1024 * 1024)\n'%s' % s", 24 * 1024 * 1024),
         ("s = b'x' * (16 * 1024 * 1024)\nb'%s' % s", 24 * 1024 * 1024),
@@ -2811,7 +2873,7 @@ fn iterdir_joins_are_preflighted() {
     let error = expect_error(event);
     assert_eq!(error.exc_type, "MemoryError");
     let message = error.message.expect("MemoryError should have a message");
-    assert_reported_usage(&message, 2_247_025, code);
+    assert_reported_usage(&message, 2_248_059, code);
     assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2));
     child.shutdown();
 }

@@ -11,7 +11,7 @@ pub(crate) struct Bindings<'a> {
 }
 
 impl<'a> Bindings<'a> {
-    pub(super) fn new(vars: &'a [String]) -> Self {
+    pub(crate) fn new(vars: &'a [String]) -> Self {
         Self {
             vars,
             bound: Vec::new(),
@@ -25,7 +25,7 @@ impl<'a> Bindings<'a> {
         }
     }
 
-    pub(super) fn get(&self, name: &str) -> Option<&'a str> {
+    pub(crate) fn get(&self, name: &str) -> Option<&'a str> {
         self.bound
             .iter()
             .find_map(|&(param, value)| (param == name).then_some(value))
@@ -103,7 +103,7 @@ impl<'a> Bindings<'a> {
         same_spelling(formal, actual) || (formal.starts_with("impl ") && !actual.is_empty())
     }
 
-    pub(super) fn list(&mut self, formal: &'a str, actual: &'a str, separator: &'static str) -> bool {
+    pub(crate) fn list(&mut self, formal: &'a str, actual: &'a str, separator: &'static str) -> bool {
         let mut actual = fields(actual, separator);
         fields(formal, separator).all(|formal| actual.next().is_some_and(|actual| self.matches(formal, actual)))
             && actual.next().is_none()

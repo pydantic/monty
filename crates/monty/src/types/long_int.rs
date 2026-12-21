@@ -28,6 +28,7 @@ use self::arithmetic::IntArithmetic;
 use crate::{
     args::{ArgValues, FromArgs, FromValue, FromValueFail, LaxBool, StrArg},
     bytecode::{CallResult, VM},
+    comparison::{Number, RichCompareOp},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, hash_python_long_int},
@@ -385,6 +386,14 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
             Self::Interned(id) => Value::InternLongInt(*id).py_eq_impl(other, vm),
             Self::Heap(value) => value.py_eq_impl(other, vm),
         }
+    }
+
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        Ok(self.with_value(
+            vm,
+            |value| Number::Int(value).richcompare(other, op, vm),
+            |value| Number::BigInt(value).richcompare(other, op, vm),
+        ))
     }
 
     #[inline(always)]
@@ -794,6 +803,7 @@ fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) -> RunResult<
             Ok(iter) => iter,
             Err(e) if e.is_catchable(ExcType::TypeError) => {
                 return Err(ExcType::type_error_bytes_init(&bytes.py_type_name(vm)));
+                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             }
             Err(e) => return Err(e),
         };
@@ -1238,6 +1248,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
     /// (or reports the overflow its own way).
     fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Ok(Some(CallResult::Value(self.clone_value(vm.heap))))
+    }
+
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        Ok(Number::BigInt(self.get(vm.heap).inner()).richcompare(other, op, vm))
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {

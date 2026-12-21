@@ -1,4 +1,4 @@
-Never colour unified_diff() output, as Monty has neither lazy imports nor the _colorize module; color=True is ignored.
+Never colour unified_diff() output, as Monty has no _colorize module; color=True is ignored.
 
 --- a/difflib.py
 +++ b/difflib.py

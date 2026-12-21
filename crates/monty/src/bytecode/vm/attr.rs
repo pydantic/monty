@@ -98,6 +98,7 @@ impl VM<'_> {
         match obj.py_getattr(&attr, this) {
             Ok(result) => Ok(result),
             Err(RunError::Exc(exc)) if exc.exc.exc_type() == ExcType::AttributeError => {
+                exc.drop_with(this);
                 this.import_file_attr(obj, name_id).unwrap_or_else(|| {
                     let module = this.import_target_name(module_id, obj, None);
                     Err(ExcType::cannot_import_name(
@@ -123,7 +124,9 @@ impl VM<'_> {
         defer_drop!(obj, this);
 
         let name = this.import_target_name(path_id, obj, Some(name_id));
-        if let Some(result) = this.import_file_submodule(obj, &name) {
+        if let Some(id) = obj.ref_id()
+            && let Some(result) = this.import_file_submodule(id, &name)
+        {
             return result;
         }
         let package = module_package(obj, this.heap);
@@ -140,6 +143,7 @@ impl VM<'_> {
             }
             Ok(result) => Ok(result),
             Err(RunError::Exc(exc)) if exc.exc.exc_type() == ExcType::AttributeError => {
+                exc.drop_with(this);
                 Err(not_a_submodule(&name, is_builtin))
             }
             Err(e) => Err(e),

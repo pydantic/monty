@@ -81,6 +81,7 @@ impl<'i> CompileInterns<'i> {
                 self.base.file_sources.push(file);
             }
         }
+        // drop-lint: ignore drop CompileInterns<'_> — Pending code constants are immediate values, not heap refs.
     }
 
     /// Deduplicates against pending and committed text before assigning an ID.

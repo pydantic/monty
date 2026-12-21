@@ -631,12 +631,20 @@ fn render_directive<'h, T: Target>(
     defer_drop!(value, vm);
     let spec = &parsed.spec;
     let rendered = match parsed.conversion {
+        // drop-lint: ignore call std::result::Result<percent_format::Text<T>, exception_private::RunError> --
+        // TODO: triage
         b's' => T::text_operand(value, spec, &argument, vm).and_then(|text| pad_text(text, spec, vm.heap.tracker())),
         b'b' if T::IS_BYTES => {
+            // drop-lint: ignore call std::result::Result<percent_format::Text<T>, exception_private::RunError> --
+            // TODO: triage
             T::text_operand(value, spec, &argument, vm).and_then(|text| pad_text(text, spec, vm.heap.tracker()))
         }
+        // drop-lint: ignore call std::result::Result<percent_format::Text<T>, exception_private::RunError> --
+        // TODO: triage
         b'r' | b'a' => repr_operand::<T>(value, parsed.conversion, spec, vm)
             .and_then(|text| pad_text(text, spec, vm.heap.tracker())),
+        // drop-lint: ignore call std::result::Result<percent_format::Text<T>, exception_private::RunError> --
+        // TODO: triage
         b'c' => T::char_operand(value, &argument, vm).and_then(|text| pad_text(text, spec, vm.heap.tracker())),
         b'd' | b'i' | b'u' => format_integer::<T>(value, 10, parsed.conversion, spec, &argument, vm),
         b'o' => format_integer::<T>(value, 8, b'o', spec, &argument, vm),

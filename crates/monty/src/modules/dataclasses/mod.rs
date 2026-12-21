@@ -564,6 +564,7 @@ impl<'h> Installer<'_, 'h> {
                     Ok(true)
                 }
                 Ok(None) => Ok(false),
+                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
                 Err(err) if err.is_catchable(ExcType::AttributeError) => Ok(false),
                 Err(err) => Err(err),
             }

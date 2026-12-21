@@ -505,7 +505,6 @@ impl KwargsValues {
             Self::Dict(dict) => {
                 for (k, v) in dict {
                     call.export_kwarg(exporter, k, v, vm);
-                    // drop-lint: ignore drop types::dict::DictIntoIter — TODO: triage refcount finding.
                 }
             }
         }
@@ -522,19 +521,8 @@ impl<C: ContainsHeap> DropWithContext<C> for KwargsValues {
                     v.drop_with(heap);
                 }
             }
-            Self::Pairs(kvs) => {
-                for (k, v) in kvs {
-                    k.drop_with(heap);
-                    v.drop_with(heap);
-                }
-            }
-            Self::Dict(dict) => {
-                for (k, v) in dict {
-                    k.drop_with(heap);
-                    v.drop_with(heap);
-                    // drop-lint: ignore drop types::dict::DictIntoIter — TODO: triage refcount finding.
-                }
-            }
+            Self::Pairs(kvs) => kvs.drop_with(heap),
+            Self::Dict(dict) => dict.drop_with(heap),
         }
     }
 }
@@ -625,18 +613,12 @@ impl<C: ContainsHeap> DropWithContext<C> for KwargsValuesIter {
                     v.drop_with(heap);
                 }
             }
-            Self::Pairs(iter) => {
-                for (k, v) in iter {
-                    k.drop_with(heap);
-                    v.drop_with(heap);
-                }
-            }
+            Self::Pairs(iter) => iter.drop_with(heap),
             Self::Dict(iter) => {
                 // drop-lint: ignore call types::dict::DictIntoIter — TODO: triage refcount finding.
                 for (k, v) in iter {
                     k.drop_with(heap);
                     v.drop_with(heap);
-                    // drop-lint: ignore drop types::dict::DictIntoIter — TODO: triage refcount finding.
                 }
             }
         }

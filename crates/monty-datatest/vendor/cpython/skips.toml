@@ -314,6 +314,10 @@
 "test.test_bool.BoolTest.test_pickle" = "Monty does not provide pickle."
 "test.test_bool.BoolTest.test_picklevalues" = "Monty does not provide pickle."
 
+[suites."test_compare.py".exclude]
+"test.test_compare.ComparisonFullTest.test_numbers" = "Monty does not provide fractions."
+"test.test_compare.ComparisonFullTest.test_str_subclass" = "Monty does not support subclassing str."
+
 [suites."test_copy.py".exclude]
 "test.test_copy.MiscTestCase.test__all__" = "The CPython export checker needs copy.__name__ and copy.__dict__."
 "test.test_copy.TestCopy.test_copy_cant" = "Monty does not expose copy.Error."
@@ -398,7 +402,6 @@
 "test.test_difflib.TestBytes.test_byte_filenames" = "Monty cannot decode non-ASCII bytes with the surrogateescape handler diff_bytes uses (see limitations/encoding.md)."
 "test.test_difflib.TestSFpatches.test_recursion_limit" = "Monty does not provide sys.getrecursionlimit() (see limitations/sys.md)."
 "test.test_difflib.TestOutputFormat.test_unified_diff_colored_output" = "The vendored difflib never colours unified_diff() output (see limitations/modules.md)."
-"test.test_difflib.TestSFpatches.test_make_file_iso88591_charset" = "Monty does not provide the iso-8859-1 codec (see limitations/encoding.md)."
 
 [suites."test_errno.py".exclude]
 "test.test_errno.ErrorcodeTests.test_attributes_in_errorcode" = "Monty modules do not expose __dict__."
@@ -639,6 +642,10 @@
 "test.test_io.test_memoryio.PyStringIOTest.test_writelines" = "Tests the _pyio implementation; CStringIOTest runs these tests on Monty's io."
 "test.test_io.test_memoryio.PyStringIOTest.test_writelines_error" = "Tests the _pyio implementation; CStringIOTest runs these tests on Monty's io."
 
+# These methods each assert against an initially empty fixture-module cache.
+[suites."test_lazy_import/__init__.py"]
+isolated = true
+
 [suites."test_named_expressions.py".exclude]
 "test.test_named_expressions.NamedExpressionInvalidTest.test_named_expression_invalid_01" = "Monty reports a different syntax error message."
 "test.test_named_expressions.NamedExpressionInvalidTest.test_named_expression_invalid_02" = "Monty reports a different syntax error message."
@@ -731,6 +738,16 @@
 "test.test_shlex.ShlexTest.testSourcehookAbsolutePath" = "Monty does not provide the tempfile module."
 "test.test_shlex.ShlexTest.testSourcehookRelativePath" = "Monty does not provide the tempfile module."
 "test.test_shlex.ShlexTest.testSourcehookStripsQuotes" = "Monty does not provide the tempfile module."
+
+[suites."test_sort.py".exclude]
+"test.test_sort.TestBase.testStressfully" = "Monty does not provide functools.cmp_to_key."
+"test.test_sort.TestBugs.test_bug453523" = "Sort mutations that leave the live list empty can go undetected; see limitations/builtins.md."
+"test.test_sort.TestBugs.test_undetected_mutation" = "Monty does not provide functools.cmp_to_key."
+"test.test_sort.TestDecorateSortUndecorate.test_decorated" = "Monty does not provide functools.cmp_to_key."
+"test.test_sort.TestDecorateSortUndecorate.test_key_with_mutating_del" = "Monty does not dispatch __del__."
+"test.test_sort.TestDecorateSortUndecorate.test_key_with_mutating_del_and_exception" = "Monty does not dispatch __del__."
+"test.test_sort.TestDecorateSortUndecorate.test_reverse_stability" = "Monty does not provide functools.cmp_to_key."
+"test.test_sort.TestOptimizedCompares.test_unsafe_object_compare" = "Monty does not support subclassing native types or functools.cmp_to_key."
 
 [suites."test_strftime.py".exclude]
 "test.test_strftime.StrftimeTest.test_strftime" = "The locale fixture and calendar module are unavailable in Monty."

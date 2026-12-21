@@ -482,28 +482,44 @@ pub(crate) fn blake2_init(kind: Blake2Kind, vm: &mut VM<'_>, args: ArgValues) ->
     };
     defer_drop!(args, vm);
     let max_digest = kind.max_digest_size();
+    // drop-lint: allow Option::map_or std::result::Result<i32, exception_private::RunError> -- TODO: triage
     let digest_size = args
         .digest_size
         .as_ref()
         .map_or(Ok(i32::from(max_digest)), |v| c_int(v, vm))?;
     // CPython holds these exports across flag conversions, which can run Python.
-    let key_export = args.key.as_ref().map_or(Ok(None), |v| v.export_buffer(vm))?;
+    let key_export = match &args.key {
+        Some(value) => value.export_buffer(vm)?,
+        None => None,
+    };
     defer_drop!(key_export, vm);
-    let salt_export = args.salt.as_ref().map_or(Ok(None), |v| v.export_buffer(vm))?;
+    let salt_export = match &args.salt {
+        Some(value) => value.export_buffer(vm)?,
+        None => None,
+    };
     defer_drop!(salt_export, vm);
-    let person_export = args.person.as_ref().map_or(Ok(None), |v| v.export_buffer(vm))?;
+    let person_export = match &args.person {
+        Some(value) => value.export_buffer(vm)?,
+        None => None,
+    };
     defer_drop!(person_export, vm);
+    // drop-lint: allow Option::map_or std::result::Result<i32, exception_private::RunError> -- TODO: triage
     let fanout = args.fanout.as_ref().map_or(Ok(1), |v| c_int(v, vm))?;
+    // drop-lint: allow Option::map_or std::result::Result<i32, exception_private::RunError> -- TODO: triage
     let depth = args.depth.as_ref().map_or(Ok(1), |v| c_int(v, vm))?;
+    // drop-lint: allow Option::map_or std::result::Result<u64, exception_private::RunError> -- TODO: triage
     let leaf_size = args
         .leaf_size
         .as_ref()
         .map_or(Ok(0), |v| c_unsigned(v, "unsigned long", vm))?;
+    // drop-lint: allow Option::map_or std::result::Result<u64, exception_private::RunError> -- TODO: triage
     let node_offset = args
         .node_offset
         .as_ref()
         .map_or(Ok(0), |v| c_unsigned(v, "unsigned long long", vm))?;
+    // drop-lint: allow Option::map_or std::result::Result<i32, exception_private::RunError> -- TODO: triage
     let node_depth = args.node_depth.as_ref().map_or(Ok(0), |v| c_int(v, vm))?;
+    // drop-lint: allow Option::map_or std::result::Result<i32, exception_private::RunError> -- TODO: triage
     let inner_size = args.inner_size.as_ref().map_or(Ok(0), |v| c_int(v, vm))?;
     let last_node = args.last_node.py_bool_sync(vm)?;
     args.usedforsecurity.py_bool_sync(vm)?;
@@ -519,7 +535,10 @@ pub(crate) fn blake2_init(kind: Blake2Kind, vm: &mut VM<'_>, args: ArgValues) ->
             ))
         })?;
     // Exports prevent resizing, but in-place changes made by a callback are visible.
-    let buffer = |value: &Option<Value>| value.as_ref().map_or(Ok(&[][..]), |v| v.try_as_buffer(vm));
+    let buffer = |value: &Option<Value>| match value {
+        Some(value) => value.try_as_buffer(vm),
+        None => Ok(&[][..]),
+    };
     let key = buffer(&args.key)?;
     let salt = buffer(&args.salt)?;
     let person = buffer(&args.person)?;

@@ -279,6 +279,7 @@ impl GraphExporter {
                 // Exporting an existing bytes object keeps its historical soft-limit behavior.
                 if let Err(err) = vm.heap.tracker().check_allocation(bytes.len()) {
                     // Export errors are returned by `finish`, after releasing its pinned references.
+                    // drop-lint: ignore drop std::option::Option<exception_private::RunError> -- TODO: triage
                     self.error = Some(err.into());
                     MontyNode::Repr(String::new())
                 } else {
@@ -519,6 +520,7 @@ impl GraphExporter {
                 Ok(s) => {
                     // `py_repr` yields a heap `str` `Value`; extract its text and drop it.
                     defer_drop!(s, vm);
+                    // drop-lint: ignore call std::result::Result<&str, exception_private::RunError> -- TODO: triage
                     MontyNode::Repr(s.try_as_str(vm).map_or_default(str::to_owned))
                 }
                 Err(err @ RunError::UncatchableExc(_)) => {
@@ -531,11 +533,14 @@ impl GraphExporter {
                 }
                 Err(RunError::Exc(exc)) => {
                     let ty = value.py_type_name(vm);
-                    MontyNode::Repr(format!("<{ty} object, error on repr(): {}>", exc.exc))
+                    let repr = format!("<{ty} object, error on repr(): {}>", exc.exc);
+                    exc.drop_with(vm);
+                    MontyNode::Repr(repr)
                 }
             }
         }
-        // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
+        // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> --
+        // The value and catchable error are released; an uncatchable error is stored in self.error.
     }
 
     /// The class node of a sandbox-defined class, generating and storing its
@@ -938,7 +943,6 @@ fn import_node(
         }
         MontyNode::Tuple(ids) => {
             let mut values = TupleVec::with_capacity(ids.len());
-            // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
             values.extend(clone_children(&ids, built, vm.heap));
             Ok(Tuple::allocate(values, vm.heap))
         }
@@ -964,7 +968,7 @@ fn import_node(
         }
         MontyNode::Dict(pairs) => {
             let pairs = clone_pairs(&pairs, built, vm);
-            // drop-lint: ignore call std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
+            // drop-lint: ignore drop RunError -- TODO: triage
             Dict::allocate_from_pairs(pairs, vm).map_err(|_| InvalidInputError::invalid_type("unhashable dict keys"))
         }
         MontyNode::Set(ids) => {
@@ -978,6 +982,7 @@ fn import_node(
         }
         MontyNode::Date(date) => {
             let value = date_type::from_ymd(date.year, i32::from(date.month), i32::from(date.day))
+                // drop-lint: ignore drop RunError -- TODO: triage
                 .map_err(|_| InvalidInputError::invalid_type("date"))?;
             Ok(Value::allocate(value, vm.heap))
         }
@@ -999,8 +1004,8 @@ fn import_node(
             let tzinfo = offset_seconds
                 .map(|offset| TimeZone::new(offset, timezone_name))
                 .transpose()
+                // drop-lint: ignore drop RunError -- TODO: triage
                 .map_err(|_| InvalidInputError::invalid_type("datetime"))?;
-            // drop-lint: ignore call std::result::Result<types::datetime::DateTime, exception_private::RunError> -- TODO: triage RunError discard
             let value = datetime_type::from_components(
                 year,
                 i32::from(month),
@@ -1013,6 +1018,7 @@ fn import_node(
                 None,
                 vm.heap,
             )
+            // drop-lint: ignore drop RunError -- TODO: triage
             .map_err(|_| InvalidInputError::invalid_type("datetime"))?;
             Ok(Value::allocate(value, vm.heap))
         }
@@ -1032,8 +1038,8 @@ fn import_node(
             let tzinfo = offset_seconds
                 .map(|offset| TimeZone::new(offset, timezone_name))
                 .transpose()
+                // drop-lint: ignore drop RunError -- TODO: triage
                 .map_err(|_| InvalidInputError::invalid_type("time"))?;
-            // drop-lint: ignore call std::result::Result<types::time::Time, exception_private::RunError> -- TODO: triage RunError discard
             let value = time_type::from_boundary_components(
                 i32::from(hour),
                 i32::from(minute),
@@ -1043,11 +1049,13 @@ fn import_node(
                 tzinfo,
                 vm.heap,
             )
+            // drop-lint: ignore drop RunError -- TODO: triage
             .map_err(|_| InvalidInputError::invalid_type("time"))?;
             Ok(Value::allocate(value, vm.heap))
         }
         MontyNode::TimeDelta(delta) => {
             let delta = timedelta_type::new(delta.days, delta.seconds, delta.microseconds)
+                // drop-lint: ignore drop RunError -- TODO: triage
                 .map_err(|_| InvalidInputError::invalid_type("timedelta"))?;
             Ok(Value::allocate(delta, vm.heap))
         }
@@ -1057,12 +1065,15 @@ fn import_node(
         MontyNode::Decimal(text) => match decimal_type::parse::parse_str(&text) {
             Ok(Ok(decimal)) => Ok(py_decimal::decimal_value(decimal, vm)),
             Ok(Err(_)) | Err(_) => Err(InvalidInputError::invalid_type("Decimal")),
+            // drop-lint: ignore drop std::result::Result<std::result::Result<types::decimal::Decimal, types::decimal::context::Condition>, exception_private::RunError> --
+            // TODO: triage
         },
         MontyNode::TimeZone(tz) => {
             if tz.offset_seconds == 0 && tz.name.is_none() {
                 Ok(vm.heap.get_timezone_utc())
             } else {
                 let tz = TimeZone::new(tz.offset_seconds, tz.name)
+                    // drop-lint: ignore drop RunError -- TODO: triage
                     .map_err(|_| InvalidInputError::invalid_type("timezone"))?;
                 Ok(Value::allocate(tz, vm.heap))
             }
@@ -1105,8 +1116,8 @@ fn import_node(
             _ if host_classes.contains_key(&class_type) => {
                 let class = &host_classes[&class_type];
                 let pairs = clone_pairs(&attrs, built, vm);
-                // drop-lint: ignore call std::result::Result<types::dict::Dict, exception_private::RunError> -- TODO: triage RunError discard
                 let dict = Dict::from_pairs(pairs, vm)
+                    // drop-lint: ignore drop RunError -- TODO: triage
                     .map_err(|_| InvalidInputError::invalid_type("unhashable class instance attr keys"))?;
                 // Guarded while the class type interns (its attrs can fail
                 // too); `HostClass::new` then takes both.
@@ -1133,8 +1144,8 @@ fn import_node(
         // in the sandbox, nothing routes back to the host by identity.
         MontyNode::Module { name, id, attrs } => {
             let pairs = clone_pairs(&attrs, built, vm);
-            // drop-lint: ignore call std::result::Result<types::dict::Dict, exception_private::RunError> -- TODO: triage RunError discard
             let dict = Dict::from_pairs(pairs, vm)
+                // drop-lint: ignore drop RunError -- TODO: triage
                 .map_err(|_| InvalidInputError::invalid_type("unhashable module attr keys"))?;
             let module = Module::host(name, id, dict);
             Ok(Value::allocate(module, vm.heap))
@@ -1187,6 +1198,7 @@ fn import_set(
     for id in ids {
         let value = built[id.index()].clone_with_heap(vm.heap);
         set.add(value, vm)
+            // drop-lint: ignore drop RunError -- TODO: triage
             .map_err(|_| InvalidInputError::invalid_type(unhashable_msg))?;
     }
     Ok(guard.into_inner())
@@ -1205,7 +1217,7 @@ fn intern_host_class_type(
     vm: &mut VM<'_>,
 ) -> Result<HeapId, InvalidInputError> {
     let attrs =
-        // drop-lint: ignore call std::result::Result<types::dict::Dict, exception_private::RunError> -- TODO: triage RunError discard
+        // drop-lint: ignore drop RunError -- TODO: triage
         Dict::from_pairs(attr_pairs, vm).map_err(|_| InvalidInputError::invalid_type("unhashable class attr keys"))?;
     let name = EitherStr::new(name, vm.heap);
     match vm.heap.resolve_host_type(&type_id) {

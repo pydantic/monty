@@ -1,0 +1,7 @@
+---
+source: crates/monty-refcount-lint/tests/suite/findings.rs
+expression: "fixture.describe(&changed, \"owned = ['Owner']\", ScanMode::WholeCrate, false)"
+---
+lib.rs:1:82 example: unmodeled obligation control flow (Owner)
+lib.rs:1:92 example: std::mem::drop (Owner)
+lib.rs:1:107 example: drop (Owner)

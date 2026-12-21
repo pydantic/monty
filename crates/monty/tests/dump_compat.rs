@@ -30,6 +30,9 @@ import itertools
 import pathlib
 import random
 import re
+import sys
+lazy import unresolved_dump.child
+lazy from math import isqrt as restored_isqrt
 
 big = 2**100
 neg = -7
@@ -234,6 +237,9 @@ assert gen_started.send('x') == (1, 'x') and next(gen_fresh) == 5
 assert next(gen_outer) == (7, None) and next(gen_outer) == 'gen-done' and stop_exc.value == [1]
 assert functools.reduce(lambda a, b: a + b, [1, 2, 3]) == 6
 assert add5(2) == 7
+assert restored_isqrt(81) == 9
+assert 'unresolved_dump.child' in sys.lazy_modules
+assert 'unresolved_dump' not in sys.modules
 (result, c.value)
 ";
 

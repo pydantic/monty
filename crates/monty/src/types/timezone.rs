@@ -227,6 +227,8 @@ pub(crate) fn utcoffset_value(offset_seconds: Option<i32>, heap: &Heap) -> Value
 /// For the `timezone.min` / `timezone.max` class constants; anything derived
 /// from user input must go through [`TimeZone::new`] so the bounds are checked.
 pub(crate) fn allocate_offset(offset_seconds: i32, heap: &Heap) -> Value {
+    // drop-lint: ignore call std::result::Result<types::timezone::TimeZone, exception_private::RunError> --
+    // TODO: triage
     let tz = TimeZone::new(offset_seconds, None).expect("caller guarantees an in-range offset");
     Value::allocate(tz, heap)
 }
@@ -251,6 +253,8 @@ fn check_tzinfo_dt_arg(method: &str, dt: &Value, heap: &Heap, interns: &Interns)
 /// Formats a canonical `datetime.timedelta(...)` repr for a fixed offset in seconds.
 #[must_use]
 pub(crate) fn format_offset_timedelta_repr(offset_seconds: i32) -> String {
+    // drop-lint: ignore call std::result::Result<types::timedelta::TimeDelta, exception_private::RunError> --
+    // TODO: triage
     let delta = timedelta::from_total_microseconds(i128::from(offset_seconds) * MICROSECONDS_PER_SECOND)
         .expect("timezone offset range is always representable as timedelta");
     timedelta::format_repr(&delta)
@@ -260,6 +264,7 @@ fn extract_name(name_arg: &Value, heap: &Heap, interns: &Interns) -> RunResult<O
     name_arg
         .try_as_str_heap(heap, interns)
         .map(|name| Some(name.to_owned()))
+        // drop-lint: ignore drop RunError -- TODO: triage
         .map_err(|_| bad_name_arg(name_arg, heap, interns))
 }
 

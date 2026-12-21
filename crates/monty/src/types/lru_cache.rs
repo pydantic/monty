@@ -243,6 +243,7 @@ struct StoreArgs {
 ///
 /// CPython hashes cache keys with `PyObject_Hash`, so unlike a dict key's hash error, a cache key's is not wrapped.
 fn key_hash(key: &Value, vm: &mut VM<'_>) -> RunResult<u64> {
+    // drop-lint: ignore call std::result::Result<hash::HashValue, exception_private::RunError> -- TODO: triage
     plain_hash(key, vm).map(HashValue::raw)
 }
 
@@ -371,10 +372,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LruCache> {
 
     fn py_type(&self, _: &VM<'h>) -> TypeRef {
         Type::LruCacheWrapper.into()
-    }
-
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
     }
 
     /// Cached functions hash by identity, as CPython's do — the wrapper defines

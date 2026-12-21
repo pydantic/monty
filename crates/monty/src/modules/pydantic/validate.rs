@@ -358,7 +358,6 @@ fn validate_items<I: Input, O: for<'h> DropWithContext<VM<'h>>>(
             // drop-lint: ignore call (&mut O, value::Value, usize, &mut std::vec::Vec<modules::pydantic::errors::LineError>, &mut bytecode::vm::VM<'_>) -- TODO: triage
             Ok(value) => add(output, value, index, errors, vm).map_err(ValError::Run),
             Err(ValError::Lines(lines)) => {
-                // drop-lint: ignore call &mut std::vec::Vec<modules::pydantic::errors::LineError> -- TODO: triage
                 // drop-lint: ignore call std::vec::IntoIter<modules::pydantic::errors::LineError> -- TODO: triage
                 errors.extend(lines.into_iter().map(|line| line.with_outer_loc(index_loc(index))));
                 Ok(())
@@ -417,6 +416,7 @@ fn add_item(set: &mut Set, value: Value, index: usize, errors: &mut Vec<LineErro
         Err(err) if err.is_catchable(ExcType::TypeError) => {
             errors.push(LineError::owned(ErrorType::SetItemNotHashable {}, probe).with_outer_loc(index_loc(index)));
             Ok(())
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
         }
         added => {
             probe.drop_with(vm);
@@ -465,7 +465,6 @@ fn validate_tuple<I: Input>(
             let added = match validate(arena, validator, &mut element, state, vm) {
                 Ok(value) => push_item(output, value, index, errors, vm).map_err(ValError::Run),
                 Err(ValError::Lines(lines)) => {
-                    // drop-lint: ignore call &mut std::vec::Vec<modules::pydantic::errors::LineError> -- TODO: triage
                     // drop-lint: ignore call std::vec::IntoIter<modules::pydantic::errors::LineError> -- TODO: triage
                     errors.extend(lines.into_iter().map(|line| line.with_outer_loc(index_loc(index))));
                     Ok(())
@@ -607,7 +606,6 @@ fn validate_entry<I: Input>(
             let mut errors = Vec::new();
             match output_key {
                 Ok(k) => k.drop_with(vm),
-                // drop-lint: ignore call &mut std::vec::Vec<modules::pydantic::errors::LineError> -- TODO: triage
                 // drop-lint: ignore call std::vec::IntoIter<modules::pydantic::errors::LineError> -- TODO: triage
                 Err(lines) => errors.extend(lines.into_iter().map(|line| {
                     line.with_outer_loc(LocItem::Key("[key]".to_owned()))
@@ -616,7 +614,6 @@ fn validate_entry<I: Input>(
             }
             match output_value {
                 Ok(v) => v.drop_with(vm),
-                // drop-lint: ignore call &mut std::vec::Vec<modules::pydantic::errors::LineError> -- TODO: triage
                 // drop-lint: ignore call std::vec::IntoIter<modules::pydantic::errors::LineError> -- TODO: triage
                 Err(lines) => errors.extend(lines.into_iter().map(|line| line.with_outer_loc(loc.clone()))),
             }
@@ -788,7 +785,6 @@ fn push_choice_errors(
     let mut lines = DropGuard::new(lines, vm);
     let (_, vm) = lines.as_parts();
     let name = arena.union_member_name(choice, vm.heap.tracker())?;
-    // drop-lint: ignore call &mut std::vec::Vec<LineError> -- TODO: triage
     // drop-lint: ignore call std::vec::IntoIter<modules::pydantic::errors::LineError> -- TODO: triage
     errors.extend(lines.into_inner().into_iter().map(|line| line.with_union_member(&name)));
     Ok(())
@@ -1027,7 +1023,6 @@ fn fill_fields<I: Input>(
     for (slot, field) in slots.iter_mut().zip(fields) {
         if let FieldSlot::Invalid(lines) = slot {
             let name = vm.interns.get_str(field.name);
-            // drop-lint: ignore call &mut std::vec::Vec<modules::pydantic::errors::LineError> -- TODO: triage
             line_errors.extend(
                 // drop-lint: ignore call std::vec::IntoIter<modules::pydantic::errors::LineError> -- TODO: triage
                 mem::take(lines)
