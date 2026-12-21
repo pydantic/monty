@@ -547,10 +547,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
         self.get(vm.heap).kind().into()
     }
 
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id())))
     }

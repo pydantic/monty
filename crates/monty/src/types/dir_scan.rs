@@ -184,10 +184,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DirScan> {
         self.get(vm.heap).py_type().into()
     }
 
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id())))
     }

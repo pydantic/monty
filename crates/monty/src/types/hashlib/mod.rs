@@ -442,10 +442,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HashObject> {
         self.get(vm.heap).algorithm.py_type().into()
     }
 
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     /// Hash objects hash by identity, as any class without `__eq__` does.
     fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id())))

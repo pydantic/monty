@@ -109,10 +109,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, CsvObject> {
         self.get(vm.heap).py_type().into()
     }
 
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     /// Identity hashing, as for any class without `__eq__`.
     fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id())))
