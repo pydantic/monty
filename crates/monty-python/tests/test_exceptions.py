@@ -444,7 +444,7 @@ def test_runtime_display(monty_run: RunMonty):
     # traceback filenames are `<python-input-N>` style in the session/REPL model
     assert exc_info.value.display() == snapshot("""\
 Traceback (most recent call last):
-  File "<python-input-1>", line 1, in <module>
+  File "<python-input-0>", line 1, in <module>
     raise ValueError('test message')
 ValueError: test message\
 """)
@@ -458,11 +458,11 @@ def test_multiline_span_traceback(monty_run: RunMonty):
         monty_run('def f(a):\n    raise ValueError("boom")\n\nr = f(\n    a=1,\n)\n')
     assert exc_info.value.display() == snapshot("""\
 Traceback (most recent call last):
-  File "<python-input-1>", line 4, in <module>
+  File "<python-input-0>", line 4, in <module>
     r = f(
         a=1,
     )
-  File "<python-input-1>", line 2, in f
+  File "<python-input-0>", line 2, in f
     raise ValueError("boom")
 ValueError: boom\
 """)
@@ -479,7 +479,7 @@ def test_syntax_error_display(monty_run: RunMonty):
         monty_run('def')
     assert exc_info.value.display() == snapshot("""\
 Traceback (most recent call last):
-  File "<python-input-1>", line 1
+  File "<python-input-0>", line 1
     def
        ~
 SyntaxError: Expected an identifier\
@@ -516,13 +516,13 @@ outer()
 
     assert exc_info.value.display() == snapshot("""\
 Traceback (most recent call last):
-  File "<python-input-1>", line 7, in <module>
+  File "<python-input-0>", line 7, in <module>
     outer()
     ~~~~~~~
-  File "<python-input-1>", line 5, in outer
+  File "<python-input-0>", line 5, in outer
     inner()
     ~~~~~~~
-  File "<python-input-1>", line 2, in inner
+  File "<python-input-0>", line 2, in inner
     raise ValueError('error')
 ValueError: error\
 """)
@@ -530,7 +530,7 @@ ValueError: error\
     assert [f.dict() for f in frames] == snapshot(
         [
             {
-                'filename': '<python-input-1>',
+                'filename': '<python-input-0>',
                 'line': 7,
                 'column': 1,
                 'end_line': 7,
@@ -539,7 +539,7 @@ ValueError: error\
                 'source_line': 'outer()',
             },
             {
-                'filename': '<python-input-1>',
+                'filename': '<python-input-0>',
                 'line': 5,
                 'column': 5,
                 'end_line': 5,
@@ -548,7 +548,7 @@ ValueError: error\
                 'source_line': '    inner()',
             },
             {
-                'filename': '<python-input-1>',
+                'filename': '<python-input-0>',
                 'line': 2,
                 'column': 11,
                 'end_line': 2,
@@ -574,7 +574,7 @@ foo()
     assert [f.dict() for f in frames] == snapshot(
         [
             {
-                'filename': '<python-input-1>',
+                'filename': '<python-input-0>',
                 'line': 5,
                 'column': 1,
                 'end_line': 5,
@@ -583,7 +583,7 @@ foo()
                 'source_line': 'foo()',
             },
             {
-                'filename': '<python-input-1>',
+                'filename': '<python-input-0>',
                 'line': 3,
                 'column': 11,
                 'end_line': 3,
@@ -620,7 +620,7 @@ foo()
     with pytest.raises(MontyRuntimeError) as exc_info:
         monty_run(code)
     frame = exc_info.value.traceback()[0]
-    assert repr(frame) == snapshot("Frame(filename='<python-input-1>', line=5, column=1, function_name='<module>')")
+    assert repr(frame) == snapshot("Frame(filename='<python-input-0>', line=5, column=1, function_name='<module>')")
 
 
 def test_non_ascii_earlier_line_does_not_shift_columns(monty_run: RunMonty):
@@ -635,7 +635,7 @@ def test_non_ascii_earlier_line_does_not_shift_columns(monty_run: RunMonty):
     assert [f.dict() for f in frames] == snapshot(
         [
             {
-                'filename': '<python-input-1>',
+                'filename': '<python-input-0>',
                 'line': 2,
                 'column': 1,
                 'end_line': 2,

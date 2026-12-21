@@ -421,7 +421,7 @@ fn leading_future_imports(source: &str) -> (String, TextSize) {
             .is_some_and(|stmt| matches!(stmt, Stmt::Expr(expr) if expr.value.is_string_literal_expr()));
         for stmt in body.iter().skip(usize::from(docstring)) {
             match stmt {
-                Stmt::ImportFrom(import) if import.module.as_deref() == Some("__future__") => {
+                Stmt::ImportFrom(import) if import.level == 0 && import.module.as_deref() == Some("__future__") => {
                     copy.push_str(&source[import.range()]);
                     copy.push('\n');
                     end = import.end();

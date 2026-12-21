@@ -739,9 +739,11 @@ impl Worker {
         .with_os_policy(self.os_policy.clone());
         repl.set_legacy_binary_writes(self.legacy_binary_writes);
         // Lazy imports bind the names without loading a module, so the prelude cannot suspend or print.
+        // It runs unnumbered, so the first fed snippet is still `<python-input-0>`.
         let prelude = if import_prelude {
-            repl.feed_run(
+            repl.feed_run_unnumbered(
                 &prelude_source("lazy import"),
+                "<import-prelude>",
                 NamedValues::default(),
                 PrintWriter::Disabled,
             )

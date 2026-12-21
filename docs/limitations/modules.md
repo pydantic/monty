@@ -35,10 +35,6 @@ prelude.
     In a session with `type_check`, a prelude module whose name the top level of `type_check_stubs` declares is not
     bound, so `external_lookup` or `inputs` can supply that name as the stubs describe it.
     Without type checking the stubs are not read and the prelude binds every name.
-- **The prelude is the session's first input.**
-    It runs as `<python-input-0>`, so the first snippet a host feeds is `<python-input-1>` in tracebacks and source
-    positions.
-    Without the prelude the first snippet is `<python-input-0>`.
 - **Imported file modules get none.**
     A [module from a file](#modules-from-files) has its own globals, so reading `json` there without importing it
     raises `NameError`.

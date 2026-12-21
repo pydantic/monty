@@ -595,7 +595,7 @@ def test_abstract_filesystem_stat_missing(monty_run: RunMonty):
     assert str(exc_info.value) == snapshot('FileNotFoundError: No such file or directory: /missing')
     assert exc_info.value.display() == snapshot("""\
 Traceback (most recent call last):
-  File "<python-input-1>", line 2, in <module>
+  File "<python-input-0>", line 2, in <module>
     Path("/missing").stat()
     ~~~~~~~~~~~~~~~~~~~~~~~
 FileNotFoundError: No such file or directory: /missing\

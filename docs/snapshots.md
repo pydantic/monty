@@ -124,7 +124,7 @@ the string.
     const code = 'x = 1\ny = greet(x)'
     const snapshot = await session.feedStart(code)
     if (!(snapshot instanceof FunctionSnapshot)) throw new Error('expected a function call')
-    const { start, end } = snapshot.position // { filename: '<python-input-1>', start: 10, end: 18 }
+    const { start, end } = snapshot.position // { filename: '<python-input-0>', start: 10, end: 18 }
     console.log(new TextDecoder().decode(new TextEncoder().encode(code).subarray(start, end))) // 'greet(x)'
     ```
 

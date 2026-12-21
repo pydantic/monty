@@ -721,6 +721,13 @@ fn leading_future_imports_stay_first_behind_the_prelude() {
     // A directive after other code is still an error, as it is at runtime.
     let late = render_with(&mut checker, &format!("x = 1\n{future}"), &context);
     assert_snapshot!(late.unwrap(), @"main.py:2:1: error[invalid-syntax] __future__ imports must be at the top of the file");
+    // A relative `.__future__` is an ordinary import, so a directive after it is late.
+    let relative = render_with(
+        &mut checker,
+        &format!("from .__future__ import annotations  # ty: ignore[import-not-found]\n{future}"),
+        &context,
+    );
+    assert_snapshot!(relative.unwrap(), @"main.py:2:1: error[invalid-syntax] __future__ imports must be at the top of the file");
 }
 
 #[test]
