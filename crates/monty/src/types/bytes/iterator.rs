@@ -4,7 +4,7 @@ use crate::{
     bytecode::{CallResult, VM},
     exception_private::RunResult,
     heap::{HeapData, HeapId, HeapItem, HeapObjectRead},
-    intern::BytesId,
+    symbols::BytesId,
     types::{PyTrait, Type, TypeRef},
     value::Value,
 };
@@ -67,7 +67,7 @@ impl BytesIterator {
     /// Borrows the source bytes.
     fn as_slice<'a>(&self, vm: &'a VM<'_>) -> &'a [u8] {
         match self.source {
-            BytesIteratorSource::Intern(id) => vm.interns.get_bytes(id),
+            BytesIteratorSource::Intern(id) => vm.symbols.get_bytes(id),
             BytesIteratorSource::Heap(id) => match vm.heap.get(id) {
                 HeapData::Bytes(bytes) => bytes.as_slice(),
                 HeapData::ByteArray(bytes) => bytes.as_slice(),

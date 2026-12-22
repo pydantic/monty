@@ -12,7 +12,7 @@ use crate::{
     builtins::{Builtins, BuiltinsFunctions},
     bytecode::VM,
     exception_private::ExcType,
-    intern::StaticStrings,
+    symbols::StaticStrings,
     types::{Module, Type},
     value::Value,
 };
@@ -21,7 +21,7 @@ use crate::{
 ///
 /// It has no `__all__`, as in CPython, so `from builtins import *` binds every public name.
 pub fn create_module(vm: &mut VM<'_>) -> Module {
-    let mut module = Module::new(StaticStrings::Builtins, vm.interns);
+    let mut module = Module::new(StaticStrings::Builtins, vm.symbols);
     for name in builtin_names() {
         if let Some(value) = builtin_value(name) {
             module.set_attr_runtime(name, value, vm);

@@ -55,7 +55,7 @@ fn reference_tag(text: &str) -> Option<u32> {
             Some("HeapId") if &variant[1] == "Ref" => tag = Some(count),
             None
             | Some(
-                "bool" | "i64" | "f64" | "StringId" | "InlineStr" | "BytesId" | "LongIntId" | "Builtins"
+                "bool" | "i64" | "f64" | "SymbolId" | "InlineStr" | "BytesId" | "LongIntId" | "Builtins"
                 | "ModuleFunctions" | "NativeMethod" | "PreparedMethod" | "FunctionId" | "Marker" | "Property",
             ) => (),
             Some(_) => return None,

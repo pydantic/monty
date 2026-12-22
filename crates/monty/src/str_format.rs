@@ -420,8 +420,8 @@ fn resolve_keyword(name: &str, arguments: &FormatArguments<'_>, vm: &mut VM<'_>)
 /// Resolves an attribute without allowing a suspending lookup.
 fn resolve_attribute(value: Value, name: &str, vm: &mut VM<'_>) -> RunResult<Value> {
     defer_drop!(value, vm);
-    let name = if let Some(id) = vm.interns.get_string_id_by_name(name) {
-        Value::InternString(id)
+    let name = if let Some(id) = vm.symbols.get_symbol_id_by_name(name) {
+        Value::Symbol(id)
     } else {
         Value::from_str(name, vm.heap)
     };

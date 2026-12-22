@@ -10,7 +10,7 @@ use super::{
     iter::{collect_owned_iterable, collect_python_iterator},
 };
 #[cfg(feature = "test-hooks")]
-use crate::intern::StaticStrings;
+use crate::symbols::StaticStrings;
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},

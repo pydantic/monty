@@ -70,7 +70,7 @@ impl PyInput {
     /// The bytes of a `bytes` input.
     fn bytes_slice<'a>(&'a self, vm: &'a VM<'_>) -> Option<&'a [u8]> {
         match &self.value {
-            Value::InternBytes(id) => Some(vm.interns.get_bytes(*id)),
+            Value::InternBytes(id) => Some(vm.symbols.get_bytes(*id)),
             Value::Ref(id) => match vm.heap.get(*id) {
                 HeapData::Bytes(bytes) => Some(bytes.as_slice()),
                 _ => None,
@@ -97,7 +97,7 @@ impl PyInput {
         match &self.value {
             Value::Int(i) => Some(*i),
             Value::Bool(b) => Some(i64::from(*b)),
-            Value::InternLongInt(id) => vm.interns.get_long_int(*id).try_into().ok(),
+            Value::InternLongInt(id) => vm.symbols.get_long_int(*id).try_into().ok(),
             Value::Ref(id) => match vm.heap.get(*id) {
                 HeapData::LongInt(li) => li.inner().try_into().ok(),
                 _ => None,
@@ -114,7 +114,7 @@ impl PyInput {
             Value::Int(i) => return Some(*i as f64),
             Value::Bool(b) => return Some(if *b { 1.0 } else { 0.0 }),
             Value::Float(f) => return Some(*f),
-            Value::InternLongInt(id) => vm.interns.get_long_int(*id).to_f64(),
+            Value::InternLongInt(id) => vm.symbols.get_long_int(*id).to_f64(),
             Value::Ref(id) => match vm.heap.get(*id) {
                 HeapData::LongInt(li) => li.inner().to_f64(),
                 // drop-lint: allow Result::ok RunError -- TODO: triage
@@ -379,7 +379,7 @@ impl Input for PyInput {
                 // drop-lint: ignore call std::result::Result<std::result::Result<types::decimal::Decimal, types::decimal::context::Condition>, exception_private::RunError> --
                 // TODO: triage
                 Value::Float(f) => Some(decimal_type::parse::parse_str(&FormatFloat(*f).to_string()).map(Result::ok)),
-                Value::InternLongInt(id) => Some(decimal_type::parse::from_int(vm.interns.get_long_int(*id)).map(Some)),
+                Value::InternLongInt(id) => Some(decimal_type::parse::from_int(vm.symbols.get_long_int(*id)).map(Some)),
                 Value::Ref(id) => match vm.heap.get(*id) {
                     HeapData::LongInt(li) => Some(decimal_type::parse::from_int(li.inner()).map(Some)),
                     // `Decimal((sign, digits, exponent))`, through the constructor's own checks:
@@ -483,7 +483,7 @@ impl Input for PyInput {
             Value::Bool(_) => InputKind::Bool,
             Value::Int(_) | Value::InternLongInt(_) => InputKind::Int,
             Value::Float(_) => InputKind::Float,
-            Value::InternString(_) | Value::InlineString(_) => InputKind::Str,
+            Value::Symbol(_) | Value::InlineString(_) => InputKind::Str,
             _ => InputKind::Other,
         }
     }

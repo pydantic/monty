@@ -29,11 +29,11 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
     heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
-    intern::{Interns, StaticStrings},
     modules::time,
     py_attrs::{MethodCall, PyAttrs},
     py_value::PyValue,
     string_builder::StringBuilder,
+    symbols::{StaticStrings, SymbolTable},
     types::{
         LazyHeapSet, NamedTuple, PyTrait, TimeDelta, Type, TypeRef, datetime,
         str::PyStr,
@@ -203,10 +203,10 @@ pub(crate) fn to_monty_date(date: Date) -> MontyDate {
 pub(crate) fn isocalendar_value(date: Date, vm: &mut VM<'_>) -> Value {
     let iso = date.0.iso_week_date();
     let named_tuple = NamedTuple::new(
-        EitherStr::Interned(vm.interns.intern_static(StaticStrings::IsoCalendarDate)),
+        EitherStr::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::IsoCalendarDate)),
         [StaticStrings::Year, StaticStrings::Week, StaticStrings::Weekday]
             .into_iter()
-            .map(|name| EitherStr::Interned(vm.interns.intern_static(name)))
+            .map(|name| EitherStr::Symbol(vm.symbols.get_or_insert_static_symbol(name)))
             .collect(),
         vec![
             Value::Int(i64::from(iso.year())),
@@ -330,9 +330,14 @@ pub(crate) fn allocate_ymd(year: i32, month: i32, day: i32, heap: &Heap) -> Valu
 }
 
 /// Extracts a string from a `Value` for use by classmethods.
-pub(crate) fn extract_str_arg(value: &Value, method_name: &str, heap: &Heap, interns: &Interns) -> RunResult<String> {
-    value.as_str_heap(heap, interns).map(str::to_owned).ok_or_else(|| {
-        let got = value.py_type_heap(heap).cpython_arg_name(heap, interns);
+pub(crate) fn extract_str_arg(
+    value: &Value,
+    method_name: &str,
+    heap: &Heap,
+    symbols: &SymbolTable,
+) -> RunResult<String> {
+    value.as_str_heap(heap, symbols).map(str::to_owned).ok_or_else(|| {
+        let got = value.py_type_heap(heap).cpython_arg_name(heap, symbols);
         ExcType::type_error(format!("{method_name}() argument must be str, not {got}"))
     })
 }
@@ -812,11 +817,11 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
     #[pyclassmethod(Fromisoformat)]
     fn fromisoformat(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let heap = &mut *vm.heap;
-        let interns = vm.interns;
+        let symbols = vm.symbols;
         let value = args
             .reject_kwargs("date.fromisoformat", heap)?
             .get_one_arg("date.fromisoformat", heap)?;
-        let s = extract_str_arg(&value, "fromisoformat", heap, interns);
+        let s = extract_str_arg(&value, "fromisoformat", heap, symbols);
         value.drop_with(heap);
         let s = s?;
 

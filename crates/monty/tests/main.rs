@@ -21,6 +21,24 @@ fn repeat_exec() {
     assert_eq!(int_value, 3);
 }
 
+#[test]
+fn export_runtime_objects_by_name() {
+    let code = "import itertools\nasync def fetch_item(): pass\n\
+        (iter('a'), iter('é'), filter(None, []), map(str, []), itertools.repeat(0), itertools, fetch_item())";
+    let mut run = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let result = run.run_no_limits(vec![]).unwrap();
+    let expected = [
+        "<str_ascii_iterator object>",
+        "<str_iterator object>",
+        "<filter object>",
+        "<map object>",
+        "<itertools.repeat object>",
+        "<module 'itertools'>",
+        "<coroutine object fetch_item>",
+    ];
+    assert_eq!(result, MontyObject::tuple(expected.map(MontyObject::repr)));
+}
+
 /// Shared module code must remain usable as clones independently append runtime functions and literals.
 #[test]
 fn cloned_runners_compile_independently() {
@@ -44,7 +62,7 @@ fn cloned_runners_compile_independently() {
 }
 
 #[test]
-fn test_get_interned_string() {
+fn test_get_symbol() {
     let mut ex = MontyRun::new("'foobar'".to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
 
     let r = ex.run_no_limits(vec![]).unwrap();

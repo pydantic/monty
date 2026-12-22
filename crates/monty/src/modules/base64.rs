@@ -24,10 +24,10 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::HeapObjectRead,
-    intern::StaticStrings,
     modules::{ModuleFunctions, binascii::hex_decode},
     py_value::PyValue,
     resource_checks::check_estimated_size,
+    symbols::StaticStrings,
     types::{
         ByteArray, Bytes, Module, PyTrait,
         bytearray::{BufferExport, export_buffer},
@@ -143,7 +143,7 @@ const BASE64_FUNCTIONS: &[(StaticStrings, Base64Functions)] = &[
 
 /// Creates the `base64` module.
 pub fn create_module(vm: &mut VM<'_>) -> Module {
-    let mut module = Module::new(StaticStrings::Base64, vm.interns);
+    let mut module = Module::new(StaticStrings::Base64, vm.symbols);
 
     for (name, func) in BASE64_FUNCTIONS {
         module.set_attr(*name, Value::ModuleFunction(ModuleFunctions::Base64(*func)), vm);

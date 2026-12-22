@@ -31,7 +31,6 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapObjectRead},
-    intern::StaticStrings,
     modules::pydantic::{
         catalogue::ErrorType,
         json_writer::{InfNan, JsonWriter},
@@ -39,6 +38,7 @@ use crate::{
     },
     py_attrs::PyAttrs,
     string_builder::StringBuilder,
+    symbols::StaticStrings,
     types::{Dict, List, Tuple, TypeRef, str::PyStr},
     value::Value,
 };
@@ -563,7 +563,7 @@ fn errors_list(data: &ValidationErrorData, includes: &Includes, vm: &mut VM<'_>)
 
 /// The `errors()` dict for one line error.
 fn line_dict(line: &ValidationLineError, includes: &Includes, vm: &mut VM<'_>) -> RunResult<Value> {
-    let key = |ss: StaticStrings, vm: &VM<'_>| Value::InternString(vm.interns.intern_static(ss));
+    let key = |ss: StaticStrings, vm: &VM<'_>| Value::Symbol(vm.symbols.get_or_insert_static_symbol(ss));
     let loc: SmallVec<[Value; 2]> = line
         .loc
         .iter()
@@ -748,7 +748,7 @@ fn line_from_dict(entry: &Value, loc_text_since_check: &mut usize, vm: &mut VM<'
     }
     let get = |name: &str, vm: &VM<'_>| {
         dict_of(entry, vm)
-            .get_by_str(name, vm.heap, vm.interns)
+            .get_by_str(name, vm.heap, vm.symbols)
             .map(|value| value.clone_with_heap(vm.heap))
     };
     let type_value = get("type", vm).ok_or_else(|| SimpleException::new_msg(ExcType::KeyError, "type"))?;

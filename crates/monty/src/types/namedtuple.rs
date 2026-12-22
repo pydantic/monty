@@ -41,11 +41,11 @@ use crate::{
         DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput,
         HeapReader,
     },
-    intern::{Interns, StaticStrings, StringId},
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
     py_attrs::{MethodCall, NativeMethod, PyAttrs},
     py_value::PyValue,
     resource_checks::{check_repeat_size, repeated_len},
+    symbols::{StaticStrings, SymbolId, SymbolTable},
     types::{
         BoundMethod, Dict, Slice, Tuple, Type, TypeRef, Union,
         iter::collect_owned_iterable,
@@ -107,7 +107,7 @@ impl NamedTuple {
     /// # Arguments
     ///
     /// * `type_name` - The type name for repr (e.g., "sys.version_info")
-    /// * `field_names` - Field names in order; interned for Monty's internal
+    /// * `field_names` - Field names in order; symbol for Monty's internal
     ///   named tuples, owned heap references for `collections.namedtuple` classes
     /// * `items` - Values corresponding to each field name
     ///
@@ -165,12 +165,12 @@ impl NamedTuple {
 
     /// Returns the type name (e.g., "sys.version_info").
     #[must_use]
-    pub fn name<'a>(&'a self, heap: &'a Heap, interns: &'a Interns) -> &'a str {
-        self.name.as_str(heap, interns)
+    pub fn name<'a>(&'a self, heap: &'a Heap, symbols: &'a SymbolTable) -> &'a str {
+        self.name.as_str(heap, symbols)
     }
 
     /// Returns the type name unresolved, for callers that must produce a
-    /// `Cow` borrowing only `Interns` (error messages formatted after heap
+    /// `Cow` borrowing only `SymbolTable` (error messages formatted after heap
     /// cleanup) rather than a `&str` borrowing this entry too.
     #[must_use]
     pub fn name_either(&self) -> &EitherStr {
@@ -208,14 +208,14 @@ impl NamedTuple {
     ///
     /// Compares field names by actual string content, not just variant type.
     /// This allows lookup to work regardless of whether the field name was
-    /// stored as an interned `StringId` or a heap string reference.
+    /// stored as a `SymbolId` or a heap string reference.
     ///
     /// Returns `Some(value)` if the field exists, `None` otherwise.
     #[must_use]
-    pub fn get_by_name(&self, name_str: &str, heap: &Heap, interns: &Interns) -> Option<&Value> {
+    pub fn get_by_name(&self, name_str: &str, heap: &Heap, symbols: &SymbolTable) -> Option<&Value> {
         self.field_names
             .iter()
-            .position(|field_name| field_name.as_str(heap, interns) == name_str)
+            .position(|field_name| field_name.as_str(heap, symbols) == name_str)
             .map(|idx| &self.items[idx])
     }
 }
@@ -439,7 +439,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
 
     /// The class name (`'Point'`, `'sys.version_info'`), not `'namedtuple'`.
     fn py_type_name(&self, vm: &VM<'h>) -> Cow<'h, str> {
-        self.get(vm.heap).name_either().to_cow(vm.heap, vm.interns)
+        self.get(vm.heap).name_either().to_cow(vm.heap, vm.symbols)
     }
 
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
@@ -589,14 +589,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         };
         let vm = &mut *guard;
 
-        write!(f, "{}(", self.get(vm.heap).name.as_str(vm.heap, vm.interns))?;
+        write!(f, "{}(", self.get(vm.heap).name.as_str(vm.heap, vm.symbols))?;
 
         let len = self.get(vm.heap).items.len();
         for i in 0..len {
             if i > 0 {
                 f.write_str(", ")?;
             }
-            f.write_str(self.get(vm.heap).field_names[i].as_str(vm.heap, vm.interns))?;
+            f.write_str(self.get(vm.heap).field_names[i].as_str(vm.heap, vm.symbols))?;
             f.write_char('=')?;
             let value = self.clone_item(i, vm);
             defer_drop!(value, vm);
@@ -637,14 +637,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
             && let HeapData::NamedTupleClass(class) = vm.heap.get(class_id)
         {
             let value = if static_attr == StaticStrings::DunderDoc {
-                let doc = synthesise_doc(class, vm.heap, vm.interns);
+                let doc = synthesise_doc(class, vm.heap, vm.symbols);
                 Value::from_str(doc, vm.heap)
             } else {
                 class.module().clone_with_heap(vm.heap)
             };
             return Ok(Some(CallResult::Value(value)));
         }
-        if let Some(value) = self.get(vm.heap).get_by_name(attr_name, vm.heap, vm.interns) {
+        if let Some(value) = self.get(vm.heap).get_by_name(attr_name, vm.heap, vm.symbols) {
             Ok(Some(CallResult::Value(value.clone_with_heap(vm.heap))))
         } else if attr.static_string(vm) == Some(StaticStrings::DunderIter) {
             let receiver = self.clone_value(vm.heap);
@@ -656,7 +656,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
             ))))
         } else if self.get(vm.heap).class_id().is_none() && matches!(attr_name, "_make" | "_asdict" | "_replace") {
             Err(ExcType::attribute_error(
-                self.get(vm.heap).name(vm.heap, vm.interns),
+                self.get(vm.heap).name(vm.heap, vm.symbols),
                 attr_name,
             ))
         } else {
@@ -822,10 +822,10 @@ impl<'h> HeapRead<'h, NamedTuple> {
         let mut unexpected: Vec<String> = Vec::new();
         for (key, val) in normalize_kwargs(kwargs, vm) {
             defer_drop!(key, vm);
-            let key_str = key.as_str(vm.heap, vm.interns);
+            let key_str = key.as_str(vm.heap, vm.symbols);
             if let Some(i) = field_names
                 .iter()
-                .position(|f| f.as_str(vm.heap, vm.interns) == key_str)
+                .position(|f| f.as_str(vm.heap, vm.symbols) == key_str)
             {
                 let old = mem::replace(&mut items[i], val);
                 old.drop_with(vm);
@@ -859,7 +859,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
 /// Like `Class`, its own [`HeapId`] is its type identity, so `type(p) is Point`
 /// resolves by reference (see [`type_of`](crate::builtins::type_::builtin_type)).
 ///
-/// Names retain their original interned or heap identities through [`EitherStr`].
+/// Names retain their original symbol or heap identities through [`EitherStr`].
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct NamedTupleClass {
     /// The class name (e.g. `Point`), used for `__name__`, `repr`, and the
@@ -906,8 +906,8 @@ impl NamedTupleClass {
     }
 
     /// The class name, `Point` for `namedtuple('Point', ...)`.
-    pub(crate) fn name<'a>(&'a self, heap: &'a Heap, interns: &'a Interns) -> &'a str {
-        self.name.as_str(heap, interns)
+    pub(crate) fn name<'a>(&'a self, heap: &'a Heap, symbols: &'a SymbolTable) -> &'a str {
+        self.name.as_str(heap, symbols)
     }
 
     /// Owned name identity, including its GC edge when heap allocated.
@@ -939,7 +939,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
     /// via the inherited `tuple.__class_getitem__` (see `limitations/namedtuple.md`).
     fn py_getitem(&self, _key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
         Err(ExcType::type_error_type_not_subscriptable(
-            self.get(vm.heap).name(vm.heap, vm.interns),
+            self.get(vm.heap).name(vm.heap, vm.symbols),
         ))
     }
 
@@ -951,7 +951,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
         Ok(write!(
             f,
             "<class '{}'>",
-            self.get(vm.heap).name.as_str(vm.heap, vm.interns)
+            self.get(vm.heap).name.as_str(vm.heap, vm.symbols)
         )?)
     }
 
@@ -974,7 +974,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
                 vm,
             ),
             Some(StaticStrings::DunderDoc) => {
-                let doc = synthesise_doc(self.get(vm.heap), vm.heap, vm.interns);
+                let doc = synthesise_doc(self.get(vm.heap), vm.heap, vm.symbols);
                 Value::from_str(doc, vm.heap)
             }
             Some(StaticStrings::DunderModule) => self.get(vm.heap).module.clone_with_heap(vm.heap),
@@ -995,7 +995,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
             ),
             _ => {
                 return Err(ExcType::attribute_error_type(
-                    self.get(vm.heap).name.as_str(vm.heap, vm.interns),
+                    self.get(vm.heap).name.as_str(vm.heap, vm.symbols),
                     attr.as_str(vm),
                 ));
             }
@@ -1013,7 +1013,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
         } else {
             args.drop_with(vm);
             Err(ExcType::attribute_error_type(
-                self.get(vm.heap).name.as_str(vm.heap, vm.interns),
+                self.get(vm.heap).name.as_str(vm.heap, vm.symbols),
                 attr.as_str(vm),
             ))
         }
@@ -1108,14 +1108,14 @@ fn concatenate_tuple_items(
 /// trailing comma (`Q(a,)`) — a quirk worth preserving since it is observable.
 /// The result is bounded by the already-tracked field names, so a plain `String`
 /// is safe here (no `StringBuilder` amplification risk).
-fn synthesise_doc(class: &NamedTupleClass, heap: &Heap, interns: &Interns) -> String {
-    let names = class.field_names.iter().map(|n| n.as_str(heap, interns));
+fn synthesise_doc(class: &NamedTupleClass, heap: &Heap, symbols: &SymbolTable) -> String {
+    let names = class.field_names.iter().map(|n| n.as_str(heap, symbols));
     let arg_list = if class.field_names.len() == 1 {
         format!("{},", names.into_iter().next().expect("length checked"))
     } else {
         names.collect::<Vec<_>>().join(", ")
     };
-    format!("{}({})", class.name.as_str(heap, interns), arg_list)
+    format!("{}({})", class.name.as_str(heap, symbols), arg_list)
 }
 
 /// Constructs a [`NamedTuple`] instance by calling a [`NamedTupleClass`].
@@ -1141,7 +1141,7 @@ fn construct_namedtuple(class_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> R
     let n_required = n - defaults.len();
     // Construction errors are reported against the generated `__new__`, e.g.
     // `Point.__new__() missing 1 required positional argument: 'y'`.
-    let func_name = format!("{}.__new__", name.as_str(vm.heap, vm.interns));
+    let func_name = format!("{}.__new__", name.as_str(vm.heap, vm.symbols));
 
     let (pos, kwargs) = args.into_parts();
     let n_pos = pos.len();
@@ -1171,10 +1171,10 @@ fn construct_namedtuple(class_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> R
     let mut leftover: Vec<Value> = Vec::new();
     for (key, val) in normalize_kwargs(kwargs, vm) {
         defer_drop!(key, vm);
-        let key_str = key.as_str(vm.heap, vm.interns);
+        let key_str = key.as_str(vm.heap, vm.symbols);
         match field_names
             .iter()
-            .position(|f| f.as_str(vm.heap, vm.interns) == key_str)
+            .position(|f| f.as_str(vm.heap, vm.symbols) == key_str)
         {
             // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
             Some(i) if slots[i].is_none() => slots[i] = Some(val),
@@ -1208,7 +1208,7 @@ fn construct_namedtuple(class_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> R
     if first_err.is_none() {
         let missing: Vec<&str> = (0..n_required)
             .filter(|&i| slots[i].is_none())
-            .map(|i| field_names[i].as_str(vm.heap, vm.interns))
+            .map(|i| field_names[i].as_str(vm.heap, vm.symbols))
             .collect();
         if !missing.is_empty() {
             first_err = Some(ExcType::type_error_missing_positional_with_names(&func_name, &missing));
@@ -1282,7 +1282,7 @@ fn fields_tuple_from(names: &[EitherStr], vm: &VM<'_>) -> Value {
 fn normalize_kwargs(kwargs: KwargsValues, vm: &mut VM<'_>) -> Vec<(EitherStr, Value)> {
     match kwargs {
         KwargsValues::Empty => Vec::new(),
-        KwargsValues::Inline(kvs) => kvs.into_iter().map(|(id, v)| (EitherStr::Interned(id), v)).collect(),
+        KwargsValues::Inline(kvs) => kvs.into_iter().map(|(id, v)| (EitherStr::Symbol(id), v)).collect(),
         KwargsValues::Pairs(kvs) => kvs.into_iter().map(|(k, v)| (take_key(k, vm), v)).collect(),
         // drop-lint: ignore call types::dict::DictIntoIter — TODO: triage refcount finding.
         KwargsValues::Dict(dict) => dict.into_iter().map(|(k, v)| (take_key(k, vm), v)).collect(),
@@ -1293,7 +1293,7 @@ fn normalize_kwargs(kwargs: KwargsValues, vm: &mut VM<'_>) -> Vec<(EitherStr, Va
 fn take_key(key: Value, vm: &mut VM<'_>) -> EitherStr {
     let either = key
         .clone_either_str(vm.heap)
-        .unwrap_or(EitherStr::Interned(StringId::EMPTY));
+        .unwrap_or(EitherStr::Symbol(SymbolId::EMPTY));
     key.drop_with(vm);
     either
 }
@@ -1353,7 +1353,7 @@ impl<'heap> PyAttrs<'heap> for PyNamedTupleImpl {
         if this.get(vm.heap).class_id().is_none() {
             args.drop_with(vm);
             return Err(ExcType::attribute_error(
-                this.get(vm.heap).name(vm.heap, vm.interns),
+                this.get(vm.heap).name(vm.heap, vm.symbols),
                 "_asdict",
             ));
         }
@@ -1369,7 +1369,7 @@ impl<'heap> PyAttrs<'heap> for PyNamedTupleImpl {
         if this.get(vm.heap).class_id().is_none() {
             args.drop_with(vm);
             return Err(ExcType::attribute_error(
-                this.get(vm.heap).name(vm.heap, vm.interns),
+                this.get(vm.heap).name(vm.heap, vm.symbols),
                 "_replace",
             ));
         }
@@ -1382,7 +1382,7 @@ impl<'heap> PyAttrs<'heap> for PyNamedTupleImpl {
             make_namedtuple(id, vm, args).map(CallResult::Value)
         } else {
             args.drop_with(vm);
-            Err(ExcType::attribute_error_type(&class.name(vm.heap, vm.interns), "_make"))
+            Err(ExcType::attribute_error_type(&class.name(vm.heap, vm.symbols), "_make"))
         }
     }
 }

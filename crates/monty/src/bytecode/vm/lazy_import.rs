@@ -12,7 +12,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     function::LazyImportSpec,
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
-    intern::{FunctionId, Interns, StringId},
+    symbols::{FunctionId, SymbolId, SymbolTable},
     types::{Module, Set, str::PyStr},
     value::Value,
 };
@@ -21,10 +21,10 @@ use crate::{
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct LazyImports {
     /// Dotted imports require these children to be modules.
-    children: BTreeMap<(StringId, StringId), StringId>,
+    children: BTreeMap<(SymbolId, SymbolId), SymbolId>,
     /// Module paths implied by `from` imports; a finder miss is an attribute miss.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    from_children: BTreeSet<(StringId, StringId)>,
+    from_children: BTreeSet<(SymbolId, SymbolId)>,
     targets: BTreeMap<String, PendingTargets>,
 }
 
@@ -32,7 +32,7 @@ pub(crate) struct LazyImports {
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 struct PendingTargets {
     module: bool,
-    attributes: BTreeSet<StringId>,
+    attributes: BTreeSet<SymbolId>,
 }
 
 impl PendingTargets {
@@ -48,7 +48,7 @@ impl LazyImports {
     }
 
     /// Clears one target without disturbing other declarations for the same module.
-    fn remove_target(&mut self, module: &str, attribute: Option<StringId>) {
+    fn remove_target(&mut self, module: &str, attribute: Option<SymbolId>) {
         if let Some(targets) = self.targets.get_mut(module) {
             if let Some(attribute) = attribute {
                 targets.attributes.remove(&attribute);
@@ -66,10 +66,10 @@ impl LazyImports {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(in crate::bytecode) enum LazyBinding {
     Slot(u16),
-    Name(StringId),
+    Name(SymbolId),
     /// Kept for dumps that did not retain dynamic attribute names.
     Detached,
-    Attribute(StringId),
+    Attribute(SymbolId),
 }
 
 impl<'h> VM<'h> {
@@ -79,7 +79,7 @@ impl<'h> VM<'h> {
         if locals.is_some_and(|id| globals != FrameGlobals::Dict(id)) {
             Err(SimpleException::new_msg(ExcType::SyntaxError, "'lazy import' is only allowed at module level").into())
         } else {
-            if let Some(spec) = self.interns.get_function(resolver).lazy_import.as_deref() {
+            if let Some(spec) = self.symbols.get_function(resolver).lazy_import.as_deref() {
                 self.register_lazy_import(spec)?;
             }
             self.push(Value::LazyImport(resolver));
@@ -104,16 +104,16 @@ impl<'h> VM<'h> {
         let HeapData::Module(parent) = self.heap.get(id) else {
             unreachable!("lazy child lookup requires a module");
         };
-        let name = parent.name_str(self.interns);
-        let Some(child_id) = self.interns.get_string_id_by_name(attr.as_str(self)) else {
+        let name = parent.name_str(self.symbols);
+        let Some(child_id) = self.symbols.get_symbol_id_by_name(attr.as_str(self)) else {
             return Ok(None);
         };
         let key = self
-            .interns
-            .get_string_id_by_name(name)
+            .symbols
+            .get_symbol_id_by_name(name)
             .map(|parent| (parent, child_id));
         if let Some(path) = key.and_then(|key| self.lazy_imports.children.get(&key)) {
-            let path = self.interns.get_str(*path);
+            let path = self.symbols.get_str(*path);
             let native = parent.id().is_none();
             self.import_lazy_submodule(id, path)
                 .unwrap_or_else(|| {
@@ -129,7 +129,7 @@ impl<'h> VM<'h> {
                     .get(name)
                     .is_some_and(|targets| targets.attributes.contains(&child_id)))
         {
-            self.probe_lazy_submodule(id, self.interns.get_str(child_id))
+            self.probe_lazy_submodule(id, self.symbols.get_str(child_id))
         } else {
             Ok(None)
         }
@@ -138,25 +138,25 @@ impl<'h> VM<'h> {
     /// Whether this module still has a deferred attribute on its parent package.
     pub(super) fn is_pending_lazy_child(&self, name: &str) -> bool {
         (!self.lazy_imports.children.is_empty() || !self.lazy_imports.from_children.is_empty())
-            && child_key(name, self.interns).is_some_and(|key| {
+            && child_key(name, self.symbols).is_some_and(|key| {
                 self.lazy_imports.children.contains_key(&key) || self.lazy_imports.from_children.contains(&key)
             })
     }
 
     /// A non-package loaded through a deferred attribute cannot in turn defer a descendant.
     pub(super) fn check_lazy_descendant(&self, name: &str, id: HeapId) -> RunResult<()> {
-        let Some(parent) = self.interns.get_string_id_by_name(name) else {
+        let Some(parent) = self.symbols.get_symbol_id_by_name(name) else {
             return Ok(());
         };
         if let Some((&(owner, _), &path)) = self
             .lazy_imports
             .children
-            .range((parent, StringId::from_index(0))..)
+            .range((parent, SymbolId::from_index(0))..)
             .next()
             && owner == parent
             && let HeapData::Module(module) = self.heap.get(id)
         {
-            self.check_lazy_package(module, self.interns.get_str(path))
+            self.check_lazy_package(module, self.symbols.get_str(path))
         } else {
             Ok(())
         }
@@ -169,10 +169,10 @@ impl<'h> VM<'h> {
         }
         self.lazy_imports.remove_target(name, None);
         if let Some((parent, child)) = name.rsplit_once('.')
-            && let Some(child_id) = self.interns.get_string_id_by_name(child)
+            && let Some(child_id) = self.symbols.get_symbol_id_by_name(child)
         {
             self.lazy_imports.remove_target(parent, Some(child_id));
-            if let Some(parent_id) = self.interns.get_string_id_by_name(parent) {
+            if let Some(parent_id) = self.symbols.get_symbol_id_by_name(parent) {
                 self.lazy_imports.children.remove(&(parent_id, child_id));
                 self.lazy_imports.from_children.remove(&(parent_id, child_id));
             }
@@ -200,7 +200,7 @@ impl<'h> VM<'h> {
         &mut self,
         resolver: FunctionId,
         dict: HeapId,
-        name: StringId,
+        name: SymbolId,
     ) -> RunResult<Option<CallResult>> {
         let binding = LazyBinding::Attribute(name);
         if self.current_frame.bytecode.get(self.instruction_ip) == Some(&(Opcode::LoadAttrImport as u8))
@@ -229,7 +229,7 @@ impl<'h> VM<'h> {
         for (index, (module, attribute)) in targets.enumerate() {
             vm.heap.tracker().check_memory_time_every(index)?;
             if attribute.is_some() || vm.loaded_lazy_module(module).is_none() {
-                let suffix = attribute.map_or("", |attribute| vm.interns.get_str(attribute));
+                let suffix = attribute.map_or("", |attribute| vm.symbols.get_str(attribute));
                 let name = vm.copy_lazy_path(module, suffix)?;
                 names.add(Value::from_str(name, vm.heap), vm)?;
             }
@@ -258,7 +258,7 @@ impl<'h> VM<'h> {
 
     /// Indexes each unloaded prefix on its parent. Relative paths may need new string IDs.
     fn register_lazy_children(&mut self, spec: &LazyImportSpec, module: &str) -> RunResult<()> {
-        let relative = self.interns.get_str(spec.module).starts_with('.');
+        let relative = self.symbols.get_str(spec.module).starts_with('.');
         if relative && !module.split('.').all(is_identifier) {
             // A dynamic __package__ can be invalid. Leave its error to the resolver.
             return Ok(());
@@ -276,13 +276,13 @@ impl<'h> VM<'h> {
                         self.heap.tracker().check_allocation(64)?;
                         self.lazy_imports.from_children.insert(key);
                     }
-                } else if let Some(key) = child_key(path, self.interns)
+                } else if let Some(key) = child_key(path, self.symbols)
                     && !self.lazy_imports.children.contains_key(&key)
                 {
                     self.heap.tracker().check_allocation(64)?;
                     let id = self
-                        .interns
-                        .get_string_id_by_name(path)
+                        .symbols
+                        .get_symbol_id_by_name(path)
                         .expect("compiled submodule path");
                     self.lazy_imports.children.insert(key, id);
                 }
@@ -292,19 +292,19 @@ impl<'h> VM<'h> {
         Ok(())
     }
 
-    /// Interns a resolved package component that may not appear in the source.
-    fn lazy_name_id(&self, name: &str) -> RunResult<StringId> {
-        if let Some(id) = self.interns.get_string_id_by_name(name) {
+    /// Registers a resolved package component that may not appear in the source.
+    fn lazy_name_id(&self, name: &str) -> RunResult<SymbolId> {
+        if let Some(id) = self.symbols.get_symbol_id_by_name(name) {
             Ok(id)
         } else {
             self.heap.tracker().check_allocation(name.len().saturating_add(64))?;
-            Ok(self.interns.intern_runtime(name))
+            Ok(self.symbols.get_or_insert_symbol(name))
         }
     }
 
     /// A relative target may have no package. Leave its error for the first use.
     fn lazy_target_module(&mut self, spec: &LazyImportSpec) -> RunResult<Option<String>> {
-        let path = self.interns.get_str(spec.module);
+        let path = self.symbols.get_str(spec.module);
         let suffix = path.trim_start_matches('.');
         let level = path.len() - suffix.len();
         let (base, suffix) = if level == 0 {
@@ -347,11 +347,11 @@ impl<'h> VM<'h> {
     }
 
     /// Tests for an available target without running a descriptor or a lazy import.
-    fn lazy_target_loaded(&self, module: &str, attribute: Option<StringId>) -> bool {
+    fn lazy_target_loaded(&self, module: &str, attribute: Option<SymbolId>) -> bool {
         self.loaded_lazy_module(module).is_some_and(|id| {
             attribute.is_none_or(|attribute| match self.heap.get(id) {
                 HeapData::Module(module) => module
-                    .peek_attr(self.interns.get_str(attribute), self)
+                    .peek_attr(self.symbols.get_str(attribute), self)
                     .is_some_and(|value| !matches!(value, Value::LazyImport(_))),
                 _ => false,
             })
@@ -360,14 +360,14 @@ impl<'h> VM<'h> {
 
     #[cold]
     fn start_lazy_import(&mut self, resolver: FunctionId, binding: LazyBinding, dict: Option<HeapId>) -> RunResult<()> {
-        let function = self.interns.get_function(resolver);
+        let function = self.symbols.get_function(resolver);
         if self
             .suspended_frames
             .iter()
             .chain(iter::once(&self.current_frame))
             .any(|frame| is_resolving(frame, resolver, binding, dict))
         {
-            let name = self.interns.get_str(function.name.name_id);
+            let name = self.symbols.get_str(function.name.name_id);
             return Err(SimpleException::new_msg(
                 ExcType::ImportError,
                 format!("cannot resolve circular lazy import '{name}'"),
@@ -390,7 +390,7 @@ impl<'h> VM<'h> {
     /// Installs the imported value only if code run during the import did not rebind the name.
     pub(super) fn finish_lazy_import(&mut self, binding: LazyBinding, value: &Value) -> RunResult<()> {
         let resolver = self.current_frame.function_id.expect("lazy import has a resolver");
-        if let Some(spec) = self.interns.get_function(resolver).lazy_import.as_deref() {
+        if let Some(spec) = self.symbols.get_function(resolver).lazy_import.as_deref() {
             if spec.binds_root {
                 self.check_lazy_root(spec, value)?;
             } else if !self.lazy_imports.targets.is_empty()
@@ -432,7 +432,7 @@ impl<'h> VM<'h> {
 
     /// A file package can defer its child; a native or host module needs a module-valued attribute.
     fn check_lazy_root(&self, spec: &LazyImportSpec, value: &Value) -> RunResult<()> {
-        let path = self.interns.get_str(spec.module);
+        let path = self.symbols.get_str(spec.module);
         let (root, rest) = path.split_once('.').expect("unaliased dotted import");
         let child = rest.split_once('.').map_or(rest, |(child, _)| child);
         if let Some(module) = value.get_as::<Module>(self.heap) {
@@ -463,12 +463,12 @@ impl<'h> VM<'h> {
     }
 }
 
-/// Interned parent and leaf identifiers for an absolute submodule path.
-fn child_key(path: &str, interns: &Interns) -> Option<(StringId, StringId)> {
+/// Symbol IDs for parent and leaf identifiers for an absolute submodule path.
+fn child_key(path: &str, symbols: &SymbolTable) -> Option<(SymbolId, SymbolId)> {
     let (parent, child) = path.rsplit_once('.')?;
     Some((
-        interns.get_string_id_by_name(parent)?,
-        interns.get_string_id_by_name(child)?,
+        symbols.get_symbol_id_by_name(parent)?,
+        symbols.get_symbol_id_by_name(child)?,
     ))
 }
 

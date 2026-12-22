@@ -10,9 +10,9 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapId, HeapItem, HeapObjectRead, HeapRead},
-    intern::StaticStrings,
     modules::copy::{Memo, PyDeepCopy, deep_copy},
     py_attrs::{self, AttrDef, ClassMethodCall, MethodCall, NativeMethod},
+    symbols::StaticStrings,
     types::{
         BoundMethod, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
         instance::{is_method_value, namespace_member},
@@ -49,7 +49,7 @@ pub(crate) fn super_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let unbound = Value::None;
     let (start, receiver) = if let Some(start) = start {
         let start_type = TypeRef::from_value(start, vm.heap).ok_or_else(|| {
-            let got = start.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
+            let got = start.py_type(vm).cpython_arg_name(vm.heap, vm.symbols);
             ExcType::type_error_bad_arg_pos("super", 1, "a type", got)
         })?;
         (start_type, receiver.as_ref().unwrap_or(&unbound))
@@ -111,9 +111,9 @@ fn supercheck(start: TypeRef, receiver: &Value, vm: &VM<'_>) -> RunResult<TypeRe
     if actual.is_subclass_of(start, vm.heap) {
         Ok(actual)
     } else {
-        let start_name = start.name(vm.heap, vm.interns);
+        let start_name = start.name(vm.heap, vm.symbols);
         let (kind, ty) = class_receiver.map_or(("instance of", actual), |ty| ("type", ty));
-        let name = ty.name(vm.heap, vm.interns);
+        let name = ty.name(vm.heap, vm.symbols);
         Err(ExcType::type_error(format!(
             "super(type, obj): obj ({kind} {name}) is not an instance or subtype of type ({start_name})."
         )))
@@ -155,7 +155,7 @@ impl<'h> HeapRead<'h, Super> {
             for ty in receiver_type.mro(vm.heap).skip_while(|&ty| ty != start).skip(1) {
                 match ty {
                     TypeRef::Class(id) => {
-                        if let Some(member) = namespace_member(id, name, vm.heap, vm.interns) {
+                        if let Some(member) = namespace_member(id, name, vm.heap, vm.symbols) {
                             let value = member.clone_with_heap(vm.heap);
                             return Some(self.bind_value(value, name, receiver_type, vm));
                         }
@@ -259,7 +259,7 @@ impl<'h> HeapRead<'h, Super> {
 impl<'h> PyDeepCopy<'h> for HeapRead<'h, Super> {
     #[inline(never)]
     fn py_deep_copy(&self, _source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
-        let attr = PyStr::Interned(vm.interns.intern_static(StaticStrings::DunderDeepcopy));
+        let attr = PyStr::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::DunderDeepcopy));
         let hook = match self
             .getattr(&attr, vm)
             .and_then(|result| result.map(|result| result.require_synchronous(vm)).transpose())
@@ -305,9 +305,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Super> {
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         let proxy = self.get(vm.heap);
-        let name = proxy.start.borrow().name(vm.heap, vm.interns);
+        let name = proxy.start.borrow().name(vm.heap, vm.symbols);
         if let Some(receiver_type) = proxy.receiver_type.map(OwnedTypeRef::borrow) {
-            let receiver_name = receiver_type.name(vm.heap, vm.interns);
+            let receiver_name = receiver_type.name(vm.heap, vm.symbols);
             write!(f, "<super: <class '{name}'>, <{receiver_name} object>>")?;
         } else {
             write!(f, "<super: <class '{name}'>, NULL>")?;

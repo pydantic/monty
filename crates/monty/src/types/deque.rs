@@ -15,13 +15,13 @@ use crate::{
         DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadMut,
         HeapReadOutput,
     },
-    intern::StaticStrings,
     modules::copy::{Memo, PyDeepCopy, deep_copy},
     py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::{
         check_estimated_size, check_repeat_size, check_value_buffer_growth, repeated_len, try_vec_with_capacity,
     },
+    symbols::StaticStrings,
     types::{
         LazyHeapSet, Type, TypeRef,
         repr::repr_items_fmt,
@@ -430,7 +430,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
 
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         value.drop_with(vm);
-        let type_name = self.py_type(vm).name(vm.heap, vm.interns);
+        let type_name = self.py_type(vm).name(vm.heap, vm.symbols);
         if name.static_string(vm) == Some(StaticStrings::Maxlen) {
             Err(ExcType::attribute_error_not_writable("maxlen", &type_name))
         } else {

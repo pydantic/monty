@@ -34,8 +34,8 @@ use super::{
 
 pub(super) static IMMEDIATE: LazyLock<Regex> = LazyLock::new(|| {
     regex(concat!(
-        r"\A(?:(?:value::)?Value::(?:None|Undefined|NotImplemented|Bool\(.+\)|Int\(.+\)|Float\(.+\)|InternString\(.+\))",
-        r"|(?:value::)?EitherStr::Interned\(.+\)|(?:args::)?ArgValues::Empty)\z"
+        r"\A(?:(?:value::)?Value::(?:None|Undefined|NotImplemented|Bool\(.+\)|Int\(.+\)|Float\(.+\)|Symbol\(.+\))",
+        r"|(?:value::)?EitherStr::Symbol\(.+\)|(?:args::)?ArgValues::Empty)\z"
     ))
 });
 static SCALAR: LazyLock<Regex> = LazyLock::new(|| regex(r"\Aconst (?:true|false|\d+(?:_\w+)?)\z"));

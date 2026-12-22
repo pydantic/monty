@@ -506,7 +506,7 @@ impl FormatArgument<'_> {
         let _ = write!(text, "format argument");
         if let Some(key) = self.key {
             let _ = write!(text, " ");
-            if let Some(key) = key.as_str_heap(vm.heap, vm.interns) {
+            if let Some(key) = key.as_str_heap(vm.heap, vm.symbols) {
                 let _ = write!(text, "{}", StringRepr(key));
             } else if let Some(key) = key.as_bytes(vm) {
                 let _ = bytes_repr_fmt(key, &mut text);

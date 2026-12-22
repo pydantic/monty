@@ -20,8 +20,8 @@ use crate::{
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
-    intern::StaticStrings,
     py_attrs::PyAttrs,
+    symbols::StaticStrings,
     types::{
         Dict, LazyHeapSet, NamedTuple, PyTrait, Tuple, Type, TypeRef,
         hash_table::{PyHashTable, Slot, TableEntry, TableProbe, TableSource},
@@ -424,12 +424,12 @@ impl<'h> HeapObjectRead<'h, LruCache> {
             count_value(this.cache.len() as u64),
         ];
         let info = NamedTuple::new(
-            EitherStr::Interned(vm.interns.intern_static(StaticStrings::CacheInfoName)),
+            EitherStr::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::CacheInfoName)),
             vec![
-                EitherStr::Interned(vm.interns.intern_static(StaticStrings::Hits)),
-                EitherStr::Interned(vm.interns.intern_static(StaticStrings::Misses)),
-                EitherStr::Interned(vm.interns.intern_static(StaticStrings::Maxsize)),
-                EitherStr::Interned(vm.interns.intern_static(StaticStrings::Currsize)),
+                EitherStr::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::Hits)),
+                EitherStr::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::Misses)),
+                EitherStr::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::Maxsize)),
+                EitherStr::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::Currsize)),
             ],
             items,
         );
@@ -450,11 +450,11 @@ impl<'h> HeapObjectRead<'h, LruCache> {
         let this = self.get(vm.heap);
         let pairs = vec![
             (
-                Value::InternString(vm.interns.intern_static(StaticStrings::Maxsize)),
+                Value::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::Maxsize)),
                 maxsize_value(this.maxsize),
             ),
             (
-                Value::InternString(vm.interns.intern_static(StaticStrings::Typed)),
+                Value::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::Typed)),
                 Value::Bool(this.typed),
             ),
         ];

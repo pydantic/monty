@@ -31,7 +31,7 @@ use crate::{
         ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput,
         HeapReader,
     },
-    intern::StaticStrings,
+    symbols::StaticStrings,
     types::{
         LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef, Union, instance::class_name, key_hash::hash_or_culprit,
         repr::repr_should_truncate, str::PyStr, tuple::TupleVec,
@@ -866,9 +866,9 @@ pub(crate) fn repr_type_arg(
             None => Ok(f.write_str(ty.name())?),
         },
         Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::Class(_) => Ok(f.write_str(&class_name(*id, vm.heap, vm.interns))?),
-            HeapData::NamedTupleClass(class) => Ok(f.write_str(class.name(vm.heap, vm.interns))?),
-            HeapData::HostClassType(class) => Ok(f.write_str(class.name(vm.heap, vm.interns))?),
+            HeapData::Class(_) => Ok(f.write_str(&class_name(*id, vm.heap, vm.symbols))?),
+            HeapData::NamedTupleClass(class) => Ok(f.write_str(class.name(vm.heap, vm.symbols))?),
+            HeapData::HostClassType(class) => Ok(f.write_str(class.name(vm.heap, vm.symbols))?),
             _ => item.py_repr_fmt(f, vm, heap_ids),
         },
         _ => item.py_repr_fmt(f, vm, heap_ids),

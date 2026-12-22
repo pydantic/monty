@@ -43,9 +43,9 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
     heap::{ContainsHeap, DropGuard, DropWithContext, Heap},
-    intern::StaticStrings,
     modules::ModuleFunctions,
     string_builder::BytesBuilder,
+    symbols::StaticStrings,
     types::{
         BoundedCompileError, Module, RePattern, Type,
         re_pattern::{extract_count, extract_maxsplit},
@@ -115,7 +115,7 @@ pub(crate) enum ReFunctions {
 /// Creates the `re` module: every [`ReFunctions`] variant plus the flag
 /// constants.
 pub fn create_module(vm: &mut VM<'_>) -> Module {
-    let mut module = Module::new(StaticStrings::Re, vm.interns);
+    let mut module = Module::new(StaticStrings::Re, vm.symbols);
 
     // Functions
     module.set_attr(
@@ -332,8 +332,8 @@ fn call_split(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Argument shape for `re.sub(pattern, repl, string, count=0, flags=0)`.
 ///
 /// `pattern` / `string` need `static_string =` overrides because the `Pattern` /
-/// `String` interner entries are taken (by the `re.Pattern` class name and
-/// `match.string`); the interned text is still `"pattern"` / `"string"`.
+/// `String` symbol table entries are taken (by the `re.Pattern` class name and
+/// `match.string`); the symbol text is still `"pattern"` / `"string"`.
 ///
 /// Every field is a raw `Value`: CPython's `def` binding never type-checks, so all
 /// coercion happens in the body, in CPython's error order.

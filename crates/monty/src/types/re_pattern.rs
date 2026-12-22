@@ -28,10 +28,10 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{HEAP_ENTRY_SIZE, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
-    intern::StaticStrings,
     modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, SubStep, VERBOSE, finish_sub},
     py_attrs::PyAttrs,
     string_builder::{BytesBuilder, StringBuilder},
+    symbols::StaticStrings,
     types::{
         LazyHeapSet, List, PyTrait, ReMatch, Tuple, Type, TypeRef,
         re_syntax::{self, Replacement},
@@ -716,10 +716,7 @@ impl HeapItem for RePattern {
 
 /// Argument shape for `Pattern.sub(repl, string, count=0)`.
 ///
-/// `string` uses `static_string = "StringAttr"` because `StringAttr` is the
-/// `StaticStrings` entry that interns `"string"` (the bare `String` variant
-/// is taken by the `re.Pattern.string` attribute name in CPython's class
-/// hierarchy).
+/// [`StaticStrings::StringAttr`] represents the keyword `string`.
 #[derive(FromArgs)]
 #[from_args(name = "sub", style = c_named, at_most_total)]
 struct PatternSubArgs {

@@ -33,13 +33,13 @@ use crate::{
     hash::{HashValue, hash_python_str},
     heap::{DropGuard, DropWithContext, Heap, HeapObjectRead, HeapReader},
     identity::Identity,
-    intern::{StaticStrings, StringId},
     percent_format::percent_format,
     py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::{check_estimated_size, repeated_len},
     str_format::{str_format, str_format_map},
     string_builder::StringBuilder,
+    symbols::{StaticStrings, SymbolId},
     types::{
         LazyHeapSet, Slice, Tuple, Type, TypeRef,
         list::ListBuilder,
@@ -58,7 +58,7 @@ const SHORT_SCAN_BYTES: usize = 64;
 /// Heap reads keep the receiver available across calls such as `__index__` without
 /// holding a Rust borrow of its text during Python execution.
 pub(crate) enum PyStr<'h> {
-    Interned(StringId),
+    Symbol(SymbolId),
     Inline(InlineStr),
     Heap(HeapObjectRead<'h, HeapStr>),
 }
@@ -80,7 +80,7 @@ impl<'h> PyStr<'h> {
         defer_drop!(errors, vm);
         if encoding.is_none() && errors.is_none() {
             return match object {
-                None => Ok(Value::InternString(StringId::EMPTY)),
+                None => Ok(Value::Symbol(SymbolId::EMPTY)),
                 Some(v) => v.py_str(vm),
             };
         }
@@ -90,7 +90,7 @@ impl<'h> PyStr<'h> {
         str_ctor_arg_check(errors.as_ref(), "errors", vm)?;
         let Some(object) = object else {
             // A missing object wins over the decoding args: `str(encoding='utf-8')` is ''.
-            return Ok(Value::InternString(StringId::EMPTY));
+            return Ok(Value::Symbol(SymbolId::EMPTY));
         };
         if object.is_str(vm.heap) {
             return Err(ExcType::type_error_decoding_str_not_supported());
@@ -108,7 +108,7 @@ impl<'h> PyStr<'h> {
     /// Extracts a string without copying its contents.
     pub(crate) fn from_value(value: &Value, vm: &VM<'h>) -> Option<Self> {
         match value {
-            Value::InternString(id) => Some(Self::Interned(*id)),
+            Value::Symbol(id) => Some(Self::Symbol(*id)),
             Value::InlineString(text) => Some(Self::Inline(*text)),
             Value::Ref(id) => vm.heap.read_as(*id).map(Self::Heap),
             _ => None,
@@ -118,37 +118,37 @@ impl<'h> PyStr<'h> {
     /// Retains the string for storage beyond this scoped view.
     pub(crate) fn clone_value(&self, heap: &HeapReader<'h>) -> Value {
         match self {
-            Self::Interned(id) => Value::InternString(*id),
+            Self::Symbol(id) => Value::Symbol(*id),
             Self::Inline(text) => Value::InlineString(*text),
             Self::Heap(value) => value.clone_value(heap),
         }
     }
 
-    /// Resolves a computed attribute name against existing interned names, without inserting it.
+    /// Resolves a computed attribute name against existing symbol names, without inserting it.
     #[must_use]
-    pub(crate) fn resolve_interned(self, vm: &VM<'h>) -> Self {
-        if !matches!(self, Self::Interned(_))
-            && let Some(id) = vm.interns.get_string_id_by_name(self.as_str(vm))
+    pub(crate) fn resolve_symbol(self, vm: &VM<'h>) -> Self {
+        if !matches!(self, Self::Symbol(_))
+            && let Some(id) = vm.symbols.get_symbol_id_by_name(self.as_str(vm))
         {
-            Self::Interned(id)
+            Self::Symbol(id)
         } else {
             self
         }
     }
 
-    /// Matches a parameter name, retaining the fast path for two interned strings.
-    pub(crate) fn matches(&self, target: StringId, vm: &VM<'h>) -> bool {
+    /// Matches a parameter name, retaining the fast path for two symbols.
+    pub(crate) fn matches(&self, target: SymbolId, vm: &VM<'h>) -> bool {
         match self {
-            Self::Interned(id) => *id == target,
-            Self::Inline(text) => text.as_bytes() == vm.interns.get_str(target).as_bytes(),
-            Self::Heap(_) => self.as_str(vm) == vm.interns.get_str(target),
+            Self::Symbol(id) => *id == target,
+            Self::Inline(text) => text.as_bytes() == vm.symbols.get_str(target).as_bytes(),
+            Self::Heap(_) => self.as_str(vm) == vm.symbols.get_str(target),
         }
     }
 
-    /// Recognizes builtin names without allocating or growing the interner.
+    /// Recognizes builtin names without allocating or growing the symbol table.
     pub(crate) fn static_string(&self, vm: &VM<'h>) -> Option<StaticStrings> {
         match self {
-            Self::Interned(id) => vm.interns.static_string(*id),
+            Self::Symbol(id) => vm.symbols.static_string(*id),
             Self::Inline(text) => StaticStrings::from_str(text.as_str()).ok(),
             Self::Heap(_) => StaticStrings::from_str(self.as_str(vm)).ok(),
         }
@@ -157,7 +157,7 @@ impl<'h> PyStr<'h> {
     fn access_cache<'s>(&'s self, vm: &'s VM<'h>) -> Option<&'s AccessCache> {
         match self {
             Self::Heap(string) => Some(&string.get(vm.heap).access_cache),
-            Self::Interned(id) => vm.interns.str_access_cache(*id, vm.heap.tracker()),
+            Self::Symbol(id) => vm.symbols.str_access_cache(*id, vm.heap.tracker()),
             Self::Inline(_) => None,
         }
     }
@@ -166,7 +166,7 @@ impl<'h> PyStr<'h> {
     fn is_ascii(&self, vm: &VM<'h>) -> bool {
         match self {
             PyStr::Heap(heap_string) => heap_string.get(vm.heap).is_ascii(),
-            PyStr::Interned(id) => vm.interns.str_is_ascii(*id),
+            PyStr::Symbol(id) => vm.symbols.str_is_ascii(*id),
             PyStr::Inline(text) => text.is_ascii(),
         }
     }
@@ -185,7 +185,7 @@ impl<'h> PyStr<'h> {
     fn known_char_len(&self, vm: &VM<'h>) -> Option<usize> {
         match self {
             Self::Heap(value) => value.get(vm.heap).known_char_len(),
-            Self::Interned(id) => vm.interns.known_str_char_len(*id),
+            Self::Symbol(id) => vm.symbols.known_str_char_len(*id),
             Self::Inline(text) => Some(text.char_len()),
         }
     }
@@ -194,9 +194,9 @@ impl<'h> PyStr<'h> {
         let check_time = || vm.heap.tracker().check_time();
         match self {
             Self::Heap(value) => Ok(value.get(vm.heap).checked_char_len(check_time)?),
-            Self::Interned(id) => match vm.interns.known_str_char_len(*id) {
+            Self::Symbol(id) => match vm.symbols.known_str_char_len(*id) {
                 Some(len) => Ok(len),
-                None => Ok(fast_offsets::count_chars(vm.interns.get_str(*id), check_time)?),
+                None => Ok(fast_offsets::count_chars(vm.symbols.get_str(*id), check_time)?),
             },
             Self::Inline(text) => Ok(text.char_len()),
         }
@@ -364,7 +364,7 @@ impl<'h> PyStr<'h> {
     /// Borrows the text only for the duration of the heap borrow.
     pub(crate) fn as_str<'a>(&'a self, vm: &'a VM<'h>) -> &'a str {
         match self {
-            Self::Interned(id) => vm.interns.get_str(*id),
+            Self::Symbol(id) => vm.symbols.get_str(*id),
             Self::Inline(text) => text.as_str(),
             Self::Heap(heap_string) => heap_string.get(vm.heap).as_str(),
         }
@@ -374,7 +374,7 @@ impl<'h> PyStr<'h> {
 impl PyObjectIdentity for PyStr<'_> {
     fn py_identity(&self) -> Identity {
         match self {
-            Self::Interned(id) => Identity::InternString(id.index()),
+            Self::Symbol(id) => Identity::Symbol(id.index()),
             Self::Inline(text) => Identity::InlineString(*text),
             Self::Heap(heap_string) => heap_string.py_identity(),
         }
@@ -388,7 +388,7 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
 
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         match self {
-            Self::Interned(id) => Ok(CallResult::Value(StringIterator::from_intern(*id, vm))),
+            Self::Symbol(id) => Ok(CallResult::Value(StringIterator::from_symbol(*id, vm))),
             Self::Inline(text) => Ok(CallResult::Value(StringIterator::from_inline(*text, vm))),
             Self::Heap(heap_string) => Ok(CallResult::Value(StringIterator::from_heap(
                 heap_string.id(),
@@ -400,7 +400,7 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         match self {
-            Self::Interned(id) => Ok(Some(vm.interns.str_hash(*id))),
+            Self::Symbol(id) => Ok(Some(vm.symbols.str_hash(*id))),
             Self::Inline(text) => Ok(Some(hash_python_str(text.as_str()))),
             Self::Heap(heap_string) => Ok(Some(heap_string.get(vm.heap).hash())),
         }
@@ -510,7 +510,7 @@ fn ctor_str_arg<'a>(arg: Option<&'a Value>, default: &'a str, vm: &'a VM<'_>) ->
 impl Value {
     /// Creates a Python string from Rust text.
     ///
-    /// Zero- and one-byte inputs use reserved `InternString` IDs directly, with no interner access.
+    /// Zero- and one-byte inputs use reserved symbol IDs without looking up their text.
     /// Inputs of 2–15 bytes use `InlineString`.
     /// Longer inputs use `HeapStr`, moving owned text into storage when possible.
     pub(crate) fn from_str(text: impl AsRef<str> + Into<Box<str>>, heap: &Heap) -> Self {
@@ -521,8 +521,8 @@ impl Value {
     fn from_str_with_ascii(text: impl AsRef<str> + Into<Box<str>>, ascii: Option<bool>, heap: &Heap) -> Self {
         let bytes = text.as_ref().as_bytes();
         match bytes.len() {
-            0 => Self::InternString(StringId::EMPTY),
-            1 => Self::InternString(StringId::from_ascii(bytes[0])),
+            0 => Self::Symbol(SymbolId::EMPTY),
+            1 => Self::Symbol(SymbolId::from_ascii(bytes[0])),
             2..=InlineStr::CAPACITY => {
                 let text = text.as_ref();
                 let inline = InlineStr::with_ascii(text, ascii).expect("length checked above");
@@ -597,7 +597,7 @@ fn repeat_str<'h>(value: &PyStr<'h>, count: usize, vm: &VM<'h>) -> RunResult<Val
     // drop-lint: ignore drop RunError -- TODO: triage
     let total = repeated_len(text.len(), count, 1).map_err(|_| ExcType::repeated_string_too_long())?;
     if total == 0 {
-        return Ok(Value::InternString(StringId::EMPTY));
+        return Ok(Value::Symbol(SymbolId::EMPTY));
     }
     if total <= InlineStr::CAPACITY {
         return Value::from_str_fragments(iter::repeat_n(text, count), None, vm.heap);
@@ -2127,7 +2127,7 @@ pub(crate) fn str_isidentifier(s: &str) -> bool {
 /// Shared by logical string views and concrete heap dispatch.
 /// A non-str probe reports its own type, as CPython does.
 pub(crate) fn str_contains(container_str: &str, item: &Value, vm: &VM<'_>) -> RunResult<bool> {
-    if let Some(text) = item.as_str_heap(vm.heap, vm.interns) {
+    if let Some(text) = item.as_str_heap(vm.heap, vm.symbols) {
         Ok(contains_subsequence(
             container_str.as_bytes(),
             text.as_bytes(),
@@ -2163,14 +2163,14 @@ mod tests {
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         let ids: Vec<_> = {
-            let mut interns = crate::intern::CompileInterns::direct(&mut tables.interns);
-            texts.iter().map(|text| interns.intern(text)).collect()
+            let mut symbols = crate::symbols::CompileSymbols::direct(&mut tables.symbols);
+            texts.iter().map(|text| symbols.get_or_insert_symbol(text)).collect()
         };
 
         program.with_test_vm(&mut heap, &mut tables, |vm| {
             for (text, id) in texts.into_iter().zip(ids) {
                 let values = vec![
-                    Value::InternString(id),
+                    Value::Symbol(id),
                     Value::InlineString(InlineStr::new(text).unwrap()),
                     allocate_string_on_heap(text, vm.heap),
                 ];
@@ -2386,17 +2386,17 @@ mod tests {
     }
 
     #[test]
-    fn interned_offsets_without_cache_memory_respect_deadlines() {
+    fn symbol_offsets_without_cache_memory_respect_deadlines() {
         let limits = monty_types::ResourceLimits::default()
             .max_memory(0)
             .max_feed_duration(Duration::ZERO);
         let mut heap = TrackedHeap::new(16, ResourceTracker::new(limits));
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
-        let id = crate::intern::CompileInterns::direct(&mut tables.interns).intern(&"é".repeat(200_000));
+        let id = crate::symbols::CompileSymbols::direct(&mut tables.symbols).get_or_insert_symbol(&"é".repeat(200_000));
         heap.tracker.on_execution_start();
         program.with_test_vm(&mut heap, &mut tables, |vm| {
-            let text = PyStr::Interned(id);
+            let text = PyStr::Symbol(id);
             let origin = Anchor { character: 0, byte: 0 };
             assert_eq!(text.character_at(3, vm).unwrap(), Some('é'));
             assert!(text.character_at(100_000, vm).is_err());
@@ -2507,7 +2507,7 @@ mod tests {
         let heap = TrackedHeap::new(16, ResourceTracker::default());
         for character in ['\0', 'a', '\x7f'] {
             assert!(
-                matches!(Value::from_char(character, &heap), Value::InternString(id) if id == StringId::from_ascii(character as u8))
+                matches!(Value::from_char(character, &heap), Value::Symbol(id) if id == SymbolId::from_ascii(character as u8))
             );
         }
         for character in ['é', '中', '🐍'] {
@@ -2542,8 +2542,8 @@ mod tests {
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         let ids: Vec<_> = {
-            let mut interns = crate::intern::CompileInterns::direct(&mut tables.interns);
-            texts.iter().map(|text| interns.intern(text)).collect()
+            let mut symbols = crate::symbols::CompileSymbols::direct(&mut tables.symbols);
+            texts.iter().map(|text| symbols.get_or_insert_symbol(text)).collect()
         };
 
         program.with_test_vm(&mut heap, &mut tables, |vm| {
@@ -2552,7 +2552,7 @@ mod tests {
                 .zip(ids)
                 .flat_map(|(text, id)| {
                     [
-                        Value::InternString(id),
+                        Value::Symbol(id),
                         Value::InlineString(InlineStr::new(text).unwrap()),
                         allocate_string_on_heap(*text, vm.heap),
                     ]
@@ -2600,7 +2600,7 @@ mod tests {
 
         program.with_test_vm(&mut heap, &mut tables, |vm| {
             let values = vec![
-                Value::InternString(StringId::from_ascii(b'a')),
+                Value::Symbol(SymbolId::from_ascii(b'a')),
                 Value::from_str("abcdefghijklmno", vm.heap),
                 allocate_string_on_heap("abcdefghijklmno", vm.heap),
             ];

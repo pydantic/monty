@@ -18,10 +18,10 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropGuard, DropWithContext, Heap},
-    intern::StaticStrings,
     modules::collections,
     py_attrs::{self, AttrDef, NativeMethod, PyAttrs},
     py_value::PyValue,
+    symbols::StaticStrings,
     types::{
         BoundMethod, GenericAlias, LongInt, PyTrait, Tuple, TypeRef,
         bytes::bytes_repr,

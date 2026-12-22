@@ -439,7 +439,7 @@ mod finally_copy_limits {
     }
 }
 
-/// Qualname prefixes repeat every enclosing name, so a parse may intern only a source-proportional total.
+/// Qualname prefixes repeat every enclosing name, so a parse may symbol only a source-proportional total.
 mod qualname_limits {
     use super::*;
 

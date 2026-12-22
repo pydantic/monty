@@ -42,7 +42,7 @@ storage_calls = [
 # Keys match qualified MIR paths exactly, not aliases, suffixes, or generic instantiations.
 [plain]
 'bytecode::compiler::CompileError' = 'The message is a host string; the source range and exception type contain no heap references.'
-'intern::StringId' = 'A numeric index into the interner, not an owned heap reference.'
+'symbols::SymbolId' = 'A numeric index into the symbol table with no owned heap reference.'
 'monty_types::InvalidInputError' = 'InvalidType holds a host string; Resource holds only limits, usage, and clock scope.'
 'types::generic_alias::AliasOrigin' = 'Builtin holds a native type tag; Special holds a static string marker.'
 

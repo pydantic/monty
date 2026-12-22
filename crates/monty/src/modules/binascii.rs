@@ -18,13 +18,13 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    intern::StaticStrings,
     modules::{
         ModuleFunctions,
         base64::{DecoderInput, b64_decode, b64_encode_reserving, binascii_error, decode_input_described},
     },
     py_value::PyValue,
     resource_checks::check_estimated_size,
+    symbols::StaticStrings,
     types::{Bytes, Module, PyTrait, Type},
     value::Value,
 };
@@ -80,7 +80,7 @@ const BINASCII_FUNCTIONS: &[(StaticStrings, BinasciiFunctions)] = &[
 
 /// Creates the `binascii` module.
 pub fn create_module(vm: &mut VM<'_>) -> Module {
-    let mut module = Module::new(StaticStrings::Binascii, vm.interns);
+    let mut module = Module::new(StaticStrings::Binascii, vm.symbols);
 
     module.set_attr(StaticStrings::ErrorClass, Value::from(Type::BinasciiError), vm);
     module.set_attr(

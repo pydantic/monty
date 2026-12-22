@@ -6,8 +6,8 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     function,
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
-    intern::{FunctionId, StringId},
     resource_checks::check_estimated_size,
+    symbols::{FunctionId, SymbolId},
     types::{
         Dict, List, PyTrait, Set, Slice, Tuple, TupleVec, collect_iterable, collect_iterable_bounded,
         instance::instance_defines_iter, sequence::SequenceItems, slice::value_to_option_i64,
@@ -219,7 +219,7 @@ impl VM<'_> {
         let func_name = if func_name_id == 0xFFFF {
             "<unknown>".to_string()
         } else {
-            let method = self.interns.get_str(StringId::from_index(func_name_id)).to_string();
+            let method = self.symbols.get_str(SymbolId::from_index(func_name_id)).to_string();
             let recv_type = self.stack[self.stack.len() - 4].py_type_name(self);
             format!("{recv_type}.{method}")
         };
@@ -550,7 +550,7 @@ fn func_name_for_dict_merge(func_name_id: u16, vm: &VM<'_>) -> String {
     if func_name_id == 0xFFFF {
         "<unknown>".to_string()
     } else {
-        vm.interns.get_str(StringId::from_index(func_name_id)).to_string()
+        vm.symbols.get_str(SymbolId::from_index(func_name_id)).to_string()
     }
 }
 

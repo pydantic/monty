@@ -25,10 +25,10 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     hash::HashValue,
     heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead},
-    intern::{Interns, StaticStrings},
     os_dispatch::{build_path_os_call, value_as_path_str},
     py_attrs::PyAttrs,
     string_builder::StringBuilder,
+    symbols::{StaticStrings, SymbolTable},
     types::{
         LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef,
         dir_scan::{glob_call, walk_call},
@@ -540,7 +540,7 @@ fn path_glob(
 ) -> RunResult<CallResult> {
     defer_drop!(pattern, vm);
     defer_drop!(case_sensitive, vm);
-    let pattern_text = match value_as_path_str(pattern, vm.heap, vm.interns) {
+    let pattern_text = match value_as_path_str(pattern, vm.heap, vm.symbols) {
         Some(text) => text.to_owned(),
         // CPython's `bytes` handling trips over its own `str` separator.
         None if pattern.py_type(vm) == Type::Bytes => {
@@ -567,13 +567,13 @@ fn path_glob(
 
 /// Extracts a string from a Value for use as a path.
 fn extract_path_string<'a>(val: &'a Value, vm: &'a VM<'_>) -> RunResult<&'a str> {
-    value_as_path_str(val, vm.heap, vm.interns)
+    value_as_path_str(val, vm.heap, vm.symbols)
         .ok_or_else(|| ExcType::type_error(format!("expected str or Path, got {}", val.py_type_name(vm))))
 }
 
 /// Extracts a path-like string (`str`, `Path`, or `DirEntry`), raising CPython's `PurePath` `TypeError`.
 fn extract_pure_path_str<'a>(val: &'a Value, vm: &'a VM<'_>) -> RunResult<&'a str> {
-    value_as_path_str(val, vm.heap, vm.interns).ok_or_else(|| ExcType::type_error_pathlike_str(&val.py_type_name(vm)))
+    value_as_path_str(val, vm.heap, vm.symbols).ok_or_else(|| ExcType::type_error_pathlike_str(&val.py_type_name(vm)))
 }
 
 fn fold_joinpath(mut path: Path, parts: &[Value], vm: &VM<'_>) -> RunResult<Path> {
@@ -584,15 +584,15 @@ fn fold_joinpath(mut path: Path, parts: &[Value], vm: &VM<'_>) -> RunResult<Path
 }
 
 /// Joins a `Path` with a path-like right operand for `Path.__truediv__`.
-fn path_div(path: &Path, other: &Value, heap: &Heap, interns: &Interns) -> Option<Value> {
-    let other = value_as_path_str(other, heap, interns)?;
+fn path_div(path: &Path, other: &Value, heap: &Heap, symbols: &SymbolTable) -> Option<Value> {
+    let other = value_as_path_str(other, heap, symbols)?;
     let result = path.joinpath(other);
     Some(Path::allocate(result, heap))
 }
 
 /// Prepends a path-like left operand for `Path.__rtruediv__`.
-fn path_rdiv(path: &Path, other: &Value, heap: &Heap, interns: &Interns) -> Option<Value> {
-    let base = value_as_path_str(other, heap, interns)?;
+fn path_rdiv(path: &Path, other: &Value, heap: &Heap, symbols: &SymbolTable) -> Option<Value> {
+    let base = value_as_path_str(other, heap, symbols)?;
     let result = Path::new(base.to_owned()).joinpath(path.as_str());
     Some(Path::allocate(result, heap))
 }
@@ -653,7 +653,7 @@ impl Path {
     /// Returns `Some(value)` for recognized property names (`name`, `parent`,
     /// `stem`, `suffix`, `suffixes`, `parts`), or `None` if the variant doesn't
     /// correspond to a Path attribute. Used by `py_getattr` to share logic between
-    /// the interned fast path and the heap string slow path.
+    /// the symbol fast path and the heap string slow path.
     pub(crate) fn getattr_by_static(&self, ss: StaticStrings, heap: &Heap) -> Option<Value> {
         let v = match ss {
             StaticStrings::Name => Value::from_str(self.name(), heap),
@@ -731,11 +731,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
     }
 
     fn py_truediv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Ok(path_div(self.get(vm.heap), other, vm.heap, vm.interns))
+        Ok(path_div(self.get(vm.heap), other, vm.heap, vm.symbols))
     }
 
     fn py_rtruediv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Ok(path_rdiv(self.get(vm.heap), other, vm.heap, vm.interns))
+        Ok(path_rdiv(self.get(vm.heap), other, vm.heap, vm.symbols))
     }
 
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -1064,7 +1064,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
         if !matches!(args, ArgValues::Empty) {
             let (pos, kwargs) = args.into_parts();
             let given = pos.len();
-            let first_kwarg = kwargs.first_key(vm.heap, vm.interns);
+            let first_kwarg = kwargs.first_key(vm.heap, vm.symbols);
             pos.drop_with(vm);
             kwargs.drop_with(vm);
             // CPython reports a stray keyword first and counts the implicit cls in its arity error.

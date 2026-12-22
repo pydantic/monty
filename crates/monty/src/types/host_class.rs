@@ -23,7 +23,7 @@ use crate::{
         BorrowedHeapRead, BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem,
         HeapObjectRead, HeapRead, HeapReadMut, HeapReader, heap_read_ref_as_field, heap_read_ref_as_field_mut,
     },
-    intern::Interns,
+    symbols::SymbolTable,
     types::{Type, TypeRef, Union, str::PyStr},
     value::{EitherStr, Value},
 };
@@ -74,8 +74,8 @@ impl HostClass {
 
     /// Returns the class name, read from the shared class entry.
     #[must_use]
-    pub fn name<'a>(&self, heap: &'a Heap, interns: &'a Interns) -> &'a str {
-        host_class_type(heap, self.class_id).name(heap, interns)
+    pub fn name<'a>(&self, heap: &'a Heap, symbols: &'a SymbolTable) -> &'a str {
+        host_class_type(heap, self.class_id).name(heap, symbols)
     }
 
     /// Returns the identity of the instance.
@@ -142,7 +142,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
     fn py_type_name(&self, vm: &VM<'h>) -> Cow<'h, str> {
         host_class_type(vm.heap, self.get(vm.heap).class_id())
             .name_either()
-            .to_cow(vm.heap, vm.interns)
+            .to_cow(vm.heap, vm.symbols)
     }
 
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
@@ -175,7 +175,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         // All eager attrs are shown, in order.
-        let name = self.get(vm.heap).name(vm.heap, vm.interns).to_owned();
+        let name = self.get(vm.heap).name(vm.heap, vm.symbols).to_owned();
         let attr_count = self.get(vm.heap).attrs.len();
         write_dataclass_repr(f, &name, attr_count, vm, heap_ids, |i, vm| {
             let Some((key, _)) = self.get(vm.heap).attrs.iter().nth(i) else {
@@ -231,7 +231,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
             && self
                 .get(vm.heap)
                 .attrs
-                .get_by_str(attr_str, vm.heap, vm.interns)
+                .get_by_str(attr_str, vm.heap, vm.symbols)
                 .is_none()
         {
             // The receiver is not passed along — the host resolves it by id.
@@ -250,14 +250,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
             if let Some(callable) = self
                 .get(vm.heap)
                 .attrs
-                .get_by_str(method_name, vm.heap, vm.interns)
+                .get_by_str(method_name, vm.heap, vm.symbols)
                 .map(|v| v.clone_with_heap(vm.heap))
             {
                 defer_drop!(callable, vm);
                 vm.call_function(callable, args)
             } else {
                 // Attribute doesn't exist — use the class name (e.g., "Point") not "HostClass"
-                let error = ExcType::attribute_error(self.get(vm.heap).name(vm.heap, vm.interns), method_name);
+                let error = ExcType::attribute_error(self.get(vm.heap).name(vm.heap, vm.symbols), method_name);
                 args.drop_with(vm);
                 Err(error)
             }
@@ -280,11 +280,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
             vm.heap.inc_ref(class_id);
             return Ok(Some(CallResult::Value(Value::Ref(class_id))));
         }
-        match self.get(vm.heap).attrs.get_by_str(attr_name, vm.heap, vm.interns) {
+        match self.get(vm.heap).attrs.get_by_str(attr_name, vm.heap, vm.symbols) {
             Some(value) => Ok(Some(CallResult::Value(value.clone_with_heap(vm.heap)))),
             None if !attr_name.starts_with('_') => Ok(Some(CallResult::AttrLookup {
                 name: attr.as_str(vm).to_owned(),
-                class_name: self.get(vm.heap).name(vm.heap, vm.interns).to_owned(),
+                class_name: self.get(vm.heap).name(vm.heap, vm.symbols).to_owned(),
                 object_id: self.get(vm.heap).instance_id(),
                 type_object: false,
                 effect: None,
@@ -292,7 +292,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
             // underscore-prefixed: raise locally with the host class's real
             // name (not the static `HostClass` py_type placeholder)
             None => Err(ExcType::attribute_error(
-                self.get(vm.heap).name(vm.heap, vm.interns),
+                self.get(vm.heap).name(vm.heap, vm.symbols),
                 attr_name,
             )),
         }
@@ -397,12 +397,12 @@ impl HostClassType {
 
     /// Returns the class name.
     #[must_use]
-    pub fn name<'a>(&'a self, heap: &'a Heap, interns: &'a Interns) -> &'a str {
-        self.name.as_str(heap, interns)
+    pub fn name<'a>(&'a self, heap: &'a Heap, symbols: &'a SymbolTable) -> &'a str {
+        self.name.as_str(heap, symbols)
     }
 
     /// The class name as stored — for callers that need to branch on
-    /// interned-vs-heap without an `Interns` in hand.
+    /// table-vs-heap without a `SymbolTable` in hand.
     #[must_use]
     pub fn name_either(&self) -> &EitherStr {
         &self.name
@@ -424,9 +424,9 @@ impl HostClassType {
     /// minus `attrs`, which hold heap `Value`s: the object bridge converts
     /// and appends them when the type crosses out as a value.
     #[must_use]
-    pub fn class_type(&self, heap: &Heap, interns: &Interns) -> ClassTypeNode {
+    pub fn class_type(&self, heap: &Heap, symbols: &SymbolTable) -> ClassTypeNode {
         ClassTypeNode {
-            name: self.name.as_str(heap, interns).to_owned(),
+            name: self.name.as_str(heap, symbols).to_owned(),
             id: self.type_id,
             host_defined: true,
             is_dataclass: self.is_dataclass,
@@ -496,7 +496,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
     /// sandbox never asks it, so this is the wording for a type without one.
     fn py_getitem(&self, _key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
         Err(ExcType::type_error_type_not_subscriptable(
-            self.get(vm.heap).name(vm.heap, vm.interns),
+            self.get(vm.heap).name(vm.heap, vm.symbols),
         ))
     }
 
@@ -518,7 +518,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        Ok(write!(f, "<class '{}'>", self.get(vm.heap).name(vm.heap, vm.interns))?)
+        Ok(write!(f, "<class '{}'>", self.get(vm.heap).name(vm.heap, vm.symbols))?)
     }
 
     /// Resolves `Type.attr`: `__name__`, then eager class attrs (with
@@ -530,7 +530,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
             let name = self.get(vm.heap).name.clone_with_heap(vm.heap).into_value();
             return Ok(Some(CallResult::Value(name)));
         }
-        match self.get(vm.heap).attrs.get_by_str(attr_name, vm.heap, vm.interns) {
+        match self.get(vm.heap).attrs.get_by_str(attr_name, vm.heap, vm.symbols) {
             Some(value) => Ok(Some(CallResult::Value(value.clone_with_heap(vm.heap)))),
             None if attr_name == "__qualname__" => {
                 let name = self.get(vm.heap).name.clone_with_heap(vm.heap).into_value();
@@ -538,14 +538,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
             }
             None if !attr_name.starts_with('_') => Ok(Some(CallResult::AttrLookup {
                 name: attr.as_str(vm).to_owned(),
-                class_name: self.get(vm.heap).name(vm.heap, vm.interns).to_owned(),
+                class_name: self.get(vm.heap).name(vm.heap, vm.symbols).to_owned(),
                 object_id: self.get(vm.heap).type_id(),
                 type_object: true,
                 effect: None,
             })),
             // CPython wording for missing attrs on a type object.
             None => Err(ExcType::attribute_error_type(
-                self.get(vm.heap).name(vm.heap, vm.interns),
+                self.get(vm.heap).name(vm.heap, vm.symbols),
                 attr_name,
             )),
         }
@@ -560,7 +560,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
             && self
                 .get(vm.heap)
                 .attrs
-                .get_by_str(attr_str, vm.heap, vm.interns)
+                .get_by_str(attr_str, vm.heap, vm.symbols)
                 .is_none()
         {
             let object_id = self.get(vm.heap).type_id();
@@ -572,7 +572,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
         } else if let Some(callable) = self
             .get(vm.heap)
             .attrs
-            .get_by_str(attr_str, vm.heap, vm.interns)
+            .get_by_str(attr_str, vm.heap, vm.symbols)
             .map(|v| v.clone_with_heap(vm.heap))
         {
             // An eager class attr is called as-is; `call_function` raises
@@ -580,7 +580,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
             defer_drop!(callable, vm);
             vm.call_function(callable, args)
         } else {
-            let error = ExcType::attribute_error_type(self.get(vm.heap).name(vm.heap, vm.interns), attr_str);
+            let error = ExcType::attribute_error_type(self.get(vm.heap).name(vm.heap, vm.symbols), attr_str);
             args.drop_with(vm);
             Err(error)
         }

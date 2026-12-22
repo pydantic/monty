@@ -45,7 +45,7 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
         if !names.insert(name.to_string()) {
             return Err(syn::Error::new_spanned(name, "duplicate Python attribute name"));
         }
-        let key = quote!(crate::intern::StaticStrings::#name);
+        let key = quote!(crate::symbols::StaticStrings::#name);
         indices.push(quote!(#cfg #name));
         entries.push(quote!(#cfg (#key, #definition)));
         arms.push(quote!(#cfg #key => Some(Self::TABLE.entries[AttrIndex::#name as usize].1)));
@@ -55,7 +55,7 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
         quote! {
             crate::py_attrs::AttrDef::Method(|this, args, vm| {
                 let Some(receiver) = (#projection) else {
-                    return crate::py_attrs::invalid_receiver(crate::intern::StaticStrings::#name, args, vm);
+                    return crate::py_attrs::invalid_receiver(crate::symbols::StaticStrings::#name, args, vm);
                 };
                 (#call).map(Into::into)
             })
@@ -109,7 +109,7 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                     ));
                 }
                 let handler = &method.sig.ident;
-                let key = quote!(crate::intern::StaticStrings::#name);
+                let key = quote!(crate::symbols::StaticStrings::#name);
                 let cfg = method.attrs.iter().filter(|attr| attr.path().is_ident("cfg"));
                 let cfg = quote!(#(#cfg)*);
                 let definition = match kind {

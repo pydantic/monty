@@ -234,7 +234,7 @@ impl Number<'_> {
             Value::Bool(b) => Number::Int(i64::from(*b)),
             Value::Int(i) => Number::Int(*i),
             Value::Float(f) => Number::Float(*f),
-            Value::InternLongInt(id) => Number::BigInt(vm.interns.get_long_int(*id)),
+            Value::InternLongInt(id) => Number::BigInt(vm.symbols.get_long_int(*id)),
             Value::Ref(id) if let HeapData::LongInt(i) = vm.heap.get(*id) => Number::BigInt(i.inner()),
             _ => return Value::NotImplemented,
         };
@@ -259,7 +259,7 @@ pub(crate) fn compare_str(s: &str, other: &Value, op: RichCompareOp, vm: &VM<'_>
         op.equality_result(eq_str(s, other, vm))
     } else {
         match other {
-            Value::InternString(id) => op.apply(Some(s.cmp(vm.interns.get_str(*id)))),
+            Value::Symbol(id) => op.apply(Some(s.cmp(vm.symbols.get_str(*id)))),
             Value::InlineString(text) => op.apply(Some(s.cmp(text.as_str()))),
             Value::Ref(id) if let HeapData::Str(other) = vm.heap.get(*id) => op.apply(Some(s.cmp(other.as_str()))),
             _ => Value::NotImplemented,

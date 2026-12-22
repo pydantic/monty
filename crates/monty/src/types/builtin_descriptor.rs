@@ -15,8 +15,8 @@ use crate::{
     function,
     hash::{HashValue, identity_hash},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
-    intern::{FunctionId, StringId},
     py_attrs::{self, Accessor, AttrDef, DescriptorKind, PyAttrs},
+    symbols::{FunctionId, SymbolId},
     value::Value,
 };
 
@@ -37,7 +37,7 @@ pub(crate) enum BuiltinDescriptor {
     /// and identify the handlers by declaring type and name rather than storing function pointers.
     Accessor {
         owner: Type,
-        name: StringId,
+        name: SymbolId,
         kind: DescriptorKind,
     },
 }
@@ -166,13 +166,13 @@ pub(crate) fn staticmethod_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<V
 }
 
 /// A class read exposes the descriptor without evaluating the getter.
-pub(crate) fn accessor(owner: Type, name: StringId, kind: DescriptorKind, vm: &VM<'_>) -> Value {
+pub(crate) fn accessor(owner: Type, name: SymbolId, kind: DescriptorKind, vm: &VM<'_>) -> Value {
     Value::allocate(BuiltinDescriptor::Accessor { owner, name, kind }, vm.heap)
 }
 
 /// Resolve the saved name against its declaring type, not an override on the receiver.
-fn native_access<'h>(owner: Type, name: StringId, instance: &Value, vm: &VM<'h>) -> RunResult<(PyStr<'h>, Accessor)> {
-    let attr = PyStr::Interned(name);
+fn native_access<'h>(owner: Type, name: SymbolId, instance: &Value, vm: &VM<'h>) -> RunResult<(PyStr<'h>, Accessor)> {
+    let attr = PyStr::Symbol(name);
     py_attrs::check_receiver(owner, &attr, instance.py_type(vm), instance, vm)?;
     match owner.lookup_attr(&attr, vm) {
         Some((declaring, AttrDef::Accessor(accessor))) if declaring == owner => Ok((attr, accessor)),
@@ -561,7 +561,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
                 Ok(write!(
                     f,
                     "<{kind} '{}' of '{}' objects>",
-                    vm.interns.get_str(*name),
+                    vm.symbols.get_str(*name),
                     owner.name()
                 )?)
             }
@@ -594,14 +594,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
                 value.map(CallResult::Value)
             }
             BuiltinDescriptor::Accessor { owner, name: key, .. } => match name {
-                "__name__" => Some(CallResult::Value(Value::InternString(*key))),
+                "__name__" => Some(CallResult::Value(Value::Symbol(*key))),
                 "__objclass__" => Some(CallResult::Value(Value::from(*owner))),
                 "__qualname__" => {
-                    let qualname = format!("{}.{}", owner.dunder_name(), vm.interns.get_str(*key));
+                    let qualname = format!("{}.{}", owner.dunder_name(), vm.symbols.get_str(*key));
                     Some(CallResult::Value(Value::from_str(qualname, vm.heap)))
                 }
                 "__doc__" => {
-                    let doc = match (*owner, vm.interns.get_str(*key)) {
+                    let doc = match (*owner, vm.symbols.get_str(*key)) {
                         (Type::Complex, "real") => Value::from_str("the real part of a complex number", vm.heap),
                         (Type::Complex, "imag") => Value::from_str("the imaginary part of a complex number", vm.heap),
                         _ => Value::None,
