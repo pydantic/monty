@@ -11,8 +11,9 @@ and `collections.defaultdict()` can suspend while consuming an iterable.
 On the suspendable path, `tuple()` builds a temporary list, `frozenset()` builds a temporary set, and `bytes()` fills
 a temporary byte buffer.
 
+An `itertools` adaptor can pause while acquiring or advancing a source or calling a callback.
 A `map()` or `filter()` callback can suspend when the consumer supports suspension while advancing the adaptor.
-Synchronous consumers such as `sum()`, `sorted()`, and `itertools.islice()` drive inputs without yielding to the host.
+Synchronous consumers such as `sum()` and `sorted()` drive inputs without yielding to the host.
 A host call made in a Python iterator method, generator body, or callback they drive raises `NotImplementedError`
 inside that Python code.
 

@@ -29,12 +29,8 @@ pub(crate) struct Chain {
     done: bool,
 }
 
-/// The two ways a chain is given its sources.
-///
-/// One enum rather than two adaptors because everything after the source is
-/// taken — resolving it, draining it, ending the chain on a failure — is the
-/// same, and CPython too models `from_iterable` as a `chain` over a different
-/// `source` iterator.
+/// New chains use `Args`. Older dumps can also contain `Outer`, the resolved
+/// source of `chain.from_iterable`, which now runs through a VM frame.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum ChainSources {
     /// `chain(*iterables)`: the arguments, still as passed. Each is moved out
@@ -113,19 +109,8 @@ impl<C: ContainsHeap> DropWithContext<C> for ChainSources {
 impl Chain {
     /// Takes the arguments unresolved — see the type docs for why.
     pub(crate) fn new(iterables: Vec<Value>) -> Self {
-        Self::with_sources(ChainSources::Args { iterables, next: 0 })
-    }
-
-    /// Takes the outer iterator of `chain.from_iterable`, already resolved:
-    /// CPython resolves that one up front, so `chain.from_iterable(5)` raises
-    /// at construction while its items are still resolved lazily.
-    pub(crate) fn from_iterable(outer: Value) -> Self {
-        Self::with_sources(ChainSources::Outer(outer))
-    }
-
-    fn with_sources(sources: ChainSources) -> Self {
         Self {
-            sources,
+            sources: ChainSources::Args { iterables, next: 0 },
             current: None,
             done: false,
         }

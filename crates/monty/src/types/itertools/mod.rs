@@ -28,6 +28,7 @@ pub mod product;
 pub mod repeat;
 pub mod starmap;
 mod step;
+pub(crate) mod suspended;
 pub mod takewhile;
 pub mod tee;
 pub mod zip_longest;
@@ -101,6 +102,7 @@ pub(crate) enum ItertoolsIter {
     Tee(Tee),
     /// Boxed: a source, the items read into this link and the link after it.
     TeeBlock(Box<TeeBlock>),
+    Suspended(suspended::Adaptor),
 }
 
 // `Dict` is the widest `HeapData` payload on 64-bit hosts, so it — not a
@@ -147,6 +149,7 @@ pub(crate) enum Kind {
     Grouper,
     Tee,
     TeeBlock,
+    Suspended,
 }
 
 impl ItertoolsIter {
@@ -174,6 +177,7 @@ impl ItertoolsIter {
             Self::Grouper(_) => Kind::Grouper,
             Self::Tee(_) => Kind::Tee,
             Self::TeeBlock(_) => Kind::TeeBlock,
+            Self::Suspended(_) => Kind::Suspended,
         }
     }
 
@@ -201,6 +205,7 @@ impl ItertoolsIter {
             Self::Grouper(_) => Type::ItertoolsGrouper,
             Self::Tee(_) => Type::ItertoolsTee,
             Self::TeeBlock(_) => Type::ItertoolsTeeDataObject,
+            Self::Suspended(adaptor) => adaptor.type_,
         }
     }
 
@@ -230,6 +235,7 @@ impl ItertoolsIter {
             | Self::GroupBy(_)
             | Self::Grouper(_)
             | Self::Tee(_)
+            | Self::Suspended(_)
             | Self::TeeBlock(_) => true,
         }
     }
@@ -259,6 +265,7 @@ impl ItertoolsIter {
             | Self::GroupBy(_)
             | Self::Grouper(_)
             | Self::Tee(_)
+            | Self::Suspended(_)
             | Self::TeeBlock(_) => 0,
             Self::Repeat(repeat) => repeat.size_hint(),
         }
@@ -288,6 +295,7 @@ impl ItertoolsIter {
             Self::Grouper(grouper) => grouper.for_each_child_id(on_child),
             Self::Tee(tee) => tee.for_each_child_id(on_child),
             Self::TeeBlock(block) => block.for_each_child_id(on_child),
+            Self::Suspended(a) => a.for_each_child_id(on_child),
         }
     }
 }
@@ -317,6 +325,7 @@ impl HeapItem for ItertoolsIter {
             Self::Grouper(grouper) => grouper.py_dec_ref_ids(stack),
             Self::Tee(tee) => tee.py_dec_ref_ids(stack),
             Self::TeeBlock(block) => block.py_dec_ref_ids(stack),
+            Self::Suspended(a) => a.py_dec_ref_ids(stack),
         }
     }
 }
@@ -349,6 +358,17 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ItertoolsIter> {
     /// its `initial` cost a level it never spent.
     fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         match self.get(vm.heap).kind() {
+            Kind::Suspended => {
+                let ItertoolsIter::Suspended(adaptor) = self.get(vm.heap) else {
+                    unreachable!()
+                };
+                let (type_, state) = (adaptor.type_, adaptor.state.clone_with_heap(vm.heap));
+                return suspended::Adaptor::next(type_, state, vm).map(Some);
+            }
+            Kind::Tee => return tee::next_call(self, vm),
+            Kind::GroupBy | Kind::Grouper => {
+                return groupby::next_call(self, vm);
+            }
             Kind::Count => count::next(self, vm),
             Kind::Repeat => repeat::next(self, vm),
             Kind::Pairwise => pairwise::next(self, vm),
@@ -368,9 +388,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ItertoolsIter> {
             Kind::Combinations => Ok(combinations::next(self, vm)),
             Kind::Permutations => Ok(permutations::next(self, vm)),
             Kind::Product => Ok(product::next(self, vm)),
-            Kind::GroupBy => groupby::next(self, vm),
-            Kind::Grouper => groupby::grouper_next(self, vm),
-            Kind::Tee => tee::next(self, vm),
             Kind::TeeBlock => Ok(tee::block_next()),
         }
         .map(|item| item.map(CallResult::Value))
@@ -400,6 +417,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ItertoolsIter> {
             | Kind::GroupBy
             | Kind::Grouper
             | Kind::Tee
+            | Kind::Suspended
             | Kind::TeeBlock => self.py_default_repr_fmt(f, vm),
         }
     }

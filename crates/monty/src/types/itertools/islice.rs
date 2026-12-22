@@ -68,13 +68,11 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         let ItertoolsIter::Islice(islice) = iter.get(vm.heap) else {
             unreachable!("dispatched on Kind::Islice")
         };
-        // Every read of the state happens here, before `finish` needs the heap
-        // mutably. Reaching `stop` spends the adaptor without pulling again, so
-        // a bounded slice never over-consumes its source; a spent adaptor has
-        // no source left to pull from at all.
+        // Even an empty slice such as islice(source, 3, 1) skips to its start.
+        // After the first yield, next_index is bounded by stop.
         let reached_stop = islice.stop.is_some_and(|stop| islice.consumed >= stop);
         let skipping = islice.consumed < islice.next_index;
-        let source = if reached_stop {
+        let source = if reached_stop && !skipping {
             None
         } else {
             islice.source.as_ref().map(|source| source.clone_with_heap(vm.heap))
@@ -86,9 +84,12 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         };
         defer_drop!(source, vm);
 
-        let Some(item) = next_source(source, vm)? else {
-            finish(iter, vm);
-            return Ok(None);
+        let item = match next_source(source, vm) {
+            Ok(Some(item)) => item,
+            result => {
+                finish(iter, vm);
+                return result;
+            }
         };
 
         let ItertoolsIter::Islice(islice) = iter.get_mut(vm.heap) else {
@@ -100,9 +101,9 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
             item.drop_with(vm);
             continue;
         }
-        // `step` can push `next_index` past `stop`; the bound check above
-        // handles that on the following call, so saturating is enough here.
-        islice.next_index = islice.next_index.saturating_add(islice.step);
+        // Clamp the next skip so a large step cannot consume past stop.
+        let target = islice.next_index.saturating_add(islice.step);
+        islice.next_index = target.min(islice.stop.unwrap_or(usize::MAX));
         return Ok(Some(item));
     }
 }
