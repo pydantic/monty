@@ -32,7 +32,7 @@ use crate::{
     types::{
         Dict, GenericAlias, Instance, PyTrait, Tuple, Type, TypeRef, descriptor,
         generic_alias::AliasOrigin,
-        instance::{class_defines, class_lookup, resolve_attribute},
+        instance::{InstanceCallee, class_defines, class_lookup, resolve_attribute},
         str::PyStr,
     },
     value::{Marker, PreparedMethod, VALUE_SIZE, Value},
@@ -483,7 +483,7 @@ impl<'h> VM<'h> {
     /// and returns a `CallResult` which may indicate an OS or external call.
     pub(super) fn exec_call_attr(&mut self, name_id: StringId, arg_count: usize) -> Result<CallResult, RunError> {
         let receiver_index = self.stack.len() - arg_count - 1;
-        if let Some(result) = self.try_call_exact_method(name_id, receiver_index, arg_count) {
+        if let Some(result) = self.call_instance_method(name_id, receiver_index, arg_count) {
             return result;
         }
         let args = self.pop_n_args(arg_count);
@@ -989,11 +989,11 @@ impl<'h> VM<'h> {
         }
     }
 
-    /// `obj.name(...)` on an instance whose `name` is a plain `def` taking exactly `self`
-    /// and these positional arguments: the receiver and arguments already on the stack
-    /// become the frame's parameters, as [`Self::try_call_exact_def_function`] does for
-    /// direct calls. `None` leaves the stack untouched for the general path.
-    fn try_call_exact_method(
+    /// `obj.name(...)` on an instance: the general path for an instance receiver, resolving the
+    /// attribute once. A plain `def` taking exactly `self` and these positional arguments runs
+    /// with the receiver and arguments already on the stack as its parameters, as
+    /// [`Self::try_call_exact_def_function`] does for direct calls. `None` for other receivers.
+    fn call_instance_method(
         &mut self,
         name_id: StringId,
         receiver_index: usize,
@@ -1002,22 +1002,27 @@ impl<'h> VM<'h> {
         let Value::Ref(id) = self.stack[receiver_index] else {
             return None;
         };
-        if !matches!(self.heap.get(id), HeapData::Instance(_)) || self.interns.get_str(name_id).starts_with("__") {
+        if !matches!(self.heap.get(id), HeapData::Instance(_)) {
             return None;
         }
-        let func_id = match descriptor::resolve_instance(id, self.interns.get_str(name_id), self) {
-            descriptor::AttributeResolution::Method(Value::DefFunction(func_id), receiver) if receiver == id => {
-                *func_id
+        let callee = InstanceCallee::resolve(id, self.interns.get_str(name_id), self);
+        Some(match callee {
+            InstanceCallee::Method(Value::DefFunction(func_id), receiver)
+                if receiver == id
+                    && self.interns.get_function(func_id).exact_positional_call()
+                        == Some(ExactPositionalCall::Sync(arg_count + 1)) =>
+            {
+                self.push_exact_sync_frame(func_id, self.interns.get_function(func_id), receiver_index)
             }
-            _ => return None,
-        };
-        let func = self.interns.get_function(func_id);
-        match func.exact_positional_call() {
-            Some(ExactPositionalCall::Sync(count)) if count == arg_count + 1 => {
-                Some(self.push_exact_sync_frame(func_id, func, receiver_index))
+            callee => {
+                let args = self.pop_n_args(arg_count);
+                let obj = self.pop();
+                let this = self;
+                defer_drop!(obj, this);
+                callee.call(id, &PyStr::Interned(name_id), args, this)
             }
-            _ => None,
-        }
+        })
+        // drop-lint: ignore drop types::instance::InstanceCallee -- only the exact arm leaves it, holding a DefFunction.
     }
 
     /// A prepared call `[receiver, target, args...]` whose target is a plain `def` taking

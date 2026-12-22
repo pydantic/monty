@@ -611,24 +611,60 @@ impl HeapItem for Instance {
 
 /// Call the selected value, binding native methods without allocating a bound method.
 fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-    let name = attr.as_str(vm);
-    match descriptor::resolve_instance(id, name, vm) {
-        descriptor::AttributeResolution::Getter(member) => {
-            let member = member.clone_with_heap(vm.heap);
-            defer_drop!(member, vm);
-            descriptor::call_member(member, id, args, vm)
+    InstanceCallee::resolve(id, attr.as_str(vm), vm).call(id, attr, args, vm)
+}
+
+/// What `obj.name(...)` on an instance calls, owning its member, so the caller can
+/// inspect the selection before the arguments leave the stack.
+pub(crate) enum InstanceCallee {
+    /// A descriptor whose getter produces the callable.
+    Getter(Value),
+    /// A method value to call with the receiver prepended.
+    Method(Value, HeapId),
+    /// A callable that takes the arguments as they are.
+    Value(Value),
+    /// Neither the instance nor its class provides the name.
+    Missing,
+}
+
+impl InstanceCallee {
+    /// Applies the shared read precedence to `name` on instance `id`.
+    pub(crate) fn resolve(id: HeapId, name: &str, vm: &VM<'_>) -> Self {
+        match descriptor::resolve_instance(id, name, vm) {
+            descriptor::AttributeResolution::Getter(member) => Self::Getter(member.clone_with_heap(vm.heap)),
+            descriptor::AttributeResolution::Method(member, receiver) => {
+                Self::Method(member.clone_with_heap(vm.heap), receiver)
+            }
+            resolution => match resolution.into_value(vm) {
+                Some(callable) => Self::Value(callable),
+                None => Self::Missing,
+            },
         }
-        descriptor::AttributeResolution::Method(member, receiver) => {
-            let member = member.clone_with_heap(vm.heap);
-            defer_drop!(member, vm);
-            vm.heap.inc_ref(receiver);
-            vm.call_function(member, args.prepend(Value::Ref(receiver)))
-        }
-        resolution => {
-            if let Some(callable) = resolution.into_value(vm) {
+    }
+
+    /// Calls the selection with `args`, raising `AttributeError` for a missing name.
+    pub(crate) fn call<'h>(
+        self,
+        id: HeapId,
+        attr: &PyStr<'h>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        match self {
+            Self::Getter(member) => {
+                defer_drop!(member, vm);
+                descriptor::call_member(member, id, args, vm)
+            }
+            Self::Method(member, receiver) => {
+                defer_drop!(member, vm);
+                vm.heap.inc_ref(receiver);
+                vm.call_function(member, args.prepend(Value::Ref(receiver)))
+            }
+            Self::Value(callable) => {
                 defer_drop!(callable, vm);
                 vm.call_function(callable, args)
-            } else {
+            }
+            Self::Missing => {
                 args.drop_with(vm);
                 Err(ExcType::attribute_error(
                     class_name(instance_class(id, vm), vm.heap, vm.interns),
