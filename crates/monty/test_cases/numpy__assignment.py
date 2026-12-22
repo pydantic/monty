@@ -1,3 +1,5 @@
+import sys
+
 import numpy as np
 
 # === item assignment ===
@@ -274,6 +276,9 @@ try:
     e[0, 0] = 2**70
     assert False, 'expected an overflow error'
 except OverflowError as exc:
-    # the second wording is NumPy's on Windows, where a C long is 32 bits
-    assert str(exc) in ('Python int too large to convert to C long', 'int too big to convert')
+    if sys.platform == 'win32':
+        # NumPy's wording on Windows, where a C long is 32 bits
+        assert str(exc) == 'int too big to convert'
+    else:
+        assert str(exc) == 'Python int too large to convert to C long'
 assert e.tolist() == [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]
