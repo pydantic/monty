@@ -74,10 +74,10 @@ pub(crate) struct Class {
     /// User-defined members remain candidates because their types can acquire setter/deleter hooks.
     #[serde(default)]
     data_descriptor_free: bool,
-    /// Process-unique identity tag that keys the VM's `ClassLookupCache`.
+    /// Process-unique identity tag that keys the VM's `ClassLookupCache`, drawn on first use.
     /// Not dumped: a restored class draws a fresh tag.
-    #[serde(skip, default = "next_class_version")]
-    version: u64,
+    #[serde(skip)]
+    version: OnceCell<u64>,
 }
 
 /// Source of [`Class::version`] tags.
@@ -148,14 +148,14 @@ impl Class {
             uuid: None,
             descriptor_free,
             data_descriptor_free,
-            version: next_class_version(),
+            version: OnceCell::new(),
         }
     }
 
     /// This class's `ClassLookupCache` key.
     #[must_use]
     pub(crate) fn version(&self) -> u64 {
-        self.version
+        *self.version.get_or_init(next_class_version)
     }
 
     /// No stored member can require descriptor-hook dispatch without a namespace write.
