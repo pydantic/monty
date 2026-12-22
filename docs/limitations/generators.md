@@ -16,7 +16,7 @@ See [comprehensions.md](comprehensions.md) for restrictions on generator express
     CPython closes a generator that is garbage collected, raising `GeneratorExit` at the paused `yield`.
 - **Synchronous consumers cannot suspend inside a generator.**
     `*` unpacking (including `asyncio.gather(*(f(x) for x in xs))`), `sum()`, `sorted()`,
-    `str.join()` and the `itertools` adaptors run the generator to completion without returning to the host, so a host
+    and `str.join()` run the generator to completion without returning to the host, so a host
     call in its body raises
     `NotImplementedError: external function 'name' cannot suspend in this synchronous context` inside the generator,
     where it can be caught.

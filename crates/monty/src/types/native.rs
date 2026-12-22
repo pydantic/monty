@@ -93,6 +93,8 @@ pub(crate) enum Constructor {
     Value(for<'h> fn(&mut VM<'h>, ArgValues) -> RunResult<Value>),
     /// May push a frame or suspend (`iter()` calling a user `__iter__`).
     Call(for<'h> fn(&mut VM<'h>, ArgValues) -> RunResult<CallResult>),
+    /// A shared constructor that can suspend while acquiring input iterators.
+    TypedCall(for<'h> fn(Type, &mut VM<'h>, ArgValues) -> RunResult<CallResult>),
     /// Shared by a family of types, so it is told which one was called.
     Typed(for<'h> fn(Type, &mut VM<'h>, ArgValues) -> RunResult<Value>),
 }
@@ -902,12 +904,12 @@ native_types! {
         .iterator()
         .sync_iterable()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsRepeat("itertools.repeat")
         .iterator()
         .sync_iterable()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     /// A `dataclasses.Field` from a class's `__dataclass_fields__` — displays
     /// as "Field", the name CPython's `Field.__name__` reports.
     DataclassField("Field"),
@@ -929,24 +931,24 @@ native_types! {
     ItertoolsPairwise("itertools.pairwise")
         .iterator()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsCompress("itertools.compress")
         .iterator()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsIslice("itertools.islice")
         .iterator()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsChain("itertools.chain")
         .iterator()
         .attrs(<itertools::PyChainImpl as PyAttrs<'static>>::TABLE)
         .class_getitem()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsCycle("itertools.cycle")
         .iterator()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     /// The `__dataclass_params__` of a `@dataclass`, named as CPython's
     /// private `dataclasses._DataclassParams` reports itself.
     DataclassParams("_DataclassParams"),
@@ -955,19 +957,19 @@ native_types! {
     ItertoolsTakeWhile("itertools.takewhile")
         .iterator()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsDropWhile("itertools.dropwhile")
         .iterator()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsFilterFalse("itertools.filterfalse")
         .iterator()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsStarMap("itertools.starmap")
         .iterator()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     /// `object`, the root of every class.
     Object("object")
         .attrs(<Object as PyAttrs<'static>>::TABLE)
@@ -988,15 +990,15 @@ native_types! {
     ItertoolsAccumulate("itertools.accumulate")
         .iterator()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsBatched("itertools.batched")
         .iterator()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsZipLongest("itertools.zip_longest")
         .iterator()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     /// `types.GenericAlias`, the type of `list[int]`; qualified like
     /// `functools.partial`, so `type(list[int])` reads `<class 'types.GenericAlias'>`.
     GenericAlias("types.GenericAlias"),
@@ -1009,43 +1011,43 @@ native_types! {
         .iterator()
         .sync_iterable()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsCombinationsWithReplacement("itertools.combinations_with_replacement")
         .iterator()
         .sync_iterable()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsPermutations("itertools.permutations")
         .iterator()
         .sync_iterable()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsProduct("itertools.product")
         .iterator()
         .sync_iterable()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsGroupBy("itertools.groupby")
         .iterator()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     /// The sub-iterator `groupby` yields for each group — CPython's private
     /// `itertools._grouper`, named as such so `type()` matches.
     ItertoolsGrouper("itertools._grouper")
         .iterator()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     /// The iterator `tee()` hands out — CPython's private `itertools._tee`,
     /// which it nonetheless exposes on the module.
     ItertoolsTee("itertools._tee")
         .iterator()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     /// The read-ahead buffer those iterators share, CPython's
     /// `itertools._tee_dataobject`. Never reachable from Python except as
     /// that name.
     ItertoolsTeeDataObject("itertools._tee_dataobject")
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     /// `random.Random`, qualified like `collections.deque` so `type(rng)`
     /// reads `<class 'random.Random'>`.
     Random("random.Random")

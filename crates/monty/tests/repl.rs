@@ -3,7 +3,7 @@
 //! The REPL session keeps heap/global namespace state between snippets and executes
 //! only the newly fed snippet each time.
 
-use std::fmt::Write;
+use std::{fmt::Write, iter::once};
 
 use insta::{allow_duplicates, assert_snapshot};
 use monty::{
@@ -3719,4 +3719,183 @@ sources = [
         to_value(&repl).unwrap()["interns"]["frozen_functions"],
         serde_json::json!({})
     );
+}
+
+#[test]
+fn repl_suspendable_itertools_truth_tests() {
+    let (repl, _) = init_repl(
+        r"
+import itertools
+
+class Flag:
+    def __bool__(self):
+        ext_fn('bool')
+        return False
+
+class Size:
+    def __len__(self):
+        ext_fn('len')
+        return 2
+",
+    );
+    let progress = repl
+        .feed_start(
+            r"
+assert list(itertools.filterfalse(None, [Size(), 1])) == []
+assert list(itertools.compress([1, 2], [Flag(), Size()])) == [2]
+42
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let (_, value) = resume_iteration_events(progress, ["len", "bool", "len"].map(|slot| (slot, vec![])));
+    assert_eq!(value, MontyObject::int(42));
+}
+
+#[test]
+fn repl_suspendable_itertools() {
+    let setup = format!(
+        "{SUSPENDABLE_ITERATOR}\nimport itertools as it\n\ndef key(x):\n    ext_fn('key', x)\n    return x // 2\n\ndef predicate(x):\n    ext_fn('pred', x)\n    return x < 2"
+    );
+    let pull = |n| ("next", vec![n]);
+    let tested = |n| ("pred", vec![n]);
+    let keyed = |n| ("key", vec![n]);
+    let complete = vec![pull(1), pull(2), pull(3), pull(4)];
+    for (expression, expected, events) in [
+        ("list(it.pairwise(source))", "[(1, 2), (2, 3)]", complete.clone()),
+        (
+            "list(it.compress(source, [True, False, True]))",
+            "[1, 3]",
+            complete.clone(),
+        ),
+        (
+            "list(it.islice(source, 1, 3))",
+            "[2, 3]",
+            vec![pull(1), pull(2), pull(3)],
+        ),
+        ("list(it.chain([0], source))", "[0, 1, 2, 3]", complete.clone()),
+        (
+            "list(it.chain.from_iterable(map(lambda n: [n], source)))",
+            "[1, 2, 3]",
+            complete.clone(),
+        ),
+        (
+            "list(it.islice(it.cycle(source), 5))",
+            "[1, 2, 3, 1, 2]",
+            complete.clone(),
+        ),
+        (
+            "list(it.takewhile(predicate, source))",
+            "[1]",
+            vec![pull(1), tested(1), pull(2), tested(2)],
+        ),
+        (
+            "list(it.dropwhile(predicate, source))",
+            "[2, 3]",
+            vec![pull(1), tested(1), pull(2), tested(2), pull(3), pull(4)],
+        ),
+        (
+            "list(it.filterfalse(predicate, source))",
+            "[2, 3]",
+            vec![pull(1), tested(1), pull(2), tested(2), pull(3), tested(3), pull(4)],
+        ),
+        (
+            "list(it.starmap(key, map(lambda n: (n,), source)))",
+            "[0, 1, 1]",
+            vec![pull(1), keyed(1), pull(2), keyed(2), pull(3), keyed(3), pull(4)],
+        ),
+        (
+            "list(it.accumulate(source, combine))",
+            "[1, 3, 6]",
+            vec![
+                pull(1),
+                pull(2),
+                ("reduce", vec![1, 2]),
+                pull(3),
+                ("reduce", vec![3, 3]),
+                pull(4),
+            ],
+        ),
+        (
+            "list(it.batched(source, 2))",
+            "[(1, 2), (3,)]",
+            vec![pull(1), pull(2), pull(3), pull(4), pull(5)],
+        ),
+        (
+            "list(it.zip_longest(source, [9]))",
+            "[(1, 9), (2, None), (3, None)]",
+            complete.clone(),
+        ),
+        (
+            "list(it.combinations(source, 2))",
+            "[(1, 2), (1, 3), (2, 3)]",
+            complete.clone(),
+        ),
+        (
+            "list(it.combinations_with_replacement(source, 2))",
+            "[(1, 1), (1, 2), (1, 3), (2, 2), (2, 3), (3, 3)]",
+            complete.clone(),
+        ),
+        (
+            "list(it.permutations(source, 1))",
+            "[(1,), (2,), (3,)]",
+            complete.clone(),
+        ),
+        ("list(it.product([0], source))", "[(0, 1), (0, 2), (0, 3)]", complete),
+        (
+            "[(k, list(g)) for k, g in it.groupby(source, key)]",
+            "[(0, [1]), (1, [2, 3])]",
+            vec![
+                pull(1),
+                keyed(1),
+                pull(2),
+                keyed(2),
+                pull(3),
+                keyed(3),
+                pull(4),
+                pull(5),
+            ],
+        ),
+    ] {
+        let (repl, _) = init_repl(&setup);
+        let code = format!("assert {expression} == {expected}\n42");
+        let progress = repl.feed_start(&code, vec![], PrintWriter::Disabled).unwrap();
+        let (_, value) = resume_iteration_events(progress, once(("iter", vec![])).chain(events));
+        assert_eq!(value, MontyObject::int(42), "{expression}");
+    }
+}
+
+#[test]
+fn repl_suspendable_tee_restores_and_releases_in_progress_reads() {
+    let setup = format!("{SUSPENDABLE_ITERATOR}\nimport itertools");
+    let (repl, _) = init_repl(&setup);
+    let progress = repl
+        .feed_start("a, b = itertools.tee(source)", vec![], PrintWriter::Disabled)
+        .unwrap();
+    let (repl, _) = resume_iteration_events(progress, [("iter", vec![]), ("iter", vec![])]);
+    let progress = repl.feed_start("next(a)", vec![], PrintWriter::Disabled).unwrap();
+    let restored = round_trip_progress(&progress);
+    let abandoned = progress.into_repl();
+    let progress = abandoned
+        .feed_start(
+            "assert next(b) == 2\nassert next(a) == 2\n42",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let (_, value) = resume_iteration_events(progress, [("next", vec![2])]);
+    assert_eq!(value, MontyObject::int(42));
+
+    let (repl, value) = resume_iteration_events(restored, [("next", vec![1])]);
+    assert_eq!(value, MontyObject::int(1));
+    let progress = repl
+        .feed_start(
+            "assert next(b) == 1\nassert list(a) == [2, 3]\nassert list(b) == [2, 3]\n42",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let (_, value) = resume_iteration_events(progress, (2..=5).map(|n| ("next", vec![n])));
+    assert_eq!(value, MontyObject::int(42));
 }

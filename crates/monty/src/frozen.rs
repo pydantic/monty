@@ -14,14 +14,17 @@ use crate::{
     bytecode::{CallResult, Compiler, VM, compile_iteration_catcher},
     exception_private::RunResult,
     intern::{CompileInterns, FunctionId, Interns},
-    modules::{collections, functools, re, typing},
+    modules::{collections, functools, itertools, re, typing},
     name_map::NameMap,
     parse::parse_with_interner,
     prepare::prepare_with_existing_names,
     truthiness,
     types::{
-        bytes, deque, descriptor, dict, forward_ref, generic_alias, io::bytes_io, iter, list, lru_cache, map_filter,
-        set, tuple,
+        bytes, deque, descriptor, dict, forward_ref, generic_alias,
+        io::bytes_io,
+        iter,
+        itertools::{groupby, suspended, tee},
+        list, lru_cache, map_filter, set, tuple,
     },
 };
 
@@ -77,6 +80,19 @@ pub(crate) enum FrozenFunction {
     /// Search a filter's source for its next accepted item.
     #[serde(rename = "builtins.filter_next")]
     FilterNext,
+    ItertoolsSetup,
+    ItertoolsPairwise,
+    ItertoolsCompress,
+    ItertoolsIslice,
+    ItertoolsChain,
+    ItertoolsCycle,
+    ItertoolsPredicate,
+    ItertoolsStarMap,
+    ItertoolsAccumulate,
+    ItertoolsBatched,
+    ItertoolsZipLongest,
+    ItertoolsTee,
+    ItertoolsGroupBy,
     /// Return a default when a suspendable iterator is exhausted.
     #[serde(rename = "builtins.next_default")]
     NextDefault,
@@ -196,6 +212,19 @@ impl FrozenFunction {
             Self::MapNext => map_filter::MAP_NEXT_SOURCE,
             Self::FilterInit => map_filter::FILTER_INIT_SOURCE,
             Self::FilterNext => map_filter::FILTER_NEXT_SOURCE,
+            Self::ItertoolsSetup => itertools::SETUP_SOURCE,
+            Self::ItertoolsPairwise => suspended::PAIRWISE,
+            Self::ItertoolsCompress => suspended::COMPRESS,
+            Self::ItertoolsIslice => suspended::ISLICE,
+            Self::ItertoolsChain => suspended::CHAIN,
+            Self::ItertoolsCycle => suspended::CYCLE,
+            Self::ItertoolsPredicate => suspended::PREDICATE,
+            Self::ItertoolsStarMap => suspended::STARMAP,
+            Self::ItertoolsAccumulate => suspended::ACCUMULATE,
+            Self::ItertoolsBatched => suspended::BATCHED,
+            Self::ItertoolsZipLongest => suspended::ZIP_LONGEST,
+            Self::ItertoolsTee => tee::SOURCE,
+            Self::ItertoolsGroupBy => groupby::SOURCE,
             Self::ReSub => re::SUB_SOURCE,
         };
         let mut globals = NameMap::new();
@@ -225,7 +254,7 @@ impl FrozenFunction {
 
 /// Native primitives passed directly to internal Python functions.
 /// These identities and their signatures are part of the captured bytecode's ABI.
-#[monty_macros::explicit_discriminants(checksum = 0x8811_4b42_f7aa_d708)]
+#[monty_macros::explicit_discriminants(checksum = 0xbe9a_c427_5682_48b5)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::Display)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum FrozenFunctions {
@@ -277,6 +306,11 @@ pub(crate) enum FrozenFunctions {
     BindTruthHook = 26,
     /// Invoke a bound truth hook, treating `None` as an opt-out.
     InvokeBoolHook = 27,
+    ItertoolsSetup = 45,
+    ItertoolsIncompleteBatch = 46,
+    ItertoolsTeeStore = 47,
+    ItertoolsGroupByCheck = 48,
+    ItertoolsGroupByStore = 49,
 }
 
 /// Dispatches private helpers using the same argument ownership rules as public natives.
@@ -306,6 +340,11 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
         | FrozenFunctions::ValidateIndex => truthiness::call_helper(function, args, vm),
         FrozenFunctions::BuildMap => map_filter::build_map(args, vm).map(CallResult::Value),
         FrozenFunctions::BuildFilter => map_filter::build_filter(args, vm).map(CallResult::Value),
+        FrozenFunctions::ItertoolsSetup => itertools::finish_setup(args, vm).map(CallResult::Value),
+        FrozenFunctions::ItertoolsIncompleteBatch => suspended::incomplete_batch(args, vm),
+        FrozenFunctions::ItertoolsTeeStore => tee::store(args, vm).map(CallResult::Value),
+        FrozenFunctions::ItertoolsGroupByCheck => groupby::check(args, vm).map(CallResult::Value),
+        FrozenFunctions::ItertoolsGroupByStore => groupby::store(args, vm).map(CallResult::Value),
         FrozenFunctions::EndForIter => vm.end_for_iter(args),
         FrozenFunctions::MapLengthError => map_filter::map_length_error(args, vm).map(CallResult::Value),
     }

@@ -24,16 +24,6 @@ objects except `tee`, which is a plain function — so `isinstance(x, count)`,
     reaches back to the `repeat` holding it, Monty prints `repeat([...])` where
     CPython prints `repeat([repeat([...])])`. This is Monty's general cycle
     detection in `repr()`, not specific to `itertools`.
-- **A callable that suspends is rejected, not paused.** `takewhile`, `dropwhile`, `filterfalse`, `starmap`,
-    `accumulate` and `groupby` cannot suspend in their callbacks.
-    An external function, OS operation, or host method call raises `NotImplementedError`, for example
-    `external function 'f' cannot suspend in this synchronous context`.
-    The traceback identifies the consuming expression and any Python callback frames.
-    CPython would simply call it.
-    See [classes.md](classes.md) and [iter.md](iter.md) for related special-method restrictions.
-- **`zip_longest` names the rejected keyword.** A bad keyword raises
-    `zip_longest() got an unexpected keyword argument 'bogus'`, where CPython
-    raises `zip_longest() got an unexpected keyword argument` with no name.
 - **A re-entrant `zip_longest` stops instead of padding forever.** If a source exhausts the same `zip_longest` from
     inside its own `__next__`, Monty stops after yielding the current row. CPython keeps yielding all-`fillvalue`
     tuples.

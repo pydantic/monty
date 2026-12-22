@@ -256,6 +256,7 @@ impl Type {
         match self.def().ctor {
             Constructor::Value(new) => new(vm, args).map(CallResult::Value),
             Constructor::Call(new) => new(vm, args),
+            Constructor::TypedCall(new) => new(self, vm, args),
             Constructor::Typed(new) => new(self, vm, args).map(CallResult::Value),
             Constructor::None => {
                 args.drop_with(vm.heap);

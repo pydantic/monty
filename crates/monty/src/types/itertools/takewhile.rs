@@ -25,14 +25,6 @@ pub(crate) struct TakeWhile {
 }
 
 impl TakeWhile {
-    /// Takes ownership of both, with `source` already resolved by `py_iter`.
-    pub(crate) fn new(predicate: Value, source: Value) -> Self {
-        Self {
-            predicate: Some(predicate),
-            source: Some(source),
-        }
-    }
-
     /// Invokes `on_child` for each heap id this iterator owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
         if let Some(Value::Ref(id)) = &self.predicate {
