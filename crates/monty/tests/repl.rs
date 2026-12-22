@@ -15,7 +15,7 @@ use monty_types::{
     PrintWriter, ResourceLimits, ResourceTracker,
     unstable::{self, MontyNode},
 };
-use serde_json::to_value;
+use serde_json::{Value as JsonValue, to_value};
 
 #[test]
 fn repl_executes_only_new_code() {
@@ -896,7 +896,7 @@ fn repl_frozen_functions_are_interned_on_demand() {
             let state = to_value(&repl).unwrap();
             let functions = state["interns"]["functions"].as_array().unwrap();
             assert_eq!(functions.len(), index + 2);
-            assert_eq!(functions[0], before["interns"]["functions"][0]);
+            assert_eq!(compiled_functions(&state)[0], compiled_functions(&before)[0]);
             assert_eq!(state["interns"]["frozen_functions"][name], index + 1);
             assert_eq!(
                 state["interns"]["frozen_functions"].as_object().unwrap().len(),
@@ -907,13 +907,23 @@ fn repl_frozen_functions_are_interned_on_demand() {
             feed_run_print(&mut repl, "cached.cache_clear()").unwrap();
             assert_eq!(feed_run_print(&mut repl, code).unwrap(), MontyObject::int(6));
             let after = to_value(&repl).unwrap();
-            assert_eq!(after["interns"]["functions"], state["interns"]["functions"]);
+            assert_eq!(compiled_functions(&after), compiled_functions(&state));
             assert_eq!(
                 after["interns"]["frozen_functions"],
                 state["interns"]["frozen_functions"]
             );
         }
     }
+}
+
+/// The functions of a serialized REPL without the `J` field of their code: with the `jit` feature
+/// it records which regions are hot or disabled, which running a function changes.
+fn compiled_functions(state: &JsonValue) -> Vec<JsonValue> {
+    let mut functions = state["interns"]["functions"].as_array().unwrap().clone();
+    for function in &mut functions {
+        function["B"].as_object_mut().unwrap().remove("J");
+    }
+    functions
 }
 
 /// Restored registry entries identify implementation frames without function-local markers.
