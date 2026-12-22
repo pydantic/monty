@@ -1,11 +1,18 @@
 from collections import Counter, defaultdict
 from datetime import date
+from decimal import Context
 
 namespace = list.__dict__
 assert type(namespace).__name__ == 'mappingproxy'
 assert namespace is not list.__dict__
 assert namespace == list.__dict__
 assert namespace['append'] is list.append
+assert [*namespace] == list(namespace.keys())
+assert namespace != []
+assert str.__dict__['maketrans']('a', 'b') == {97: 98}
+assert complex.__dict__['real'].__get__(3 + 4j) == 3
+context = Context(prec=7)
+assert Context.__dict__['prec'].__get__(context) == 7
 assert namespace.get('append') is list.append
 assert namespace.get('missing', 42) == 42
 assert 'append' in namespace.keys()
@@ -26,6 +33,14 @@ assert dict(namespace) == namespace
 copied.update(namespace)
 assert copied == namespace
 assert {**namespace} == copied
+for left, right in [(namespace, []), ([], namespace)]:
+    try:
+        left | right
+    except TypeError:
+        pass
+    else:
+        assert False, 'accepted a list in a mapping union'
+
 assert (namespace | {'append': 3})['append'] == 3
 assert ({'append': 3} | namespace)['append'] is list.append
 match namespace:
@@ -61,6 +76,13 @@ raw = dict.__dict__['fromkeys']
 assert type(raw).__name__ == 'classmethod_descriptor'
 assert raw.__objclass__ is dict
 assert raw is dict.__dict__['fromkeys']
+try:
+    raw()
+except TypeError as exc:
+    assert str(exc) == "descriptor 'fromkeys' of 'dict' object needs an argument"
+else:
+    assert False, 'unbound class method accepted a missing receiver'
+
 assert raw(dict, ['a'], 42) == {'a': 42}
 assert type(raw(defaultdict, ['a'])) is defaultdict
 counter = raw(Counter, ['a'], 3)

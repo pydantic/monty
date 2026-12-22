@@ -1,5 +1,8 @@
+import gc
+
+
 class Base:
-    inherited = 7
+    inherited: int = 7
 
 
 class Child(Base):
@@ -22,24 +25,57 @@ members = Child.__dict__
 Child.count = 2
 assert members['count'] == 2
 assert 'inherited' not in members
+assert callable(Base.__dict__['__annotate_func__'])
+assert Child.__annotate__ is None
 delattr(Child, 'count')
 assert 'count' not in members
 other = {'new': 3}
 obj.__dict__ = other
 assert obj.__dict__ is other
 assert obj.new == 3
+for invalid in [1, []]:
+    try:
+        setattr(obj, '__dict__', invalid)
+    except TypeError as exc:
+        assert str(exc) == f"__dict__ must be set to a dictionary, not a '{type(invalid).__name__}'"
+    else:
+        assert False, 'accepted a non-dictionary namespace'
+    assert obj.__dict__ is other
+
 delattr(obj, '__dict__')
 assert obj.__dict__ == {}
 assert attrs == {'value': 9}
 assert other == {'new': 3}
 
 
-class Custom:
-    @property
-    def __dict__(self):  # pyright: ignore[reportIncompatibleVariableOverride]
-        return 42
+# The class namespace is read-only even when accessed through the attribute itself.
+for operation, args in [(setattr, ({},)), (delattr, ())]:
+    try:
+        operation(Child, '__dict__', *args)
+    except AttributeError as exc:
+        assert str(exc) == "attribute '__dict__' of 'type' objects is not writable"
+    else:
+        assert False, 'replaced or deleted a class namespace'
 
 
+# The proxy is the only external reference to this class and its namespace.
+def detached_namespace():
+    class Local:
+        value = 42
+
+    Local.owner = Local
+    return Local.__dict__
+
+
+view = detached_namespace()
+gc.collect()
+view['owner'].value = 43
+assert view['value'] == 43
+del view
+gc.collect()
+
+
+Custom = type('Custom', (), {'__dict__': property(lambda self: 42)})
 assert Custom().__dict__ == 42
 
 
@@ -92,10 +128,7 @@ assert not hasattr(record, 'attr')
 
 
 # A data descriptor on the metaclass takes precedence over type's namespace view.
-class NamespaceMeta(type):
-    @property
-    def __dict__(cls):  # pyright: ignore[reportIncompatibleVariableOverride]
-        return cls.name
+NamespaceMeta = type('NamespaceMeta', (type,), {'__dict__': property(lambda cls: cls.name)})
 
 
 class WithMeta(metaclass=NamespaceMeta):
