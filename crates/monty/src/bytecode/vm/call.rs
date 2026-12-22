@@ -1037,6 +1037,7 @@ impl<'h> VM<'h> {
                 let target = self.stack.remove(target_index);
                 debug_assert_exact_callable(&target, func_id);
                 Some(self.push_exact_sync_frame(func_id, func, target_index - 1))
+                // drop-lint: ignore drop value::Value -- the target is a DefFunction, which holds no heap reference.
             }
             _ => None,
         }
@@ -1055,7 +1056,7 @@ impl<'h> VM<'h> {
         let callable = self.stack.remove(callable_index);
         debug_assert_exact_callable(&callable, func_id);
         self.push_exact_sync_frame(func_id, func, callable_index)
-        // drop-lint: ignore 2 drop value::Value — TODO: triage refcount finding.
+        // drop-lint: ignore drop value::Value -- the callable is a DefFunction, which holds no heap reference.
     }
 
     /// Pushes a frame for `func` whose parameters are the stack values from `locals_base` up.
