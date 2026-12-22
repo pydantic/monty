@@ -15,7 +15,7 @@ See [comprehensions.md](comprehensions.md) for restrictions on generator express
 - **An unfinished generator never runs its pending `finally` blocks or `with` exits.**
     CPython closes a generator that is garbage collected, raising `GeneratorExit` at the paused `yield`.
 - **Synchronous consumers cannot suspend inside a generator.**
-    `*` unpacking (including `asyncio.gather(*(f(x) for x in xs))`), `sum()`, `sorted()`,
+    `*` unpacking (including `asyncio.gather(*(f(x) for x in xs))`),
     `str.join()` and the `itertools` adaptors run the generator to completion without returning to the host, so a host
     call in its body raises
     `NotImplementedError: external function 'name' cannot suspend in this synchronous context` inside the generator,
@@ -31,9 +31,9 @@ See [comprehensions.md](comprehensions.md) for restrictions on generator express
     when a synchronous consumer drives the generator (see [exceptions.md](exceptions.md)).
     Under `next()` or `for`, both `__cause__` and `__context__` are the original `StopIteration`.
 - **`StopIteration.value` is lost when the exception is rebuilt from a copy.**
-    A `StopIteration` that escapes a nested synchronous call (a `sorted()` key, a `__repr__`, a generator driven by
-    `sorted()`) reaches the outer handler with `.value` set to its message, or `None`, and `args` to match:
-    `sorted([1], key=lambda x: next(g()))` for a `g` that returns `[1, 2]` gives `e.value is None` and `e.args == ()`.
+    A `StopIteration` that escapes a nested synchronous call (a `list.sort()` key, a `__repr__`, a generator driven by
+    `str.join()`) reaches the outer handler with `.value` set to its message, or `None`, and `args` to match:
+    `[1].sort(key=lambda x: next(g()))` for a `g` that returns `[1, 2]` gives `e.value is None` and `e.args == ()`.
     A string value survives as the message, but not its identity.
 - **An uncaught `StopIteration` shows its value only when it is a string.**
     The message a host receives is the exception's text, so `next(g())` escaping the sandbox for a `g` that returns

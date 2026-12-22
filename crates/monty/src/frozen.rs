@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     annotations,
     args::ArgValues,
-    builtins::next,
+    builtins::{all, min_max, next, sorted, sum},
     bytecode::{CallResult, Compiler, VM, compile_iteration_catcher},
     exception_private::RunResult,
     intern::{CompileInterns, FunctionId, Interns},
@@ -20,8 +20,8 @@ use crate::{
     prepare::prepare_with_existing_names,
     truthiness,
     types::{
-        bytes, deque, descriptor, dict, forward_ref, generic_alias, io::bytes_io, iter, list, lru_cache, map_filter,
-        set, tuple,
+        bytes, callable_iterator, deque, descriptor, dict, forward_ref, generic_alias, io::bytes_io, iter, list,
+        lru_cache, map_filter, set, tuple,
     },
 };
 
@@ -77,6 +77,13 @@ pub(crate) enum FrozenFunction {
     /// Search a filter's source for its next accepted item.
     #[serde(rename = "builtins.filter_next")]
     FilterNext,
+    CallableIterNext,
+    Quantify,
+    Extremum,
+    Sum,
+    Sorted,
+    SortedKeys,
+    FilterTruth,
     /// Return a default when a suspendable iterator is exhausted.
     #[serde(rename = "builtins.next_default")]
     NextDefault,
@@ -196,6 +203,13 @@ impl FrozenFunction {
             Self::MapNext => map_filter::MAP_NEXT_SOURCE,
             Self::FilterInit => map_filter::FILTER_INIT_SOURCE,
             Self::FilterNext => map_filter::FILTER_NEXT_SOURCE,
+            Self::CallableIterNext => callable_iterator::CALLABLE_ITER_NEXT_SOURCE,
+            Self::Quantify => all::SOURCE,
+            Self::Extremum => min_max::SOURCE,
+            Self::Sum => sum::SOURCE,
+            Self::Sorted => sorted::SOURCE,
+            Self::SortedKeys => sorted::KEYS_SOURCE,
+            Self::FilterTruth => map_filter::FILTER_TRUTH_SOURCE,
             Self::ReSub => re::SUB_SOURCE,
         };
         let mut globals = NameMap::new();
@@ -225,7 +239,7 @@ impl FrozenFunction {
 
 /// Native primitives passed directly to internal Python functions.
 /// These identities and their signatures are part of the captured bytecode's ABI.
-#[monty_macros::explicit_discriminants(checksum = 0x8811_4b42_f7aa_d708)]
+#[monty_macros::explicit_discriminants(checksum = 0xc379_34a2_09f8_2957)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::Display)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum FrozenFunctions {
@@ -277,6 +291,15 @@ pub(crate) enum FrozenFunctions {
     BindTruthHook = 26,
     /// Invoke a bound truth hook, treating `None` as an opt-out.
     InvokeBoolHook = 27,
+    CallableIterFinish = 36,
+    CallableIterCheck = 37,
+    ExtremumWins = 38,
+    ExtremumEmpty = 39,
+    SumStart = 40,
+    SumPush = 41,
+    SumFinish = 42,
+    SortedPrepare = 43,
+    SortedFinish = 44,
 }
 
 /// Dispatches private helpers using the same argument ownership rules as public natives.
@@ -306,6 +329,15 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
         | FrozenFunctions::ValidateIndex => truthiness::call_helper(function, args, vm),
         FrozenFunctions::BuildMap => map_filter::build_map(args, vm).map(CallResult::Value),
         FrozenFunctions::BuildFilter => map_filter::build_filter(args, vm).map(CallResult::Value),
+        FrozenFunctions::CallableIterFinish => callable_iterator::finish(args, vm).map(CallResult::Value),
+        FrozenFunctions::CallableIterCheck => callable_iterator::check(args, vm).map(CallResult::Value),
+        FrozenFunctions::ExtremumWins => min_max::wins(args, vm).map(CallResult::Value),
+        FrozenFunctions::ExtremumEmpty => min_max::empty(args, vm).map(CallResult::Value),
+        FrozenFunctions::SumStart => sum::start(args, vm).map(CallResult::Value),
+        FrozenFunctions::SumPush => sum::push(args, vm).map(CallResult::Value),
+        FrozenFunctions::SumFinish => sum::finish(args, vm).map(CallResult::Value),
+        FrozenFunctions::SortedPrepare => sorted::prepare(args, vm),
+        FrozenFunctions::SortedFinish => sorted::finish(args, vm).map(CallResult::Value),
         FrozenFunctions::EndForIter => vm.end_for_iter(args),
         FrozenFunctions::MapLengthError => map_filter::map_length_error(args, vm).map(CallResult::Value),
     }

@@ -12,16 +12,15 @@ On the suspendable path, `tuple()` builds a temporary list, `frozenset()` builds
 a temporary byte buffer.
 
 A `map()` or `filter()` callback can suspend when the consumer supports suspension while advancing the adaptor.
-Synchronous consumers such as `sum()`, `sorted()`, and `itertools.islice()` drive inputs without yielding to the host.
-A host call made in a Python iterator method, generator body, or callback they drive raises `NotImplementedError`
-inside that Python code.
+`all()`, `any()`, `min()`, `max()`, `sum()` and `sorted()` can suspend while consuming inputs.
+The key functions of `min()`, `max()` and `sorted()` can also pause. Keys passed to `list.sort()` run synchronously.
 
 When a class defines only `__getitem__`, iteration calls it synchronously.
 An external or OS call inside it raises `NotImplementedError`, even in a `for` loop.
 
 ## Two-argument `iter()`
 
-- `iter(callable, sentinel)` calls `callable` synchronously. An external or OS call raises `NotImplementedError`.
+`iter(callable, sentinel)` can suspend while calling `callable`.
 
 ## Other differences
 

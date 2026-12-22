@@ -161,6 +161,10 @@ impl List {
         SequenceItems::from_slice(&self.items)
     }
 
+    pub(crate) fn take_items(&mut self) -> Vec<Value> {
+        mem::take(&mut self.items)
+    }
+
     pub(crate) fn swap(&mut self, i: usize, j: usize) {
         self.items.swap(i, j);
     }

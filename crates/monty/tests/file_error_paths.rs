@@ -394,7 +394,7 @@ def key_fn(x):
         caught.append(str(e))
     return x
 
-sorted([1], key=key_fn)
+[1].sort(key=key_fn)
 caught[0]
 ";
     let runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();

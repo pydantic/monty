@@ -143,10 +143,10 @@ order and error wording, but with these divergences:
     run synchronously. This includes `__class_getitem__` during class subscription (`C[key]`).
     An external or OS call raises `NotImplementedError` rather than yielding to the host.
     `__call__` uses the ordinary suspendable call path.
-- **Native consumers require synchronous length and truth hooks.**
-    Inside native algorithms such as `any()`, `all()`, container comparisons, `random` sequence operations and the native fast path for `filter(None, iterable)`,
-    an external or OS call from `__bool__`, `__len__` or its `__index__` conversion raises `NotImplementedError` at that call site.
-    Direct `len()` and `bool()` calls, conditions, boolean operators, assertions, comparison-result truth tests and context-manager suppression can suspend.
+- **Synchronous truth tests** in container comparisons and `random` sequence operations raise `NotImplementedError`
+    when `__bool__`, `__len__` or its `__index__` conversion makes a host call.
+    Direct `len()` and `bool()` calls, conditions, boolean operators, assertions, comparison-result truth tests and
+    context-manager suppression can suspend. So can `any()`, `all()`, `filter()` and `sorted(reverse=...)`.
 - **Length limits are fixed at signed 64 bits**, including on 32-bit WebAssembly.
     CPython uses its platform's `Py_ssize_t` width.
 - **Python-defined bound methods compare and hash by identity**: each `obj.method` access
@@ -163,7 +163,7 @@ order and error wording, but with these divergences:
     `__qualname__` is bound in the class's own namespace.
 - **Recursive `__repr__` and `__str__` raise `RecursionError` sooner than in CPython.**
     For example, Monty may reject a nested repr of a long linked list that CPython can render.
-    The same fixed limit applies to synchronous callbacks (such as `sorted(key=...)`), arithmetic and subscript
+    The same fixed limit applies to synchronous callbacks (such as `list.sort(key=...)`), arithmetic and subscript
     dunders, and chains of callable instances stored as class-level `__call__` members.
     Descriptor-mediated chains have [a separate limit](../resource-limits.md#recursion); recursion through a Python
     function used as `__call__` counts against the ordinary Python recursion limit.
@@ -460,9 +460,9 @@ every construction request. Divergences:
     indexing is unaffected: `[1, 2, 3][10**30]` raises `IndexError` as CPython
     does.
 - `__contains__` cannot suspend on an external or OS call; it raises `NotImplementedError` inside the method.
-    `__iter__` and `__next__` have the same restriction in synchronous native iterator consumers such as `sorted()`.
+    `__iter__` and `__next__` have the same restriction in synchronous native iterator consumers such as `str.join()`.
     These methods can suspend in collection constructors, `for` loops, comprehensions, direct `iter()` and `next()` calls,
-    and `functools.reduce()`.
+    and consumers such as `functools.reduce()` and `sorted()`.
     See [iter.md](iter.md) for other iteration restrictions.
 - `reversed(obj)` raises `TypeError: '{cls}' object is not reversible` for user instances,
     even if the class defines `__reversed__` or both `__len__` and `__getitem__`.

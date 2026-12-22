@@ -28,7 +28,7 @@ opts the class out in both, leaving the ordinary attribute copy.
 
 A `__copy__` or `__deepcopy__` that calls a host function (an external
 function, or anything reaching the filesystem) raises `NotImplementedError`;
-copying runs synchronously and cannot suspend, the same limit `sorted(key=...)`
+copying runs synchronously and cannot suspend, the same limit `list.sort(key=...)`
 has.
 
 ## Types that cannot be copied

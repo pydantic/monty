@@ -14,7 +14,7 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead},
     py_value::PyValue,
-    types::{LazyHeapSet, List, PyTrait, Type, TypeRef},
+    types::{Instance, LazyHeapSet, List, PyTrait, Type, TypeRef},
     value::Value,
 };
 
@@ -200,14 +200,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MapFilter> {
                 if matches!(function, Value::None)
                     && let Some(mut source) = PyValue::native_iterator(iterator, vm)
                 {
-                    return filter_truthy(&mut source, vm).map(|item| item.map(CallResult::Value));
+                    let iterator = iterator.clone_with_heap(vm.heap);
+                    return filter_truthy(&mut source, iterator, vm);
                 }
-                let args = [
-                    function.clone_with_heap(vm),
-                    iterator.clone_with_heap(vm),
-                    Value::from(BuiltinsFunctions::Next),
-                ];
-                vm.call_frozen_exact(FrozenFunction::FilterNext, args).map(Some)
+                let function = function.clone_with_heap(vm);
+                let iterator = iterator.clone_with_heap(vm);
+                filter_with_truth(function, iterator, Value::None, vm).map(Some)
             }
         }
     }
@@ -240,18 +238,37 @@ fn has_native_iter(value: &Value, vm: &VM<'_>) -> bool {
 
 /// Advances a non-recursive native source until it yields a truthy item.
 /// Poll limits even when an endlessly rejecting native source executes no bytecode.
-fn filter_truthy<'h>(iterator: &mut PyValue<'h>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+fn filter_truthy<'h>(source: &mut PyValue<'h>, iterator: Value, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    defer_drop!(iterator, vm);
     let mut seen = 0;
-    while let Some(item) = iterator.next_sync(vm)? {
+    while let Some(item) = source.next_sync(vm)? {
         let mut item = DropGuard::new(item, vm);
         let (value, vm) = item.as_parts_mut();
         seen += 1;
         vm.heap.tracker().check_memory_time_every(seen)?;
+        if value.get_as::<Instance>(vm.heap).is_some() {
+            let iterator = iterator.clone_with_heap(vm.heap);
+            let (item, vm) = item.into_parts();
+            return filter_with_truth(Value::None, iterator, item, vm).map(Some);
+        }
         if value.py_bool_sync(vm)? {
-            return Ok(Some(item.into_inner()));
+            return Ok(Some(CallResult::Value(item.into_inner())));
         }
     }
     Ok(None)
+}
+
+fn filter_with_truth(function: Value, iterator: Value, first: Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    vm.call_frozen_exact(
+        FrozenFunction::FilterTruth,
+        [
+            function,
+            iterator,
+            first,
+            Value::from(BuiltinsFunctions::Next),
+            Value::from(Type::Bool),
+        ],
+    )
 }
 
 /// Acquires each source in order without consuming items or calling the mapped function.
@@ -306,6 +323,17 @@ def __monty_filter_next(function, iterator, next_):
             if item:
                 return item
         elif function(item):
+            return item
+";
+
+pub(crate) const FILTER_TRUTH_SOURCE: &str = r"
+def __monty_filter_truth(function, iterator, first, next_, truth):
+    if first is not None and truth(first):
+        return first
+    while True:
+        item = next_(iterator)
+        tested = item if function is None else function(item)
+        if truth(tested):
             return item
 ";
 
