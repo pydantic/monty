@@ -22,6 +22,6 @@ pub use crate::{
     fmt::{FormatStyle, format_array},
     index::{IndexItem, filter},
     layout::{Dims, Layout, broadcast_shapes},
-    reduce::{dot, max, mean, min, sum},
+    reduce::{Reduce, dot, max, mean, min, reduce_axis, sum},
     storage::Storage,
 };

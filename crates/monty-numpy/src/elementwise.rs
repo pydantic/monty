@@ -21,6 +21,10 @@ pub enum BinaryOp {
     BitAnd,
     BitOr,
     BitXor,
+    /// `np.minimum`: the smaller of each pair, `nan` if either is.
+    Minimum,
+    /// `np.maximum`: the larger of each pair, `nan` if either is.
+    Maximum,
 }
 
 impl BinaryOp {
@@ -38,6 +42,8 @@ impl BinaryOp {
             Self::BitAnd => "bitwise_and",
             Self::BitOr => "bitwise_or",
             Self::BitXor => "bitwise_xor",
+            Self::Minimum => "minimum",
+            Self::Maximum => "maximum",
         }
     }
 }
@@ -63,6 +69,47 @@ pub enum UnaryOp {
     Sqrt,
     Exp,
     Log,
+    Log2,
+    Log10,
+    Log1p,
+    Expm1,
+    Sin,
+    Cos,
+    Tan,
+    Arcsin,
+    Arccos,
+    Arctan,
+    Sinh,
+    Cosh,
+    Tanh,
+    Floor,
+    Ceil,
+    Trunc,
+}
+
+impl UnaryOp {
+    /// The float function behind an operator whose result is always `float64`.
+    fn float_function(self) -> Option<fn(f64) -> f64> {
+        Some(match self {
+            Self::Sqrt => f64::sqrt,
+            Self::Exp => f64::exp,
+            Self::Log => f64::ln,
+            Self::Log2 => f64::log2,
+            Self::Log10 => f64::log10,
+            Self::Log1p => f64::ln_1p,
+            Self::Expm1 => f64::exp_m1,
+            Self::Sin => f64::sin,
+            Self::Cos => f64::cos,
+            Self::Tan => f64::tan,
+            Self::Arcsin => f64::asin,
+            Self::Arccos => f64::acos,
+            Self::Arctan => f64::atan,
+            Self::Sinh => f64::sinh,
+            Self::Cosh => f64::cosh,
+            Self::Tanh => f64::tanh,
+            Self::Neg | Self::Pos | Self::Abs | Self::Invert | Self::Floor | Self::Ceil | Self::Trunc => return None,
+        })
+    }
 }
 
 /// One side of a binary operation: an array, or a Python scalar.
@@ -130,10 +177,16 @@ pub fn compare(op: CompareOp, lhs: Operand<'_>, rhs: Operand<'_>, budget: Budget
 
 /// Applies `op` to every element.
 pub fn unary(op: UnaryOp, view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Array> {
+    if let Some(function) = op.float_function() {
+        let storage = map(view, budget, function)?;
+        return Ok(Array::new(storage, Layout::contiguous(view.shape().into())));
+    }
     let storage = match (op, view.dtype()) {
-        (UnaryOp::Sqrt, _) => map(view, budget, f64::sqrt)?,
-        (UnaryOp::Exp, _) => map(view, budget, f64::exp)?,
-        (UnaryOp::Log, _) => map(view, budget, f64::ln)?,
+        (UnaryOp::Floor, DType::Float64) => map(view, budget, f64::floor)?,
+        (UnaryOp::Ceil, DType::Float64) => map(view, budget, f64::ceil)?,
+        (UnaryOp::Trunc, DType::Float64) => map(view, budget, f64::trunc)?,
+        // Rounding leaves an integer or a bool as it is.
+        (UnaryOp::Floor | UnaryOp::Ceil | UnaryOp::Trunc, _) => return view.copy(budget),
         (UnaryOp::Neg, DType::Bool) => {
             return Err(NdError::type_(
                 "The numpy boolean negative, the `-` operator, is not supported, use the `~` operator or the logical_not function instead.",
@@ -150,6 +203,7 @@ pub fn unary(op: UnaryOp, view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<A
         (UnaryOp::Abs, DType::Bool) => map(view, budget, |value: u8| value)?,
         (UnaryOp::Pos, DType::Int64) => map(view, budget, |value: i64| value)?,
         (UnaryOp::Pos, DType::Float64) => map(view, budget, |value: f64| value)?,
+        _ => unreachable!("float functions are handled above"),
     };
     Ok(Array::new(storage, Layout::contiguous(view.shape().into())))
 }
@@ -241,6 +295,8 @@ fn float_binary(op: BinaryOp, args: Args<'_>) -> NdResult<Storage> {
         BinaryOp::FloorDiv => args.zip(float_floor_div),
         BinaryOp::Mod => args.zip(float_mod),
         BinaryOp::Pow => float_pow(args),
+        BinaryOp::Minimum => args.zip(float_minimum),
+        BinaryOp::Maximum => args.zip(float_maximum),
         BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => Err(not_supported(op.ufunc_name())),
     }
 }
@@ -277,13 +333,15 @@ fn int_binary(op: BinaryOp, args: Args<'_>) -> NdResult<Storage> {
         BinaryOp::BitAnd => args.zip(|a: i64, b: i64| a & b),
         BinaryOp::BitOr => args.zip(|a: i64, b: i64| a | b),
         BinaryOp::BitXor => args.zip(|a: i64, b: i64| a ^ b),
+        BinaryOp::Minimum => args.zip(|a: i64, b: i64| a.min(b)),
+        BinaryOp::Maximum => args.zip(|a: i64, b: i64| a.max(b)),
     }
 }
 
 fn bool_binary(op: BinaryOp, args: Args<'_>) -> NdResult<Storage> {
     match op {
-        BinaryOp::Add | BinaryOp::BitOr => args.zip(|a: u8, b: u8| a | b),
-        BinaryOp::Mul | BinaryOp::BitAnd => args.zip(|a: u8, b: u8| a & b),
+        BinaryOp::Add | BinaryOp::BitOr | BinaryOp::Maximum => args.zip(|a: u8, b: u8| a | b),
+        BinaryOp::Mul | BinaryOp::BitAnd | BinaryOp::Minimum => args.zip(|a: u8, b: u8| a & b),
         BinaryOp::BitXor => args.zip(|a: u8, b: u8| a ^ b),
         BinaryOp::TrueDiv => args.zip(|a: f64, b: f64| a / b),
         BinaryOp::Sub => Err(NdError::type_(
@@ -293,6 +351,18 @@ fn bool_binary(op: BinaryOp, args: Args<'_>) -> NdResult<Storage> {
             "this operation on two bool arrays produces int8, which is not supported",
         )),
     }
+}
+
+/// The smaller of two floats; `nan` if either is `nan`.
+#[inline]
+pub(crate) fn float_minimum(a: f64, b: f64) -> f64 {
+    if a < b || a.is_nan() { a } else { b }
+}
+
+/// The larger of two floats; `nan` if either is `nan`.
+#[inline]
+pub(crate) fn float_maximum(a: f64, b: f64) -> f64 {
+    if a > b || a.is_nan() { a } else { b }
 }
 
 /// Integer power, wrapping on overflow; any negative exponent is an error, as in NumPy.

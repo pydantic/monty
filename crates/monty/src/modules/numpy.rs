@@ -1,11 +1,11 @@
-//! The `numpy` module: array creation, elementwise maths and whole-array reductions.
+//! The `numpy` module: array creation, elementwise maths and reductions.
 //!
 //! Every algorithm lives in the `monty-numpy` engine; this module binds arguments,
 //! converts values and maps errors. See `limitations/numpy.md` for what is missing.
 
 use std::f64::consts::{E, PI};
 
-use monty_numpy::{DType, Scalar, UnaryOp, arange, filled, linspace, unary};
+use monty_numpy::{BinaryOp, DType, Scalar, UnaryOp, arange, binary, filled, linspace, unary};
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// The functions of the `numpy` module.
-#[monty_macros::explicit_discriminants(checksum = 0xe04c_6382_85b2_13e6)]
+#[monty_macros::explicit_discriminants(checksum = 0x0b06_f91b_f9fd_0b33)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum NumpyFunctions {
@@ -45,6 +45,24 @@ pub(crate) enum NumpyFunctions {
     Min = 13,
     Max = 14,
     Dot = 15,
+    Log2 = 16,
+    Log10 = 17,
+    Log1p = 18,
+    Expm1 = 19,
+    Sin = 20,
+    Cos = 21,
+    Tan = 22,
+    Arcsin = 23,
+    Arccos = 24,
+    Arctan = 25,
+    Sinh = 26,
+    Cosh = 27,
+    Tanh = 28,
+    Floor = 29,
+    Ceil = 30,
+    Trunc = 31,
+    Minimum = 32,
+    Maximum = 33,
 }
 
 /// Creates the module with its functions, scalar types and constants.
@@ -68,6 +86,24 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         (StaticStrings::Min, NumpyFunctions::Min),
         (StaticStrings::Max, NumpyFunctions::Max),
         (StaticStrings::Dot, NumpyFunctions::Dot),
+        (StaticStrings::Log2, NumpyFunctions::Log2),
+        (StaticStrings::Log10, NumpyFunctions::Log10),
+        (StaticStrings::Log1p, NumpyFunctions::Log1p),
+        (StaticStrings::Expm1, NumpyFunctions::Expm1),
+        (StaticStrings::Sin, NumpyFunctions::Sin),
+        (StaticStrings::Cos, NumpyFunctions::Cos),
+        (StaticStrings::Tan, NumpyFunctions::Tan),
+        (StaticStrings::Arcsin, NumpyFunctions::Arcsin),
+        (StaticStrings::Arccos, NumpyFunctions::Arccos),
+        (StaticStrings::Arctan, NumpyFunctions::Arctan),
+        (StaticStrings::Sinh, NumpyFunctions::Sinh),
+        (StaticStrings::Cosh, NumpyFunctions::Cosh),
+        (StaticStrings::Tanh, NumpyFunctions::Tanh),
+        (StaticStrings::Floor, NumpyFunctions::Floor),
+        (StaticStrings::Ceil, NumpyFunctions::Ceil),
+        (StaticStrings::Trunc, NumpyFunctions::Trunc),
+        (StaticStrings::Minimum, NumpyFunctions::Minimum),
+        (StaticStrings::Maximum, NumpyFunctions::Maximum),
     ] {
         module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Numpy(function)), vm);
     }
@@ -110,6 +146,24 @@ pub(super) fn call(vm: &mut VM<'_>, function: NumpyFunctions, args: ArgValues) -
         NumpyFunctions::Min => call_min(vm, args),
         NumpyFunctions::Max => call_max(vm, args),
         NumpyFunctions::Dot => call_dot(vm, args),
+        NumpyFunctions::Log2 => elementwise(vm, args, "log2", UnaryOp::Log2),
+        NumpyFunctions::Log10 => elementwise(vm, args, "log10", UnaryOp::Log10),
+        NumpyFunctions::Log1p => elementwise(vm, args, "log1p", UnaryOp::Log1p),
+        NumpyFunctions::Expm1 => elementwise(vm, args, "expm1", UnaryOp::Expm1),
+        NumpyFunctions::Sin => elementwise(vm, args, "sin", UnaryOp::Sin),
+        NumpyFunctions::Cos => elementwise(vm, args, "cos", UnaryOp::Cos),
+        NumpyFunctions::Tan => elementwise(vm, args, "tan", UnaryOp::Tan),
+        NumpyFunctions::Arcsin => elementwise(vm, args, "arcsin", UnaryOp::Arcsin),
+        NumpyFunctions::Arccos => elementwise(vm, args, "arccos", UnaryOp::Arccos),
+        NumpyFunctions::Arctan => elementwise(vm, args, "arctan", UnaryOp::Arctan),
+        NumpyFunctions::Sinh => elementwise(vm, args, "sinh", UnaryOp::Sinh),
+        NumpyFunctions::Cosh => elementwise(vm, args, "cosh", UnaryOp::Cosh),
+        NumpyFunctions::Tanh => elementwise(vm, args, "tanh", UnaryOp::Tanh),
+        NumpyFunctions::Floor => elementwise(vm, args, "floor", UnaryOp::Floor),
+        NumpyFunctions::Ceil => elementwise(vm, args, "ceil", UnaryOp::Ceil),
+        NumpyFunctions::Trunc => elementwise(vm, args, "trunc", UnaryOp::Trunc),
+        NumpyFunctions::Minimum => pairwise(vm, args, "minimum", BinaryOp::Minimum),
+        NumpyFunctions::Maximum => pairwise(vm, args, "maximum", BinaryOp::Maximum),
     }
 }
 
@@ -283,6 +337,17 @@ fn elementwise(vm: &mut VM<'_>, args: ArgValues, name: &str, op: UnaryOp) -> Run
     Ok(NdArray::finish(result, vm.heap))
 }
 
+/// A two-argument elementwise function such as `np.minimum(a, b)`.
+fn pairwise(vm: &mut VM<'_>, args: ArgValues, name: &str, op: BinaryOp) -> RunResult<Value> {
+    let (a, b) = args.get_two_args(name, vm.heap)?;
+    defer_drop!(a, vm);
+    defer_drop!(b, vm);
+    let (a, b) = (Coerced::array_like(a, vm)?, Coerced::array_like(b, vm)?);
+    budget!(vm, budget, raise);
+    let result = binary(op, a.operand(), b.operand(), budget).map_err(&raise)?;
+    Ok(NdArray::finish(result, vm.heap))
+}
+
 /// Declares a reduction function, with its own `FromArgs` struct so an argument error names it.
 macro_rules! reduction {
     ($function:ident, $args:ident, $name:literal, $reduction:expr) => {
@@ -295,7 +360,7 @@ macro_rules! reduction {
             axis: Value,
         }
 
-        #[doc = concat!("`np.", $name, "(a)`: a reduction over the whole array.")]
+        #[doc = concat!("`np.", $name, "(a, axis=None)`: a reduction over the whole array or along one axis.")]
         fn $function(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             let $args { a, axis } = $args::from_args(args, vm)?;
             defer_drop!(a, vm);

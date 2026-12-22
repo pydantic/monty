@@ -8,8 +8,9 @@ The array kernels run in Rust and their memory counts towards `max_memory`.
 ## Names defined
 
 - Creation: `array`, `asarray`, `arange`, `zeros`, `ones`, `full`, `linspace`.
-- Elementwise functions: `sqrt`, `exp`, `log`, `abs`, `absolute`.
-- Reductions: `sum`, `mean`, `min`, `max`, and `dot` for 1-D operands.
+- Elementwise functions: `sqrt`, `exp`, `expm1`, `log`, `log2`, `log10`, `log1p`, `sin`, `cos`, `tan`, `arcsin`, `arccos`,
+    `arctan`, `sinh`, `cosh`, `tanh`, `floor`, `ceil`, `trunc`, `abs`, `absolute`, `minimum`, `maximum`.
+- Reductions: `sum`, `mean`, `min` and `max`, over the whole array or along one `axis`, and `dot` for 1-D operands.
 - Types: `ndarray`, `dtype`, `float64`, `int64`, `bool_`.
 - Constants: `pi`, `e`, `inf`, `nan`, `newaxis`.
 
@@ -34,7 +35,7 @@ That includes `numpy.random`, `numpy.linalg`, `numpy.fft`, the manipulation func
     Asking for `int32`, `float32`, `uint8`, `complex128`, `str`, `object` or another unsupported dtype raises
     `NotImplementedError: numpy: dtype '<name>' is not supported`.
     `np.array` of strings or other objects raises `NotImplementedError`, where NumPy builds a string or object array.
-- **The `axis` argument** of `sum`, `mean`, `min` and `max`: any value but `None` raises `NotImplementedError`.
+- **A tuple of axes** (`a.sum(axis=(0, 1))`) raises `NotImplementedError`; `axis` takes one int or `None`.
     `keepdims`, `dtype`, `out`, `initial` and `where` are rejected as unexpected keyword arguments.
 - **`out=` and `where=`** on the elementwise functions, and every other ufunc feature (`np.add.reduce`, `np.add.at`).
 - **Indexing with an integer array or a list** (`a[[0, 2]]`, `a[np.array([0, 2])]`) and with a `bool` scalar raises
@@ -63,10 +64,13 @@ That includes `numpy.random`, `numpy.linalg`, `numpy.fft`, the manipulation func
 - **No warnings.**
     Division by zero, overflow and invalid values produce `inf`, `nan` or a wrapped integer silently, where NumPy also
     emits a `RuntimeWarning`.
-- **`np.sqrt`, `np.exp` and `np.log` of a `bool` array return `float64`**; NumPy returns `float16`.
-- **`exp`, `log`, `**` with a general exponent and float `dot` can differ from NumPy in the last bit**, because
-    NumPy uses its own vectorised routines and BLAS.
-    `sum` and `mean` use NumPy's pairwise summation and match it exactly, as do `+ - * /` and `sqrt`.
+- **The float functions (`np.sqrt`, `np.sin`, `np.exp`, ...) of a `bool` array return `float64`**; NumPy returns `float16`.
+- **The float functions other than `sqrt`, `**` with a general exponent and float `dot` can differ from NumPy in the
+    last bit**, because NumPy uses its own vectorised routines and BLAS.
+    `sum` and `mean` add in NumPy's order and match it exactly, with or without `axis`, as do `+ - * /`, `sqrt`,
+    `floor`, `ceil`, `trunc`, `minimum` and `maximum`.
+- **An `axis` out of range raises `ValueError`** with NumPy's message; NumPy raises `numpy.exceptions.AxisError`, a
+    subclass of both `ValueError` and `IndexError`.
 - **Casting `nan`, `inf` or an out-of-range float to `int64`** gives 0 or the nearest representable integer; NumPy's
     result is platform-dependent.
 - **A Python `int` outside the `int64` range** raises `OverflowError: Python int too large to convert to C long`

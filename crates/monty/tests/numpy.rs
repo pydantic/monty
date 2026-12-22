@@ -44,8 +44,10 @@ fn unsupported_features_name_themselves() {
         "np.array(['a', 'b'])",
         "np.array([None])",
         "np.array([1 + 2j])",
-        "a.sum(axis=0)",
-        "np.max(a, axis=1)",
+        "a.sum(axis=(0, 1))",
+        "np.max(a, axis=[0])",
+        "a.sum(axis=2)",
+        "np.cumsum",
         "a.sum(keepdims=True)",
         "a[[0, 1]]",
         "a[np.array([0, 1])]",
@@ -70,8 +72,10 @@ fn unsupported_features_name_themselves() {
     np.array(['a', 'b']) -> NotImplementedError: numpy: string arrays are not supported
     np.array([None]) -> NotImplementedError: numpy: arrays of 'NoneType' objects are not supported
     np.array([1 + 2j]) -> NotImplementedError: numpy: arrays of 'complex' objects are not supported
-    a.sum(axis=0) -> NotImplementedError: numpy: the axis argument is not supported
-    np.max(a, axis=1) -> NotImplementedError: numpy: the axis argument is not supported
+    a.sum(axis=(0, 1)) -> NotImplementedError: numpy: reducing over several axes is not supported
+    np.max(a, axis=[0]) -> NotImplementedError: numpy: reducing over several axes is not supported
+    a.sum(axis=2) -> ValueError: axis 2 is out of bounds for array of dimension 2
+    np.cumsum -> AttributeError: module 'numpy' has no attribute 'cumsum'
     a.sum(keepdims=True) -> TypeError: sum() got an unexpected keyword argument 'keepdims'
     a[[0, 1]] -> NotImplementedError: numpy: indexing with a list is not supported
     a[np.array([0, 1])] -> NotImplementedError: numpy: indexing with an integer array is not supported
@@ -103,6 +107,7 @@ fn documented_differences_from_numpy() {
         "list(np.arange(3))",
         // dtypes and casts.
         "str(np.sqrt(np.array([True])).dtype)",
+        "str(np.sin(np.array([True])).dtype)",
         "np.array([np.nan, np.inf, -np.inf, 1e30]).astype(int).tolist()",
         "type(a.dtype).__name__",
         "np.array([2**70])",
@@ -119,6 +124,7 @@ fn documented_differences_from_numpy() {
     a.sum().item() -> AttributeError: 'int' object has no attribute 'item'
     list(np.arange(3)) -> [0, 1, 2]
     str(np.sqrt(np.array([True])).dtype) -> float64
+    str(np.sin(np.array([True])).dtype) -> float64
     np.array([np.nan, np.inf, -np.inf, 1e30]).astype(int).tolist() -> [0, 9223372036854775807, -9223372036854775808, 9223372036854775807]
     type(a.dtype).__name__ -> dtype
     np.array([2**70]) -> OverflowError: Python int too large to convert to C long

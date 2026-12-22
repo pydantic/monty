@@ -620,6 +620,12 @@ pub enum StaticStrings {
     Appendleft,
     /// `numpy.arange()` function.
     Arange,
+    /// `numpy.arccos()` function.
+    Arccos,
+    /// `numpy.arcsin()` function.
+    Arcsin,
+    /// `numpy.arctan()` function.
+    Arctan,
     /// `arg` parameter of `annotationlib.ForwardRef()`.
     Arg,
     /// `BaseException.args` attribute.
@@ -2428,6 +2434,8 @@ pub enum StaticStrings {
     /// `decimal.MAX_PREC` constant.
     #[strum(serialize = "MAX_PREC")]
     MaxPrec,
+    /// `numpy.maximum()` function.
+    Maximum,
     /// `deque.maxlen` attribute (also a constructor keyword argument).
     Maxlen,
     /// `sys.maxsize` attribute.
@@ -2477,6 +2485,8 @@ pub enum StaticStrings {
     MinExp,
     /// `Decimal.min_mag()` / `Context.min_mag()`.
     MinMag,
+    /// `numpy.minimum()` function.
+    Minimum,
     /// `sys.version_info.minor` field.
     Minor,
     /// `Context.minus()`.

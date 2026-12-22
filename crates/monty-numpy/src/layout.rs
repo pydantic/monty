@@ -161,6 +161,31 @@ impl Layout {
         })
     }
 
+    /// The slice at `index` along `axis`, which the result no longer has.
+    pub(crate) fn pick(&self, axis: usize, index: usize) -> Self {
+        let mut picked = self.clone();
+        picked.shape.remove(axis);
+        let stride = picked.strides.remove(axis);
+        picked.offset = (self.offset.cast_signed() + stride * index.cast_signed()).cast_unsigned();
+        picked
+    }
+
+    /// This layout with `axis` moved to the end.
+    pub(crate) fn axis_last(&self, axis: usize) -> Self {
+        let mut moved = self.clone();
+        let (dim, stride) = (moved.shape.remove(axis), moved.strides.remove(axis));
+        moved.shape.push(dim);
+        moved.strides.push(stride);
+        moved
+    }
+
+    /// The axis NumPy's reductions run their inner loop along: the one with the smallest step.
+    pub(crate) fn inner_axis(&self) -> Option<usize> {
+        (0..self.ndim())
+            .rev()
+            .min_by_key(|axis| self.strides[*axis].unsigned_abs())
+    }
+
     /// This layout without its first `count` axes, each of which must have length one.
     pub(crate) fn without_leading(&self, count: usize) -> Self {
         Self {

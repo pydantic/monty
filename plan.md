@@ -527,7 +527,18 @@ Each write converts the arrow buffer to a `Vec` and back, which allocates; holdi
 `arrow-buffer` only for byte views would remove it.
 An in-place operator on a view computes into a temporary and then scatters; a kernel that writes in place would halve it.
 
-### 9.5 Decisions still open
+### 9.5 Maths functions and reductions along an axis
+
+Added so that a synthesis script written against NumPy runs unchanged: the float functions (`sin`, `cos`, `tan`, their
+inverses and hyperbolics, `log2`, `log10`, `log1p`, `expm1`), `floor` / `ceil` / `trunc`, `minimum` / `maximum`, and an
+int `axis` for `sum`, `mean`, `min` and `max`.
+
+A float sum along an axis reproduces NumPy's order of additions.
+NumPy runs its inner loop along the axis with the smallest stride: when that is the reduced axis each row is summed
+pairwise, otherwise the slices are added one after another.
+The cases in `numpy__reductions.py` pin both orders on contiguous, transposed, strided and reversed arrays.
+
+### 9.6 Decisions still open
 
 1. **Dump version.**
     The new `Type` variants and `HeapData` payloads are additive, and the fingerprint in `dump_format.rs` is updated.

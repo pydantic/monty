@@ -12,8 +12,8 @@ use std::{
 use monty_macros::pyattrs;
 use monty_numpy::{
     Array, ArrayBuilder, ArrayView, BinaryOp, Budget, CompareOp, DType, Dims, FormatStyle, IndexItem, Layout, NdError,
-    Operand, Scalar, Storage, UnaryOp, assign, assign_where, binary, compare, dot, filter, format_array, max, mean,
-    min, sum, unary,
+    Operand, Reduce, Scalar, Storage, UnaryOp, assign, assign_where, binary, compare, dot, filter, format_array, max,
+    mean, min, reduce_axis, sum, unary,
 };
 use smallvec::SmallVec;
 
@@ -918,6 +918,15 @@ pub(crate) enum Reduction {
 }
 
 impl Reduction {
+    fn kind(self) -> Reduce {
+        match self {
+            Self::Sum => Reduce::Sum,
+            Self::Mean => Reduce::Mean,
+            Self::Min => Reduce::Min,
+            Self::Max => Reduce::Max,
+        }
+    }
+
     pub(crate) fn apply(self, view: ArrayView<'_>, vm: &VM<'_>) -> RunResult<Value> {
         budget!(vm, budget, raise);
         match self {
@@ -948,12 +957,35 @@ reduction_args!(MeanArgs, "mean");
 reduction_args!(MinArgs, "min");
 reduction_args!(MaxArgs, "max");
 
-/// Applies `reduction` to the whole array; an `axis` is not supported yet.
+/// Applies `reduction` to the whole array, or along `axis` when it is an int.
 pub(crate) fn reduce_whole(view: ArrayView<'_>, axis: &Value, reduction: Reduction, vm: &VM<'_>) -> RunResult<Value> {
-    if matches!(axis, Value::None) {
-        reduction.apply(view, vm)
-    } else {
-        Err(unsupported("the axis argument is not supported"))
+    let ndim = view.shape().len();
+    match axis {
+        Value::None => reduction.apply(view, vm),
+        // A 0-d array has no axes, yet NumPy lets its only element be reduced along axis 0.
+        Value::Int(0 | -1) if ndim == 0 => reduction.apply(view, vm),
+        Value::Int(axis) => {
+            let wrapped = if *axis < 0 {
+                *axis + i64::try_from(ndim).unwrap_or(i64::MAX)
+            } else {
+                *axis
+            };
+            let Some(axis) = usize::try_from(wrapped).ok().filter(|axis| *axis < ndim) else {
+                return Err(ExcType::value_error(format_args!(
+                    "axis {axis} is out of bounds for array of dimension {ndim}"
+                )));
+            };
+            budget!(vm, budget, raise);
+            let reduced = reduce_axis(reduction.kind(), view, axis, budget).map_err(&raise)?;
+            Ok(NdArray::finish(reduced, vm.heap))
+        }
+        _ if SequenceItems::from_value(axis, vm.heap).is_some() => {
+            Err(unsupported("reducing over several axes is not supported"))
+        }
+        other => Err(ExcType::type_error(format_args!(
+            "'{}' object cannot be interpreted as an integer",
+            other.py_type_name(vm)
+        ))),
     }
 }
 

@@ -185,7 +185,7 @@ impl fmt::Display for ShapeDisplay<'_> {
 }
 
 /// Copies a borrowed load into an owned vector, asking the budget only for the copy.
-trait IntoOwnedWithin<T> {
+pub(crate) trait IntoOwnedWithin<T> {
     fn into_owned_within(self, budget: Budget<'_>) -> NdResult<Vec<T>>;
 }
 

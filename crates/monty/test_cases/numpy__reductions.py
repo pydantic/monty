@@ -102,3 +102,84 @@ with_nan = long + np.array([0.0] * 77 + [np.nan] + [0.0] * 22)
 assert with_nan.min() != with_nan.min(), 'min propagates nan'
 assert with_nan.max() != with_nan.max(), 'max propagates nan'
 assert with_nan[:77].max() == 76.0
+
+
+# === reductions along an axis ===
+def grid(*shape):
+    size = 1
+    for dim in shape:
+        size *= dim
+    return ((np.arange(size) * 0.37 + 0.3) / 7).reshape(shape)
+
+
+i3 = np.arange(24).reshape(2, 3, 4)
+assert i3.sum(axis=0).tolist() == [[12, 14, 16, 18], [20, 22, 24, 26], [28, 30, 32, 34]]
+assert i3.sum(axis=1).tolist() == [[12, 15, 18, 21], [48, 51, 54, 57]]
+assert i3.sum(axis=2).tolist() == [[6, 22, 38], [54, 70, 86]]
+assert i3.sum(axis=-1).tolist() == i3.sum(axis=2).tolist()
+assert i3.sum(axis=-3).tolist() == i3.sum(axis=0).tolist()
+assert np.sum(i3, axis=1).shape == (2, 4)
+assert i3.sum(axis=0).dtype == np.int64
+assert i3.min(axis=1).tolist() == [[0, 1, 2, 3], [12, 13, 14, 15]]
+assert np.max(i3, axis=2).tolist() == [[3, 7, 11], [15, 19, 23]]
+assert i3.mean(axis=0).tolist() == [[6.0, 7.0, 8.0, 9.0], [10.0, 11.0, 12.0, 13.0], [14.0, 15.0, 16.0, 17.0]]
+assert i3.mean(axis=2).dtype == np.float64
+assert np.arange(5).sum(axis=0) == 10
+assert np.sum(3, axis=0) == 3
+
+# bools count along the axis
+b3 = i3 % 3 == 0
+assert b3.sum(axis=2).tolist() == [[2, 1, 1], [2, 1, 1]]
+assert b3.sum(axis=0).dtype == np.int64
+assert b3.min(axis=0).tolist() == [[True, False, False, True], [False, False, True, False], [False, True, False, False]]
+assert b3.min(axis=2).tolist() == [[False, False, False], [False, False, False]]
+assert b3.max(axis=2).tolist() == [[True, True, True], [True, True, True]]
+assert b3.max(axis=0).dtype == np.bool_
+assert b3.mean(axis=1).tolist() == [[1 / 3, 1 / 3, 1 / 3, 1 / 3], [1 / 3, 1 / 3, 1 / 3, 1 / 3]]
+
+# float sums add in NumPy's order, whichever way the array is laid out
+g = grid(20, 20)
+assert g.sum(axis=0)[:3].tolist() == [201.71428571428575, 202.77142857142857, 203.82857142857142]
+assert g.sum(axis=1)[:3].tolist() == [10.9, 32.042857142857144, 53.1857142857143]
+assert g.T.sum(axis=0).tolist() == g.sum(axis=1).tolist()
+assert g.T.sum(axis=1).tolist() == g.sum(axis=0).tolist()
+assert g[::2].sum(axis=0)[:2].tolist() == [95.57142857142857, 96.1]
+assert g[:, ::-1].sum(axis=1)[:2].tolist() == [10.899999999999999, 32.042857142857144]
+g3 = grid(4, 20, 20)
+assert g3.sum(axis=0)[0, :2].tolist() == [127.02857142857144, 127.24000000000001]
+assert g3.sum(axis=1)[0, :2].tolist() == [201.71428571428575, 202.77142857142857]
+assert g3.sum(axis=2)[0, :2].tolist() == [10.9, 32.042857142857144]
+assert g.mean(axis=0)[:2].tolist() == [10.085714285714287, 10.138571428571428]
+assert g.mean(axis=1)[:2].tolist() == [0.545, 1.6021428571428573]
+long = (np.arange(30000) % 7).reshape(3, 10000)
+assert long.mean(axis=1).tolist() == [2.9994, 3.0003, 2.9998]
+
+# nan and negative zero
+f2 = np.array([[1.0, np.nan, -0.0], [np.inf, 2.0, -0.0]])
+assert f2.min(axis=1)[1] == -0.0
+assert f2.max(axis=0)[0] == np.inf
+assert f2.min(axis=0)[1] != f2.min(axis=0)[1], 'min along an axis propagates nan'
+assert f2.max(axis=1)[0] != f2.max(axis=1)[0], 'max along an axis propagates nan'
+assert str(f2.sum(axis=0)[2]) == '0.0'
+assert f2.sum(axis=1)[1] == np.inf
+
+# empty axes
+assert np.zeros((0, 3)).sum(axis=0).tolist() == [0.0, 0.0, 0.0]
+assert np.zeros((0, 3)).sum(axis=1).tolist() == []
+assert np.zeros((0, 3), dtype=int).sum(axis=0).tolist() == [0, 0, 0]
+assert np.zeros((0, 3)).min(axis=1).tolist() == []
+try:
+    np.zeros((0, 3)).min(axis=0)
+    assert False, 'expected a zero-size error'
+except ValueError as exc:
+    assert str(exc) == 'zero-size array to reduction operation minimum which has no identity'
+try:
+    i3.sum(axis=3)
+    assert False, 'expected an axis error'
+except ValueError as exc:
+    assert str(exc) == 'axis 3 is out of bounds for array of dimension 3'
+try:
+    i3.sum(axis=-4)
+    assert False, 'expected an axis error'
+except ValueError as exc:
+    assert str(exc) == 'axis -4 is out of bounds for array of dimension 3'
