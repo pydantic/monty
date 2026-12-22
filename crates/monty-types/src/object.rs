@@ -1469,6 +1469,20 @@ pub enum MontyType {
     /// `decimal.Decimal`, qualified the way CPython's `tp_name` is.
     #[strum(serialize = "decimal.Decimal")]
     Decimal,
+    #[strum(serialize = "reversed")]
+    Reversed,
+    #[strum(serialize = "list_reverseiterator")]
+    ListReverseIterator,
+    #[strum(serialize = "dict_reversekeyiterator")]
+    DictReverseKeyIterator,
+    #[strum(serialize = "dict_reverseitemiterator")]
+    DictReverseItemIterator,
+    #[strum(serialize = "dict_reversevalueiterator")]
+    DictReverseValueIterator,
+    #[strum(serialize = "_collections._deque_reverse_iterator")]
+    DequeReverseIterator,
+    #[strum(serialize = "longrange_iterator")]
+    LongRangeIterator,
 }
 
 impl fmt::Display for MontyType {

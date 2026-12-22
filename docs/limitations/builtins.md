@@ -118,7 +118,7 @@ It differs from CPython's:
     `d.keys() - s`. Changes to the operand that is not the view are ignored.
     With a `frozenset` on the left and a keys or items view on the right, `-`, `|`, and `^` return a `frozenset`
     rather than a `set`.
-- **`enumerate`, `zip` and `reversed` are eager, not lazy** — each returns a `list`, so
+- **`enumerate` and `zip` are eager, not lazy** — each returns a `list`, so
     `type(enumerate(x)).__name__` is `'list'` rather than `'enumerate'`.
     The whole result is held in memory, and `enumerate(itertools.count())` never returns until a resource limit trips.
     Results can be indexed and re-iterated, unlike CPython's iterators.

@@ -464,8 +464,7 @@ every construction request. Divergences:
     These methods can suspend in collection constructors, `for` loops, comprehensions, direct `iter()` and `next()` calls,
     and `functools.reduce()`.
     See [iter.md](iter.md) for other iteration restrictions.
-- `reversed(obj)` raises `TypeError: '{cls}' object is not reversible` for user instances,
-    even if the class defines `__reversed__` or both `__len__` and `__getitem__`.
+- `reversed(obj)` can suspend in `__reversed__` or in its fallback to `__len__` and `__getitem__`.
 - Attribute-access hooks are **never** dispatched: `__getattr__`,
     `__getattribute__`, `__setattr__`, `__delattr__`, and `__del__`. A missing
     attribute always raises the default `AttributeError` even when the class

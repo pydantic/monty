@@ -29,7 +29,7 @@ too, rather than something that type-checks and then fails at runtime.
 - **Returned to the host as a plain `list`**, so the `maxlen` bound and the
     deque-ness are lost; sending it back yields a `list`. (Same as
     defaultdict/Counter, which arrive as plain dicts.)
-- **Mutation during iteration is not detected through `enumerate`/`zip`/`reversed`**:
+- **Mutation during iteration is not detected through `enumerate`/`zip`**:
     those are eager (see [builtins.md](builtins.md)), so
     the deque is fully read before the loop body runs. `for x in d` and explicit
     `iter()`/`next()` detect it exactly as CPython does.

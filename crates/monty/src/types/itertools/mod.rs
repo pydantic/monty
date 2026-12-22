@@ -26,6 +26,7 @@ pub mod pairwise;
 pub mod permutations;
 pub mod product;
 pub mod repeat;
+pub mod reverse;
 pub mod starmap;
 mod step;
 pub mod takewhile;
@@ -63,6 +64,7 @@ use crate::{
     exception_private::RunResult,
     heap::{HeapId, HeapItem, HeapObjectRead},
     types::{LazyHeapSet, PyTrait, Type, TypeRef},
+    value::Value,
 };
 
 /// The state of one `itertools` iterator, whichever adaptor produced it.
@@ -101,6 +103,7 @@ pub(crate) enum ItertoolsIter {
     Tee(Tee),
     /// Boxed: a source, the items read into this link and the link after it.
     TeeBlock(Box<TeeBlock>),
+    Reverse(reverse::Reverse),
 }
 
 // `Dict` is the widest `HeapData` payload on 64-bit hosts, so it — not a
@@ -147,6 +150,7 @@ pub(crate) enum Kind {
     Grouper,
     Tee,
     TeeBlock,
+    Reverse,
 }
 
 impl ItertoolsIter {
@@ -174,6 +178,7 @@ impl ItertoolsIter {
             Self::Grouper(_) => Kind::Grouper,
             Self::Tee(_) => Kind::Tee,
             Self::TeeBlock(_) => Kind::TeeBlock,
+            Self::Reverse(_) => Kind::Reverse,
         }
     }
 
@@ -201,6 +206,7 @@ impl ItertoolsIter {
             Self::Grouper(_) => Type::ItertoolsGrouper,
             Self::Tee(_) => Type::ItertoolsTee,
             Self::TeeBlock(_) => Type::ItertoolsTeeDataObject,
+            Self::Reverse(reverse) => reverse.py_type(),
         }
     }
 
@@ -230,6 +236,7 @@ impl ItertoolsIter {
             | Self::GroupBy(_)
             | Self::Grouper(_)
             | Self::Tee(_)
+            | Self::Reverse(_)
             | Self::TeeBlock(_) => true,
         }
     }
@@ -259,6 +266,7 @@ impl ItertoolsIter {
             | Self::GroupBy(_)
             | Self::Grouper(_)
             | Self::Tee(_)
+            | Self::Reverse(_)
             | Self::TeeBlock(_) => 0,
             Self::Repeat(repeat) => repeat.size_hint(),
         }
@@ -288,6 +296,12 @@ impl ItertoolsIter {
             Self::Grouper(grouper) => grouper.for_each_child_id(on_child),
             Self::Tee(tee) => tee.for_each_child_id(on_child),
             Self::TeeBlock(block) => block.for_each_child_id(on_child),
+            Self::Reverse(reverse) => {
+                if let Value::Ref(id) = reverse.source() {
+                    let mut visit = on_child;
+                    visit(*id);
+                }
+            }
         }
     }
 }
@@ -317,6 +331,7 @@ impl HeapItem for ItertoolsIter {
             Self::Grouper(grouper) => grouper.py_dec_ref_ids(stack),
             Self::Tee(tee) => tee.py_dec_ref_ids(stack),
             Self::TeeBlock(block) => block.py_dec_ref_ids(stack),
+            Self::Reverse(reverse) => reverse.py_dec_ref_ids(stack),
         }
     }
 }
@@ -371,6 +386,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ItertoolsIter> {
             Kind::GroupBy => groupby::next(self, vm),
             Kind::Grouper => groupby::grouper_next(self, vm),
             Kind::Tee => tee::next(self, vm),
+            Kind::Reverse => return reverse::next(self, vm),
             Kind::TeeBlock => Ok(tee::block_next()),
         }
         .map(|item| item.map(CallResult::Value))
@@ -400,6 +416,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ItertoolsIter> {
             | Kind::GroupBy
             | Kind::Grouper
             | Kind::Tee
+            | Kind::Reverse
             | Kind::TeeBlock => self.py_default_repr_fmt(f, vm),
         }
     }

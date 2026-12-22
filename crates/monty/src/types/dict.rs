@@ -815,6 +815,14 @@ impl Dict {
         self.into_iter()
     }
 
+    pub(crate) fn reverse_start(&self) -> usize {
+        self.table.reverse_start()
+    }
+
+    pub(crate) fn step_back(&self, before: &mut usize) -> Option<(&Value, &Value)> {
+        self.table.step_back(before).map(|entry| (&entry.key, &entry.value))
+    }
+
     /// Clones the pair after `cursor`, applying the dict iterator's guards.
     ///
     /// For Rust-side walks that run Python between steps and so cannot hold a

@@ -23,3 +23,10 @@ except TypeError:
     pass
 else:
     assert False
+
+data = bytearray(b'abc')
+backwards = reversed(data)
+data[2] = 100
+assert next(backwards) == 100
+data.clear()
+assert next(backwards, None) is None
