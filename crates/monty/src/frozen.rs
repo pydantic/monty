@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     annotations,
     args::ArgValues,
-    builtins::next,
+    builtins::{enumerate, next, zip},
     bytecode::{CallResult, Compiler, VM, compile_iteration_catcher},
     exception_private::RunResult,
     intern::{CompileInterns, FunctionId, Interns},
@@ -71,12 +71,17 @@ pub(crate) enum FrozenFunction {
     /// Advance a map's sources and call its callback once.
     #[serde(rename = "builtins.map_next")]
     MapNext,
+    /// A shared map/zip step that exits the exhaustion handler before checking lengths.
+    ParallelNext,
+    ZipInit,
     /// Acquire a filter's source without testing its predicate.
     #[serde(rename = "builtins.filter")]
     FilterInit,
     /// Search a filter's source for its next accepted item.
     #[serde(rename = "builtins.filter_next")]
     FilterNext,
+    EnumerateNext,
+    EnumerateInit,
     /// Return a default when a suspendable iterator is exhausted.
     #[serde(rename = "builtins.next_default")]
     NextDefault,
@@ -193,8 +198,12 @@ impl FrozenFunction {
             Self::DescriptorMatchClass => descriptor::MATCH_CLASS_SOURCE,
             Self::DescriptorHasattr => descriptor::HASATTR_SOURCE,
             Self::MapInit => map_filter::MAP_INIT_SOURCE,
+            Self::ZipInit => zip::ZIP_INIT_SOURCE,
+            Self::ParallelNext => map_filter::PARALLEL_NEXT_SOURCE,
             Self::MapNext => map_filter::MAP_NEXT_SOURCE,
             Self::FilterInit => map_filter::FILTER_INIT_SOURCE,
+            Self::EnumerateNext => map_filter::ENUMERATE_NEXT_SOURCE,
+            Self::EnumerateInit => enumerate::ENUMERATE_INIT_SOURCE,
             Self::FilterNext => map_filter::FILTER_NEXT_SOURCE,
             Self::ReSub => re::SUB_SOURCE,
         };
@@ -225,7 +234,7 @@ impl FrozenFunction {
 
 /// Native primitives passed directly to internal Python functions.
 /// These identities and their signatures are part of the captured bytecode's ABI.
-#[monty_macros::explicit_discriminants(checksum = 0x8811_4b42_f7aa_d708)]
+#[monty_macros::explicit_discriminants(checksum = 0xbae4_dcfc_0859_8e3a)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::Display)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum FrozenFunctions {
@@ -277,6 +286,11 @@ pub(crate) enum FrozenFunctions {
     BindTruthHook = 26,
     /// Invoke a bound truth hook, treating `None` as an opt-out.
     InvokeBoolHook = 27,
+    BuildZip = 28,
+    PackZip = 29,
+    ZipLengthError = 30,
+    BuildEnumerate = 31,
+    EnumerateItem = 32,
 }
 
 /// Dispatches private helpers using the same argument ownership rules as public natives.
@@ -307,6 +321,11 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
         FrozenFunctions::BuildMap => map_filter::build_map(args, vm).map(CallResult::Value),
         FrozenFunctions::BuildFilter => map_filter::build_filter(args, vm).map(CallResult::Value),
         FrozenFunctions::EndForIter => vm.end_for_iter(args),
-        FrozenFunctions::MapLengthError => map_filter::map_length_error(args, vm).map(CallResult::Value),
+        FrozenFunctions::MapLengthError => map_filter::adaptor_length_error("map", args, vm).map(CallResult::Value),
+        FrozenFunctions::ZipLengthError => map_filter::adaptor_length_error("zip", args, vm).map(CallResult::Value),
+        FrozenFunctions::BuildZip => map_filter::build_zip(args, vm).map(CallResult::Value),
+        FrozenFunctions::PackZip => map_filter::pack_zip(args, vm).map(CallResult::Value),
+        FrozenFunctions::BuildEnumerate => map_filter::build_enumerate(args, vm).map(CallResult::Value),
+        FrozenFunctions::EnumerateItem => map_filter::enumerate_item(args, vm).map(CallResult::Value),
     }
 }

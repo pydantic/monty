@@ -1487,22 +1487,32 @@ def transform(x):
     assert_eq!(value, MontyObject::list([MontyObject::int(10), MontyObject::int(20)]));
 }
 
-/// Strict-map probes and a loop's exhaustion path can finish on a host-raised StopIteration.
+/// A strict probe can detect a length mismatch after a host-raised `StopIteration`.
 #[test]
-fn repl_suspendable_strict_map_host_exhaustion() {
-    for (sources, expected_error) in [
-        ("[1], Source()", Some("map() argument 2 is shorter than argument 1")),
-        ("[], Source()", None),
+fn repl_suspendable_strict_adaptor_host_exhaustion() {
+    for (adaptor, sources, expected_error) in [
+        (
+            "map",
+            "pow, [1], Source()",
+            Some("map() argument 2 is shorter than argument 1"),
+        ),
+        ("map", "pow, [], Source()", None),
+        (
+            "zip",
+            "[1], Source()",
+            Some("zip() argument 2 is shorter than argument 1"),
+        ),
+        ("zip", "[], Source()", None),
     ] {
         let (repl, _) = init_repl(
             "class Source:\n    def __iter__(self):\n        return self\n    def __next__(self):\n        return ext_fn()",
         );
         let code = if let Some(message) = expected_error {
             format!(
-                "try:\n    [x for x in map(pow, {sources}, strict=True)]\nexcept ValueError as exc:\n    assert str(exc) == '{message}'\nelse:\n    assert False, 'expected length mismatch'\n42"
+                "try:\n    [x for x in {adaptor}({sources}, strict=True)]\nexcept ValueError as exc:\n    assert str(exc) == '{message}'\nelse:\n    assert False, 'expected length mismatch'\n42"
             )
         } else {
-            format!("assert [x for x in map(pow, {sources}, strict=True)] == []\n42")
+            format!("assert [x for x in {adaptor}({sources}, strict=True)] == []\n42")
         };
         let progress = repl.feed_start(&code, vec![], PrintWriter::Disabled).unwrap();
         let restored = round_trip_progress(&progress);
@@ -1927,7 +1937,7 @@ class Iterator:
 #[test]
 fn repl_native_iteration_needs_no_additional_frame() {
     let (mut repl, _) = init_repl(
-        "def consume():\n    it = iter([42])\n    assert next(it) == 42\n    assert next(it, None) is None\n    assert [x for x in map(abs, range(-2, 1))][0] == 2\n    assert list(iter([1]))[0] == 1\n    assert [x for x in filter(None, [0, 1])][0] == 1\n    assert len(list(iter(range(1)))) == 1\n    return 42",
+        "def consume():\n    it = iter([42])\n    assert next(it) == 42\n    assert next(it, None) is None\n    assert [x for x in map(abs, range(-2, 1))][0] == 2\n    assert list(iter([1]))[0] == 1\n    assert [x for x in filter(None, [0, 1])][0] == 1\n    assert len(list(iter(range(1)))) == 1\n    assert next(zip([1], [2]))[0] == 1\n    assert next(enumerate(range(1)))[0] == 0\n    return 42",
     );
     *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_recursion_depth(1));
     assert_eq!(feed_run_print(&mut repl, "consume()").unwrap(), MontyObject::int(42));
@@ -3719,4 +3729,64 @@ sources = [
         to_value(&repl).unwrap()["interns"]["frozen_functions"],
         serde_json::json!({})
     );
+}
+
+#[test]
+fn repl_zip_strict_precedes_iteration() {
+    let source = format!(
+        "{SUSPENDABLE_ITERATOR}\nclass Strict:\n    def __bool__(self):\n        ext_fn('strict')\n        return True"
+    );
+    let (repl, _) = init_repl(&source);
+    let progress = repl
+        .feed_start(
+            "next(zip(source, [2], strict=Strict())) == (1, 2)",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let (_, value) = resume_iteration_events(progress, [("strict", vec![]), ("iter", vec![]), ("next", vec![1])]);
+    assert_eq!(value, MontyObject::bool(true));
+}
+
+/// Restore `zip` between rows and after it has consumed the first item of a row.
+#[test]
+fn repl_suspendable_zip_and_enumerate() {
+    let (repl, _) = init_repl(SUSPENDABLE_ITERATOR);
+    let progress = repl
+        .feed_start(
+            "pairs = zip([10, 20, 30], enumerate(source, start=9))\nassert source.next_calls == 0",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let (repl, _) = resume_iteration_events(progress, [("iter", vec![])]);
+    let repl = round_trip_repl(&repl);
+    let progress = repl.feed_start(
+        "assert next(pairs) == (10, (9, 1))\nassert tuple(pairs) == ((20, (10, 2)), (30, (11, 3)))\nsource.next_calls",
+        vec![],
+        PrintWriter::Disabled,
+    ).unwrap();
+    let (_, value) = resume_iteration_events(progress, [("next", vec![1]), ("next", vec![2]), ("next", vec![3])]);
+    assert_eq!(value, MontyObject::int(3));
+}
+
+#[test]
+fn repl_suspendable_enumerate_index() {
+    let (repl, _) = init_repl(
+        r"
+class Index:
+    def __index__(self):
+        ext_fn('index')
+        return 2**63 - 1
+",
+    );
+    let progress = repl
+        .feed_start(
+            "list(enumerate([1, 2], start=Index())) == [(2**63 - 1, 1), (2**63, 2)]",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let (_, value) = resume_iteration_events(progress, [("index", vec![])]);
+    assert_eq!(value, MontyObject::bool(true));
 }

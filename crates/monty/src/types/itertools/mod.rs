@@ -1,4 +1,5 @@
-//! Iterator types produced by the `itertools` module.
+//! Iterator types produced by the `itertools` module, and by the builtins `zip`
+//! and `enumerate`, which are adaptors of the same kind.
 //!
 //! Each callable gets its own struct in its own file, but the family shares one
 //! `HeapData::Itertools(ItertoolsIter)` variant: nothing outside this module
@@ -19,6 +20,7 @@ pub mod compress;
 pub mod count;
 pub mod cycle;
 pub mod dropwhile;
+pub mod enumerate;
 pub mod filterfalse;
 pub mod groupby;
 pub mod islice;
@@ -30,6 +32,7 @@ pub mod starmap;
 mod step;
 pub mod takewhile;
 pub mod tee;
+pub mod zip;
 pub mod zip_longest;
 
 use std::fmt::Write;
@@ -42,6 +45,7 @@ pub(crate) use compress::Compress;
 pub(crate) use count::Count;
 pub(crate) use cycle::Cycle;
 pub(crate) use dropwhile::DropWhile;
+pub(crate) use enumerate::Enumerate;
 pub(crate) use filterfalse::FilterFalse;
 pub(crate) use groupby::{GroupBy, Grouper};
 pub(crate) use islice::Islice;
@@ -53,6 +57,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use starmap::StarMap;
 pub(crate) use takewhile::TakeWhile;
 pub(crate) use tee::{Tee, TeeBlock};
+pub(crate) use zip::Zip;
 pub(crate) use zip_longest::ZipLongest;
 
 // Only the 64-bit size budget below needs it.
@@ -101,6 +106,10 @@ pub(crate) enum ItertoolsIter {
     Tee(Tee),
     /// Boxed: a source, the items read into this link and the link after it.
     TeeBlock(Box<TeeBlock>),
+    /// The builtin `zip`.
+    Zip(Zip),
+    /// The builtin `enumerate`.
+    Enumerate(Enumerate),
 }
 
 // `Dict` is the widest `HeapData` payload on 64-bit hosts, so it — not a
@@ -147,6 +156,8 @@ pub(crate) enum Kind {
     Grouper,
     Tee,
     TeeBlock,
+    Zip,
+    Enumerate,
 }
 
 impl ItertoolsIter {
@@ -174,6 +185,8 @@ impl ItertoolsIter {
             Self::Grouper(_) => Kind::Grouper,
             Self::Tee(_) => Kind::Tee,
             Self::TeeBlock(_) => Kind::TeeBlock,
+            Self::Zip(_) => Kind::Zip,
+            Self::Enumerate(_) => Kind::Enumerate,
         }
     }
 
@@ -201,6 +214,8 @@ impl ItertoolsIter {
             Self::Grouper(_) => Type::ItertoolsGrouper,
             Self::Tee(_) => Type::ItertoolsTee,
             Self::TeeBlock(_) => Type::ItertoolsTeeDataObject,
+            Self::Zip(_) => Type::Zip,
+            Self::Enumerate(_) => Type::Enumerate,
         }
     }
 
@@ -230,7 +245,9 @@ impl ItertoolsIter {
             | Self::GroupBy(_)
             | Self::Grouper(_)
             | Self::Tee(_)
-            | Self::TeeBlock(_) => true,
+            | Self::TeeBlock(_)
+            | Self::Zip(_)
+            | Self::Enumerate(_) => true,
         }
     }
 
@@ -259,7 +276,9 @@ impl ItertoolsIter {
             | Self::GroupBy(_)
             | Self::Grouper(_)
             | Self::Tee(_)
-            | Self::TeeBlock(_) => 0,
+            | Self::TeeBlock(_)
+            | Self::Zip(_)
+            | Self::Enumerate(_) => 0,
             Self::Repeat(repeat) => repeat.size_hint(),
         }
     }
@@ -288,6 +307,8 @@ impl ItertoolsIter {
             Self::Grouper(grouper) => grouper.for_each_child_id(on_child),
             Self::Tee(tee) => tee.for_each_child_id(on_child),
             Self::TeeBlock(block) => block.for_each_child_id(on_child),
+            Self::Zip(zip) => zip.for_each_child_id(on_child),
+            Self::Enumerate(enumerate) => enumerate.for_each_child_id(on_child),
         }
     }
 }
@@ -317,6 +338,8 @@ impl HeapItem for ItertoolsIter {
             Self::Grouper(grouper) => grouper.py_dec_ref_ids(stack),
             Self::Tee(tee) => tee.py_dec_ref_ids(stack),
             Self::TeeBlock(block) => block.py_dec_ref_ids(stack),
+            Self::Zip(zip) => zip.py_dec_ref_ids(stack),
+            Self::Enumerate(enumerate) => enumerate.py_dec_ref_ids(stack),
         }
     }
 }
@@ -372,6 +395,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ItertoolsIter> {
             Kind::Grouper => groupby::grouper_next(self, vm),
             Kind::Tee => tee::next(self, vm),
             Kind::TeeBlock => Ok(tee::block_next()),
+            Kind::Zip => return zip::next(self, vm),
+            Kind::Enumerate => return enumerate::next(self, vm),
         }
         .map(|item| item.map(CallResult::Value))
     }
@@ -400,7 +425,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ItertoolsIter> {
             | Kind::GroupBy
             | Kind::Grouper
             | Kind::Tee
-            | Kind::TeeBlock => self.py_default_repr_fmt(f, vm),
+            | Kind::TeeBlock
+            | Kind::Zip
+            | Kind::Enumerate => self.py_default_repr_fmt(f, vm),
         }
     }
 }

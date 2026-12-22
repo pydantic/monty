@@ -1,55 +1,15 @@
-//! Implementation of the enumerate() builtin function.
+//! Suspendable construction of the lazy `enumerate` iterator.
 
 use crate::{
     args::ArgValues,
-    bytecode::VM,
+    bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, RunResult},
+    frozen::{FrozenFunction, FrozenFunctions},
     heap::{DropGuard, DropWithContext},
-    types::{List, Tuple},
+    types::{Instance, Type, map_filter::MapFilter},
     value::Value,
 };
-
-/// Implementation of the enumerate() builtin function.
-///
-/// Returns a list of (index, value) tuples.
-/// Note: In Python this returns an iterator, but we return a list for simplicity.
-pub fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let (iterable, start) = extract_enumerate_args(args, vm)?;
-    // Guard `start` before building the iterator: a non-iterable `iterable`
-    // errors out of `py_iter`, and a heap-backed start must not leak.
-    defer_drop!(start, vm);
-    let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(iter, vm);
-    let mut iter = iter.read(vm);
-
-    // Get start index (default 0)
-    let mut index: i64 = match start {
-        Some(Value::Int(n)) => *n,
-        Some(Value::Bool(b)) => i64::from(*b),
-        Some(v) => {
-            let type_name = v.py_type_name(vm);
-            return Err(SimpleException::new_msg(
-                ExcType::TypeError,
-                format!("'{type_name}' object cannot be interpreted as an integer"),
-            )
-            .into());
-        }
-        None => 0,
-    };
-
-    let result: Vec<Value> = Vec::new();
-    let mut result_guard = DropGuard::new(result, vm);
-    let (result, vm) = result_guard.as_parts_mut();
-
-    while let Some(item) = iter.py_next(vm)? {
-        result.push(Tuple::two([Value::Int(index), item], vm.heap));
-        index += 1;
-    }
-
-    let (result, vm) = result_guard.into_parts();
-    Ok(List::allocate(result, vm.heap))
-}
 
 /// Extracts `enumerate(iterable, start=0)` arguments, faithfully mirroring
 /// CPython's hand-written `enumerate_vectorcall` (Objects/enumobject.c) —
@@ -157,3 +117,33 @@ fn key_check(key: &Value, expected: &str, vm: &VM<'_>) -> RunResult<()> {
         Err(ExcType::type_error_invalid_keyword_argument("enumerate", key))
     }
 }
+
+pub(crate) fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    let (iterable, start) = extract_enumerate_args(args, vm)?;
+    let start = start.unwrap_or(Value::Int(0));
+    if start.get_as::<Instance>(vm.heap).is_some() {
+        return vm.call_frozen_exact(
+            FrozenFunction::EnumerateInit,
+            [
+                iterable,
+                start,
+                Value::from(FrozenFunctions::Index),
+                Value::from(Type::Iterator),
+                Value::from(FrozenFunctions::BuildEnumerate),
+            ],
+        );
+    }
+    let mut iterable = DropGuard::new(iterable, vm);
+    let index = {
+        let vm = iterable.ctx();
+        defer_drop!(start, vm);
+        start.py_index(vm)?.require_synchronous(vm)?
+    };
+    let (iterable, vm) = iterable.into_parts();
+    MapFilter::new_enumerate(index, iterable, vm)
+}
+
+pub(crate) const ENUMERATE_INIT_SOURCE: &str = r"
+def __monty_enumerate_init(iterable, start, index, iter_, build):
+    return build(index(start), iter_(iterable))
+";

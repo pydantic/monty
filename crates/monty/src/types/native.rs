@@ -20,11 +20,13 @@ use strum::VariantNames;
 use crate::{
     args::ArgValues,
     builtins::{
+        enumerate::builtin_enumerate,
         filter::builtin_filter,
         iter::builtin_iter,
         map::builtin_map,
         object::{Object, builtin_object},
         type_::builtin_type,
+        zip::builtin_zip,
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
     exception_private::{ExcType, RunResult, exc_new},
@@ -485,6 +487,8 @@ impl Type {
             Self::ByteArray => 182,
             Self::ByteArrayIterator => 183,
             Self::BufferError => 184,
+            Self::Zip => 185,
+            Self::Enumerate => 186,
         }
     }
 
@@ -1410,6 +1414,17 @@ native_types! {
         .sync_iterable()
         .attrs(IteratorMethods::TABLE),
     BufferError("BufferError", Exception).builtin().exc(ExcType::BufferError),
+    Zip("zip")
+        .builtin()
+        .iterator()
+        .attrs(IteratorMethods::TABLE)
+        .ctor(Constructor::Call(builtin_zip)),
+    Enumerate("enumerate")
+        .builtin()
+        .class_getitem()
+        .iterator()
+        .attrs(IteratorMethods::TABLE)
+        .ctor(Constructor::Call(builtin_enumerate)),
 }
 
 #[cfg(test)]
@@ -1543,6 +1558,7 @@ mod tests {
             }
         }
         assert_eq!(Type::callable_from_u8(17), Some(Type::ByteArray));
-        assert_eq!(Type::callable_from_u8(18), None);
+        assert_eq!(Type::callable_from_u8(19), Some(Type::Enumerate));
+        assert_eq!(Type::callable_from_u8(20), None);
     }
 }
