@@ -116,18 +116,18 @@ def __monty_sum(iterable, start, iter_, next_, stop_iteration, begin, push, fini
 
 /// Packs the native compensated accumulator into ordinary VM values for snapshots.
 fn pack(total: Value, phase: Phase, vm: &VM<'_>) -> Value {
-    let mut fields = smallvec![total];
-    match phase {
-        Phase::Int => fields.push(Value::Int(0)),
-        Phase::Generic => fields.push(Value::Int(1)),
-        Phase::Float(real) => fields.extend([Value::Float(real.hi), Value::Float(real.lo)]),
-        Phase::Complex(real, imag) => fields.extend([
+    let fields = match phase {
+        Phase::Int => smallvec![total, Value::Int(0)],
+        Phase::Generic => smallvec![total, Value::Int(1)],
+        Phase::Float(real) => smallvec![total, Value::Float(real.hi), Value::Float(real.lo)],
+        Phase::Complex(real, imag) => smallvec![
+            total,
             Value::Float(real.hi),
             Value::Float(real.lo),
             Value::Float(imag.hi),
             Value::Float(imag.lo),
-        ]),
-    }
+        ],
+    };
     Tuple::allocate(fields, vm.heap)
 }
 

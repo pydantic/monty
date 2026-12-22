@@ -56,7 +56,7 @@ def __monty_extremum(source, key, has_default, default, is_min, wins, empty):
 
 fn run_min_max(
     vm: &mut VM<'_>,
-    mut args: Vec<Value>,
+    args: Vec<Value>,
     key: Value,
     default: Option<Value>,
     is_min: bool,
@@ -71,6 +71,7 @@ fn run_min_max(
         return Err(default_with_multiple_args(if is_min { "min" } else { "max" }));
     }
     let source = if single {
+        defer_drop_mut!(args, vm);
         args.pop().expect("single source")
     } else {
         Value::allocate(List::new(args), vm.heap)

@@ -4,7 +4,7 @@ use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     builtins::Builtins,
     bytecode::{CallResult, VM},
-    defer_drop,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
     heap::{DropGuard, DropWithContext, HeapReader},
@@ -52,13 +52,12 @@ pub fn builtin_sorted(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult>
     if kwargs.is_empty() && iterable.py_type(vm).is_sync_iterable() {
         return sorted_sync(iterable, kwargs, vm).map(CallResult::Value);
     }
-    let keywords = Tuple::allocate(
-        kwargs
-            .into_iter()
-            .flat_map(|(key, value)| [key, value])
-            .collect::<TupleVec>(),
-        vm.heap,
-    );
+    let mut fields = TupleVec::with_capacity(kwargs.len() * 2);
+    for (name, value) in kwargs {
+        fields.push(name);
+        fields.push(value);
+    }
+    let keywords = Tuple::allocate(fields, vm.heap);
     vm.call_frozen_exact(
         FrozenFunction::Sorted,
         [
@@ -168,8 +167,8 @@ pub(crate) fn finish(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
         let (items, vm) = result.as_parts();
         defer_drop!(keys, vm);
         let items = items.read_as::<List>(vm.heap).expect("sorted retains a private list");
-        let mut values_guard = DropGuard::new(items.get_mut(vm.heap).take_items(), vm);
-        let (values, vm) = values_guard.as_parts_mut();
+        let values = items.get_mut(vm.heap).take_items();
+        defer_drop_mut!(values, vm);
         if let Some(keys) = keys.read_as::<List>(vm.heap) {
             let keys = keys.get_mut(vm.heap).take_items();
             defer_drop!(keys, vm);
@@ -177,8 +176,7 @@ pub(crate) fn finish(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
         } else {
             sort_values(values, None, reverse, vm)?;
         }
-        let (values, vm) = values_guard.into_parts();
-        *items.get_mut(vm.heap) = List::new(values);
+        items.get_mut(vm.heap).restore_sorted_items(values);
     }
     Ok(result.into_inner())
 }
