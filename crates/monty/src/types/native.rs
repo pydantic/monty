@@ -486,6 +486,11 @@ impl Type {
             Self::ByteArray => 182,
             Self::ByteArrayIterator => 183,
             Self::BufferError => 184,
+            Self::NdArray => 185,
+            Self::NdDType => 186,
+            Self::NpFloat64 => 187,
+            Self::NpInt64 => 188,
+            Self::NpBool => 189,
         }
     }
 
@@ -1412,6 +1417,21 @@ native_types! {
         .sync_iterable()
         .attrs(IteratorMethods::TABLE),
     BufferError("BufferError", Exception).builtin().exc(ExcType::BufferError),
+    /// `numpy.ndarray`: built by the `numpy` functions, not by calling the type.
+    NdArray("numpy.ndarray")
+        .attrs(<super::ndarray::PyNdArrayImpl as PyAttrs<'static>>::TABLE),
+    /// `numpy.dtype`, as `a.dtype` returns.
+    NdDType("numpy.dtype")
+        .ctor(Constructor::Value(super::ndarray::NdDType::init)),
+    /// `numpy.float64`: a dtype name and a conversion to a Python `float`.
+    NpFloat64("numpy.float64", Float)
+        .ctor(Constructor::Typed(super::ndarray::scalar_type_init)),
+    /// `numpy.int64`: a dtype name and a conversion to a Python `int`.
+    NpInt64("numpy.int64")
+        .ctor(Constructor::Typed(super::ndarray::scalar_type_init)),
+    /// `numpy.bool`: a dtype name and a conversion to a Python `bool`.
+    NpBool("numpy.bool")
+        .ctor(Constructor::Typed(super::ndarray::scalar_type_init)),
 }
 
 #[cfg(test)]

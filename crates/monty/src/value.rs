@@ -509,6 +509,38 @@ impl<'h> PyTrait<'h> for Value {
         }
     }
 
+    fn py_itruediv_impl(&mut self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
+        if let Self::Ref(id) = self {
+            PyValue::from_heap(*id, vm.heap).py_itruediv_impl(other, vm)
+        } else {
+            Ok(false)
+        }
+    }
+
+    fn py_ifloordiv_impl(&mut self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
+        if let Self::Ref(id) = self {
+            PyValue::from_heap(*id, vm.heap).py_ifloordiv_impl(other, vm)
+        } else {
+            Ok(false)
+        }
+    }
+
+    fn py_imod_impl(&mut self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
+        if let Self::Ref(id) = self {
+            PyValue::from_heap(*id, vm.heap).py_imod_impl(other, vm)
+        } else {
+            Ok(false)
+        }
+    }
+
+    fn py_ipow_impl(&mut self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
+        if let Self::Ref(id) = self {
+            PyValue::from_heap(*id, vm.heap).py_ipow_impl(other, vm)
+        } else {
+            Ok(false)
+        }
+    }
+
     fn py_index_impl(&self, vm: &mut VM<'_>) -> RunResult<Option<CallResult>> {
         dispatch_py_value!(self, vm, |view| view.py_index_impl(vm))
     }

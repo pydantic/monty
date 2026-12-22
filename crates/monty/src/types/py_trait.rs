@@ -449,6 +449,26 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         Ok(false)
     }
 
+    /// Python in-place true division (`__itruediv__`), with [`py_iadd_impl`](Self::py_iadd_impl)'s contract.
+    fn py_itruediv_impl(&mut self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<bool> {
+        Ok(false)
+    }
+
+    /// Python in-place floor division (`__ifloordiv__`), with [`py_iadd_impl`](Self::py_iadd_impl)'s contract.
+    fn py_ifloordiv_impl(&mut self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<bool> {
+        Ok(false)
+    }
+
+    /// Python in-place modulus (`__imod__`), with [`py_iadd_impl`](Self::py_iadd_impl)'s contract.
+    fn py_imod_impl(&mut self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<bool> {
+        Ok(false)
+    }
+
+    /// Python in-place power (`__ipow__`), with [`py_iadd_impl`](Self::py_iadd_impl)'s contract.
+    fn py_ipow_impl(&mut self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<bool> {
+        Ok(false)
+    }
+
     /// Calls this value itself (`obj(...)`), the counterpart of
     /// [`py_call_attr`](Self::py_call_attr) for the callable rather than one of
     /// its methods.

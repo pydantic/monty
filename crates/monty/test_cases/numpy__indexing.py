@@ -1,0 +1,171 @@
+import numpy as np
+
+a = np.arange(10)
+grid = np.arange(12).reshape(3, 4)
+
+# === integer indexing ===
+assert a[0] == 0
+assert a[9] == 9
+assert a[-1] == 9
+assert a[-10] == 0
+assert grid[1, 2] == 6
+assert grid[-1, -1] == 11
+assert repr(grid[1]) == 'array([4, 5, 6, 7])'
+assert repr(grid[-1]) == 'array([ 8,  9, 10, 11])'
+assert np.array([1.5, 2.5])[1] == 2.5
+assert np.array([True, False])[0] == True
+
+# === slices ===
+assert repr(a[2:5]) == 'array([2, 3, 4])'
+assert repr(a[:3]) == 'array([0, 1, 2])'
+assert repr(a[7:]) == 'array([7, 8, 9])'
+assert repr(a[::3]) == 'array([0, 3, 6, 9])'
+assert repr(a[::-1]) == 'array([9, 8, 7, 6, 5, 4, 3, 2, 1, 0])'
+assert repr(a[8:2:-2]) == 'array([8, 6, 4])'
+assert repr(a[-3:]) == 'array([7, 8, 9])'
+assert repr(a[:-7]) == 'array([0, 1, 2])'
+assert repr(a[5:100]) == 'array([5, 6, 7, 8, 9])'
+assert repr(a[100:]) == 'array([], dtype=int64)'
+assert repr(a[5:2]) == 'array([], dtype=int64)'
+assert repr(a[:]) == 'array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])'
+assert repr(a[2:8][1:3]) == 'array([3, 4])'
+assert repr(a[::2][::-1]) == 'array([8, 6, 4, 2, 0])'
+assert a[1::2][1] == 3
+
+# === slices of 2-D arrays ===
+assert repr(grid[:, 1]) == 'array([1, 5, 9])'
+assert repr(grid[1, :]) == 'array([4, 5, 6, 7])'
+assert repr(grid[:2, 1:3]) == 'array([[1, 2],\n       [5, 6]])'
+assert repr(grid[::-1, ::2]) == 'array([[ 8, 10],\n       [ 4,  6],\n       [ 0,  2]])'
+assert repr(grid[1:, -1]) == 'array([ 7, 11])'
+assert repr(grid[:, :0]) == 'array([], shape=(3, 0), dtype=int64)'
+assert repr(grid[1:2]) == 'array([[4, 5, 6, 7]])'
+
+# === ellipsis and newaxis ===
+assert repr(grid[..., 0]) == 'array([0, 4, 8])'
+assert repr(grid[0, ...]) == 'array([0, 1, 2, 3])'
+assert repr(grid[...]) == repr(grid)
+assert grid[:, None].shape == (3, 1, 4)
+assert grid[None].shape == (1, 3, 4)
+assert grid[..., None].shape == (3, 4, 1)
+assert a[None, :].shape == (1, 10)
+assert a[:, np.newaxis].shape == (10, 1)
+assert repr(a[:3, None]) == 'array([[0],\n       [1],\n       [2]])'
+cube = np.arange(24).reshape(2, 3, 4)
+assert cube[1, ..., 2].shape == (3,)
+assert repr(cube[1, ..., 2]) == 'array([14, 18, 22])'
+assert cube[..., 1, :].shape == (2, 4)
+assert cube[0, 1, 2] == 6
+
+# === operations on strided views ===
+assert repr(a[::2] + a[1::2]) == 'array([ 1,  5,  9, 13, 17])'
+assert repr(grid.T[1]) == 'array([1, 5, 9])'
+assert repr(grid[:, 1] * 2) == 'array([ 2, 10, 18])'
+assert grid[:, ::2].sum() == 30
+assert grid.T.tolist() == [[0, 4, 8], [1, 5, 9], [2, 6, 10], [3, 7, 11]]
+assert repr(grid.T + 0) == 'array([[ 0,  4,  8],\n       [ 1,  5,  9],\n       [ 2,  6, 10],\n       [ 3,  7, 11]])'
+assert repr(a[::-1].copy()) == 'array([9, 8, 7, 6, 5, 4, 3, 2, 1, 0])'
+
+# === boolean masks ===
+assert repr(a[a > 6]) == 'array([7, 8, 9])'
+assert repr(a[a % 2 == 0]) == 'array([0, 2, 4, 6, 8])'
+assert repr(a[(a > 2) & (a < 6)]) == 'array([3, 4, 5])'
+assert repr(a[a > 100]) == 'array([], dtype=int64)'
+assert repr(a[a >= 0]) == repr(a)
+assert repr(grid[grid > 8]) == 'array([ 9, 10, 11])'
+assert repr(grid[grid % 5 == 0]) == 'array([ 0,  5, 10])'
+values = np.array([1.5, -2.0, 3.5])
+assert repr(values[values > 0]) == 'array([1.5, 3.5])'
+assert repr(values[np.array([True, False, True])]) == 'array([1.5, 3.5])'
+flags = np.array([True, False, True])
+assert repr(flags[flags]) == 'array([ True,  True])'
+assert repr(a[::2][a[::2] > 3]) == 'array([4, 6, 8])'
+
+# === iteration ===
+assert list(np.array([1, 2, 3])) == [1, 2, 3]
+assert [float(x) for x in np.array([1.5, 2.5])] == [1.5, 2.5]
+assert [row.tolist() for row in grid] == [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]
+assert sum(np.array([1, 2, 3])) == 6
+assert max(np.array([1, 5, 3])) == 5
+assert sorted(np.array([3, 1, 2])) == [1, 2, 3]
+total = 0
+for value in a:
+    total += value
+assert total == 45
+first, second = np.array([7, 8])
+assert first == 7
+assert second == 8
+assert [x for x in np.zeros(0)] == []
+
+# === membership ===
+assert 3 in a
+assert 30 not in a
+assert 2.0 in a
+assert 2.5 not in a
+
+# === conversions of 0-d arrays ===
+assert float(np.array(3)) == 3.0
+assert int(np.array(2.9)) == 2
+
+# === errors ===
+try:
+    a[10]
+    assert False, 'expected an index error'
+except IndexError as exc:
+    assert str(exc) == 'index 10 is out of bounds for axis 0 with size 10'
+try:
+    a[-11]
+    assert False, 'expected an index error'
+except IndexError as exc:
+    assert str(exc) == 'index -11 is out of bounds for axis 0 with size 10'
+try:
+    grid[0, 4]
+    assert False, 'expected an index error'
+except IndexError as exc:
+    assert str(exc) == 'index 4 is out of bounds for axis 1 with size 4'
+try:
+    a[0, 0]
+    assert False, 'expected too many indices'
+except IndexError as exc:
+    assert str(exc) == 'too many indices for array: array is 1-dimensional, but 2 were indexed'
+try:
+    grid[..., 0, ...]
+    assert False, 'expected an ellipsis error'
+except IndexError as exc:
+    assert str(exc) == "an index can only have a single ellipsis ('...')"
+try:
+    a[::0]
+    assert False, 'expected a zero step error'
+except ValueError as exc:
+    assert str(exc) == 'slice step cannot be zero'
+try:
+    a[np.array([True, False])]
+    assert False, 'expected a mask shape error'
+except IndexError as exc:
+    assert (
+        str(exc)
+        == 'boolean index did not match indexed array along axis 0; size of axis is 10 but size of corresponding boolean axis is 2'
+    )
+try:
+    a['x']
+    assert False, 'expected an invalid index error'
+except IndexError as exc:
+    assert (
+        str(exc)
+        == 'only integers, slices (`:`), ellipsis (`...`), numpy.newaxis (`None`) and integer or boolean arrays are valid indices'
+    )
+try:
+    len(np.array(5))
+    assert False, 'expected len of 0-d to fail'
+except TypeError as exc:
+    assert str(exc) == 'len() of unsized object'
+try:
+    iter(np.array(5))
+    assert False, 'expected iteration over 0-d to fail'
+except TypeError as exc:
+    assert str(exc) == 'iteration over a 0-d array'
+try:
+    float(np.array([1.0, 2.0]))
+    assert False, 'expected a conversion error'
+except TypeError as exc:
+    assert str(exc) == 'only 0-dimensional arrays can be converted to Python scalars'

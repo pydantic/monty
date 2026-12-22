@@ -1,7 +1,7 @@
 # Standard library modules
 
-Monty provides a fixed set of stdlib modules, plus its own `pydantic` (see [pydantic.md](pydantic.md)),
-the one bundled module that is not part of CPython's standard library.
+Monty provides a fixed set of stdlib modules, plus its own `numpy` (see [numpy.md](numpy.md)) and `pydantic`
+(see [pydantic.md](pydantic.md)), the two bundled modules that are not part of CPython's standard library.
 Other imports ask the host, which answers with a [host module](#host-modules) or the module's
 [`.py` file](#modules-from-files) from the working directory, and raise `ModuleNotFoundError` if it has neither.
 There is no `sys.path` or site-packages.
@@ -78,6 +78,7 @@ A worker older than the option ignores it, so its sessions raise `NameError`.
 | `json`          | [json.md](json.md)                    |
 | `keyword`       | [vendored](#vendored-cpython-modules) |
 | `math`          | [math.md](math.md)                    |
+| `numpy`         | [numpy.md](numpy.md)                  |
 | `operator`      | [vendored](#vendored-cpython-modules) |
 | `os`            | [os.md](os.md)                        |
 | `os.path`       | [os.md](os.md)                        |

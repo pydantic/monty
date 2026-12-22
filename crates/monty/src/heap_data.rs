@@ -211,6 +211,10 @@ macro_rules! heap_payloads {
             DecimalContextManager(inline $crate::types::decimal::py_context::ContextManager),
             /// A `super` proxy into a receiver's method resolution order.
             Super(inline $crate::types::super_::Super),
+            /// A `numpy.ndarray`.
+            NdArray(boxed $crate::types::ndarray::NdArray),
+            /// A `numpy.dtype`.
+            NdDType(inline $crate::types::ndarray::NdDType),
         }
     };
 }
@@ -343,7 +347,10 @@ impl HeapData {
             | Self::Decimal(_)
             | Self::DecimalContext(_)
             | Self::DecimalSignalDict(_)
-            | Self::DecimalContextManager(_) => false,
+            | Self::DecimalContextManager(_)
+            // Arrays hold elements, never `Value`s.
+            | Self::NdArray(_)
+            | Self::NdDType(_) => false,
         }
     }
 
@@ -457,6 +464,8 @@ impl HeapData {
             Self::DecimalContext(_) => Type::DecimalContext,
             Self::DecimalSignalDict(_) => Type::DecimalSignalDict,
             Self::DecimalContextManager(_) => Type::DecimalContextManager,
+            Self::NdArray(_) => Type::NdArray,
+            Self::NdDType(_) => Type::NdDType,
         })
     }
 }

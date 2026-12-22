@@ -1,0 +1,513 @@
+# NumPy support for Monty: design and plan
+
+Status: PR 0 and milestone 1 are implemented in the working tree, uncommitted; section 9 records the results.
+Scope: a native `numpy` module inside the sandbox, built on a small typed slice of arrow-rs.
+Target semantics: NumPy 2.x (NEP 50 promotion, NumPy 2 reprs).
+
+## 1. Why the last attempt failed, and what this design does differently
+
+PR #248 was closed after growing to +23k lines and 445 names.
+Reading its review thread, the design problems were:
+
+| Problem in #248                                                                                          | This design                                                                                                 |
+| -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| One `Vec<f64>` plus a dtype tag, so large ints lost precision and in-place ops could lie about dtype     | Typed storage per dtype; every kernel is monomorphised per element type                                     |
+| ndarray special cases inside `vm/binary.rs` and `vm/compare.rs`, a `Value::FlatIter` arm on the hot path | No VM or `Value` changes: arrays are an ordinary boxed heap type dispatched through `PyTrait`               |
+| Kernels allocated untracked `Vec`s; limits checked after allocating, or not at all                       | One choke point allocates every result buffer, after a `check_allocation` preflight with checked size maths |
+| Breadth first: metadata-only markers (`complex64`, `datetime64`, `flatiter`) to pass a name audit        | Depth first: a name exists only when it behaves like NumPy; everything else raises or is absent             |
+| Everything in two giant files in `monty`                                                                 | The array engine is its own crate with no interpreter types; `monty` holds only thin glue                   |
+| Silent coercions (bad args became `0.0`, float indices truncated, slice assignment padded)               | Engine returns typed errors; glue maps them to NumPy's exception types and messages                         |
+
+The module-registry and `HeapData::Foreign` ideas from #601/#615 are not prerequisites.
+`numpy` registers the same way `pydantic` and `statistics` do today, and can move to a registry if one lands.
+
+## 2. Measurements that shaped the design
+
+A throwaway crate (arrow 60.2.0, release, fat LTO, stripped, aarch64 macOS) answered two questions before any design was fixed.
+
+### 2.1 arrow's dynamic kernels are too big; its typed layer is small
+
+Binary size added over a 336 KB baseline, one kernel family linked at a time (families share code, so the column does not sum):
+
+| What is linked                                                                                              | Added size |
+| ----------------------------------------------------------------------------------------------------------- | ---------: |
+| Typed only: `PrimitiveArray<T>::unary`, `arity::binary`, `aggregate::{sum,min}`, `BooleanArray::from_unary` |     130 KB |
+| + `arrow_ord::sort::sort_to_indices`                                                                        |     645 KB |
+| + `arrow_arith::numeric::add_wrapping` (`&dyn Datum`)                                                       |     760 KB |
+| + `arrow_select::filter::filter`                                                                            |     760 KB |
+| + `arrow_select::zip::zip`                                                                                  |     1.4 MB |
+| + `arrow_select::concat::concat`                                                                            |     1.4 MB |
+| + `arrow_select::take::take`                                                                                |     1.5 MB |
+| + `arrow_ord::cmp::gt`                                                                                      |     1.8 MB |
+| + `arrow_cast::cast`                                                                                        |     6.1 MB |
+| All of the above together                                                                                   |     8.1 MB |
+
+The wasm32-wasip1 build of the "all" variant compiles and is 8.1 MB.
+`docs/alternatives.md` quotes the whole `pydantic-monty` download at about 4.5 MB, so the `&dyn Datum` kernels would roughly triple it.
+They are large because each one is compiled for every Arrow type (decimals, dates, strings, dictionaries, run-ends), none of which NumPy arrays need.
+
+**Decision: depend on `arrow-buffer`, `arrow-array` and the typed parts of `arrow-arith` (`arity`, `aggregate`) only.**
+No `arrow-cast`, `arrow-ord`, `arrow-select` and no umbrella `arrow` crate.
+Dtype dispatch is a `match` over our own closed dtype enum, generated by one macro.
+
+### 2.2 Kernel speed is at parity with NumPy
+
+One million `float64` (or `int64`) elements, best of 20 runs (5 for sorts), same machine, NumPy 2.5.5 on CPython:
+
+| Operation                | arrow-rs  | plain Rust iterators | NumPy   |
+| ------------------------ | --------- | -------------------- | ------- |
+| `a + b`                  | 0.29–0.43 | 0.43                 | 0.21 ms |
+| `a * 2.0 + 1.0`          | 0.31–0.46 | 0.20 (fused)         | 0.24 ms |
+| `a > 0.5`                | 0.22–0.29 | 0.13 (`Vec<bool>`)   | 0.18 ms |
+| `a[a > 0.5]`             | 0.32–0.40 | —                    | 1.94 ms |
+| `a.sum()` (float)        | 0.18–0.22 | 0.98                 | 0.13 ms |
+| `ia.sum()` (int)         | 0.08–0.09 | —                    | 0.08 ms |
+| `np.sort(a)`             | 12.5      | 12.7                 | 31.3 ms |
+| `np.argsort(a)`          | 15.5      | —                    | 70.3 ms |
+| `ia.astype(float64)`     | 0.14      | —                    | 0.27 ms |
+| `np.sqrt(a)`             | 0.27      | 0.27                 | 0.25 ms |
+| `np.exp(b / n)`          | 1.75      | 1.76                 | 1.74 ms |
+| `np.where(m, a, b)`      | 2.24      | —                    | 0.29 ms |
+| `np.concatenate([a, b])` | 0.22      | —                    | 0.23 ms |
+| `a[idx]` (take)          | 0.65      | —                    | 0.72 ms |
+
+Ranges are two runs; treat differences under about 1.5× as noise.
+What this says:
+
+- Raw kernels will not be the bottleneck; expect large-array work within about 2× of NumPy either way.
+- arrow's typed layer earns its place in float reductions (5× over a naive `iter().sum()`, which cannot auto-vectorise) and bit-packed masks (boolean indexing 5× faster than NumPy).
+- Elementwise maps, sorts and casts are as fast written as plain loops, so skipping the dyn kernels costs nothing.
+- arrow's `zip` is 8× slower than `np.where`; write that one by hand.
+
+Other facts confirmed by the experiment:
+
+- `Vec<T>` → `ScalarBuffer<T>` → `PrimitiveArray` → `unary_mut` → `Vec<T>` round-trips with no copy while the buffer is unshared, so in-place mutation works on arrow buffers.
+- `add_wrapping` wraps on overflow like NumPy; integer `div` returns an error on zero where NumPy yields 0; mixed-dtype operands are rejected; `take` **panics** on an out-of-range index.
+    Promotion, division semantics and index validation are therefore ours regardless.
+
+What is not yet measured is the interpreter overhead per array operation (dispatch, heap allocation, argument binding), which dominates small arrays.
+Milestone 1 exists to measure that.
+
+## 3. Architecture
+
+### 3.1 Crates
+
+```text
+crates/monty-numpy/        new; depends on arrow-buffer, arrow-array, arrow-arith, smallvec, libm
+  src/dtype.rs               DType enum, promotion table, parsing of dtype names
+  src/storage.rs             Storage: one typed arrow buffer per dtype; the only allocator of element buffers
+  src/layout.rs              shape, strides, offset; slicing, transpose, reshape, broadcast
+  src/array.rs               Array = Storage (or borrowed view of one) + Layout
+  src/kernels/               elementwise, compare, reduce, cast, select, sort, linalg
+  src/index.rs               basic and advanced index resolution
+  src/fmt.rs                 NumPy-compatible repr/str
+  src/error.rs               NdError -> mapped to Python exceptions by the glue
+crates/monty/src/types/ndarray.rs      heap type, PyTrait impl, attribute table
+crates/monty/src/modules/numpy/        module functions, argument structs (FromArgs), random, linalg
+crates/monty-types                     boundary node for arrays (milestone 5)
+crates/monty-typeshed                  hand-written numpy stubs
+```
+
+`monty-numpy` knows nothing about `Value`, the heap or the VM.
+It takes and returns its own types, reports `NdError`, and asks the caller for permission before allocating (a `&dyn Fn(usize) -> Result<(), NdError>` budget hook the glue backs with `tracker.check_allocation`).
+That keeps it testable with plain Rust tests and proptest/fuzzing against NumPy-derived fixtures, keeps arrow behind one API in case it is ever swapped, and keeps the `monty` side to argument parsing and exception mapping.
+Neither crate contains `unsafe`; arrow's own `unsafe` is reached only through its safe constructors.
+
+No cargo feature flag is planned: at roughly 130 KB of arrow plus our own code the size does not justify doubling the test matrix.
+Milestone 1 reports the real delta, and the decision is revisited if it exceeds about 500 KB.
+
+### 3.2 Data model
+
+```rust
+/// Closed set; adding a dtype is a compile error at every dispatch site until handled.
+pub enum DType { Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64 }
+
+/// Contiguous, owned element storage. Bool is bit-packed, as arrow masks are.
+pub enum Storage {
+    Bool(BooleanBuffer),
+    I64(ScalarBuffer<i64>),
+    F64(ScalarBuffer<f64>),
+    // ... one variant per DType
+}
+
+pub struct Layout {
+    shape: SmallVec<[usize; 4]>,
+    strides: SmallVec<[isize; 4]>, // in elements, not bytes
+    offset: usize,
+}
+```
+
+In the interpreter:
+
+```rust
+// heap_data.rs: one boxed variant, not GC-tracked (arrays never hold Values)
+NdArray(boxed crate::types::NdArray),
+
+pub(crate) struct NdArray {
+    data: NdData,
+    layout: Layout,
+}
+enum NdData {
+    /// This array owns its elements.
+    Owned(Storage),
+    /// A view: an owned reference to the array that owns the elements (never to another view).
+    View(HeapId),
+}
+```
+
+Design points that keep later work open:
+
+- **Views from the start.** Basic slicing, `.T`, `reshape` and `ravel` return views that share memory, as in NumPy.
+    Copy-on-slice would be simpler but is the one decision that cannot be retrofitted without changing program behaviour (`row = a[0]; row[:] = 0`).
+- **N-D is a layout over 1-D buffers.** Kernels only ever see contiguous typed slices.
+    A strided or broadcast operand is either iterated through its layout or gathered into a temporary first; a strided destination is scattered into.
+    This is why arrow's 1-D model is enough.
+- **Sharing is by Monty refcount, not by `Arc`.** An arrow buffer is held by exactly one `Storage`, so it is always uniquely owned outside a kernel call and in-place writes never copy.
+- **Bool is bit-packed.** Comparison output feeds mask indexing and `&`/`|`/`~` directly; `itemsize` still reports 1.
+- **Scalars are Python scalars at first.** `a[0]` and `a.sum()` return `int`/`float`/`bool`.
+    NumPy scalar types (`np.float64` as a `float` subtype, `np.int64` with wrapping arithmetic) are a later milestone that changes `type()` and repr but not values.
+- **Dtype names are real objects.** `np.float64`, `np.int32`, `"float64"`, `float`, `int`, `bool` are all accepted wherever a dtype is, and `a.dtype` compares equal to each spelling.
+
+### 3.3 How operators reach the engine
+
+No new opcodes and no VM edits for the common path.
+`PyTrait` already has every hook needed: `py_add_impl`/`py_radd_impl` and the rest of the binary family including `py_matmul_impl`, `py_richcompare_impl` (which returns a `Value`, so `a < b` can return an array), `py_neg_impl`, `py_abs_impl`, `py_invert_impl`, `py_getitem`/`py_setitem` (a tuple key arrives as an ordinary tuple), `py_iter`, `py_len_impl`, `py_bool` (raises NumPy's "truth value of an array … is ambiguous"), `py_float_impl`/`py_int_impl` for size-1 arrays.
+`2 * a` falls through the VM's int/float fast path to `py_rmul_impl`, so scalar arithmetic pays nothing new.
+
+One gap: `PyTrait` has in-place hooks only for `+= -= *= &= |= ^=`.
+The opcodes for `/= //= %= **= <<= >>=` exist but go straight to the binary operator, and `@=` compiles to `BinaryMatMul`.
+For arrays that rebinds instead of mutating, which is visible through views and aliases.
+A small preliminary PR adds the missing `py_i*_impl` hooks (default: not handled), with no behaviour change for existing types.
+
+### 3.4 Type promotion and arithmetic semantics
+
+- Array–array: a const promotion table over the eleven dtypes, matching `np.result_type` (for example `int64 + uint64 -> float64`, `int32 + float32 -> float64`).
+- Array–Python scalar: NEP 50 weak scalars (`int8_array + 1` stays `int8`; a Python float promotes an int array to `float64`; an out-of-range Python int raises `OverflowError`).
+- `/` always yields floats; `//` and `%` floor like Python; integer overflow wraps; integer division by zero yields 0 and float division yields `inf`/`nan`, both without the `RuntimeWarning` (Monty has no warnings).
+- Mixed dtypes cast the narrower operand first, then run one same-type kernel.
+    A fused cast-and-op kernel for the hot `int64`/`float64` pair is an optimisation for later.
+- Broadcasting: equal shapes and array–scalar take the contiguous fast path; anything else iterates the broadcast layout.
+
+### 3.5 Resource limits and safety
+
+- Every result buffer is allocated in `Storage::alloc`, which first calls the budget hook with `len * itemsize` computed by checked arithmetic.
+    `np.zeros((10**6, 10**6))` raises `MemoryError` before touching the allocator; a shape product that overflows `usize` raises `ValueError`.
+- Temporaries (gathered strided operands, cast operands, sort scratch) go through the same call, which fixes the "3× peak" accounting bug flagged on #248.
+- arrow buffers are allocated through the global allocator, so `monty-alloc`'s hard ceiling covers anything a preflight misses.
+- Time: linear kernels do not poll, per the cooperative-check policy; they are bounded by the memory limit.
+    Superlinear ones poll: `matmul` and `linalg` per outer row, `np.unique`/sort only through their bounded input.
+- No panics on sandbox input: every index is normalised and bounds-checked before a kernel runs (arrow's `take` panics, and is not used), lengths are validated before arrow's `arity` functions, and engine functions return `Result`.
+- `repr` builds through `StringBuilder` and summarises arrays over 1000 elements with `...` exactly as NumPy does, so its size is bounded.
+- Each graceful `MemoryError` path gets a case in `large_allocations_are_rejected_before_the_hard_limit`.
+- The module performs no I/O and adds no `OsFunctionCall`; `np.random` takes entropy through the existing `OsPolicy` path that `random` uses.
+
+### 3.6 Snapshots, the wire and the host
+
+- **Dumps.** `NdArray` serialises as dtype tag, layout, and the element buffer as one little-endian byte string (`serde_bytes`); a view serialises its base `HeapId`.
+    A new `HeapData` variant is something older releases cannot read, so whether this needs a `DUMP_VERSION` bump is the maintainer's call at merge time; the plan does not bump it.
+- **Results before milestone 5.** An array returned to the host exports through the existing output-only `MontyNode::Repr` fallback.
+    Code that wants data out calls `.tolist()`.
+    This is deliberate: exporting as nested lists now would be a breaking change when real array transport lands.
+- **Milestone 5.** A `MontyNode::NdArray { dtype, shape, data }` node (C-order little-endian bytes, validated on decode against `shape` and the frame budget) in `monty-types` and the proto schema.
+    Python hosts receive a `numpy.ndarray` when NumPy is importable and a small `pydantic_monty.NdArray` value otherwise, and may pass either as input; JS hosts get a typed array plus shape.
+    A new node kind is a wire-compatibility question, so the protocol-version decision is also left to the maintainer.
+
+### 3.7 Type checking
+
+Hand-written stubs in `monty-typeshed` (`numpy/__init__.pyi`, `numpy/random.pyi`, `numpy/linalg.pyi`, `numpy/typing.pyi`), added to `additions` and `SANDBOX_MODULE_NAMES`.
+NumPy's own stubs are far too large and overload-heavy to vendor.
+The stubs declare only what is implemented, so the type checker reports an unsupported function before the code runs, which is the fastest feedback an agent can get.
+They grow in the same PR as each function.
+
+## 4. What will work
+
+After milestones 1–4 (the "basic NumPy" target):
+
+```python
+import numpy as np
+
+# creation
+a = np.array([[1, 2, 3], [4, 5, 6]])
+z = np.zeros((2, 3)); o = np.ones(3, dtype=np.int32); f = np.full((2, 2), 7.0)
+r = np.arange(0, 10, 2); l = np.linspace(0.0, 1.0, 5); i = np.eye(3)
+np.zeros_like(a); np.empty(4); np.asarray([1.5, 2.5]); a.copy()
+
+# attributes
+a.shape, a.ndim, a.size, a.dtype, a.T, len(a), a.nbytes, a.itemsize
+
+# arithmetic, comparison, broadcasting, promotion
+a * 2 + 1; a / a.sum(); a ** 2; -a; 10 - a; a // 2; a % 2 == 0
+a + np.array([10, 20, 30])            # broadcast (2, 3) with (3,)
+a[:, None, :] - a[None, :, :]         # broadcast to (2, 2, 3)
+(a > 2) & (a < 6); ~(a > 2); np.logical_and(a > 2, a < 6)
+
+# indexing: views for basic, copies for advanced
+a[0]; a[1, 2]; a[:, 1]; a[::-1, ::2]; a[..., 0]; a[:, np.newaxis]
+a[a > 2]; a[[0, 1], [2, 0]]; a[np.array([1, 0])]
+row = a[0]; row[:] = 0                 # writes through to a
+a[a > 4] = 0; a[:, 0] += 10; a[1] = [7, 8, 9]
+
+# shape
+a.reshape(3, 2); a.reshape(-1); a.ravel(); a.flatten(); a.transpose(1, 0)
+np.squeeze(a[None]); np.expand_dims(a, 0); np.swapaxes(a, 0, 1)
+np.concatenate([a, a]); np.stack([r, r]); np.vstack([a, a]); np.hstack([a, a]); np.split(r, 5)
+np.tile(r, 2); np.repeat(r, 2); np.flip(a, axis=1); np.roll(r, 1)
+
+# reductions, with axis= and keepdims=
+a.sum(); a.sum(axis=0); a.mean(axis=1, keepdims=True); a.min(); a.max(); a.prod()
+a.std(); a.var(ddof=1); np.median(a); np.percentile(a, [25, 75]); np.quantile(a, 0.9)
+a.argmax(); a.argmin(axis=0); a.any(); a.all(axis=1); np.count_nonzero(a)
+np.cumsum(a); np.cumprod(r); np.diff(r); np.nansum(l); np.nanmean(l); np.nanmax(l)
+
+# elementwise maths
+np.sqrt(a); np.exp(l); np.log(l + 1); np.log2; np.log10; np.abs(-a); np.sign(a)
+np.sin(l); np.cos(l); np.tan(l); np.arctan2(l, l); np.tanh(l); np.floor(l); np.ceil(l)
+np.round(l, 2); np.clip(a, 2, 5); np.maximum(a, 3); np.minimum(a, 3); np.power(a, 2)
+np.where(a > 2, a, 0); np.isnan(l); np.isfinite(l); np.isclose(l, l); np.allclose(l, l)
+
+# sorting, searching, sets
+np.sort(r); np.argsort(r); a.sort(axis=1); np.unique(r, return_counts=True)
+np.searchsorted(r, 5); np.nonzero(a); np.argwhere(a > 2); np.isin(r, [2, 4])
+np.bincount(r); np.histogram(l, bins=4)
+
+# linear algebra basics
+a @ a.T; np.dot(r, r); np.matmul(a, a.T); np.outer(r, r); np.trace(i); np.cross(r[:3], r[:3])
+
+# conversion and interop with Python
+a.astype(float); a.astype(np.int8); a.tolist(); list(a); float(a.sum()); int(r[0])
+for row in a: ...
+sum(r); max(r); sorted(r)              # via iteration; slow but correct
+np.array_equal(a, a); np.pi; np.e; np.inf; np.nan
+print(a); repr(a); str(a.dtype)        # byte-identical to NumPy
+
+# milestone 6 and 7
+rng = np.random.default_rng(42); rng.random(3); rng.integers(0, 10, size=5)
+rng.normal(0, 1, (2, 2)); rng.choice(r, 2); rng.shuffle(r); rng.permutation(5)
+np.linalg.norm(a); np.linalg.det(i); np.linalg.inv(i); np.linalg.solve(i, r[:3])
+```
+
+## 5. What will not work
+
+Each of these raises a clear error naming the unsupported feature (or fails type checking first), and is recorded in `limitations/numpy.md`.
+
+```python
+# dtypes outside the fixed-width numeric set
+np.array(["a", "b"])                      # TypeError: string arrays are not supported
+np.array([1, "a", None], dtype=object)    # no object arrays
+np.array([1 + 2j])                        # complex: a later dtype, not in this plan's milestones
+np.datetime64("2024-01-01")               # no datetime64/timedelta64
+np.dtype([("x", "f8"), ("y", "i4")])      # no structured or record arrays
+np.float16, np.longdouble, np.float128    # not available
+
+# NumPy scalar objects (until milestone 8)
+type(a[0]) is np.int64                    # False: it is int
+a.sum().item()                            # AttributeError: int has no .item()
+a.max().dtype                             # AttributeError
+repr(a[0])                                # '1', where NumPy 2 prints 'np.int64(1)'
+np.int8(127) + np.int8(1)                 # 128, no wraparound: np.int8(x) returns a Python int
+
+# I/O: the module never touches files
+np.loadtxt("f.csv"); np.genfromtxt(...); np.save("a.npy", a); np.load(...); a.tofile(...)
+
+# ufunc machinery
+np.add.reduce(a); np.add.at(a, idx, 1); np.multiply.outer(r, r)
+np.sqrt(a, out=z); np.add(a, a, where=a > 2)      # no out= / where= keywords
+np.vectorize(f); np.apply_along_axis(f, 0, a); np.frompyfunc(f, 1, 1)
+
+# memory-layout features
+a.view(np.uint8); a.strides; np.lib.stride_tricks.as_strided(a, ...)
+np.asfortranarray(a); a.reshape(3, 2, order="F"); memoryview(a); a.tobytes(); np.frombuffer(b)
+
+# subclassing and protocols
+class MyArray(np.ndarray): ...            # not subclassable
+class X:                                  # __array__ / __array_ufunc__ are not consulted
+    def __array__(self): ...
+
+# whole submodules
+np.fft.fft(l); np.ma.masked_array(a); np.char.upper(...); np.polynomial.Polynomial([1, 2])
+np.matrix([[1, 2]]); np.einsum("ij,jk->ik", a, a.T); np.linalg.svd(a); np.linalg.eig(i)
+
+# behaviour that differs even though the call works
+np.float64(1) / np.float64(0)             # ZeroDivisionError: these are Python floats
+np.seterr(all="raise"); np.errstate(...)  # absent; no warnings are ever emitted
+np.set_printoptions(precision=3)          # absent; repr uses NumPy's defaults
+np.random.seed(0); np.random.rand(3)      # legacy global-state API: see open questions
+import pandas, scipy, matplotlib          # out of scope
+```
+
+Known numeric divergences to document rather than fix:
+
+- Float `sum`/`mean` use arrow's lane-based summation, NumPy uses pairwise summation, so results can differ in the last ulp.
+    Tests compare such results with `np.isclose`, never `==`.
+- `np.sort` with `kind="stable"` is honoured; the default is an unstable sort whose tie order for `argsort` may differ from NumPy's.
+- `matmul` on large matrices will be many times slower than NumPy, which calls BLAS. See open questions.
+- Seeded `np.random` streams: see milestone 6.
+
+## 6. Milestones and PR stack
+
+Each milestone is one PR, stacked in this order.
+Every PR carries its own `numpy__*.py` test cases, stubs and `limitations/numpy.md` entries.
+
+### PR 0 — in-place operator hooks (refactor, no behaviour change)
+
+Add the missing `py_itruediv_impl`, `py_ifloordiv_impl`, `py_imod_impl`, `py_ipow_impl`, `py_imatmul_impl`, `py_ilshift_impl`, `py_irshift_impl` and route the existing in-place opcodes (and `@=`) through `inplace_op`.
+Independent of NumPy; mergeable first.
+
+### Milestone 1 — performance spike (the first thing to build)
+
+Goal: enough to benchmark against CPython+NumPy and decide whether the design holds, with nothing that later milestones throw away.
+
+- `monty-numpy` with `DType` (`bool`, `int64`, `float64` only), `Storage`, `Layout` (the real struct, but only 1-D and 2-D C-contiguous arrays are produced), the dispatch macro, the budget hook.
+- `HeapData::NdArray`, `Type::NdArray` (`numpy.ndarray`), `StandardLib::Numpy`, `ModuleFunctions::Numpy`.
+- `np.array`, `arange`, `zeros`, `ones`, `linspace`; `+ - * / // % **`, unary minus and comparisons between arrays and with scalars; `sum`, `mean`, `min`, `max` without `axis`; `sqrt`, `exp`, `log`, `abs`; `dot` for 1-D; integer and slice indexing on 1-D (slices already views); boolean-mask read; `shape`, `dtype`, `size`, `ndim`, `len`, `tolist`, iteration, and a minimal repr.
+- A benchmark set run on both interpreters, in two regimes:
+    - kernel-bound: the operations in section 2.2 at 10⁴, 10⁶ and 10⁷ elements, plus a few realistic snippets (z-score normalisation, moving average, a k-means step, a Monte Carlo estimate);
+    - dispatch-bound: the same expressions on 8-element arrays in a 10⁵-iteration loop, and scalar indexing in a Python loop.
+- Report: time ratio against NumPy for every case, binary size and wheel size delta, `import numpy` cost, peak memory against NumPy, and CodSpeed confirmation that non-NumPy benchmarks are unchanged (`HeapData` stays within its size assert because the variant is boxed).
+
+Exit criteria, proposed: within 2× of NumPy on kernel-bound cases at 10⁶ elements, no slower than NumPy on dispatch-bound cases, under 500 KB added to the worker binary.
+If kernel-bound cases miss, the next lever is reusing a temporary operand's buffer in place when its refcount is 1 (NumPy does the same), then fused cast-and-op kernels.
+
+To verify at the start of this milestone: that NumPy wheels install for the CPython the datatest harness embeds.
+If they do not, the harness needs a fixture-header key to skip the CPython side, and expected values come from a pinned NumPy run elsewhere.
+
+### Milestone 2 — the N-D core
+
+Full dtype set; N-D layouts; views for slicing, `.T`, `reshape`, `ravel`; broadcasting; the promotion table and NEP 50 scalars; `astype`; complete basic indexing (ints, slices, `...`, `None`) for read and write; in-place operators; overlap-safe assignment (`a[1:] = a[:-1]`); byte-exact `repr`/`str` for all dtypes including summarisation; the remaining creation functions.
+
+### Milestone 3 — advanced indexing and reductions
+
+Boolean-mask and integer-array indexing for read and write, including several index arrays broadcast together; `axis`/`keepdims` on every reduction; `std`, `var`, `median`, `percentile`, `quantile`, `cumsum`, `cumprod`, `diff`, `argmax`, `argmin`, `any`, `all`, the `nan*` family; `where`, `clip`, `round` and the elementwise maths set.
+
+### Milestone 4 — manipulation, sorting, basic linear algebra
+
+`concatenate`, `stack`, `vstack`, `hstack`, `split`, `tile`, `repeat`, `flip`, `roll`, `squeeze`, `expand_dims`, `swapaxes`, `meshgrid`; `sort`, `argsort`, `unique`, `searchsorted`, `nonzero`, `argwhere`, `isin`, `bincount`, `histogram`; `dot`, `matmul`, `@`, `outer`, `trace`, `cross`; `isclose`, `allclose`, `array_equal`.
+This completes section 4 apart from `random` and `linalg`, and is the point to publish `limitations/numpy.md`, add `numpy` to the module list in `limitations/modules.md` and `docs/limitations/index.md`, and announce support.
+
+### Milestone 5 — arrays across the host boundary
+
+The `MontyNode::NdArray` node, proto schema, Python and JS binding conversions, docs in `docs/host-functions.md` and `limitations/host-values.md`, as described in 3.6.
+Touches `monty-proto`, so the `monty-private` consumers need checking.
+
+### Milestone 6 — `numpy.random`
+
+`default_rng` and `Generator` with `random`, `integers`, `uniform`, `normal`, `standard_normal`, `choice`, `shuffle`, `permutation`.
+PCG64 with NumPy's `SeedSequence`, so that `default_rng(42).random(n)` and `integers` reproduce NumPy's stream bit for bit; `normal` needs NumPy's ziggurat tables to match and is the stretch goal.
+Generator state serialises into dumps like `random.Random` does; unseeded generators take entropy through `OsPolicy`.
+
+### Milestone 7 — `numpy.linalg` subset
+
+`norm`, `det`, `inv`, `solve`, `matrix_power` by hand-written LU with partial pivoting, each polling the clock per pivot row.
+`svd`, `eig`, `eigh`, `lstsq`, `pinv`, `qr`, `cholesky` stay out until there is a size-acceptable pure-Rust backend.
+
+### Milestone 8 — NumPy scalar types
+
+`np.float64` as a native subtype of `float`, the integer scalars with wrapping arithmetic, `.item()`, `.dtype`, NumPy 2 scalar reprs.
+Removes the largest block of section 5, and is isolated because it changes only what indexing and reductions return.
+
+### Later, not scheduled
+
+`complex128` (one more `Storage` variant and promotion rows), `einsum`, `out=`, `np.vectorize` and friends (need to call back into Python from a kernel loop), `datetime64`, `tobytes`/`frombuffer`, file I/O through mounts.
+None is blocked by the design: dtypes are a closed enum with macro dispatch, layouts already carry strides and offsets, and the engine crate has no dependency on how the interpreter calls it.
+
+## 7. Testing
+
+- `crates/monty/test_cases/numpy__*.py`, one file per area (`numpy__creation`, `numpy__indexing`, `numpy__arithmetic`, `numpy__reductions`, …), run on Monty and on CPython with real NumPy, with exact reprs and exact exception messages.
+- Rust unit tests in `monty-numpy/tests/` for layouts, broadcasting, promotion and index resolution, plus a proptest that compares strided and broadcast paths against the contiguous path.
+- A fuzz target over index expressions and shapes, since that is where a panic would come from.
+- Subprocess tests for every `MemoryError` path; `memory-model-checks` runs for the view refcounting.
+- The milestone 1 benchmarks stay as `bench__numpy_*.py` cases so CodSpeed tracks them.
+
+## 8. Risks and open questions
+
+1. **Interpreter overhead on small arrays** is unmeasured. Milestone 1 answers it; nothing else in the plan depends on guessing.
+1. **arrow's contribution is modest once the dyn kernels are excluded**: buffers, bit-packed masks, typed arity loops and vectorised reductions.
+    If milestone 1 shows the 130 KB and roughly 45 transitive build-time crates (chrono, half, num-complex and others, compiled but mostly dead-stripped) are not paying for themselves, `Storage` can switch to `Vec<T>` behind the same engine API without touching `monty`.
+1. **Matrix multiplication speed.** A cache-blocked safe-Rust `matmul` will be far behind BLAS.
+    Options when it matters: the `matrixmultiply` crate (pure Rust, contains `unsafe`) or accept the gap. Needs a decision before milestone 4 if large `@` is a target workload.
+1. **Dump and protocol versions.** Milestone 1 adds a `HeapData` variant and milestone 5 a wire node; both version decisions belong to the maintainer.
+1. **Legacy `np.random.seed`/`rand`/`randn`.** Still the most common spelling in generated code, but it needs MT19937 plus NumPy's legacy Gaussian to reproduce streams.
+    Proposal: provide the functions on a hidden global `Generator` without stream compatibility, and document it. To confirm.
+1. **NumPy for the CPython side of the tests** must be available for the pinned interpreter (see milestone 1).
+1. **Review load.** The estimate is 8–12k lines across the stack, against #248's 23k in one PR.
+    The engine crate is reviewable on its own and most of it is table-driven; no single PR after milestone 2 should exceed about 2k lines of non-test code.
+
+## 9. Milestone 1 as built
+
+### 9.1 What exists
+
+- `crates/monty-numpy`: the engine, with no dependency on the interpreter.
+    It depends on `arrow-buffer`, `serde`, `serde_bytes` and `smallvec`.
+- `crates/monty/src/types/ndarray.rs` and `crates/monty/src/modules/numpy.rs`: the glue.
+- PR 0: `py_itruediv_impl`, `py_ifloordiv_impl`, `py_imod_impl` and `py_ipow_impl` on `PyTrait`, with no behaviour
+    change for existing types.
+- `docs/limitations/numpy.md` lists the surface and every divergence found.
+- Tests: five `numpy__*.py` cases run on Monty and on CPython with NumPy 2.5, `crates/monty/tests/numpy.rs` pins the
+    Monty-only behaviour and a dump round trip, and thirteen cases in `large_allocations_are_rejected_before_the_hard_limit`
+    cover the allocation paths.
+
+### 9.2 Deviations from sections 3 and 6
+
+| Planned                                                  | Built                                                                               | Why                                                                                                                                      |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `arrow-array` and `arrow-arith` typed kernels            | `arrow-buffer` only, with plain loops over `ScalarBuffer` slices                    | The loops vectorise to the same speed, and matching NumPy bit for bit (pairwise `sum`, `floor_divide`) needs hand-written kernels anyway |
+| Bit-packed `bool`                                        | One byte per element                                                                | NumPy's layout: `itemsize` and `nbytes` match, and masks and comparisons are plain byte loops                                            |
+| Views that hold the base array's `HeapId`                | A slice shares the base's buffer through its `Arc` and is copied on in-place update | A heap payload that owns a `HeapId` needs arms in `crates/monty/src/heap/mod.rs`, which needs approval                                   |
+| `__setitem__` in milestone 1                             | Not implemented                                                                     | Depends on the row above: assignment through a slice must reach the base                                                                 |
+| In-place hooks for every operator                        | The four that had none (`/= //= %= **=`)                                            | `<<= >>= @=` wait until an array operation needs them                                                                                    |
+| `AttributeError` or `TypeError` for unsupported features | `NotImplementedError: numpy: ...` where NumPy would succeed                         | The message names the gap, and model-written code can react to it                                                                        |
+| Milestone 1 limited to 1-D `float64`                     | N-D `bool`, `int64` and `float64` with broadcasting, basic indexing and masks       | The layout code was needed for the repr and slicing anyway                                                                               |
+
+### 9.3 Performance
+
+Release build on an M-series Mac, best of 20 runs, one million `float64` elements unless stated.
+Ratios are Monty time over NumPy 2.5 time on CPython 3.15, so below 1 is faster.
+
+| Operation                         | Monty (ms) | NumPy (ms) | Ratio |
+| --------------------------------- | ---------- | ---------- | ----- |
+| `a + b`                           | 0.216      | 0.229      | 0.95  |
+| `a * 2.0 + 1.0`                   | 0.273      | 0.282      | 0.97  |
+| `ia * 3 + 1` (`int64`)            | 0.328      | 0.399      | 0.82  |
+| `ia + a` (mixed)                  | 0.358      | 0.456      | 0.79  |
+| `a / b`                           | 0.214      | 0.182      | 1.18  |
+| `a ** 2`                          | 0.142      | 0.104      | 1.37  |
+| `a > 0.5`                         | 0.077      | 0.175      | 0.44  |
+| `(a > 1) & (a < 5)`               | 0.183      | 0.382      | 0.48  |
+| `a[mask]`                         | 0.436      | 0.254      | 1.72  |
+| `a.sum()`                         | 0.092      | 0.123      | 0.75  |
+| `a.min()`                         | 0.154      | 0.081      | 1.90  |
+| `np.sqrt(a)`                      | 0.247      | 0.270      | 0.91  |
+| `np.exp(b / n)`                   | 1.921      | 1.876      | 1.02  |
+| `np.log(b)`                       | 2.139      | 2.090      | 1.02  |
+| `np.dot(a, b)`                    | 0.146      | 0.030      | 4.9   |
+| `a[::2] + b[::2]`                 | 0.669      | 0.159      | 4.2   |
+| `np.linspace(0, 1, n)`            | 0.215      | 0.513      | 0.42  |
+| `np.array(list)`, 100k            | 0.561      | 1.748      | 0.32  |
+| `arr.tolist()`, 100k              | 0.082      | 1.072      | 0.08  |
+| `s * 2.0 + t`, 8 elements, 100k × | 25.6       | 50.5       | 0.51  |
+| `s.sum()`, 8 elements, 100k ×     | 5.4        | 28.4       | 0.19  |
+| `big[i]`, 100k ×                  | 5.5        | 5.8        | 0.95  |
+
+The two scripts in `crates/monty-bench/benches/python/` summarise it: `numpy_vector_math.py` takes 7.0 ms on Monty and
+7.3 ms on NumPy, and `numpy_small_arrays.py` takes 24 ms and 88 ms.
+
+The slow rows have known causes.
+`dot` is NumPy calling Accelerate's BLAS.
+A strided operand is gathered into a temporary before the kernel runs; a strided kernel would remove the copy.
+`a[mask]` and `min` / `max` are within 2× and have not been tuned further.
+
+The release `monty` binary grew from 32,025,856 to 32,323,536 bytes, 0.9%.
+
+### 9.4 Decisions needed before milestone 2
+
+1. **Views.**
+    Write-through views and `__setitem__` need an array payload that owns its base's `HeapId`, so two arms in
+    `crates/monty/src/heap/mod.rs` (the child walker and `py_dec_ref_ids_for_data`).
+    The alternative keeps the heap untouched: share the buffer behind interior mutability inside `monty-numpy`, which
+    makes aliasing a property of the engine and not of the heap.
+1. **Dump version.**
+    The new `Type` variants and `HeapData` payloads are additive, and the fingerprint in `dump_format.rs` is updated.
+    An older release cannot read a dump that holds an array, so `DUMP_VERSION` is unchanged and the bump is the
+    maintainer's call.
+1. **Host boundary.**
+    An array reaches the host as its repr until milestone 5 adds a wire form.

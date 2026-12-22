@@ -81,6 +81,7 @@ nav:
       - itertools: 'limitations/itertools.md'
       - json: 'limitations/json.md'
       - math: 'limitations/math.md'
+      - numpy: 'limitations/numpy.md'
       - os: 'limitations/os.md'
       - pathlib: 'limitations/pathlib.md'
       - pydantic: 'limitations/pydantic.md'

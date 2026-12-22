@@ -1,0 +1,25 @@
+[package]
+name = "monty-numpy"
+readme = "README.md"
+version = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+edition = { workspace = true }
+authors = { workspace = true }
+description = "The array engine behind Monty's numpy module."
+keywords = { workspace = true }
+categories = { workspace = true }
+repository = { workspace = true }
+
+[lib]
+name = "monty_numpy"
+
+[dependencies]
+# Typed, reference-counted element buffers with safe byte views; no arrow kernels are linked.
+arrow-buffer = { version = "60.2", default-features = false }
+serde = { workspace = true }
+serde_bytes = { workspace = true }
+smallvec = { version = "1.13", features = ["serde", "union"] }
+
+[lints]
+workspace = true

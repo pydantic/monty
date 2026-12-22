@@ -38,6 +38,7 @@ pub(crate) mod hashlib;
 pub(crate) mod itertools;
 pub(crate) mod json;
 pub(crate) mod math;
+pub(crate) mod numpy;
 pub(crate) mod os;
 pub(crate) mod os_path;
 pub(crate) mod pathlib;
@@ -126,6 +127,8 @@ pub(crate) enum StandardLib {
     Pydantic,
     /// The `ast` module providing `literal_eval()`.
     Ast,
+    /// The `numpy` module: arrays of `bool`, `int64` and `float64`.
+    Numpy,
     /// The `gc` module exposing a single `collect()` for tests. Only present
     /// under the `test-hooks` feature so production sandboxes never see it.
     ///
@@ -169,6 +172,7 @@ impl StandardLib {
             StaticStrings::UnderIo => Some(Self::UnderIo),
             StaticStrings::Pydantic => Some(Self::Pydantic),
             StaticStrings::Ast => Some(Self::Ast),
+            StaticStrings::Numpy => Some(Self::Numpy),
             #[cfg(feature = "test-hooks")]
             StaticStrings::Gc => Some(Self::Gc),
             _ => None,
@@ -219,6 +223,7 @@ impl StandardLib {
             Self::UnderIo => _io::create_module(vm),
             Self::Pydantic => pydantic::create_module(vm),
             Self::Ast => ast::create_module(vm),
+            Self::Numpy => numpy::create_module(vm),
             #[cfg(feature = "test-hooks")]
             Self::Gc => gc::create_module(vm),
         };
@@ -244,6 +249,7 @@ impl StandardLib {
             | Self::Bisect
             | Self::Decimal
             | Self::Errno
+            | Self::Numpy
             | Self::UnderIo => None,
             #[cfg(feature = "test-hooks")]
             Self::Gc => None,
@@ -276,7 +282,7 @@ impl StandardLib {
 /// Every dump reaches these through `Value::ModuleFunction`, encoded by variant
 /// name, so renaming a variant needs `#[serde(alias)]` (see `DUMP_VERSION`).
 /// Explicit discriminants are permanent module identity codes; never change or reuse them.
-#[monty_macros::explicit_discriminants(checksum = 0xdccb_3d66_242e_05f5)]
+#[monty_macros::explicit_discriminants(checksum = 0xd24a_cf05_468f_88ae)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, strum::EnumDiscriminants)]
 #[repr(u8)]
 pub(crate) enum ModuleFunctions {
@@ -322,6 +328,7 @@ pub(crate) enum ModuleFunctions {
     Sys(sys::SysFunctions) = 27,
     Descriptor(DescriptorMethod) = 29,
     Ast(ast::AstFunctions) = 30,
+    Numpy(numpy::NumpyFunctions) = 31,
 }
 
 impl fmt::Display for ModuleFunctions {
@@ -356,6 +363,7 @@ impl fmt::Display for ModuleFunctions {
             Self::Statistics(func) => write!(f, "{func}"),
             Self::Io(func) => write!(f, "{func}"),
             Self::Ast(func) => write!(f, "{func}"),
+            Self::Numpy(func) => write!(f, "{func}"),
             #[cfg(feature = "test-hooks")]
             Self::Gc(func) => write!(f, "{func}"),
             #[cfg(feature = "test-hooks")]
@@ -398,6 +406,7 @@ impl ModuleFunctions {
             Self::Statistics(_) => "statistics",
             Self::Io(_) => "_io",
             Self::Ast(_) => "ast",
+            Self::Numpy(_) => "numpy",
             #[cfg(feature = "test-hooks")]
             Self::Gc(_) => "gc",
             #[cfg(feature = "test-hooks")]
@@ -440,6 +449,7 @@ impl ModuleFunctions {
             Self::Statistics(functions) => statistics::call(vm, functions, args).map(CallResult::Value),
             Self::Io(functions) => _io::call(vm, functions, args),
             Self::Ast(functions) => ast::call(vm, functions, args).map(CallResult::Value),
+            Self::Numpy(functions) => numpy::call(vm, functions, args).map(CallResult::Value),
             #[cfg(feature = "test-hooks")]
             Self::Gc(functions) => gc::call(vm, functions, args).map(CallResult::Value),
             #[cfg(feature = "test-hooks")]

@@ -1,0 +1,403 @@
+use std::borrow::Cow;
+
+use crate::{
+    array::{Array, ArrayView, Elem},
+    dtype::{DType, Scalar},
+    error::{Budget, NdError, NdResult},
+    layout::{Dims, Layout, broadcast_shapes},
+    storage::Storage,
+};
+
+/// An elementwise binary operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    TrueDiv,
+    FloorDiv,
+    Mod,
+    Pow,
+    BitAnd,
+    BitOr,
+    BitXor,
+}
+
+impl BinaryOp {
+    /// The name of the NumPy ufunc behind this operator, as error messages spell it.
+    #[must_use]
+    pub fn ufunc_name(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Sub => "subtract",
+            Self::Mul => "multiply",
+            Self::TrueDiv => "divide",
+            Self::FloorDiv => "floor_divide",
+            Self::Mod => "remainder",
+            Self::Pow => "power",
+            Self::BitAnd => "bitwise_and",
+            Self::BitOr => "bitwise_or",
+            Self::BitXor => "bitwise_xor",
+        }
+    }
+}
+
+/// An elementwise comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompareOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+/// An elementwise unary operator or function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Neg,
+    Pos,
+    Abs,
+    Invert,
+    Sqrt,
+    Exp,
+    Log,
+}
+
+/// One side of a binary operation: an array, or a Python scalar.
+///
+/// A scalar is weak (NEP 50): it adopts the array's dtype unless its own kind is wider.
+#[derive(Debug, Clone, Copy)]
+pub enum Operand<'a> {
+    Array(ArrayView<'a>),
+    Scalar(Scalar),
+}
+
+impl Operand<'_> {
+    fn dtype(self) -> DType {
+        match self {
+            Self::Array(view) => view.dtype(),
+            Self::Scalar(scalar) => scalar.dtype(),
+        }
+    }
+
+    fn shape(&self) -> &[usize] {
+        match self {
+            Self::Array(view) => view.shape(),
+            Self::Scalar(_) => &[],
+        }
+    }
+}
+
+/// Applies `op` elementwise, broadcasting the operands and promoting their dtypes.
+pub fn binary(op: BinaryOp, lhs: Operand<'_>, rhs: Operand<'_>, budget: Budget<'_>) -> NdResult<Array> {
+    let shape = broadcast_shapes(lhs.shape(), rhs.shape())?;
+    let args = Args {
+        lhs,
+        rhs,
+        shape: &shape,
+        budget,
+    };
+    let storage = if op == BinaryOp::TrueDiv {
+        args.zip(|a: f64, b: f64| a / b)?
+    } else {
+        match lhs.dtype().promote(rhs.dtype()) {
+            DType::Float64 => float_binary(op, args)?,
+            DType::Int64 => int_binary(op, args)?,
+            DType::Bool => bool_binary(op, args)?,
+        }
+    };
+    Ok(Array::new(storage, Layout::contiguous(shape)))
+}
+
+/// Compares elementwise, producing a `bool` array.
+pub fn compare(op: CompareOp, lhs: Operand<'_>, rhs: Operand<'_>, budget: Budget<'_>) -> NdResult<Array> {
+    let shape = broadcast_shapes(lhs.shape(), rhs.shape())?;
+    let args = Args {
+        lhs,
+        rhs,
+        shape: &shape,
+        budget,
+    };
+    let storage = match lhs.dtype().promote(rhs.dtype()) {
+        DType::Float64 => compare_as::<f64>(op, args)?,
+        DType::Int64 => compare_as::<i64>(op, args)?,
+        DType::Bool => compare_as::<u8>(op, args)?,
+    };
+    Ok(Array::new(storage, Layout::contiguous(shape)))
+}
+
+/// Applies `op` to every element.
+pub fn unary(op: UnaryOp, view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Array> {
+    let storage = match (op, view.dtype()) {
+        (UnaryOp::Sqrt, _) => map(view, budget, f64::sqrt)?,
+        (UnaryOp::Exp, _) => map(view, budget, f64::exp)?,
+        (UnaryOp::Log, _) => map(view, budget, f64::ln)?,
+        (UnaryOp::Neg, DType::Bool) => {
+            return Err(NdError::type_(
+                "The numpy boolean negative, the `-` operator, is not supported, use the `~` operator or the logical_not function instead.",
+            ));
+        }
+        (UnaryOp::Pos, DType::Bool) => return Err(no_loop("positive")),
+        (UnaryOp::Invert, DType::Float64) => return Err(not_supported("invert")),
+        (UnaryOp::Neg, DType::Int64) => map(view, budget, i64::wrapping_neg)?,
+        (UnaryOp::Neg, DType::Float64) => map(view, budget, |value: f64| -value)?,
+        (UnaryOp::Abs, DType::Int64) => map(view, budget, i64::wrapping_abs)?,
+        (UnaryOp::Abs, DType::Float64) => map(view, budget, f64::abs)?,
+        (UnaryOp::Invert, DType::Bool) => map(view, budget, |value: u8| 1 - value)?,
+        (UnaryOp::Invert, DType::Int64) => map(view, budget, |value: i64| !value)?,
+        (UnaryOp::Abs, DType::Bool) => map(view, budget, |value: u8| value)?,
+        (UnaryOp::Pos, DType::Int64) => map(view, budget, |value: i64| value)?,
+        (UnaryOp::Pos, DType::Float64) => map(view, budget, |value: f64| value)?,
+    };
+    Ok(Array::new(storage, Layout::contiguous(view.shape().into())))
+}
+
+/// Maps every element of `view`, read as `T`, through `f`.
+fn map<T: Elem, U: Elem>(view: ArrayView<'_>, budget: Budget<'_>, f: impl Fn(T) -> U) -> NdResult<Storage> {
+    let values = view.load::<T>(budget)?;
+    budget.reserve::<U>(values.len())?;
+    Ok(U::into_storage(values.iter().map(|value| f(*value)).collect()))
+}
+
+/// The operands of one binary operation and the shape they broadcast to.
+#[derive(Clone, Copy)]
+struct Args<'a> {
+    lhs: Operand<'a>,
+    rhs: Operand<'a>,
+    shape: &'a Dims,
+    budget: Budget<'a>,
+}
+
+impl Args<'_> {
+    /// Both operands as `T`, broadcast to the result shape.
+    fn sides<T: Elem>(&self) -> NdResult<(Side<'_, T>, Side<'_, T>)> {
+        Ok((
+            Side::load(self.lhs, self.shape, self.budget)?,
+            Side::load(self.rhs, self.shape, self.budget)?,
+        ))
+    }
+
+    /// Computes `f` over both operands read as `T`.
+    fn zip<T: Elem, U: Elem>(&self, f: impl Fn(T, T) -> U) -> NdResult<Storage> {
+        let (lhs, rhs) = self.sides::<T>()?;
+        let size = Layout::checked_size(self.shape)?;
+        self.budget.reserve::<U>(size)?;
+        Ok(U::into_storage(zip_sides(&lhs, &rhs, size, f)))
+    }
+}
+
+/// One operand reduced to what the inner loop needs.
+enum Side<'a, T: Elem> {
+    /// One value per result element, in C order.
+    Many(Cow<'a, [T]>),
+    /// The same value for every result element.
+    One(T),
+}
+
+impl<'a, T: Elem> Side<'a, T> {
+    fn load(operand: Operand<'a>, shape: &[usize], budget: Budget<'_>) -> NdResult<Self> {
+        match operand {
+            Operand::Scalar(scalar) => Ok(Self::One(T::from_scalar(scalar))),
+            Operand::Array(view) => match view.first() {
+                Some(only) if view.size() == 1 => Ok(Self::One(T::from_scalar(only))),
+                _ if view.shape() == shape => view.load(budget).map(Self::Many),
+                _ => {
+                    let layout = view.layout().broadcast_to(shape)?;
+                    view.load_as(&layout, budget).map(Self::Many)
+                }
+            },
+        }
+    }
+}
+
+/// The inner loops: array with array, array with scalar, scalar with array.
+#[inline]
+fn zip_sides<T: Elem, U: Elem>(lhs: &Side<'_, T>, rhs: &Side<'_, T>, size: usize, f: impl Fn(T, T) -> U) -> Vec<U> {
+    match (lhs, rhs) {
+        (Side::Many(lhs), Side::Many(rhs)) => lhs.iter().zip(rhs.iter()).map(|(a, b)| f(*a, *b)).collect(),
+        (Side::Many(lhs), Side::One(b)) => lhs.iter().map(|a| f(*a, *b)).collect(),
+        (Side::One(a), Side::Many(rhs)) => rhs.iter().map(|b| f(*a, *b)).collect(),
+        (Side::One(a), Side::One(b)) => vec![f(*a, *b); size],
+    }
+}
+
+fn float_binary(op: BinaryOp, args: Args<'_>) -> NdResult<Storage> {
+    match op {
+        BinaryOp::Add => args.zip(|a: f64, b: f64| a + b),
+        BinaryOp::Sub => args.zip(|a: f64, b: f64| a - b),
+        BinaryOp::Mul => args.zip(|a: f64, b: f64| a * b),
+        BinaryOp::TrueDiv => args.zip(|a: f64, b: f64| a / b),
+        BinaryOp::FloorDiv => args.zip(float_floor_div),
+        BinaryOp::Mod => args.zip(float_mod),
+        BinaryOp::Pow => float_pow(args),
+        BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => Err(not_supported(op.ufunc_name())),
+    }
+}
+
+/// Float power, with NumPy's shortcuts for the scalar exponents that have exact cheap forms.
+fn float_pow(args: Args<'_>) -> NdResult<Storage> {
+    let exponent = match args.rhs {
+        Operand::Scalar(scalar) => Some(scalar.as_f64()),
+        Operand::Array(_) => None,
+    };
+    let base = Args {
+        rhs: Operand::Scalar(Scalar::Float(0.0)),
+        ..args
+    };
+    match exponent {
+        Some(2.0) => base.zip(|a: f64, _: f64| a * a),
+        Some(1.0) => base.zip(|a: f64, _: f64| a),
+        Some(0.5) => base.zip(|a: f64, _: f64| a.sqrt()),
+        Some(-1.0) => base.zip(|a: f64, _: f64| 1.0 / a),
+        Some(0.0) => base.zip(|_: f64, _: f64| 1.0_f64),
+        _ => args.zip(f64::powf),
+    }
+}
+
+fn int_binary(op: BinaryOp, args: Args<'_>) -> NdResult<Storage> {
+    match op {
+        BinaryOp::Add => args.zip(i64::wrapping_add),
+        BinaryOp::Sub => args.zip(i64::wrapping_sub),
+        BinaryOp::Mul => args.zip(i64::wrapping_mul),
+        BinaryOp::TrueDiv => args.zip(|a: f64, b: f64| a / b),
+        BinaryOp::FloorDiv => args.zip(int_floor_div),
+        BinaryOp::Mod => args.zip(int_mod),
+        BinaryOp::Pow => int_pow(args),
+        BinaryOp::BitAnd => args.zip(|a: i64, b: i64| a & b),
+        BinaryOp::BitOr => args.zip(|a: i64, b: i64| a | b),
+        BinaryOp::BitXor => args.zip(|a: i64, b: i64| a ^ b),
+    }
+}
+
+fn bool_binary(op: BinaryOp, args: Args<'_>) -> NdResult<Storage> {
+    match op {
+        BinaryOp::Add | BinaryOp::BitOr => args.zip(|a: u8, b: u8| a | b),
+        BinaryOp::Mul | BinaryOp::BitAnd => args.zip(|a: u8, b: u8| a & b),
+        BinaryOp::BitXor => args.zip(|a: u8, b: u8| a ^ b),
+        BinaryOp::TrueDiv => args.zip(|a: f64, b: f64| a / b),
+        BinaryOp::Sub => Err(NdError::type_(
+            "numpy boolean subtract, the `-` operator, is not supported, use the bitwise_xor, the `^` operator, or the logical_xor function instead.",
+        )),
+        BinaryOp::FloorDiv | BinaryOp::Mod | BinaryOp::Pow => Err(NdError::unsupported(
+            "this operation on two bool arrays produces int8, which is not supported",
+        )),
+    }
+}
+
+/// Integer power, wrapping on overflow; any negative exponent is an error, as in NumPy.
+fn int_pow(args: Args<'_>) -> NdResult<Storage> {
+    let (base, exponent) = args.sides::<i64>()?;
+    let negative = match &exponent {
+        Side::Many(values) => values.iter().any(|value| *value < 0),
+        Side::One(value) => *value < 0,
+    };
+    if negative {
+        return Err(NdError::value("Integers to negative integer powers are not allowed."));
+    }
+    let size = Layout::checked_size(args.shape)?;
+    args.budget.reserve::<i64>(size)?;
+    Ok(i64::into_storage(zip_sides(&base, &exponent, size, wrapping_pow)))
+}
+
+/// `base ** exponent` by squaring, for a non-negative exponent.
+fn wrapping_pow(mut base: i64, mut exponent: i64) -> i64 {
+    let mut result = 1_i64;
+    while exponent > 0 {
+        if exponent & 1 == 1 {
+            result = result.wrapping_mul(base);
+        }
+        base = base.wrapping_mul(base);
+        exponent >>= 1;
+    }
+    result
+}
+
+/// Floor division; a zero divisor yields 0 as in NumPy, which only warns.
+fn int_floor_div(a: i64, b: i64) -> i64 {
+    match b {
+        0 => 0,
+        -1 => a.wrapping_neg(),
+        _ => {
+            let quotient = a / b;
+            if a % b != 0 && ((a < 0) != (b < 0)) {
+                quotient - 1
+            } else {
+                quotient
+            }
+        }
+    }
+}
+
+/// Python-style modulo; a zero divisor yields 0 as in NumPy.
+fn int_mod(a: i64, b: i64) -> i64 {
+    if b == 0 || b == -1 {
+        0
+    } else {
+        let remainder = a % b;
+        if remainder != 0 && ((remainder < 0) != (b < 0)) {
+            remainder + b
+        } else {
+            remainder
+        }
+    }
+}
+
+/// NumPy's `npy_divmod`: Python's float floor division, except that dividing by zero follows IEEE.
+fn float_divmod(a: f64, b: f64) -> (f64, f64) {
+    let mut remainder = a % b;
+    if b == 0.0 {
+        return (a / b, remainder);
+    }
+    let mut quotient = (a - remainder) / b;
+    if remainder == 0.0 {
+        remainder = 0.0_f64.copysign(b);
+    } else if (b < 0.0) != (remainder < 0.0) {
+        remainder += b;
+        quotient -= 1.0;
+    }
+    let floored = if quotient == 0.0 {
+        0.0_f64.copysign(a / b)
+    } else {
+        let floored = quotient.floor();
+        if quotient - floored > 0.5 {
+            floored + 1.0
+        } else {
+            floored
+        }
+    };
+    (floored, remainder)
+}
+
+fn float_floor_div(a: f64, b: f64) -> f64 {
+    float_divmod(a, b).0
+}
+
+fn float_mod(a: f64, b: f64) -> f64 {
+    float_divmod(a, b).1
+}
+
+fn compare_as<T: Elem>(op: CompareOp, args: Args<'_>) -> NdResult<Storage> {
+    match op {
+        CompareOp::Eq => args.zip(|a: T, b: T| u8::from(a == b)),
+        CompareOp::Ne => args.zip(|a: T, b: T| u8::from(a != b)),
+        CompareOp::Lt => args.zip(|a: T, b: T| u8::from(a < b)),
+        CompareOp::Le => args.zip(|a: T, b: T| u8::from(a <= b)),
+        CompareOp::Gt => args.zip(|a: T, b: T| u8::from(a > b)),
+        CompareOp::Ge => args.zip(|a: T, b: T| u8::from(a >= b)),
+    }
+}
+
+/// NumPy's error for a ufunc with no loop for the input dtype.
+fn not_supported(ufunc: &str) -> NdError {
+    NdError::type_(format!(
+        "ufunc '{ufunc}' not supported for the input types, and the inputs could not be safely coerced to any supported types according to the casting rule ''safe''"
+    ))
+}
+
+fn no_loop(ufunc: &str) -> NdError {
+    NdError::type_(format!(
+        "ufunc '{ufunc}' did not contain a loop with signature matching types <class 'numpy.dtypes.BoolDType'> -> None"
+    ))
+}

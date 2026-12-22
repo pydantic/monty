@@ -2108,6 +2108,20 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "import decimal\ndecimal.getcontext().prec = 3_000_000\ndecimal.Decimal('Infinity').next_minus()",
             3_049_186,
         ),
+        // `numpy`: every element buffer, including temporaries, is preflighted through the tracker.
+        ("import numpy as np\nnp.zeros(1_000_000)", 8_047_828),
+        ("import numpy as np\nnp.arange(1_000_000)", 8_047_829),
+        ("import numpy as np\nnp.linspace(0, 1, 1_000_000)", 8_047_845),
+        ("import numpy as np\na = np.zeros(80_000)\na + a", 1_328_019),
+        ("import numpy as np\na = np.arange(60_000)\na + 0.5", 1_488_022),
+        ("import numpy as np\na = np.zeros(80_000)\na[a == 0]", 1_408_503),
+        ("import numpy as np\na = np.zeros(120_000)\na[::2] + 1", 1_488_473),
+        ("import numpy as np\na = np.zeros(80_000)\na.copy()", 1_328_022),
+        ("import numpy as np\na = np.zeros(80_000)\nnp.sqrt(a)", 1_328_320),
+        ("import numpy as np\na = np.zeros(80_000)\na.astype(int)", 1_328_347),
+        ("import numpy as np\na = np.zeros(80_000)\na += a", 1_328_052),
+        ("import numpy as np\na = np.zeros(100_000)\na.tolist()", 2_448_033),
+        ("import numpy as np\nx = [0.5] * 40_000\nnp.array(x)", 1_081_135),
     ];
 
     // A large dataclass exercises repeated growth of the repr buffer.

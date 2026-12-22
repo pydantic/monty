@@ -86,7 +86,7 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 By default, pool sessions start with a lazy import of some of these modules; see the
 [import prelude](modules.md#import-prelude).
 The following modules are present.
-`pydantic` is not part of CPython's standard library: Monty implements a subset of it natively.
+`numpy` and `pydantic` are not part of CPython's standard library: Monty implements a subset of each natively.
 
 | Module          | Divergences                                       |
 | --------------- | ------------------------------------------------- |
@@ -119,6 +119,7 @@ The following modules are present.
 | `json`          | [json.md](json.md)                                |
 | `keyword`       | [modules.md](modules.md#vendored-cpython-modules) |
 | `math`          | [math.md](math.md)                                |
+| `numpy`         | [numpy.md](numpy.md)                              |
 | `operator`      | [modules.md](modules.md#vendored-cpython-modules) |
 | `os`            | [os.md](os.md)                                    |
 | `os.path`       | [os.md](os.md)                                    |

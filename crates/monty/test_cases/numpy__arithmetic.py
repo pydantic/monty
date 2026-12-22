@@ -1,0 +1,268 @@
+import numpy as np
+
+a = np.array([1, 2, 3])
+f = np.array([1.5, 2.5, 3.5])
+m = np.array([True, False, True])
+
+# === array with scalar ===
+assert repr(a + 1) == 'array([2, 3, 4])'
+assert repr(1 + a) == 'array([2, 3, 4])'
+assert repr(a - 1) == 'array([0, 1, 2])'
+assert repr(10 - a) == 'array([9, 8, 7])'
+assert repr(a * 2) == 'array([2, 4, 6])'
+assert repr(2 * a) == 'array([2, 4, 6])'
+assert repr(a / 2) == 'array([0.5, 1. , 1.5])'
+assert repr(6 / a) == 'array([6., 3., 2.])'
+assert repr(a // 2) == 'array([0, 1, 1])'
+assert repr(7 // a) == 'array([7, 3, 2])'
+assert repr(a % 2) == 'array([1, 0, 1])'
+assert repr(7 % a) == 'array([0, 1, 1])'
+assert repr(a**2) == 'array([1, 4, 9])'
+assert repr(2**a) == 'array([2, 4, 8])'
+assert repr(-a) == 'array([-1, -2, -3])'
+assert repr(+a) == 'array([1, 2, 3])'
+assert repr(abs(-a)) == 'array([1, 2, 3])'
+
+# === promotion with Python scalars ===
+assert repr(a + 1.5) == 'array([2.5, 3.5, 4.5])'
+assert repr(a * 1.0) == 'array([1., 2., 3.])'
+assert repr(a + True) == 'array([2, 3, 4])'
+assert repr(f + 1) == 'array([2.5, 3.5, 4.5])'
+assert repr(m + 1) == 'array([2, 1, 2])'
+assert repr(m * 2.5) == 'array([2.5, 0. , 2.5])'
+assert (a + 1).dtype == np.int64
+assert (a + 1.0).dtype == np.float64
+assert (a / 1).dtype == np.float64
+assert (m + m).dtype == np.bool_
+assert (m + 1).dtype == np.int64
+
+# === array with array ===
+assert repr(a + a) == 'array([2, 4, 6])'
+assert repr(a + f) == 'array([2.5, 4.5, 6.5])'
+assert repr(f - a) == 'array([0.5, 0.5, 0.5])'
+assert repr(a * f) == 'array([ 1.5,  5. , 10.5])'
+assert repr(a / a) == 'array([1., 1., 1.])'
+assert repr(f // a) == 'array([1., 1., 1.])'
+assert repr(f % a) == 'array([0.5, 0.5, 0.5])'
+assert repr(a**a) == 'array([ 1,  4, 27])'
+assert repr(a + m) == 'array([2, 2, 4])'
+assert repr(m + m) == 'array([ True, False,  True])'
+assert repr(m * m) == 'array([ True, False,  True])'
+assert repr(m / np.array([True, True, True])) == 'array([1., 0., 1.])'
+
+# === lists and tuples as operands ===
+assert repr(a + [10, 20, 30]) == 'array([11, 22, 33])'
+assert repr([10, 20, 30] + a) == 'array([11, 22, 33])'
+assert repr(a * (1.5, 2, 3)) == 'array([1.5, 4. , 9. ])'
+
+# === broadcasting ===
+grid = np.array([[1, 2, 3], [4, 5, 6]])
+assert repr(grid + a) == 'array([[2, 4, 6],\n       [5, 7, 9]])'
+assert repr(a + grid) == 'array([[2, 4, 6],\n       [5, 7, 9]])'
+column = np.array([[10], [20]])
+assert repr(grid + column) == 'array([[11, 12, 13],\n       [24, 25, 26]])'
+assert repr(column + a) == 'array([[11, 12, 13],\n       [21, 22, 23]])'
+assert (grid[:, None, :] - grid[None, :, :]).shape == (2, 2, 3)
+assert repr(grid * np.array([2])) == 'array([[ 2,  4,  6],\n       [ 8, 10, 12]])'
+assert repr(grid + np.array(1)) == 'array([[2, 3, 4],\n       [5, 6, 7]])'
+assert (np.zeros((3, 1)) + np.zeros((1, 4))).shape == (3, 4)
+assert (np.zeros((0, 3)) + np.zeros(3)).shape == (0, 3)
+
+# === integer semantics ===
+big = np.array([9223372036854775807])
+assert repr(big + 1) == 'array([-9223372036854775808])'
+assert repr(np.array([7, -7, 7, -7]) // np.array([2, 2, -2, -2])) == 'array([ 3, -4, -4,  3])'
+assert repr(np.array([7, -7, 7, -7]) % np.array([2, 2, -2, -2])) == 'array([ 1,  1, -1, -1])'
+assert repr(np.array([2, 3]) ** np.array([10, 3])) == 'array([1024,   27])'
+assert repr(np.array([2]) ** 62) == 'array([4611686018427387904])'
+assert repr(np.array([2]) ** 64) == 'array([0])'
+assert repr(np.array([5, 6]) ** 0) == 'array([1, 1])'
+
+# === float semantics ===
+assert repr(np.array([7.5, -7.5]) // 2) == 'array([ 3., -4.])'
+assert repr(np.array([7.5, -7.5]) % 2) == 'array([1.5, 0.5])'
+assert repr(np.array([7.5, -7.5]) % -2) == 'array([-0.5, -1.5])'
+assert repr(np.array([4.0, 9.0]) ** 0.5) == 'array([2., 3.])'
+assert repr(np.array([4.0, 9.0]) ** 2) == 'array([16., 81.])'
+assert repr(np.array([4.0, 8.0]) ** -1) == 'array([0.25 , 0.125])'
+assert repr(np.array([2.0, 3.0]) ** 3) == 'array([ 8., 27.])'
+assert repr(np.array([2.0, 3.0]) ** np.array([2, 0.5])) == 'array([4.        , 1.73205081])'
+assert repr(np.array([1.0, 2.0]) ** 0) == 'array([1., 1.])'
+
+# === bitwise and logical operators ===
+assert repr(m & np.array([True, True, False])) == 'array([ True, False, False])'
+assert repr(m | np.array([False, False, False])) == 'array([ True, False,  True])'
+assert repr(m ^ np.array([True, True, True])) == 'array([False,  True, False])'
+assert repr(~m) == 'array([False,  True, False])'
+assert repr(m & True) == 'array([ True, False,  True])'
+assert repr(True & m) == 'array([ True, False,  True])'
+assert repr(a & 1) == 'array([1, 0, 1])'
+assert repr(a | 4) == 'array([5, 6, 7])'
+assert repr(a ^ a) == 'array([0, 0, 0])'
+assert repr(~a) == 'array([-2, -3, -4])'
+assert repr((a > 1) & (a < 3)) == 'array([False,  True, False])'
+assert repr((a < 2) | (a > 2)) == 'array([ True, False,  True])'
+
+# === comparisons ===
+assert repr(a > 1) == 'array([False,  True,  True])'
+assert repr(a >= 2) == 'array([False,  True,  True])'
+assert repr(a < 2) == 'array([ True, False, False])'
+assert repr(a <= 2) == 'array([ True,  True, False])'
+assert repr(a == 2) == 'array([False,  True, False])'
+assert repr(a != 2) == 'array([ True, False,  True])'
+assert repr(2 < a) == 'array([False, False,  True])'
+assert repr(2 == a) == 'array([False,  True, False])'
+assert repr(a == a) == 'array([ True,  True,  True])'
+assert repr(a < f) == 'array([ True,  True,  True])'
+assert repr(a == np.array([1.0, 2.5, 3.0])) == 'array([ True, False,  True])'
+assert repr(a > 1.5) == 'array([False,  True,  True])'
+assert repr(m == True) == 'array([ True, False,  True])'
+assert repr(grid > a) == 'array([[False, False, False],\n       [ True,  True,  True]])'
+assert repr(a == [1, 0, 3]) == 'array([ True, False,  True])'
+assert repr(np.array([np.nan, 1.0]) == np.array([np.nan, 1.0])) == 'array([False,  True])'
+
+# === 0-d results are scalars ===
+assert np.array(2) + np.array(3) == 5
+assert np.array(2.5) * 2 == 5.0
+assert (np.array(2) > 1) == True
+
+# === elementwise functions ===
+assert repr(np.sqrt(np.array([4.0, 9.0]))) == 'array([2., 3.])'
+assert repr(np.sqrt(np.array([4, 9]))) == 'array([2., 3.])'
+assert repr(np.sqrt([1, 4])) == 'array([1., 2.])'
+assert np.sqrt(16) == 4.0
+assert repr(np.sqrt(np.array([[1.0, 4.0], [9.0, 16.0]]))) == 'array([[1., 2.],\n       [3., 4.]])'
+assert repr(np.exp(np.array([0.0, 1.0]))) == 'array([1.        , 2.71828183])'
+assert repr(np.log(np.array([1.0, np.e]))) == 'array([0., 1.])'
+assert np.exp(0) == 1.0
+assert repr(np.abs(np.array([-1, 2, -3]))) == 'array([1, 2, 3])'
+assert repr(np.abs(np.array([-1.5, 2.5]))) == 'array([1.5, 2.5])'
+assert repr(np.absolute([-1, 1])) == 'array([1, 1])'
+assert np.abs(-2.5) == 2.5
+
+# === in-place operators keep identity ===
+alias = target = np.array([1.0, 2.0, 3.0])
+target += 1
+target *= 2
+target -= 1
+target /= 2
+assert alias is target
+assert repr(alias) == 'array([1.5, 2.5, 3.5])'
+target **= 2
+target //= 1
+target %= 5
+assert repr(alias) == 'array([2., 1., 2.])'
+ints = same = np.arange(4)
+ints += 10
+ints *= 2
+ints //= 3
+ints %= 5
+ints **= 2
+assert same is ints
+assert repr(same) == 'array([1, 4, 9, 9])'
+ints &= 5
+ints |= 8
+ints ^= 1
+assert repr(same) == 'array([ 8, 13,  8,  8])'
+flags = np.array([True, False])
+flags &= np.array([True, True])
+flags |= False
+assert repr(flags) == 'array([ True, False])'
+wide = np.zeros((2, 3))
+wide += np.array([1, 2, 3])
+assert repr(wide) == 'array([[1., 2., 3.],\n       [1., 2., 3.]])'
+
+# === in-place operators that cannot keep the dtype or shape ===
+try:
+    ints /= 2
+    assert False, 'expected int /= to fail'
+except TypeError as exc:
+    assert (
+        str(exc)
+        == "Cannot cast ufunc 'divide' output from dtype('float64') to dtype('int64') with casting rule 'same_kind'"
+    )
+try:
+    ints += 1.5
+    assert False, 'expected int += float to fail'
+except TypeError as exc:
+    assert (
+        str(exc)
+        == "Cannot cast ufunc 'add' output from dtype('float64') to dtype('int64') with casting rule 'same_kind'"
+    )
+try:
+    ints += np.zeros((2, 4), dtype=int)
+    assert False, 'expected a growing += to fail'
+except ValueError as exc:
+    assert str(exc) == "non-broadcastable output operand with shape (4,) doesn't match the broadcast shape (2,4)"
+assert repr(same) == 'array([ 8, 13,  8,  8])'
+
+# === dot and matmul ===
+assert np.dot(a, a) == 14
+assert a @ a == 14
+assert a.dot(a) == 14
+assert np.dot(a, f) == 17.0
+assert np.dot([1, 2], [3, 4]) == 11
+assert a @ [1, 1, 1] == 6
+assert [1, 1, 1] @ a == 6
+assert np.dot(np.array([True, False]), np.array([True, True])) == True
+
+# === errors ===
+try:
+    a + np.array([1, 2])
+    assert False, 'expected a broadcast error'
+except ValueError as exc:
+    assert str(exc) == 'operands could not be broadcast together with shapes (3,) (2,) '
+try:
+    grid + np.zeros((3, 2))
+    assert False, 'expected a broadcast error'
+except ValueError as exc:
+    assert str(exc) == 'operands could not be broadcast together with shapes (2,3) (3,2) '
+try:
+    np.array([2]) ** -1
+    assert False, 'expected a negative power error'
+except ValueError as exc:
+    assert str(exc) == 'Integers to negative integer powers are not allowed.'
+try:
+    -m
+    assert False, 'expected boolean negative to fail'
+except TypeError as exc:
+    assert (
+        str(exc)
+        == 'The numpy boolean negative, the `-` operator, is not supported, use the `~` operator or the logical_not function instead.'
+    )
+try:
+    m - m
+    assert False, 'expected boolean subtract to fail'
+except TypeError as exc:
+    assert (
+        str(exc)
+        == 'numpy boolean subtract, the `-` operator, is not supported, use the bitwise_xor, the `^` operator, or the logical_xor function instead.'
+    )
+try:
+    f & 1
+    assert False, 'expected float & to fail'
+except TypeError as exc:
+    assert (
+        str(exc)
+        == "ufunc 'bitwise_and' not supported for the input types, and the inputs could not be safely coerced to any supported types according to the casting rule ''safe''"
+    )
+try:
+    ~f
+    assert False, 'expected float ~ to fail'
+except TypeError as exc:
+    assert (
+        str(exc)
+        == "ufunc 'invert' not supported for the input types, and the inputs could not be safely coerced to any supported types according to the casting rule ''safe''"
+    )
+try:
+    np.dot(a, np.array([1, 2]))
+    assert False, 'expected a dot shape error'
+except ValueError as exc:
+    assert str(exc) == 'shapes (3,) and (2,) not aligned: 3 (dim 0) != 2 (dim 0)'
+try:
+    bool(a)
+    assert False, 'expected an ambiguous truth value'
+except ValueError as exc:
+    assert str(exc) == 'The truth value of an array with more than one element is ambiguous. Use a.any() or a.all()'
+assert bool(np.array([1])) is True
+assert bool(np.array([0.0])) is False

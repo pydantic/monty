@@ -38,6 +38,7 @@ itertools: 3.0-
 json: 3.0-
 keyword: 3.0-
 math: 3.0-
+numpy: 3.0-
 operator: 3.0-
 os: 3.0-
 os.path: 3.0-

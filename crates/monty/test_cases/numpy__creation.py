@@ -1,0 +1,181 @@
+import numpy as np
+
+# === array from lists ===
+assert repr(np.array([1, 2, 3])) == 'array([1, 2, 3])'
+assert repr(np.array([1.5, 2, 3])) == 'array([1.5, 2. , 3. ])'
+assert repr(np.array([True, False])) == 'array([ True, False])'
+assert repr(np.array([True, 2])) == 'array([1, 2])'
+assert repr(np.array([True, 2.5])) == 'array([1. , 2.5])'
+assert repr(np.array((1, 2))) == 'array([1, 2])'
+assert repr(np.array([[1, 2], [3, 4]])) == 'array([[1, 2],\n       [3, 4]])'
+assert repr(np.array([(1, 2.5), (3, 4)])) == 'array([[1. , 2.5],\n       [3. , 4. ]])'
+assert np.array([[[1], [2]], [[3], [4]]]).shape == (2, 2, 1)
+
+# === array from scalars and arrays ===
+assert repr(np.array(5)) == 'array(5)'
+assert repr(np.array(1.5)) == 'array(1.5)'
+assert np.array(5).shape == ()
+assert np.array(5).ndim == 0
+source = np.array([1, 2, 3])
+copied = np.array(source)
+assert copied is not source
+assert repr(copied) == 'array([1, 2, 3])'
+assert repr(np.array([np.array([1, 2]), np.array([3, 4])])) == 'array([[1, 2],\n       [3, 4]])'
+assert repr(np.array([np.array([1, 2]), [3.5, 4]])) == 'array([[1. , 2. ],\n       [3.5, 4. ]])'
+
+# === empty arrays ===
+assert repr(np.array([])) == 'array([], dtype=float64)'
+assert np.array([]).shape == (0,)
+assert np.array([[], []]).shape == (2, 0)
+assert repr(np.array([[], []])) == 'array([], shape=(2, 0), dtype=float64)'
+
+# === dtype argument ===
+assert repr(np.array([1, 2], dtype=float)) == 'array([1., 2.])'
+assert repr(np.array([1, 2], dtype=np.float64)) == 'array([1., 2.])'
+assert repr(np.array([1, 2], dtype='float64')) == 'array([1., 2.])'
+assert repr(np.array([1.9, -2.9], dtype=int)) == 'array([ 1, -2])'
+assert repr(np.array([0, 3], dtype=bool)) == 'array([False,  True])'
+assert repr(np.array([1, 0], dtype=np.bool_)) == 'array([ True, False])'
+assert repr(np.array([1.5], dtype='f8')) == 'array([1.5])'
+assert repr(np.array([1, 2], dtype='i8')) == 'array([1, 2])'
+assert repr(np.array([1, 2], dtype=np.dtype('float64'))) == 'array([1., 2.])'
+
+# === asarray ===
+assert repr(np.asarray([1, 2])) == 'array([1, 2])'
+assert repr(np.asarray((1.5, 2))) == 'array([1.5, 2. ])'
+
+# === arange ===
+assert repr(np.arange(5)) == 'array([0, 1, 2, 3, 4])'
+assert repr(np.arange(2, 5)) == 'array([2, 3, 4])'
+assert repr(np.arange(1, 10, 3)) == 'array([1, 4, 7])'
+assert repr(np.arange(5, 0, -2)) == 'array([5, 3, 1])'
+assert repr(np.arange(0)) == 'array([], dtype=int64)'
+assert repr(np.arange(5, 2)) == 'array([], dtype=int64)'
+assert repr(np.arange(0, 1, 0.25)) == 'array([0.  , 0.25, 0.5 , 0.75])'
+assert repr(np.arange(3.0)) == 'array([0., 1., 2.])'
+assert repr(np.arange(0.5, 3)) == 'array([0.5, 1.5, 2.5])'
+assert repr(np.arange(3, dtype=float)) == 'array([0., 1., 2.])'
+assert repr(np.arange(1, 2, 0.3)) == 'array([1. , 1.3, 1.6, 1.9])'
+assert np.arange(0, 1, 0.1).shape == (10,)
+
+# === zeros, ones, full ===
+assert repr(np.zeros(3)) == 'array([0., 0., 0.])'
+assert repr(np.zeros((2, 2))) == 'array([[0., 0.],\n       [0., 0.]])'
+assert repr(np.zeros([2, 1])) == 'array([[0.],\n       [0.]])'
+assert repr(np.zeros(2, dtype=int)) == 'array([0, 0])'
+assert repr(np.zeros(2, dtype=bool)) == 'array([False, False])'
+assert repr(np.ones(2)) == 'array([1., 1.])'
+assert repr(np.ones((1, 2), dtype=np.int64)) == 'array([[1, 1]])'
+assert repr(np.ones(2, dtype=bool)) == 'array([ True,  True])'
+assert repr(np.full(3, 7)) == 'array([7, 7, 7])'
+assert repr(np.full((2, 2), 1.5)) == 'array([[1.5, 1.5],\n       [1.5, 1.5]])'
+assert repr(np.full(2, True)) == 'array([ True,  True])'
+assert repr(np.full(2, 7, dtype=float)) == 'array([7., 7.])'
+assert repr(np.zeros(0)) == 'array([], dtype=float64)'
+assert np.zeros((3, 0, 2)).shape == (3, 0, 2)
+assert np.zeros((3, 0, 2)).size == 0
+
+# === linspace ===
+assert repr(np.linspace(0, 1, 5)) == 'array([0.  , 0.25, 0.5 , 0.75, 1.  ])'
+assert repr(np.linspace(0, 1, 4, endpoint=False)) == 'array([0.  , 0.25, 0.5 , 0.75])'
+assert repr(np.linspace(1, 1, 3)) == 'array([1., 1., 1.])'
+assert repr(np.linspace(5, 6, 1)) == 'array([5.])'
+assert repr(np.linspace(0, 1, 0)) == 'array([], dtype=float64)'
+assert np.linspace(0, 1).shape == (50,)
+assert repr(np.linspace(0, 10, num=3)) == 'array([ 0.,  5., 10.])'
+assert np.linspace(0, 1, 7).tolist() == [
+    0.0,
+    0.16666666666666666,
+    0.3333333333333333,
+    0.5,
+    0.6666666666666666,
+    0.8333333333333333,
+    1.0,
+]
+assert np.linspace(-1, 1, 11).tolist()[3] == -0.3999999999999999
+
+# === constants ===
+assert np.pi == 3.141592653589793
+assert np.e == 2.718281828459045
+assert np.inf == float('inf')
+assert np.nan != np.nan
+assert np.newaxis is None
+
+# === attributes ===
+grid = np.array([[1, 2, 3], [4, 5, 6]])
+assert grid.shape == (2, 3)
+assert grid.ndim == 2
+assert grid.size == 6
+assert len(grid) == 2
+assert grid.itemsize == 8
+assert grid.nbytes == 48
+assert np.array([True, False]).itemsize == 1
+assert np.array([True, False]).nbytes == 2
+
+# === dtype objects ===
+assert repr(grid.dtype) == "dtype('int64')"
+assert str(grid.dtype) == 'int64'
+assert str(np.zeros(1).dtype) == 'float64'
+assert str(np.array([True]).dtype) == 'bool'
+assert grid.dtype == np.int64
+assert grid.dtype == 'int64'
+assert grid.dtype == int
+assert grid.dtype != np.float64
+assert grid.dtype != 'float64'
+assert np.zeros(1).dtype == float
+assert np.zeros(1).dtype == np.float64
+assert np.array([True]).dtype == bool
+assert np.array([True]).dtype == np.bool_
+assert grid.dtype.name == 'int64'
+assert grid.dtype.kind == 'i'
+assert grid.dtype.itemsize == 8
+assert np.zeros(1).dtype.kind == 'f'
+assert np.array([True]).dtype.kind == 'b'
+assert np.dtype('float64') == np.float64
+assert np.dtype(float) == np.dtype('f8')
+assert np.dtype(int) == np.int64
+assert grid.dtype == grid.dtype
+assert {grid.dtype: 1}[np.dtype('int64')] == 1
+
+# === scalar type constructors ===
+assert np.float64(3) == 3.0
+assert np.int64(3.7) == 3
+assert np.float64('1.5') == 1.5
+
+# === tolist, copy, astype ===
+assert grid.tolist() == [[1, 2, 3], [4, 5, 6]]
+assert np.array([1.5, 2.5]).tolist() == [1.5, 2.5]
+assert np.array([True, False]).tolist() == [True, False]
+assert np.array(5).tolist() == 5
+assert np.zeros((2, 0)).tolist() == [[], []]
+duplicate = grid.copy()
+assert duplicate is not grid
+assert repr(duplicate) == repr(grid)
+assert repr(grid.astype(float)) == 'array([[1., 2., 3.],\n       [4., 5., 6.]])'
+assert repr(np.array([1.9, -1.9]).astype(int)) == 'array([ 1, -1])'
+assert repr(np.array([0.0, 2.5]).astype(bool)) == 'array([False,  True])'
+assert repr(np.array([True, False]).astype(int)) == 'array([1, 0])'
+assert repr(grid.astype('float64')) == 'array([[1., 2., 3.],\n       [4., 5., 6.]])'
+assert grid.astype(np.int64) is not grid
+
+# === reshape and transpose ===
+flat = np.arange(6)
+assert repr(flat.reshape(2, 3)) == 'array([[0, 1, 2],\n       [3, 4, 5]])'
+assert repr(flat.reshape((3, 2))) == 'array([[0, 1],\n       [2, 3],\n       [4, 5]])'
+assert repr(flat.reshape(-1, 2)) == 'array([[0, 1],\n       [2, 3],\n       [4, 5]])'
+assert repr(flat.reshape(2, -1)) == 'array([[0, 1, 2],\n       [3, 4, 5]])'
+assert flat.reshape(-1).shape == (6,)
+assert flat.reshape(1, 6, 1).shape == (1, 6, 1)
+assert flat.reshape([2, 3]).shape == (2, 3)
+assert repr(grid.T) == 'array([[1, 4],\n       [2, 5],\n       [3, 6]])'
+assert grid.T.shape == (3, 2)
+assert repr(grid.T.reshape(6)) == 'array([1, 4, 2, 5, 3, 6])'
+assert repr(flat.T) == 'array([0, 1, 2, 3, 4, 5])'
+
+# === copy module ===
+import copy
+
+shallow = copy.copy(grid)
+assert shallow is not grid
+assert repr(shallow) == repr(grid)
+assert repr(copy.deepcopy(grid)) == repr(grid)

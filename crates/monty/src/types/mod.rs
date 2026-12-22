@@ -35,6 +35,7 @@ pub(crate) mod map_filter;
 pub mod module;
 pub mod namedtuple;
 pub(crate) mod native;
+pub(crate) mod ndarray;
 pub(crate) mod numeric;
 pub mod partial;
 pub mod path;

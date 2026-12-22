@@ -1,0 +1,25 @@
+#![doc = include_str!("../README.md")]
+
+mod array;
+mod create;
+mod dtype;
+mod elementwise;
+mod error;
+mod fmt;
+mod index;
+mod layout;
+mod reduce;
+mod storage;
+
+pub use crate::{
+    array::{Array, ArrayBuilder, ArrayView},
+    create::{arange, filled, linspace},
+    dtype::{DType, Scalar},
+    elementwise::{BinaryOp, CompareOp, Operand, UnaryOp, binary, compare, unary},
+    error::{Budget, NdError, NdResult},
+    fmt::{FormatStyle, format_array},
+    index::{IndexItem, filter},
+    layout::{Dims, Layout, broadcast_shapes},
+    reduce::{dot, max, mean, min, sum},
+    storage::Storage,
+};
