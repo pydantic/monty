@@ -11,7 +11,7 @@ use crate::{
     bytecode::VM,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, unhashable_type_message},
     hash::HashValue,
-    heap::DropWithContext,
+    heap_traits::DropWithContext,
     py_value::PyValue,
     types::PyTrait,
     value::Value,
@@ -61,9 +61,11 @@ fn wrapped_hash(value: &Value, wrap: fn(&str, &str) -> RunError, vm: &mut VM<'_>
     let reason = match hash_or_culprit(value, vm) {
         Ok(Ok(hash)) => return Ok(hash.raw()),
         Ok(Err(culprit)) => unhashable_type_message(&culprit),
-        Err(RunError::Exc(raise)) if raise.exc.exc_type() == ExcType::TypeError => {
+        Err(RunError::Exc(mut raise)) if raise.exc.exc_type() == ExcType::TypeError => {
+            let res = vm.resolve_exception_instance(&mut raise);
             let reason = raise.exc.py_str();
             raise.drop_with(vm);
+            res?;
             reason
         }
         Err(err) => return Err(err),

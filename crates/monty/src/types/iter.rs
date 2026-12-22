@@ -149,11 +149,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SequenceIterator> {
             }
             // Only `IndexError` and `StopIteration` signal exhaustion.
             Err(error) if error.is_catchable(ExcType::IndexError) || error.is_stop_iteration() => {
+                error.drop_with(vm);
                 // Only the first call to observe exhaustion owns the reference to release.
                 let previous = mem::replace(self.get_mut(vm.heap), SequenceIterator::Exhausted);
                 previous.drop_with(vm);
                 Ok(None)
-                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             }
             // Other exceptions propagate without advancing the index.
             Err(error) => Err(error),

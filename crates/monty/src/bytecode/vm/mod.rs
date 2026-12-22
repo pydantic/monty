@@ -1737,13 +1737,17 @@ impl<'h> VM<'h> {
                         Ok(Some(CallResult::Value(item))) => self.push(item),
                         Ok(Some(call)) => handle_call_result!(self, self.catch_deferred_iteration(call, stack_base)),
                         Err(error) if !error.is_stop_iteration() => catch!(self, error),
-                        Ok(None) | Err(_) => {
+                        Ok(None) => {
+                            self.pop().drop_with(self);
+                            jump_relative!(self.current_frame.ip, offset);
+                        }
+                        Err(error) => {
+                            error.drop_with(self);
                             self.pop().drop_with(self);
                             jump_relative!(self.current_frame.ip, offset);
                         }
                     }
                     // drop-lint: ignore drop bytecode::vm::call::CallResult -- Value's item is pushed; every other call moves into catch_deferred_iteration.
-                    // drop-lint: ignore drop exception_private::RunError -- TODO: triage
                 }
                 // Function Calls
                 Opcode::CallFunction => {
@@ -2468,6 +2472,7 @@ impl<'h> VM<'h> {
                 // Resume on attempting to unlink missing file with unlink(missing_ok=True)
                 PendingEffect::Pre(PreConversionEffect::Unlink { missing_ok: true }) if matches!(&error, RunError::Exc(raise) if raise.exc.exc_type() == ExcType::FileNotFoundError) =>
                 {
+                    error.drop_with(self);
                     self.push(Value::None);
                     return self.run_external();
                 }
@@ -2537,7 +2542,6 @@ impl<'h> VM<'h> {
         yield_if_parked!(self);
         // Exception was caught, continue execution
         self.run_external()
-        // drop-lint: ignore drop RunError -- TODO: triage
     }
 
     // ========================================================================

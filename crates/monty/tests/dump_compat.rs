@@ -421,6 +421,36 @@ fn upstream_fixtures_load_after_name_ownership_bump() {
     }
 }
 
+/// Legacy exceptions loaded from `dump_v18.bin` retain their args and `StopIteration.value`,
+/// including after setting custom attributes on the restored exception.
+#[test]
+fn legacy_exceptions_upgrade_on_load() {
+    let bytes = fs::read(fixture_path_for(18)).expect("dump_v18.bin fixture exists");
+    let loaded = Dump::load(&bytes).expect("dump_v18.bin loads");
+    let Session::Suspended(progress) = loaded.state else {
+        panic!("fixture was dumped suspended on a host call");
+    };
+    let call = progress.into_function_call().expect("suspended on host_call");
+    let progress = call.resume(MontyObject::int(41), PrintWriter::Disabled).unwrap();
+    let (mut repl, _) = progress.into_complete().expect("host_call resumed to completion");
+    repl.feed_run(
+        "
+assert isinstance(err, ValueError)
+assert err.args == ('boom',)
+assert str(err) == 'boom'
+assert isinstance(stop_exc, StopIteration)
+assert stop_exc.value == [1]
+assert stop_exc.args == ([1],)
+stop_exc.foo = 1
+assert stop_exc.foo == 1
+assert stop_exc.value == [1]
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+}
+
 /// The state in `names_v15.bin`, written by upstream commit 7b9c5061 (version 15).
 /// Host inputs add `host_type` named `LegacyHostTypeName` and `host_tuple` equal to
 /// `LegacyHostTupleName(legacy_host_field=7)`. Never regenerate this fixture.

@@ -20,6 +20,7 @@ use strum::VariantNames;
 use crate::{
     args::ArgValues,
     builtins::{
+        base_exception::PyBaseExceptionImpl,
         filter::builtin_filter,
         iter::builtin_iter,
         map::builtin_map,
@@ -1120,6 +1121,7 @@ native_types! {
         .exc(ExcType::Exception),
     /// The root of every exception class.
     BaseException("BaseException", Object)
+        .attrs(<PyBaseExceptionImpl as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::BaseException),
     SystemExit("SystemExit", BaseException)
