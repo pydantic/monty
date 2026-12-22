@@ -161,6 +161,16 @@ impl List {
         SequenceItems::from_slice(&self.items)
     }
 
+    pub(crate) fn take_items(&mut self) -> Vec<Value> {
+        mem::take(&mut self.items)
+    }
+
+    /// Restore the same items after sorting. Their order does not affect `contains_refs`.
+    pub(crate) fn restore_sorted_items(&mut self, items: &mut Vec<Value>) {
+        debug_assert!(self.items.is_empty());
+        mem::swap(&mut self.items, items);
+    }
+
     pub(crate) fn swap(&mut self, i: usize, j: usize) {
         self.items.swap(i, j);
     }

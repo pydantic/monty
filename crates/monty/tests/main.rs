@@ -385,8 +385,8 @@ fn external_function_in_next_suspends() {
 fn native_truthiness_consumers_cannot_suspend() {
     for (slot, invocation, fallback) in [
         ("__len__", "random.Random(0).choices(obj, k=0)", "0"),
-        ("__len__", "any([obj])", "0"),
-        ("__bool__", "all([obj])", "False"),
+        ("__len__", "[1].sort(reverse=obj)", "0"),
+        ("__bool__", "[1].sort(reverse=obj)", "False"),
     ] {
         let code = format!(
             "\
@@ -424,11 +424,11 @@ messages"
     }
 }
 
-/// Iterator acquisition reports both the synchronous consumer and the suspended method in its traceback.
+/// A failed iterator acquisition shows the consumer and the suspended method.
 #[test]
-fn synchronous_sum_acquisition_has_traceback() {
+fn sum_acquisition_has_traceback() {
     let code = "class Iterable:\n    def __iter__(self):\n        return ext_fn()\n\nsum(Iterable())";
-    let mut runner = MontyRun::new(
+    let runner = MontyRun::new(
         code.to_owned(),
         "test.py",
         vec!["ext_fn".to_owned()],
@@ -436,7 +436,18 @@ fn synchronous_sum_acquisition_has_traceback() {
     )
     .unwrap();
     let error = runner
-        .run_no_limits(vec![MontyObject::function("ext_fn", None)])
+        .start(
+            vec![MontyObject::function("ext_fn", None)],
+            ResourceTracker::default(),
+            PrintWriter::Disabled,
+        )
+        .unwrap()
+        .into_function_call()
+        .unwrap()
+        .resume(
+            ExtFunctionResult::Error(MontyException::new(ExcType::ValueError, Some("host failed".to_owned()))),
+            PrintWriter::Disabled,
+        )
         .unwrap_err();
     assert_snapshot!(error, @r#"
     Traceback (most recent call last):
@@ -446,7 +457,7 @@ fn synchronous_sum_acquisition_has_traceback() {
       File "test.py", line 3, in __iter__
         return ext_fn()
                ~~~~~~~~
-    NotImplementedError: external function 'ext_fn' cannot suspend in this synchronous context
+    ValueError: host failed
     "#);
 }
 
@@ -564,7 +575,9 @@ def key_fn(x):
         return -x
     return 0
 
-sorted([1, 2, 3], key=key_fn)
+items = [1, 2, 3]
+items.sort(key=key_fn)
+items
 ";
     let mut ex = MontyRun::new(
         code.to_owned(),
@@ -594,7 +607,7 @@ def key_fn(x):
     ext_fn()
 
 try:
-    sorted([1, 2], key=key_fn)
+    [1, 2].sort(key=key_fn)
 except NotImplementedError:
     seen.append('caught')
 seen.append('after')

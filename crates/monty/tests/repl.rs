@@ -1927,7 +1927,7 @@ class Iterator:
 #[test]
 fn repl_native_iteration_needs_no_additional_frame() {
     let (mut repl, _) = init_repl(
-        "def consume():\n    it = iter([42])\n    assert next(it) == 42\n    assert next(it, None) is None\n    assert [x for x in map(abs, range(-2, 1))][0] == 2\n    assert list(iter([1]))[0] == 1\n    assert [x for x in filter(None, [0, 1])][0] == 1\n    assert len(list(iter(range(1)))) == 1\n    return 42",
+        "def consume():\n    it = iter([42])\n    assert next(it) == 42\n    assert next(it, None) is None\n    assert [x for x in map(abs, range(-2, 1))][0] == 2\n    assert list(iter([1]))[0] == 1\n    assert [x for x in filter(None, [0, 1])][0] == 1\n    assert len(list(iter(range(1)))) == 1\n    assert sorted([2, 1], reverse=False)[0] == 1\n    return 42",
     );
     *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_recursion_depth(1));
     assert_eq!(feed_run_print(&mut repl, "consume()").unwrap(), MontyObject::int(42));
@@ -3719,4 +3719,113 @@ sources = [
         to_value(&repl).unwrap()["interns"]["frozen_functions"],
         serde_json::json!({})
     );
+}
+
+#[test]
+fn repl_suspendable_callable_iterator() {
+    let (repl, _) = init_repl(
+        r"
+i = 0
+
+def step():
+    global i
+    i += 1
+    ext_fn('step', i)
+    if i == 3:
+        raise StopIteration('finished')
+    return i
+",
+    );
+    let progress = repl
+        .feed_start(
+            "items = iter(step, 99)\nassert i == 0\nassert list(items) == [1, 2]\nassert next(items, None) is None\ni",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let (_, value) = resume_iteration_events(progress, [("step", vec![1]), ("step", vec![2]), ("step", vec![3])]);
+    assert_eq!(value, MontyObject::int(3));
+}
+
+#[test]
+fn repl_suspendable_builtin_consumers() {
+    let source = format!("{SUSPENDABLE_ITERATOR}\ndef score(x):\n    ext_fn('key', x)\n    return -x");
+    let iter = ("iter", vec![]);
+    let pull = |n| ("next", vec![n]);
+    let key = |n| ("key", vec![n]);
+    for (expression, expected, events) in [
+        (
+            "all(source)",
+            "True",
+            vec![iter.clone(), pull(1), pull(2), pull(3), pull(4)],
+        ),
+        ("any(source)", "True", vec![iter.clone(), pull(1)]),
+        (
+            "sum(source, 10)",
+            "16",
+            vec![iter.clone(), pull(1), pull(2), pull(3), pull(4)],
+        ),
+        (
+            "sum(map(lambda n: (1e30, 1.0, -1e30)[n - 1], source))",
+            "1.0",
+            vec![iter.clone(), pull(1), pull(2), pull(3), pull(4)],
+        ),
+        (
+            "min(source, key=score)",
+            "3",
+            vec![iter.clone(), pull(1), key(1), pull(2), key(2), pull(3), key(3), pull(4)],
+        ),
+        (
+            "max(source, key=score)",
+            "1",
+            vec![iter.clone(), pull(1), key(1), pull(2), key(2), pull(3), key(3), pull(4)],
+        ),
+        (
+            "sorted(source, key=score)",
+            "[3, 2, 1]",
+            vec![iter, pull(1), pull(2), pull(3), pull(4), key(1), key(2), key(3)],
+        ),
+    ] {
+        let (repl, _) = init_repl(&source);
+        let code = format!("assert {expression} == {expected}\n42");
+        let progress = repl.feed_start(&code, vec![], PrintWriter::Disabled).unwrap();
+        let (_, value) = resume_iteration_events(progress, events);
+        assert_eq!(value, MontyObject::int(42), "{expression}");
+    }
+}
+
+#[test]
+fn repl_suspendable_iterator_truth_tests() {
+    let (repl, _) = init_repl(
+        r"
+
+class Flag:
+    def __bool__(self):
+        ext_fn('bool')
+        return False
+
+class Size:
+    def __len__(self):
+        ext_fn('len')
+        return 2
+",
+    );
+    let progress = repl
+        .feed_start(
+            r"
+assert all([Flag(), Size()]) is False
+assert any([Flag(), Size()]) is True
+assert list(filter(None, [Flag()])) == []
+assert sorted([1, 2], reverse=Size()) == [2, 1]
+42
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let (_, value) = resume_iteration_events(
+        progress,
+        ["bool", "bool", "len", "bool", "len"].map(|slot| (slot, vec![])),
+    );
+    assert_eq!(value, MontyObject::int(42));
 }

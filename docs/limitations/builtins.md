@@ -126,9 +126,7 @@ It differs from CPython's:
     report mutation during iteration through these builtins.
     `zip` stops at the shortest input, so pairing an infinite iterable with a finite or empty one stays bounded.
     See [itertools.md](itertools.md).
-- **`map` and `filter` callbacks cannot suspend through synchronous consumers**, such as `sorted(map(f, xs))`.
-    Use `list()`, a comprehension or explicit `next()` when the callback needs to call the host.
-    Their iterator attributes have the restrictions listed in [iter.md](iter.md).
+- **Synchronous consumers** such as `list.extend()` cannot pause for iterator callbacks. See [iter.md](iter.md).
 - **`slice`** — slice bounds and the `length` argument to `slice.indices(length)` are saturated to `i64::MIN`/`i64::MAX` when outside the `i64` range; sequence lengths are represented as `usize`.
 - **User-defined equality in range membership** — Monty does not iterate over the range to compare an arbitrary
     probe with its elements. CPython can fall back to that comparison for objects outside its integer fast path.
