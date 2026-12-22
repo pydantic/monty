@@ -9,6 +9,36 @@ class Child(Base):
     count = 1
 
 
+# Move existing entries into the live dictionary, including a cycle and a dynamic name.
+private = Child()
+private.owner = private
+name = 'dynamic_' + str(42)
+setattr(private, name, [1])
+private.temp = []
+delattr(private, 'temp')
+gc.collect()
+live = getattr(private, '__dict__')
+assert list(live) == ['owner', name]
+assert live['owner'] is private
+assert live[name] is getattr(private, name)
+delattr(private, name)
+assert name not in live
+del private, live
+gc.collect()
+
+# Replacement and deletion also work before the first read.
+first = Child()
+first.self = first
+second = Child()
+second.self = second
+delattr(second, '__dict__')
+assert not hasattr(second, 'self')
+second.x = []
+first.__dict__ = second.__dict__
+first.y = 3
+assert first.x is second.x and second.y == 3
+assert first.__dict__ is second.__dict__
+
 obj = Child()
 attrs = obj.__dict__
 assert attrs is obj.__dict__

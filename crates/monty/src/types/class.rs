@@ -1,4 +1,4 @@
-use std::{cell::OnceCell, convert::Infallible, fmt::Write, iter::once, mem};
+use std::{cell::OnceCell, convert::Infallible, fmt::Write, iter::once};
 
 use monty_types::MontyUuid;
 use smallvec::smallvec;
@@ -655,14 +655,6 @@ impl Namespace {
             Self::Shared(id) => *id,
             Self::Inline(_) => unreachable!("heap restore promotes inline namespaces"),
         }
-    }
-
-    /// Transfer the old dictionary reference to the caller.
-    pub(crate) fn replace(&mut self, new: HeapId) -> Value {
-        let Self::Shared(id) = self else {
-            unreachable!("heap restore promotes inline namespaces")
-        };
-        Value::Ref(mem::replace(id, new))
     }
 
     pub(crate) fn dict<'a>(&self, heap: &'a Heap) -> &'a Dict {

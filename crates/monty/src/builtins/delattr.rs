@@ -9,7 +9,7 @@ use crate::{
     modules::dataclasses,
     types::{
         Dict, descriptor,
-        instance::{class_dunder, class_name},
+        instance::{InstanceAttrs, class_dunder, class_name},
         str::PyStr,
     },
     value::Value,
@@ -47,10 +47,10 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
                 if attr.as_str(vm) == "__dict__"
                     && class_dunder(instance.get(vm.heap).class(), "__dict__", vm).is_none() =>
             {
-                let empty = vm.heap.allocate(HeapData::Dict(Dict::new()));
-                Some(instance.get_mut(vm.heap).attrs.replace(empty))
+                instance.replace_attrs(InstanceAttrs::Inline(Dict::new()), vm.heap);
+                return Ok(CallResult::Value(Value::None));
             }
-            HeapReadOutput::Instance(instance) => instance.attrs_mut(vm.heap).pop(key, vm)?.map(|(key, value)| {
+            HeapReadOutput::Instance(instance) => instance.pop_attr_entry(key, vm)?.map(|(key, value)| {
                 key.drop_with(vm);
                 value
             }),

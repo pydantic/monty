@@ -198,7 +198,7 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
         }
     }
     vm.heap.inc_ref(class_id);
-    let instance = Instance::new(class_id, Dict::new(), vm.heap);
+    let instance = Instance::new(class_id, Dict::new());
     Ok(Value::allocate(instance, vm.heap))
 }
 

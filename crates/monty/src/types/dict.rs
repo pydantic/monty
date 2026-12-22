@@ -41,6 +41,7 @@ use crate::{
             CloneTableEntry, Live, PyHashTable, Slot, TableCursor, TableEntry, TableProbe, TableScan, TableSource,
             TableWalk,
         },
+        instance::{Instance, InstanceAttrs},
         key_hash::dict_key_hash,
         str::PyStr,
     },
@@ -600,6 +601,62 @@ impl Dict {
                 Err(err.into())
             }
         }
+    }
+}
+
+impl<'h> HeapReadMut<'h, Instance> {
+    /// Private dictionaries contain only attribute names. Resolve the slot before borrowing
+    /// the instance mutably, without invoking Python or retaining a pointer across promotion.
+    /// Once exposed, a dictionary can contain arbitrary keys and needs normal Python equality.
+    pub(crate) fn set_attr_entry(&self, key: Value, value: Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        if matches!(self.get(vm.heap).attrs, InstanceAttrs::Shared(_)) {
+            return self.attrs_mut(vm.heap).set(key, value, vm);
+        }
+        let hash = match dict_key_hash(&key, vm) {
+            Ok(hash) => hash,
+            Err(err) => {
+                [key, value].drop_with(vm);
+                return Err(err);
+            }
+        };
+        let name = key.as_str(vm).expect("attribute name is a string");
+        let dict = self.get(vm.heap).attrs(vm.heap);
+        let found = dict.table.find(hash, |entry| entry.key.as_str(vm) == Some(name));
+        if found.is_none()
+            && let Err(err) = dict.table.check_growth(vm.heap.tracker())
+        {
+            [key, value].drop_with(vm);
+            return Err(err.into());
+        }
+        let InstanceAttrs::Inline(dict) = &mut self.get_mut(vm.heap).attrs else {
+            unreachable!("string lookup cannot expose the dictionary")
+        };
+        dict.contains_refs |= matches!(key, Value::Ref(_)) || matches!(value, Value::Ref(_));
+        if let Some(slot) = found {
+            let old = mem::replace(&mut dict.table.entry_mut(slot).value, value);
+            key.drop_with(vm);
+            Ok(Some(old))
+        } else {
+            dict.table.push(DictEntry { key, value, hash });
+            Ok(None)
+        }
+    }
+
+    /// Removing a private attribute leaves the remaining entries inline.
+    pub(crate) fn pop_attr_entry(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Option<(Value, Value)>> {
+        let hash = dict_key_hash(key, vm)?;
+        let InstanceAttrs::Inline(dict) = &self.get(vm.heap).attrs else {
+            return self.attrs_mut(vm.heap).pop(key, vm);
+        };
+        let name = key.as_str(vm).expect("attribute name is a string");
+        let Some(slot) = dict.table.find(hash, |entry| entry.key.as_str(vm) == Some(name)) else {
+            return Ok(None);
+        };
+        let InstanceAttrs::Inline(dict) = &mut self.get_mut(vm.heap).attrs else {
+            unreachable!("string lookup cannot expose the dictionary")
+        };
+        let entry = dict.table.remove(slot);
+        Ok(Some((entry.key, entry.value)))
     }
 }
 

@@ -140,7 +140,9 @@ pub(crate) enum AttributeResolution<'a> {
     ObjectMethod(BuiltinsFunctions, Option<HeapId>),
     /// A descriptor whose getter may suspend.
     Getter(&'a Value),
-    /// The instance's class or live attribute dictionary.
+    /// The default instance dictionary needs a mutable reader to acquire an identity.
+    InstanceDict,
+    /// The instance's class.
     Reference(HeapId),
     /// The `'__main__'` fallback for `__module__` on classes loaded from older dumps.
     DefaultModule,
@@ -167,7 +169,7 @@ impl AttributeResolution<'_> {
                 Some(Value::Ref(id))
             }
             Self::DefaultModule => Some(Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain))),
-            Self::Getter(_) | Self::Missing => None,
+            Self::InstanceDict | Self::Getter(_) | Self::Missing => None,
         }
     }
 }
@@ -183,11 +185,11 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
     };
     // The implicit data descriptors take precedence over instance storage unless the MRO overrides them.
     if matches!(name, "__class__" | "__dict__") && class.lookup(name, vm.heap, vm.interns).is_none() {
-        return AttributeResolution::Reference(if name == "__class__" {
-            class_id
+        return if name == "__class__" {
+            AttributeResolution::Reference(class_id)
         } else {
-            instance.attrs.id()
-        });
+            AttributeResolution::InstanceDict
+        };
     }
     let stored = instance.attrs(vm.heap).get_by_str(name, vm.heap, vm.interns);
     if (class.descriptor_free() || class.data_descriptor_free())
