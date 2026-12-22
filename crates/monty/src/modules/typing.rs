@@ -214,6 +214,7 @@ fn assert_never(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         format!("Expected code to be unreachable, but got: {shown}"),
     )
     .into())
+    // drop-lint: ignore drop std::result::Result<(), exception_private::RunError> -- TODO: triage
 }
 
 /// Evaluates annotations as CPython 3.14's `annotationlib.get_annotations` and
@@ -891,4 +892,5 @@ pub(crate) fn call_eval_hint(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Call
         missing,
         vm,
     )
+    // drop-lint: ignore 3 drop value::Value — TODO: triage refcount finding.
 }

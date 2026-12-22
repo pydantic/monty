@@ -87,6 +87,8 @@ pub(super) fn marker(value: Marker) -> u128 {
 pub(super) fn property(value: Property) -> u128 {
     match value {
         Property::Os(operation) => indices_payload(&[0, operation as u32]),
+        Property::SysModules => indices_payload(&[1]),
+        Property::SysLazyModules => indices_payload(&[2]),
     }
 }
 

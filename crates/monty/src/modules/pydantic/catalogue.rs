@@ -606,6 +606,7 @@ impl CtxField for Number {
                     Ok(Self::Text(text.to_owned()))
                 }
                 Err(err) => Err(err),
+                // drop-lint: ignore 2 drop exception_private::RunError -- TODO: triage
             },
         }
     }

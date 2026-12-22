@@ -1,0 +1,282 @@
+// WARNING: This output format is intended for human consumers only
+// and is subject to change without notice. Knock yourself out.
+// HINT: See also -Z dump-mir for MIR at specific points during compilation.
+fn probe_map(_1: Result<T, E>, _2: F) -> Result<U, E> {
+    debug input => _1;
+    debug mapper => _2;
+    let mut _0: std::result::Result<U, E>;
+    let mut _3: F;
+    scope 1 (inlined Result::<T, E>::map::<U, F>) {
+        let mut _4: isize;
+        let _5: T;
+        let mut _6: U;
+        let mut _7: F;
+        let mut _8: (T,);
+        let _9: E;
+        scope 2 {
+        }
+        scope 3 {
+        }
+    }
+
+    bb0: {
+        _3 = move _2;
+        _4 = discriminant(_1);
+        switchInt(move _4) -> [0: bb4, 1: bb3, otherwise: bb2];
+    }
+
+    bb1: {
+        return;
+    }
+
+    bb2: {
+        unreachable;
+    }
+
+    bb3: {
+        _9 = copy ((_1 as Err).0: E);
+        _0 = Result::<U, E>::Err(copy _9);
+        drop(_3) -> [return: bb1, unwind continue];
+    }
+
+    bb4: {
+        _5 = copy ((_1 as Ok).0: T);
+        _7 = move _3;
+        _8 = (copy _5,);
+        _6 = <F as FnOnce<(T,)>>::call_once(move _7, move _8) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        _0 = Result::<U, E>::Ok(move _6);
+        goto -> bb1;
+    }
+}
+
+fn probe_map_err(_1: Result<T, E>, _2: F) -> Result<T, U> {
+    debug input => _1;
+    debug mapper => _2;
+    let mut _0: std::result::Result<T, U>;
+    let mut _3: F;
+    scope 1 (inlined Result::<T, E>::map_err::<U, F>) {
+        let mut _4: isize;
+        let _5: T;
+        let _6: E;
+        let mut _7: U;
+        let mut _8: F;
+        let mut _9: (E,);
+        scope 2 {
+        }
+        scope 3 {
+        }
+    }
+
+    bb0: {
+        _3 = move _2;
+        _4 = discriminant(_1);
+        switchInt(move _4) -> [0: bb4, 1: bb3, otherwise: bb2];
+    }
+
+    bb1: {
+        return;
+    }
+
+    bb2: {
+        unreachable;
+    }
+
+    bb3: {
+        _6 = copy ((_1 as Err).0: E);
+        _8 = move _3;
+        _9 = (copy _6,);
+        _7 = <F as FnOnce<(E,)>>::call_once(move _8, move _9) -> [return: bb5, unwind continue];
+    }
+
+    bb4: {
+        _5 = copy ((_1 as Ok).0: T);
+        _0 = Result::<T, U>::Ok(copy _5);
+        drop(_3) -> [return: bb1, unwind continue];
+    }
+
+    bb5: {
+        _0 = Result::<T, U>::Err(move _7);
+        goto -> bb1;
+    }
+}
+
+fn probe_and_then(_1: Result<T, E>, _2: F) -> Result<U, E> {
+    debug input => _1;
+    debug mapper => _2;
+    let mut _0: std::result::Result<U, E>;
+    let mut _3: F;
+    scope 1 (inlined Result::<T, E>::and_then::<U, F>) {
+        let mut _4: isize;
+        let _5: T;
+        let mut _6: F;
+        let mut _7: (T,);
+        let _8: E;
+        scope 2 {
+        }
+        scope 3 {
+        }
+    }
+
+    bb0: {
+        _3 = move _2;
+        _4 = discriminant(_1);
+        switchInt(move _4) -> [0: bb4, 1: bb3, otherwise: bb2];
+    }
+
+    bb1: {
+        return;
+    }
+
+    bb2: {
+        unreachable;
+    }
+
+    bb3: {
+        _8 = copy ((_1 as Err).0: E);
+        _0 = Result::<U, E>::Err(copy _8);
+        drop(_3) -> [return: bb1, unwind continue];
+    }
+
+    bb4: {
+        _5 = copy ((_1 as Ok).0: T);
+        _6 = move _3;
+        _7 = (copy _5,);
+        _0 = <F as FnOnce<(T,)>>::call_once(move _6, move _7) -> [return: bb1, unwind continue];
+    }
+}
+
+fn probe_or_else(_1: Result<T, E>, _2: F) -> Result<T, U> {
+    debug input => _1;
+    debug mapper => _2;
+    let mut _0: std::result::Result<T, U>;
+    let mut _3: F;
+    scope 1 (inlined Result::<T, E>::or_else::<U, F>) {
+        let mut _4: isize;
+        let _5: T;
+        let _6: E;
+        let mut _7: F;
+        let mut _8: (E,);
+        scope 2 {
+        }
+        scope 3 {
+        }
+    }
+
+    bb0: {
+        _3 = move _2;
+        _4 = discriminant(_1);
+        switchInt(move _4) -> [0: bb4, 1: bb3, otherwise: bb2];
+    }
+
+    bb1: {
+        return;
+    }
+
+    bb2: {
+        unreachable;
+    }
+
+    bb3: {
+        _6 = copy ((_1 as Err).0: E);
+        _7 = move _3;
+        _8 = (copy _6,);
+        _0 = <F as FnOnce<(E,)>>::call_once(move _7, move _8) -> [return: bb1, unwind continue];
+    }
+
+    bb4: {
+        _5 = copy ((_1 as Ok).0: T);
+        _0 = Result::<T, U>::Ok(copy _5);
+        drop(_3) -> [return: bb1, unwind continue];
+    }
+}
+
+fn probe_option_map(_1: Option<T>, _2: F) -> Option<U> {
+    debug input => _1;
+    debug mapper => _2;
+    let mut _0: std::option::Option<U>;
+    let mut _3: F;
+    scope 1 (inlined Option::<T>::map::<U, F>) {
+        let mut _4: isize;
+        let _5: T;
+        let mut _6: U;
+        let mut _7: F;
+        let mut _8: (T,);
+        scope 2 {
+        }
+    }
+
+    bb0: {
+        _3 = move _2;
+        _4 = discriminant(_1);
+        switchInt(move _4) -> [0: bb3, 1: bb4, otherwise: bb2];
+    }
+
+    bb1: {
+        return;
+    }
+
+    bb2: {
+        unreachable;
+    }
+
+    bb3: {
+        _0 = Option::<U>::None;
+        drop(_3) -> [return: bb1, unwind continue];
+    }
+
+    bb4: {
+        _5 = copy ((_1 as Some).0: T);
+        _7 = move _3;
+        _8 = (copy _5,);
+        _6 = <F as FnOnce<(T,)>>::call_once(move _7, move _8) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        _0 = Option::<U>::Some(move _6);
+        goto -> bb1;
+    }
+}
+
+fn probe_option_and_then(_1: Option<T>, _2: F) -> Option<U> {
+    debug input => _1;
+    debug mapper => _2;
+    let mut _0: std::option::Option<U>;
+    let mut _3: F;
+    scope 1 (inlined Option::<T>::and_then::<U, F>) {
+        let mut _4: isize;
+        let _5: T;
+        let mut _6: F;
+        let mut _7: (T,);
+        scope 2 {
+        }
+    }
+
+    bb0: {
+        _3 = move _2;
+        _4 = discriminant(_1);
+        switchInt(move _4) -> [0: bb3, 1: bb4, otherwise: bb2];
+    }
+
+    bb1: {
+        return;
+    }
+
+    bb2: {
+        unreachable;
+    }
+
+    bb3: {
+        _0 = Option::<U>::None;
+        drop(_3) -> [return: bb1, unwind continue];
+    }
+
+    bb4: {
+        _5 = copy ((_1 as Some).0: T);
+        _6 = move _3;
+        _7 = (copy _5,);
+        _0 = <F as FnOnce<(T,)>>::call_once(move _6, move _7) -> [return: bb1, unwind continue];
+    }
+}

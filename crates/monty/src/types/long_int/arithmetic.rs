@@ -234,6 +234,10 @@ pub(super) trait IntArithmetic {
             if rhs.is_negative() {
                 return Err(ExcType::value_error_negative_shift_count());
             }
+            // Zero stays zero however far it is shifted, so the count is not range-checked.
+            if lhs.is_zero() {
+                return Ok(Some(Value::Int(0)));
+            }
             let shift = rhs.to_u64().ok_or_else(ExcType::overflow_c_ssize_t)?;
             check_lshift_size(lhs.bits(), shift, vm.heap.tracker())?;
             Ok(Some(LongInt::new(lhs << shift).into_value(vm.heap)))
@@ -259,9 +263,11 @@ pub(super) trait IntArithmetic {
             }
             if let Some(lhs) = small {
                 Ok(Some(Value::Int(shift_small(lhs, rhs.to_u32()))))
-            } else {
-                let shift = rhs.to_u64().ok_or_else(ExcType::overflow_c_ssize_t)?;
+            } else if let Some(shift) = rhs.to_u64() {
                 Ok(Some(LongInt::new(lhs >> shift).into_value(vm.heap)))
+            } else {
+                // A count past `u64` shifts out every bit, leaving only the sign.
+                Ok(Some(Value::Int(if lhs.is_negative() { -1 } else { 0 })))
             }
         } else {
             Ok(None)

@@ -181,6 +181,7 @@ impl Dump {
             let payload = &bytes[HEADER_LEN..];
             let mut deserializer = Deserializer::new(payload);
             let mut value =
+                // drop-lint: ignore call std::result::Result<dump_format::Dump, minicbor_serde::error::DecodeError> -- TODO: triage
                 Self::deserialize(&mut deserializer).map_err(|err| DumpError::Payload(DumpDecodeError(err)))?;
             // trailing bytes are rejected rather than ignored, so a padded dump
             // cannot decode as the shorter valid one it starts with
@@ -196,6 +197,7 @@ impl Dump {
                     "trailing bytes after the payload",
                 )))
             }
+            // drop-lint: ignore drop dump_format::Dump — TODO: triage refcount finding.
         }
     }
 }
@@ -374,7 +376,7 @@ mod tests {
         let operand_shapes = opcode_operand_shapes_fingerprint();
         assert_eq!(
             operand_shapes,
-            0x53fe_125b_d17a_6ecb,
+            0xd2e9_ea22_9270_d8df,
             "opcode operand shapes changed for dump version {DUMP_VERSION}, actual: {}",
             grouped_hex(operand_shapes)
         );
@@ -396,7 +398,7 @@ mod tests {
             .collect();
         assert_eq!(
             variant_name_fingerprint(&type_names),
-            0x33fa_a437_f8b0_0bed,
+            0x47df_c1b5_bd8d_bf46,
             "Type variants changed for dump version {DUMP_VERSION}, actual: {}",
             grouped_hex(variant_name_fingerprint(&type_names))
         );

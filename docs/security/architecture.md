@@ -3,10 +3,6 @@
 Monty is designed to run code that a language model wrote and nobody reviewed.
 This page describes what that buys you and what it does not.
 
-Monty has a continuous bounty program for reported security vulnerabilities.
-If you find a way out of the sandbox, do not open a public issue; report it privately by creating a
-[security advisory](https://github.com/pydantic/monty/security).
-
 ## What "secure" means here
 
 Monty is a **language-level sandbox**, not an OS-level one.
@@ -16,7 +12,7 @@ because the interpreter implements no such operation.
 
 !!! note
 
-    If you want sandboxed code to run off your machines, see [Agent Sandboxes](server.md), Monty hosted in Pydantic Logfire.
+    If you want sandboxed code to run off your machines, see [Agent Sandboxes](../server.md), Monty hosted in Pydantic Logfire.
 
 In practice that means:
 
@@ -75,7 +71,7 @@ process's full authority, and execution resumes with the result.
     console.log(result) // 24
     ```
 
-See [host functions](host-functions.md).
+See [host functions](../host-functions.md).
 
 Monty guarantees that the sandbox reaches nothing you did not hand it.
 It cannot guarantee that what you handed it is safe.
@@ -87,7 +83,7 @@ Validate arguments in the host function as you would validate any untrusted inpu
 import only from that mapping and never consult the host's own import system.
 An import the mapping has no module for reads `<cwd>/name/__init__.py` or `<cwd>/name.py` through the `os` callback,
 then the mounts, the paths `open()` could read, and runs the file as sandbox code, with the capabilities the session's
-code already has and never the host's import system (see [importing modules](filesystem.md#importing-modules)).
+code already has and never the host's import system (see [importing modules](../filesystem.md#importing-modules)).
 The host builds those paths itself and reads nothing for a module name that is not dotted identifiers; with
 neither file, the import raises `ModuleNotFoundError`.
 An exception the mapping's factory raises is the import's error, and no file is read.
@@ -95,7 +91,7 @@ A dict exposes all its public items, and its callables run on the host.
 A `ClassInstance` exposes only what its wrapper policy allows.
 Imports and stub requests use runtime-generated OS calls; sandbox code cannot call them by name (`__import__` is
 undefined).
-See [importing host modules](host-functions.md#importing-host-modules).
+See [importing host modules](../host-functions.md#importing-host-modules).
 
 ### Host objects and classes
 
@@ -166,7 +162,7 @@ it with a policy you chose.
     console.log(await session.feedRun('account.withdraw(30)', { inputs: { account: wrapper } })) // 70
     ```
 
-See [host objects](host-objects.md).
+See [host objects](../host-objects.md).
 
 ### Mounts and the `os` callback
 
@@ -268,7 +264,7 @@ The session freezes the clock:
     console.log(await session.feedRun(code, { os: fs })) // test test 09:30
     ```
 
-See [filesystem access](filesystem.md).
+See [filesystem access](../filesystem.md).
 
 Confinement is structural rather than checked:
 
@@ -283,7 +279,7 @@ Confinement is structural rather than checked:
     A host path never leaks in.
 
 `/tmp`, `/etc`, `/proc`, `/dev`, `~` and the host working directory are not reachable unless you mount them.
-The sandbox's own [working directory](filesystem.md#working-directory) is a virtual path, so a relative path is
+The sandbox's own [working directory](../filesystem.md#working-directory) is a virtual path, so a relative path is
 resolved inside the sandbox and reaches a mount as an absolute virtual path.
 
 ### The clock
@@ -312,11 +308,11 @@ A fixed instant removes it, and pins `time.monotonic()` and `time.perf_counter()
 hands elapsed execution time back to the sandbox.
 Under `datetime='call_host'` it learns whatever your handler answers; the default
 [`OSAccess`][pydantic_monty.OSAccess] handler answers with the host's real clock and zone.
-See [datetime](limitations/datetime.md#reading-the-clock).
+See [datetime](../limitations/datetime.md#reading-the-clock).
 
 A restored session uses the whole `os_policy` of the `checkout()` that restored it, not the one it was dumped under:
 its clock, zone, sleep, process clock and entropy settings (see
-[snapshots](snapshots.md#what-restoring-does-and-does-not-carry)).
+[snapshots](../snapshots.md#what-restoring-does-and-does-not-carry)).
 
 ### Entropy
 
@@ -331,7 +327,7 @@ The `random` module calls the handler only under `random_start='call_host'`.
 By default it uses worker OS entropy.
 For reproducible runs, configure a seed: `{'seed': ...}` in Python, `{ seed }` in JavaScript, or `RandomStart::Seed` in Rust.
 An explicit `random.seed(42)` overrides this policy.
-See [random](limitations/random.md).
+See [random](../limitations/random.md).
 
 ### Waiting
 
@@ -350,7 +346,7 @@ Each nonzero system sleep costs a suspension, plus another if an async future is
 `max_suspensions` therefore bounds sleeping loops.
 The pool also enforces `max_total_sleep_secs`, charging capped delays before waiting and raising an uncatchable
 `TimeoutError` if a sleep would exceed the total, independently of the worker's checks.
-See [resource limits](resource-limits.md).
+See [resource limits](../resource-limits.md).
 
 With `sleep='call_host'`, your `os=` handler receives uncapped delays, uncharged to `max_total_sleep_secs`.
 The handler decides how long to wait; unanswered calls raise.
@@ -418,7 +414,7 @@ These are not subprocesses: JS-engine crashes or process-wide OOM can still affe
 Browser worker failures have no OS exit status; Node can report the thread's exit code.
 
 When a worker dies, the pool observes the death, discards the worker, spawns a replacement, and the call raises
-[`MontyCrashedError`][pydantic_monty.MontyCrashedError] ([`PoolError::Crashed`](api/rust/monty-pool.md#poolerror) in Rust).
+[`MontyCrashedError`][pydantic_monty.MontyCrashedError] ([`PoolError::Crashed`](../api/rust/monty-pool.md#poolerror) in Rust).
 The session is lost.
 Subprocess isolation protects native hosts; WASM worker isolation has the limits described above.
 
@@ -434,15 +430,15 @@ Two more properties of the subprocess worker boundary matter:
     for what the per-frame budget counts and excludes.
 - **Workers are reused, then recycled.** A compromised worker could see later sessions until it is replaced, after
     1000 checkouts by default.
-    Set the count to 1 when callers do not trust each other (see [worker recycling](resource-limits.md#worker-recycling)).
+    Set the count to 1 when callers do not trust each other (see [worker recycling](../resource-limits.md#worker-recycling)).
 
-From Rust, this is why [`monty-pool`](quickstart/rust.md) is the recommended entry point rather than the in-process
+From Rust, this is why [`monty-pool`](../quickstart/rust.md) is the recommended entry point rather than the in-process
 `monty` crate.
 
 ## Resource exhaustion
 
 Untrusted code will try to allocate forever or loop forever.
-See [resource limits](resource-limits.md) for the full picture; the security-relevant parts:
+See [resource limits](../resource-limits.md) for the full picture; the security-relevant parts:
 
 - `max_memory` budgets the bytes a worker requests from its global allocator, not process RSS.
     Per-allocation overhead, fragmentation, and memory obtained without the allocator sit outside the count.
@@ -464,10 +460,10 @@ See [resource limits](resource-limits.md) for the full picture; the security-rel
     the number of round trips.
     Across feeds neither applies — every in-sandbox budget restarts at the next feed, so a session fed repeatedly is
     bounded only by what the host counts and ends itself.
-    Every local pool ([`Monty`][pydantic_monty.Monty], [`AsyncMonty`][pydantic_monty.AsyncMonty], JavaScript `Monty.create()`, [`PoolConfig::subprocess`](api/rust/monty-pool.md#poolconfig)) defaults
+    Every local pool ([`Monty`][pydantic_monty.Monty], [`AsyncMonty`][pydantic_monty.AsyncMonty], JavaScript `Monty.create()`, [`PoolConfig::subprocess`](../api/rust/monty-pool.md#poolconfig)) defaults
     `request_timeout` to no deadline; only the remote pools ([`AsyncMontyRemote`][pydantic_monty.AsyncMontyRemote],
     JavaScript `MontyRemote.create()`) set one, at 10 seconds.
-    Local Python, JavaScript and Rust subprocess pools support [CPU execution clocks](resource-limits.md#cpu-execution-clock)
+    Local Python, JavaScript and Rust subprocess pools support [CPU execution clocks](../resource-limits.md#cpu-execution-clock)
     on Linux only. Their graces use an independent process CPU counter.
     CPU mode requires a finite wall deadline: `request_timeout` in Python, `requestTimeout` in JavaScript,
     or `PoolConfig::request_timeout` in Rust.
@@ -484,7 +480,7 @@ See [resource limits](resource-limits.md) for the full picture; the security-rel
     `CompileOptions::source_scan_threshold` (4 KiB by default, and fixed at that for Python and JavaScript hosts) is
     scanned for nesting before it is parsed; a shorter one can add at most a few MiB of stack the memory limit does not
     see, so a Rust host raising the threshold, or disabling the scan with `usize::MAX`, raises that exposure with it
-    (see [source nesting depth](limitations/language.md#source-nesting-depth)).
+    (see [source nesting depth](../limitations/language.md#source-nesting-depth)).
     `eval()` and `exec()` compile inside the VM under the same caps, charged against the budget, and their code runs
     under the limits and host boundary of the code that called them.
 - `max_suspensions` bounds suspension events per checkout.
@@ -493,7 +489,7 @@ See [resource limits](resource-limits.md) for the full picture; the security-rel
     The pool aborts the first suspension over the limit with an uncatchable `RuntimeError`.
 - [`MemoryFile`][pydantic_monty.MemoryFile] content written through `OSAccess` lives in the host process, outside
     `max_memory`.
-    `OSAccess` caps what writes can grow it to: `max_total_file_bytes`, 50 MB by default (see [write limits](limitations/filesystem.md#write-limits)).
+    `OSAccess` caps what writes can grow it to: `max_total_file_bytes`, 50 MB by default (see [write limits](../limitations/filesystem.md#write-limits)).
 
 ## Where the guarantees weaken
 
@@ -512,7 +508,7 @@ process. The Python and JavaScript APIs do not offer an in-process execution mod
 
 ### Remote workers
 
-[`AsyncMontyRemote`][pydantic_monty.AsyncMontyRemote] (Python), `MontyRemote` (JavaScript) and [`PoolConfig::remote`](api/rust/monty-pool.md#poolconfig) (Rust) reach a remote worker over gRPC instead of spawning a local one: one HTTP/2 connection per pool, one stream per session.
+[`AsyncMontyRemote`][pydantic_monty.AsyncMontyRemote] (Python), `MontyRemote` (JavaScript) and [`PoolConfig::remote`](../api/rust/monty-pool.md#poolconfig) (Rust) reach a remote worker over gRPC instead of spawning a local one: one HTTP/2 connection per pool, one stream per session.
 An `https://` server's certificate is verified against the operating system's trust store, not roots bundled into the client, so a root the OS has distrusted is refused without a Monty release.
 macOS and Windows verify with the OS and apply its revocation data; Linux checks the chain against the distro CA bundle only, with no revocation checking, and a Linux host with no CA bundle cannot create an `https://` pool.
 **A remote peer need not be a Monty sandbox at all.** It may be real CPython with no sandbox, no resource limits and
@@ -532,7 +528,7 @@ sandbox.
 
 ### Deserializing snapshots
 
-[Snapshots](snapshots.md) must be unmodified output from a trusted, compatible Monty producer.
+[Snapshots](../snapshots.md) must be unmodified output from a trusted, compatible Monty producer.
 The caller must establish their provenance and integrity before restoring them; Monty does not authenticate snapshots.
 Use trusted storage or verify a MAC/signature before loading bytes received through an untrusted channel.
 A checksum supplied alongside untrusted bytes is not authentication.

@@ -70,6 +70,7 @@ fn format_class(vm: &mut VM<'_>) -> Value {
         // handful of entries needs no growth preflight.
         namespace
             .set_without_growth_check(key, value, vm)
+            // drop-lint: ignore drop std::option::Option<value::Value> — Distinct keys in a fresh dict never replace a value.
             .expect("class attribute keys are interned, so hashing cannot fail");
     }
     let name = EitherStr::Interned(vm.interns.intern_static(StaticStrings::FormatClass));

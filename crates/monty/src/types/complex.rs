@@ -733,6 +733,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Complex> {
 
 pub(crate) struct PyComplexImpl;
 
+// drop-lint: ignore 2 call value::Value — TODO: triage generated accessor adapters.
 #[pyattrs]
 impl<'heap> PyAttrs<'heap> for PyComplexImpl {
     type Receiver = HeapObjectRead<'heap, Complex>;

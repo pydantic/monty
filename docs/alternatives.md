@@ -92,7 +92,7 @@ The tables round the numbers; the measured values are in each section below.
     See [the Python subset](limitations/index.md).
 - **Security**: no filesystem, network or environment access except what you pass in; limits on execution time and
     memory, off unless you set them.
-    See the [security model](security.md).
+    See the [security model](security/architecture.md).
 - **Execution environment**: a `monty` worker subprocess per session, from a pool the application owns on its own host.
     An escape gives the code that worker process, which runs on the application host with the application's OS
     privileges.

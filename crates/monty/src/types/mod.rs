@@ -2,6 +2,7 @@
 
 mod bound_method;
 pub(crate) mod builtin_descriptor;
+pub mod bytearray;
 pub mod bytes;
 pub mod callable_iterator;
 pub mod class;
@@ -64,6 +65,7 @@ pub mod union;
 
 pub(crate) use bound_method::{BoundMethod, bind_method};
 pub(crate) use builtin_descriptor::BuiltinDescriptor;
+pub(crate) use bytearray::ByteArray;
 pub(crate) use bytes::{Bytes, BytesIterator};
 pub(crate) use class::Class;
 pub(crate) use complex::Complex;
@@ -89,7 +91,7 @@ pub(crate) use namedtuple::{NamedTuple, NamedTupleClass};
 pub(crate) use partial::Partial;
 pub(crate) use path::Path;
 pub(crate) use property::Property;
-pub(crate) use py_trait::{CmpOrder, LazyHeapSet, PyTrait};
+pub(crate) use py_trait::{LazyHeapSet, PyTrait};
 pub(crate) use random::{Random, SessionRandom};
 pub(crate) use range::{Range, RangeIterator};
 pub(crate) use re_match::ReMatch;

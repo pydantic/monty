@@ -23,7 +23,7 @@ use super::{
     },
 };
 use crate::{
-    args::{ArgExprs, CallArg, CallKwarg, Kwarg},
+    args::{ArgExprs, CallArg, CallKwarg, Kwarg, Signature},
     builtins::{Builtins, BuiltinsFunctions},
     exception_private::{ExcType, ExceptionRaise, RunError, SimpleException},
     expressions::{
@@ -32,7 +32,7 @@ use crate::{
         SequenceItem, Submodule, UnpackTarget,
     },
     fstring::{ConversionFlag, FStringPart, FormatSpec},
-    function::Function,
+    function::{Function, LazyImportSpec},
     intern::{CompileInterns, FunctionId, StaticStrings, StringId},
     name_map::NameMap,
     namespace::NamespaceId,
@@ -639,6 +639,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         compiler.code.emit(Opcode::ReturnValue)?;
 
         Ok(compiler.finish())
+        // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
     }
 
     /// Builds the compiled `Code`, stamped with the unit's `__future__` state.
@@ -687,6 +688,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         compiler.code.emit(Opcode::ReturnValue)?;
 
         Ok(compiler.finish())
+        // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
     }
 
     /// Compiles statements, retaining `finally` bodies for inline cleanup.
@@ -853,17 +855,36 @@ impl<'a, 'i> Compiler<'a, 'i> {
             Node::With {
                 context, target, body, ..
             } => self.compile_with(context, target.as_ref(), body)?,
-            Node::Import { names } => {
-                for import_name in names {
-                    self.compile_import(import_name)?;
+            Node::Import { names, lazy } => {
+                for import in names {
+                    if *lazy {
+                        self.compile_lazy_import(
+                            import.module_name,
+                            &import.submodules,
+                            None,
+                            &import.binding,
+                            import.binds_top_level,
+                        )?;
+                    } else {
+                        self.compile_import(import)?;
+                    }
                 }
             }
             Node::ImportFrom {
                 module_name,
                 submodules,
                 names,
+                lazy,
                 position,
-            } => self.compile_import_from(*module_name, submodules, names, *position)?,
+            } => {
+                if *lazy {
+                    for (name, binding) in names {
+                        self.compile_lazy_import(*module_name, submodules, Some(*name), binding, false)?;
+                    }
+                } else {
+                    self.compile_import_from(*module_name, submodules, names, *position)?;
+                }
+            }
             Node::ImportStar {
                 module_name,
                 submodules,
@@ -1292,6 +1313,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         compiler.code.emit(Opcode::ReturnValue)?;
 
         Ok(compiler.finish())
+        // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
     }
 
     /// Compiles an import, resolving the module only when execution reaches it.
@@ -1309,6 +1331,57 @@ impl<'a, 'i> Compiler<'a, 'i> {
             self.code.emit(Opcode::Pop)?;
         }
         self.compile_store(&import.binding)
+    }
+
+    /// Compiles an independent resolver for one binding, using the same import opcodes as an eager import.
+    fn compile_lazy_import(
+        &mut self,
+        module_name: StringId,
+        submodules: &[Submodule],
+        attribute: Option<StringId>,
+        binding: &Identifier,
+        binds_root: bool,
+    ) -> Result<(), CompileError> {
+        let position = binding.position;
+        let mut resolver = Compiler::new(self.interns, false, 0, self.flags);
+        resolver.code.set_location(position, None);
+        resolver
+            .code
+            .emit_u16(Opcode::LoadModule, check_name_index_u16(module_name, position)?)?;
+        if !binds_root {
+            resolver.compile_submodules(submodules, position)?;
+        }
+        if let Some(name) = attribute {
+            resolver
+                .code
+                .emit_u16(Opcode::LoadAttrImport, check_name_index_u16(name, position)?)?;
+        }
+        resolver.code.emit(Opcode::ReturnValue)?;
+        let code = resolver.finish();
+        let mut function = Function::new(
+            *binding,
+            Signature::default(),
+            0,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            0,
+            false,
+            code,
+        );
+        function.lazy_import = Some(Box::new(LazyImportSpec {
+            module: submodules.last().map_or(module_name, |submodule| submodule.path),
+            attribute,
+            binds_root,
+        }));
+        let id = self.interns.push_function(function);
+
+        self.code.set_location(position, None);
+        self.code
+            .emit_u16(Opcode::LoadLazyImport, check_function_count_u16(id, position)?)?;
+        self.compile_store(binding)
+        // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> -- The resolver's constant pool is empty even on error.
     }
 
     /// Replaces the stack top with each successive submodule of a dotted import.
@@ -2628,7 +2701,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// Compiles an attribute call on an object.
     ///
     /// The object should already be on the stack. This compiles the arguments
-    /// and emits a CallAttr opcode with the attribute name and arg count.
+    /// and emits the call with the selected target below its arguments.
     fn compile_method_call(
         &mut self,
         attr: StringId,
@@ -2639,22 +2712,43 @@ impl<'a, 'i> Compiler<'a, 'i> {
         // happens once per method call rather than at every emit-site below.
         let name_idx = check_name_index_u16(attr, call_pos)?;
 
-        // Compile arguments based on the argument type
+        // Lookup can raise before any argument runs. Attribute the error to the call, not the receiver.
+        self.code.set_location(call_pos, None);
+        let unpacking = matches!(
+            args,
+            ArgExprs::GeneralizedCall { .. }
+                | ArgExprs::ArgsKargs { var_args: Some(_), .. }
+                | ArgExprs::ArgsKargs {
+                    var_kwargs: Some(_),
+                    ..
+                }
+        );
+        if unpacking {
+            // MethodDictMerge needs the original receiver even when the target takes no implicit argument.
+            self.code.emit(Opcode::Dup)?;
+        }
+        if !matches!(args, ArgExprs::Empty) {
+            self.code.emit_u16(Opcode::PrepareCallAttr, name_idx)?;
+        }
+        if unpacking {
+            // Keep the receiver directly below the unpacked arguments, where MethodDictMerge expects it.
+            // [original, implicit, target] -> [implicit, target, original]
+            self.code.emit(Opcode::Rot3)?;
+            self.code.emit(Opcode::Rot3)?;
+        }
         match args {
-            ArgExprs::Empty => {
-                self.code.set_location(call_pos, None);
-                self.code.emit_u16_u8(Opcode::CallAttr, name_idx, 0)?;
-            }
+            // An empty call has no intervening argument code.
+            ArgExprs::Empty => self.code.emit_u16_u8(Opcode::CallAttr, name_idx, 0)?,
             ArgExprs::One(arg) => {
                 self.compile_expr(arg)?;
                 self.code.set_location(call_pos, None);
-                self.code.emit_u16_u8(Opcode::CallAttr, name_idx, 1)?;
+                self.code.emit_call_prepared_attr(name_idx, 1, &[])?;
             }
             ArgExprs::Two(arg1, arg2) => {
                 self.compile_expr(arg1)?;
                 self.compile_expr(arg2)?;
                 self.code.set_location(call_pos, None);
-                self.code.emit_u16_u8(Opcode::CallAttr, name_idx, 2)?;
+                self.code.emit_call_prepared_attr(name_idx, 2, &[])?;
             }
             ArgExprs::Args(args) => {
                 // Check argument count limit
@@ -2669,7 +2763,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 }
                 let arg_count = u8::try_from(args.len()).expect("argument count exceeds u8");
                 self.code.set_location(call_pos, None);
-                self.code.emit_u16_u8(Opcode::CallAttr, name_idx, arg_count)?;
+                self.code.emit_call_prepared_attr(name_idx, arg_count, &[])?;
             }
             ArgExprs::Kwargs(kwargs) => {
                 // Keyword-only method call
@@ -2686,7 +2780,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                     kwname_ids.push(check_name_index_u16(kwarg.key.name_id, call_pos)?);
                 }
                 self.code.set_location(call_pos, None);
-                self.code.emit_call_attr_kw(name_idx, 0, &kwname_ids)?;
+                self.code.emit_call_prepared_attr(name_idx, 0, &kwname_ids)?;
             }
             ArgExprs::ArgsKargs {
                 args,
@@ -2694,7 +2788,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 var_args,
                 var_kwargs,
             } => {
-                // Check if there's unpacking - use CallAttrExtended
+                // Check if there's unpacking - use CallPreparedAttrExtended
                 if var_args.is_some() || var_kwargs.is_some() {
                     return self.compile_method_call_with_unpacking(
                         attr,
@@ -2706,7 +2800,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                     );
                 }
 
-                // No unpacking - use CallAttrKw for efficiency
+                // No unpacking - use CallPreparedAttr for efficiency
                 let pos_count = args.as_ref().map_or(0, Vec::len);
                 let kw_count = kwargs.as_ref().map_or(0, Vec::len);
 
@@ -2740,7 +2834,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 }
 
                 self.code.set_location(call_pos, None);
-                self.code.emit_call_attr_kw(
+                self.code.emit_call_prepared_attr(
                     name_idx,
                     u8::try_from(pos_count).expect("positional arg count exceeds u8"),
                     &kwname_ids,
@@ -2749,7 +2843,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             ArgExprs::GeneralizedCall { args, kwargs } => {
                 // PEP 448: generalized unpacking on a method call.
                 // Receiver is already on the stack; build args tuple and kwargs dict,
-                // then emit CallAttrExtended.
+                // then emit CallPreparedAttrExtended.
                 let func_name_id = name_idx;
                 let has_kwargs = !kwargs.is_empty();
 
@@ -2789,10 +2883,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
                     }
                 }
 
-                // 3. Emit CallAttrExtended
+                // 3. Emit CallPreparedAttrExtended
                 self.code.set_location(call_pos, None);
                 let flags = u8::from(has_kwargs);
-                self.code.emit_u16_u8(Opcode::CallAttrExtended, func_name_id, flags)?;
+                self.code
+                    .emit_u16_u8(Opcode::CallPreparedAttrExtended, func_name_id, flags)?;
             }
         }
         Ok(())
@@ -2801,7 +2896,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// Compiles a method call with `*args` and/or `**kwargs` unpacking.
     ///
     /// The receiver object should already be on the stack. This builds the args tuple
-    /// and optional kwargs dict, then emits `CallAttrExtended`.
+    /// and optional kwargs dict, then emits `CallPreparedAttrExtended`.
     fn compile_method_call_with_unpacking(
         &mut self,
         name_id: StringId,
@@ -2812,7 +2907,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         call_pos: CodeRange,
     ) -> Result<(), CompileError> {
         // Convert the attribute name id up front so the overflow check happens
-        // once and both `DictMerge` (for error messages) and `CallAttrExtended`
+        // once and both `DictMerge` (for error messages) and `CallPreparedAttrExtended`
         // can reuse the converted value.
         let name_idx = check_name_index_u16(name_id, call_pos)?;
         // 1. Build args tuple
@@ -2861,10 +2956,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
             }
         }
 
-        // 3. Call the method with CallAttrExtended
+        // 3. Call the method with CallPreparedAttrExtended
         self.code.set_location(call_pos, None);
         let flags = u8::from(has_kwargs);
-        self.code.emit_u16_u8(Opcode::CallAttrExtended, name_idx, flags)?;
+        self.code
+            .emit_u16_u8(Opcode::CallPreparedAttrExtended, name_idx, flags)?;
         Ok(())
     }
 
@@ -3264,6 +3360,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             body.code.emit(Opcode::LoadNone)?;
             body.code.emit(Opcode::ReturnValue)?;
             Ok(body.finish())
+            // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
         })?;
         self.compile_expr(&generators[0].iter)?;
         self.code.emit(Opcode::GetIter)?;

@@ -373,11 +373,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, OpenFile> {
         self.get(vm.heap).file_type().into()
     }
 
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        // File objects use identity equality (handled before the heap read).
-        Ok(None)
-    }
-
     fn py_is_iterable(&self, _vm: &VM<'h>) -> bool {
         true
     }
@@ -1626,6 +1621,8 @@ fn populate_buffer_meta<'h>(file: &HeapReadMut<'h, OpenFile>, vm: &mut VM<'h>) -
 /// matches CPython's `invalid whence` message.
 fn parse_seek_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(i64, i64)> {
     let (offset, maybe_whence) = args.get_one_two_args("seek", vm.heap)?;
+    defer_drop!(offset, vm);
+    defer_drop!(maybe_whence, vm);
     let offset_int = offset.as_int(vm)?;
     let whence_int = match maybe_whence {
         Some(w) => w.as_int(vm)?,

@@ -21,16 +21,29 @@ enum BytesIteratorSource {
 pub(crate) struct BytesIterator {
     source: BytesIteratorSource,
     index: usize,
+    #[serde(default)]
+    bytearray: bool,
+    /// Once the source runs out, later appends must not revive the iterator.
+    #[serde(default)]
+    exhausted: bool,
 }
 
 impl BytesIterator {
+    pub(crate) fn py_type(&self) -> Type {
+        if self.bytearray {
+            Type::ByteArrayIterator
+        } else {
+            Type::BytesIterator
+        }
+    }
+
     /// Allocates an iterator over interned bytes.
     pub(crate) fn from_intern(id: BytesId, vm: &mut VM<'_>) -> Value {
         Self::allocate(BytesIteratorSource::Intern(id), vm)
     }
 
     /// Allocates an iterator retaining heap bytes.
-    pub(super) fn from_heap(id: HeapId, vm: &mut VM<'_>) -> Value {
+    pub(crate) fn from_heap(id: HeapId, vm: &mut VM<'_>) -> Value {
         Self::allocate(BytesIteratorSource::Heap(id), vm)
     }
 
@@ -44,7 +57,11 @@ impl BytesIterator {
 
     /// Returns the number of bytes not yet yielded.
     pub(crate) fn size_hint(&self, vm: &VM<'_>) -> usize {
-        self.as_slice(vm).len().saturating_sub(self.index)
+        if self.exhausted {
+            0
+        } else {
+            self.as_slice(vm).len().saturating_sub(self.index)
+        }
     }
 
     /// Borrows the source bytes.
@@ -53,6 +70,7 @@ impl BytesIterator {
             BytesIteratorSource::Intern(id) => vm.interns.get_bytes(id),
             BytesIteratorSource::Heap(id) => match vm.heap.get(id) {
                 HeapData::Bytes(bytes) => bytes.as_slice(),
+                HeapData::ByteArray(bytes) => bytes.as_slice(),
                 _ => unreachable!("bytes iterator must retain bytes"),
             },
         }
@@ -64,7 +82,16 @@ impl BytesIterator {
             BytesIteratorSource::Heap(id) => Some(id),
             BytesIteratorSource::Intern(_) => None,
         };
-        let iterator = Value::allocate(Self { source, index: 0 }, vm.heap);
+        let bytearray = source_id.is_some_and(|id| matches!(vm.heap.get(id), HeapData::ByteArray(_)));
+        let iterator = Value::allocate(
+            Self {
+                source,
+                index: 0,
+                bytearray,
+                exhausted: false,
+            },
+            vm.heap,
+        );
         if let Some(source_id) = source_id {
             vm.heap.inc_ref(source_id);
         }
@@ -81,16 +108,16 @@ impl HeapItem for BytesIterator {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, BytesIterator> {
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        self.get(vm.heap).size_hint(vm)
+    }
+
     fn py_is_iterable(&self, _: &VM<'h>) -> bool {
         true
     }
 
-    fn py_type(&self, _: &VM<'h>) -> TypeRef {
-        Type::BytesIterator.into()
-    }
-
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
+    fn py_type(&self, vm: &VM<'h>) -> TypeRef {
+        self.get(vm.heap).py_type().into()
     }
 
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
@@ -98,14 +125,17 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BytesIterator> {
     }
 
     fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let byte = {
-            let iter = self.get(vm.heap);
-            iter.as_slice(vm).get(iter.index).copied()
-        };
-        if let Some(byte) = byte {
+        let iter = self.get(vm.heap);
+        if iter.exhausted {
+            return Ok(None);
+        }
+        if let Some(&byte) = iter.as_slice(vm).get(iter.index) {
             self.get_mut(vm.heap).index += 1;
             Ok(Some(CallResult::Value(Value::Int(i64::from(byte)))))
         } else {
+            if iter.bytearray {
+                self.get_mut(vm.heap).exhausted = true;
+            }
             Ok(None)
         }
     }

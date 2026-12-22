@@ -14,7 +14,7 @@ Python.
 
 ## Implemented type constructors (also builtins)
 
-`bool`, `bytes`, `classmethod`, `complex`, `dict`, `float`, `frozenset`, `int`, `list`, `object`, `property`, `range`,
+`bool`, `bytearray`, `bytes`, `classmethod`, `complex`, `dict`, `float`, `frozenset`, `int`, `list`, `object`, `property`, `range`,
 `set`, `slice`, `staticmethod`, `str`, `super`, `tuple`. Exception classes (`ValueError`,
 `TypeError`, etc.) are also names in the builtin namespace.
 See [classes](classes.md#object) for limitations on `object`.
@@ -26,7 +26,7 @@ These raise `NameError`:
 - **Code objects and imports**: `compile`, `__import__`.
 - **Namespace introspection**: `globals`, `vars`, `dir`.
 - **Interactive**: `input`, `breakpoint`, `help`.
-- **Construction / coercion**: `bytearray`, `frozendict`, `memoryview`, `sentinel`.
+- **Construction / coercion**: `frozendict`, `memoryview`, `sentinel`.
 - **Other**: `aiter`, `anext`.
 
 ## The `builtins` module
@@ -146,8 +146,11 @@ It differs from CPython's:
     `(34, 'Numerical result out of range')` (glibc's `strerror(ERANGE)`; CPython
     on macOS and Windows says `(34, 'Result too large')`), and `exc.args` is that
     text as one string rather than CPython's `(34, '...')` tuple.
-- **`sorted(iterable, *, key=None, reverse=False)`** — `key` and `reverse`
-    must be passed by keyword; positional forms raise `TypeError`.
+- **Mutation during `list.sort()`** can go undetected if a comparison or key callback leaves the live list empty
+    again, for example by appending and then popping an item.
+    CPython raises `ValueError: list modified during sort` for such mutations.
+- **`sorted()`, `list.sort()`, `min()` and `max()`** retain the
+    [NaN sequence-ordering limitation](language.md#nans-in-sequence-ordering) when comparing containers.
 - **`round(n, ndigits)` for an int `n`** — `ndigits` values outside the i64 range are clamped by sign.
     For a hugely negative `ndigits`, CPython tries to materialise `10**-ndigits` and dies with `MemoryError`
     where Monty returns `0` immediately.
@@ -178,3 +181,12 @@ It differs from CPython's:
         `PurePosixPath`). A host class Monty does **not** model (e.g. a user-defined
         class) is not preserved as a type; it degrades to a callable, appearing inside
         the sandbox as a `function` rather than a `type`.
+
+## `bytearray`
+
+`memoryview` and persistent exported buffers are not implemented.
+`del buffer[index]` and `del buffer[start:stop]` are not supported; assign an empty buffer to a slice instead,
+including extended slices such as `buffer[::2] = b''`.
+Constructors and mutation methods collect iterables synchronously; suspendable user iteration is not supported.
+Error messages inherited from shared byte algorithms may refer to `bytes` rather than `bytearray`.
+Bytearrays do not expose `__class__`; use `type(buffer)` instead.

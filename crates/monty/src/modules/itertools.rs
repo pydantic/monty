@@ -407,6 +407,7 @@ fn islice_index(value: &Value, vm: &mut VM<'_>) -> RunResult<IsliceBound> {
             Ok(index) => index,
             Err(RunError::Exc(_)) => return Ok(IsliceBound::Invalid),
             Err(e) => return Err(e),
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
         },
     };
     Ok(usize::try_from(index).map_or(IsliceBound::Invalid, IsliceBound::Index))

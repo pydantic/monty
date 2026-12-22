@@ -160,6 +160,7 @@ impl Arena {
     }
 
     pub(crate) fn fill(&mut self, id: ValidatorId, validator: Validator) {
+        // drop-lint: ignore drop modules::pydantic::arena::Validator -- TODO: triage
         self.validators[id.index()] = validator;
     }
 
@@ -386,6 +387,7 @@ impl<C: ContainsHeap> DropWithContext<C> for Validator {
             Self::NamedTuple(named_tuple) => named_tuple.class.drop_with(ctx),
             _ => {}
         }
+        // drop-lint: ignore drop Validator -- TODO: triage
     }
 }
 

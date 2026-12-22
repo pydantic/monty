@@ -403,10 +403,16 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
             let lookup = class_getattr(self.id(), &attr, vm)
                 .and_then(|result| result.map(|call| call.require_synchronous(vm)).transpose());
             let hook = match lookup {
-                Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::AttributeError) => {
-                    None
+                Ok(hook) => hook,
+                Err(error) => {
+                    if matches!(&error, RunError::Exc(raise) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::AttributeError))
+                    {
+                        error.drop_with(vm);
+                        None
+                    } else {
+                        return Err(error);
+                    }
                 }
-                result => result?,
             };
             hook.filter(|value| !matches!(value, Value::None)).ok_or_else(|| {
                 ExcType::type_error_type_not_subscriptable(self.get(vm.heap).name.as_str(vm.heap, vm.interns))
@@ -427,12 +433,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         let old_value = self.set_attr(name, value, vm)?;
         old_value.drop_with(vm);
         Ok(())
-    }
-
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        // Classes return `NotImplemented`; rich equality's final identity
-        // fallback makes a class equal only to itself.
-        Ok(None)
     }
 
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {

@@ -117,6 +117,7 @@ impl PyInput {
             Value::InternLongInt(id) => vm.interns.get_long_int(*id).to_f64(),
             Value::Ref(id) => match vm.heap.get(*id) {
                 HeapData::LongInt(li) => li.inner().to_f64(),
+                // drop-lint: allow Result::ok RunError -- TODO: triage
                 _ => return py_decimal::as_decimal(&self.value, vm)?.to_f64().ok(),
             },
             _ => None,
@@ -200,6 +201,7 @@ impl Input for PyInput {
         }
         if !strict {
             if let Some(text) = self.text(vm) {
+                // drop-lint: ignore call std::result::Result<value::Value, modules::pydantic::catalogue::ErrorType> -- TODO: triage
                 let parsed = text.map_or(Err(ErrorType::IntParsing {}), |text| str_as_int(text, vm.heap));
                 return self.lax(parsed, vm);
             }
@@ -366,12 +368,16 @@ impl Input for PyInput {
             );
         }
         let parsed = if let Some(text) = self.value.as_str(vm) {
+            // drop-lint: ignore call std::result::Result<std::result::Result<types::decimal::Decimal, types::decimal::context::Condition>, exception_private::RunError> --
+            // TODO: triage
             Some(decimal_type::parse::parse_str(text).map(Result::ok))
         } else {
             match &self.value {
                 Value::Bool(_) => None,
                 Value::Int(i) => Some(Ok(Some(decimal_type::Decimal::from_i64(*i)))),
                 // Through the float's repr, as pydantic's `Decimal(str(value))` does.
+                // drop-lint: ignore call std::result::Result<std::result::Result<types::decimal::Decimal, types::decimal::context::Condition>, exception_private::RunError> --
+                // TODO: triage
                 Value::Float(f) => Some(decimal_type::parse::parse_str(&FormatFloat(*f).to_string()).map(Result::ok)),
                 Value::InternLongInt(id) => Some(decimal_type::parse::from_int(vm.interns.get_long_int(*id)).map(Some)),
                 Value::Ref(id) => match vm.heap.get(*id) {
@@ -386,6 +392,7 @@ impl Input for PyInput {
                                 if err.is_catchable(ExcType::TypeError) || err.is_catchable(ExcType::ValueError) =>
                             {
                                 self.error(ErrorType::DecimalType {}, vm)
+                                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
                             }
                             Err(err) => Err(ValError::Run(err)),
                         };

@@ -15,9 +15,9 @@ use crate::{
     asyncio::TaskFutureState,
     builtins::Builtins,
     bytecode::{CallResult, VM},
+    comparison::{Number, RichCompareOp},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
-    expressions::CmpOperator,
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     fstring::FormatFloat,
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, Heap, HeapId, HeapObjectRead, HeapReadOutput, HeapReader},
@@ -30,7 +30,7 @@ use crate::{
         GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union,
         bytes::PyBytes,
         file::unloaded_iteration_error,
-        long_int::{PyInt, arithmetic::float_binary},
+        long_int::{PyInt, arithmetic::float_binary, is_int_numeric_member},
         numeric::{round_digits, round_float},
         py_trait::PyObjectIdentity,
         str::{PyStr, string_repr_fmt},
@@ -43,7 +43,7 @@ pub(crate) trait PyValuePayload<'h>: Sized {
     fn from_py_value<'a>(value: &'a mut PyValue<'h>) -> Option<&'a mut HeapObjectRead<'h, Self>>;
 }
 
-/// Normalizes the three multi-representation types and keeps every other heap type flat.
+/// Normalizes multi-representation scalars and keeps every other heap type flat.
 macro_rules! define_py_value {
     (@view $variant:ident, $view:ident, $payload:ty) => {
         impl<'h> PyValuePayload<'h> for $payload {
@@ -72,6 +72,7 @@ macro_rules! define_py_value {
             ModuleFunction(ModuleFunctions),
             NativeMethod(NativeMethod),
             DefFunction(FunctionId),
+            LazyImport(FunctionId),
             Marker(Marker),
             Property(Property),
             $($variant(HeapObjectRead<'h, $payload>),)*
@@ -113,6 +114,7 @@ macro_rules! define_py_value {
                     Self::NativeMethod(method) => Identity::NativeMethod(*method),
                     Self::ModuleFunction(value) => Identity::ModuleFunction(*value),
                     Self::DefFunction(id) => Identity::DefFunction(id.index()),
+                    Self::LazyImport(id) => Identity::LazyImport(id.index()),
                     Self::Marker(value) => Identity::Marker(*value),
                     Self::Property(value) => Identity::Property(*value),
                     $(Self::$variant(value) => value.py_identity(),)*
@@ -127,7 +129,7 @@ macro_rules! define_py_value {
                     Self::Str(_) | Self::Bytes(_) | Self::Int(_)
                     | Self::Undefined | Self::Ellipsis | Self::NotImplemented | Self::None
                     | Self::Bool(_) | Self::Float(_) | Self::Builtin(_) | Self::ModuleFunction(_) | Self::NativeMethod(_)
-                    | Self::DefFunction(_) | Self::Marker(_) | Self::Property(_) => None,
+                    | Self::DefFunction(_) | Self::LazyImport(_) | Self::Marker(_) | Self::Property(_) => None,
                     $(Self::$variant(value) => Some(value.id()),)*
                 }
             }
@@ -161,6 +163,7 @@ macro_rules! forward_py_value {
         match $self {
             Self::Str($value) => $body,
             Self::Bytes($value) => $body,
+            Self::ByteArray($value) => $body,
             Self::List($value) => $body,
             Self::Deque($value) => $body,
             Self::ListIterator($value) => $body,
@@ -173,6 +176,7 @@ macro_rules! forward_py_value {
             Self::DictItemIterator($value) => $body,
             Self::DictValueIterator($value) => $body,
             Self::SetIterator($value) => $body,
+            Self::SequenceIterator($value) => $body,
             Self::CallableIterator($value) => $body,
             Self::MapFilter($value) => $body,
             Self::Generator($value) => $body,
@@ -259,7 +263,7 @@ impl<'h> PyValue<'h> {
     /// Borrows an iterator whose advancement never calls Python or suspends.
     /// Select this path before consuming anything; other sources must use a continuation.
     pub(crate) fn native_iterator(value: &Value, vm: &VM<'h>) -> Option<Self> {
-        value.read_heap(vm).map(PyValue::from).filter(|source| {
+        value.read_heap(vm).map(Self::from).filter(|source| {
             matches!(
                 source,
                 PyValue::ListIterator(_)
@@ -290,6 +294,7 @@ impl<'h> PyValue<'h> {
             Err(error) => Err(error),
         };
         match result {
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             Err(error) if error.is_stop_iteration() => Ok(None),
             result => result.map(Some),
         }
@@ -364,6 +369,20 @@ impl<'h> PyValue<'h> {
         }
     }
 
+    /// The error for assigning an attribute of a type without `py_set_attr`.
+    /// The numeric members of `bool` (inherited from `int`) and `float` are read-only.
+    fn unsupported_set_attr(&self, name: &PyStr<'h>, vm: &VM<'h>) -> RunError {
+        let readonly_owner = match (self, name.static_string(vm)) {
+            (Self::Bool(_), member) if is_int_numeric_member(member) => Some("int"),
+            (Self::Float(_), Some(StaticStrings::Real | StaticStrings::Imag)) => Some("float"),
+            _ => None,
+        };
+        match readonly_owner {
+            Some(owner) => ExcType::attribute_error_not_writable(name.as_str(vm), owner),
+            None => ExcType::attribute_error_no_setattr(&self.py_type_name(vm), name.as_str(vm)),
+        }
+    }
+
     /// Formats the payload after the caller has handled repr recursion.
     fn repr_inner(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         forward_py_value!(self, |value| value.py_repr_fmt(f, vm, heap_ids), {
@@ -378,7 +397,7 @@ impl<'h> PyValue<'h> {
             Self::NativeMethod(method) if method.is_static() => {
                 // CPython shows the defining type's address in `repr(str.maketrans)`
                 // even though `__self__` is None. Use Monty's `id(str)` in its place.
-                let owner_id = Identity::new(&Value::from(method.owner)).encoded();
+                let owner_id = Identity::Builtin(Builtins::Type(method.owner)).encoded();
                 Ok(write!(f, "<built-in method {} of type object at 0x{owner_id:x}>", vm.interns.get_str(method.name))?)
             }
             Self::NativeMethod(method) => Ok(write!(f, "<method '{}' of '{}' objects>", vm.interns.get_str(method.name), method.owner.name())?),
@@ -394,6 +413,7 @@ impl<'h> PyValue<'h> {
                     .get_function(*id)
                     .py_repr_fmt(f, vm.interns, PythonIdDisplay::new(py_id, vm.heap))?)
             }
+            Self::LazyImport(_) => Ok(f.write_str("<lazy import>")?),
             Self::Marker(value) => Ok(value.py_repr_fmt(f)?),
             Self::Property(value) => Ok(write!(f, "<property {value:?}>")?),
             Self::Cell(cell) => Ok(write!(f, "<cell: {} object>", cell.get(vm.heap).0.py_type_name(vm))?),
@@ -501,8 +521,13 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
         forward_py_value!(self, |value| value.py_ior_impl(other, vm), else Ok(false))
     }
 
-    fn py_cmp_op(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        forward_py_value!(self, |value| value.py_cmp_op(other, op, vm), else Ok(None))
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        forward_py_value!(self, |value| value.py_richcompare_impl(other, op, vm), {
+            Self::Bool(value) => Ok(Number::Int(i64::from(*value)).richcompare(other, op, vm)),
+            Self::Float(value) => Ok(Number::Float(*value).richcompare(other, op, vm)),
+            _ if op.is_equality() => Ok(op.equality_result(self.py_eq_impl(other, vm)?)),
+            _ => Ok(Value::NotImplemented),
+        })
     }
 
     fn py_setitem(&mut self, key: Value, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
@@ -539,11 +564,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             |item| item.py_set_attr(name, value, vm),
             else {
                 value.drop_with(vm);
-                let type_name = self.py_type_name(vm);
-                Err(ExcType::attribute_error_no_setattr(
-                    &type_name,
-                    name.as_str(vm),
-                ))
+                Err(self.unsupported_set_attr(name, vm))
             }
         )
     }
@@ -554,8 +575,15 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             |value| value.py_getattr(attr, vm),
             else {
                 match self {
-                    Self::Module(m) => Ok(m.py_getattr(attr, vm)),
+                    Self::Module(m) => m.py_getattr(attr, vm),
                     Self::Exception(e) => Ok(e.py_getattr(attr, vm)),
+                    // `bool` inherits `int`'s numeric members.
+                    Self::Bool(value) => PyInt::Small(i64::from(*value)).py_getattr(attr, vm),
+                    Self::Float(value) => Ok(match attr.static_string(vm) {
+                        Some(StaticStrings::Real) => Some(CallResult::Value(Value::Float(*value))),
+                        Some(StaticStrings::Imag) => Some(CallResult::Value(Value::Float(0.0))),
+                        _ => None,
+                    }),
                     _ => Ok(None),
                 }
             }
@@ -579,6 +607,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             Self::NativeMethod(method) => Value::NativeMethod(*method).py_hash(vm),
             Self::ModuleFunction(value) => Value::ModuleFunction(*value).py_hash(vm),
             Self::DefFunction(id) => Value::DefFunction(*id).py_hash(vm),
+            Self::LazyImport(id) => Value::LazyImport(*id).py_hash(vm),
             Self::Marker(value) => Value::Marker(*value).py_hash(vm),
             Self::Property(value) => Value::Property(*value).py_hash(vm),
             _ => Ok(None),
@@ -595,6 +624,10 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             else Err(ExcType::type_error_not_iterator(&self.py_type_name(vm))))
     }
 
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        forward_py_value!(self, |value| value.py_length_hint(vm), else 0)
+    }
+
     fn py_type(&self, vm: &VM<'h>) -> TypeRef {
         forward_py_value!(self, |value| value.py_type(vm), {
             Self::Undefined => panic!("Cannot get type of undefined value"),
@@ -607,6 +640,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             Self::NativeMethod(method) => method.kind().into(),
             Self::ModuleFunction(_) => Type::BuiltinFunction.into(),
             Self::DefFunction(_) => Type::Function.into(),
+            Self::LazyImport(_) => Type::Object.into(),
             Self::Marker(value) => value.py_type().into(),
             Self::Property(_) => Type::Property.into(),
             Self::Cell(_) => Type::Cell.into(),
@@ -684,6 +718,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             Self::NativeMethod(method) => Value::NativeMethod(*method).py_eq_impl(other, vm),
             Self::ModuleFunction(value) => Value::ModuleFunction(*value).py_eq_impl(other, vm),
             Self::DefFunction(id) => Value::DefFunction(*id).py_eq_impl(other, vm),
+            Self::LazyImport(id) => Value::LazyImport(*id).py_eq_impl(other, vm),
             Self::Marker(value) => Value::Marker(*value).py_eq_impl(other, vm),
             Self::Property(value) => Value::Property(*value).py_eq_impl(other, vm),
             _ => Ok(None),

@@ -110,16 +110,16 @@ impl HeapItem for StringIterator {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, StringIterator> {
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        self.get(vm.heap).size_hint(vm)
+    }
+
     fn py_is_iterable(&self, _: &VM<'h>) -> bool {
         true
     }
 
     fn py_type(&self, vm: &VM<'h>) -> TypeRef {
         self.get(vm.heap).py_type().into()
-    }
-
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
     }
 
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {

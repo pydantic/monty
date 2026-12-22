@@ -24,7 +24,7 @@ The caller must establish provenance and integrity before loading; Monty does no
 validate their contents.
 Invalid snapshots have no correctness or availability guarantees.
 Use trusted storage or verify a MAC/signature before restoring bytes received through an untrusted channel.
-See [snapshot security](security.md#deserializing-snapshots) for the trust boundary, including direct Rust deserialization.
+See [snapshot security](security/architecture.md#deserializing-snapshots) for the trust boundary, including direct Rust deserialization.
 
 ## Pausing at suspensions
 
@@ -397,6 +397,11 @@ Calling a loader after a feed or a previous load is rejected before restoration,
     Monty 1.7.0 rejects version 18 dumps, but version 18 workers can still resume version 17 dumps.
     Code compiled before version 18 can call `__bool__` and `__len__` when testing truth, but those implicit tests cannot suspend; an attempted host call raises an error.
     Recompile that code to let its truth tests suspend.
+    Version 19 adds bytecode that selects the target of `obj.method(args)` before evaluating the arguments.
+    Builds that write version 18 or earlier reject version 19 dumps, but version 19 workers can still resume theirs.
+    Code compiled before version 19 still looks up the method after its arguments have run, so an argument that
+    rebinds the attribute changes which method is called.
+    Recompile that code to get the new order.
     Where the old data still holds everything the new meaning needs, the newer build upgrades older dumps as it loads
     them: version 14 builds load version 13 dumps from 1.0 and 1.1, generating the methods their dataclasses lack, and
     version 15 builds rebase the source positions of `eval()` code in version 13 and 14 dumps.

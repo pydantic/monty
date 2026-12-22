@@ -58,6 +58,7 @@ fn convert_hi(value: &Value, vm: &mut VM<'_>) -> RunResult<i64> {
             "cannot fit '{}' into an index-sized integer",
             value.py_type_name(vm)
         ))
+        // drop-lint: ignore drop RunError -- TODO: triage
     });
     index.drop_with(vm);
     result

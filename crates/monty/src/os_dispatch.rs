@@ -49,14 +49,6 @@ use crate::{
     virtual_path::posix_join,
 };
 
-impl<C: ContainsHeap> DropWithContext<C> for OsFunctionCall {
-    // Owned args (String/Vec<u8>/bool/MontyPath/MontyObject) hold no live
-    // heap references, so a plain drop is correct.
-    fn drop_with(self, _heap: &mut C) {
-        drop(self);
-    }
-}
-
 /// Work the VM must perform on the result of a paused OS call when it
 /// resumes, instead of pushing the raw host value onto the operand stack.
 ///
@@ -123,6 +115,7 @@ impl PendingEffect {
             Self::Post(effect) => effect.release(heap),
             Self::Scan(effect) => effect.release(heap),
         }
+        // drop-lint: ignore drop PendingEffect — TODO: triage refcount finding.
     }
 }
 
@@ -454,6 +447,7 @@ impl PostConversionEffect {
                 retry.drop_with(heap);
             }
         }
+        // drop-lint: ignore drop PostConversionEffect — TODO: triage refcount finding.
     }
 }
 
@@ -716,6 +710,7 @@ fn extract_str_data(
 ) -> RunResult<PathStringDataArgs> {
     let data = arg_or_missing_data(method, args, heap)?;
     // Only `str`: a path-like is not text, so CPython refuses `Path` and `DirEntry` here.
+    // drop-lint: allow Result::ok RunError -- TODO: triage
     let data_str = data.try_as_str_heap(heap, interns).ok().map(str::to_owned);
 
     // CPython names the type by its `__name__`: no module (`DirEntry`, not

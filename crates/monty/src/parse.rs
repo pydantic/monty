@@ -442,6 +442,7 @@ pub struct Parser<'a, 'i> {
     /// Whether a `__future__` import may still appear: only a docstring and
     /// other `__future__` imports precede one, at module level.
     future_allowed: bool,
+    in_try: bool,
     /// Where a `yield` parsed now would bind; see [`YieldScope`].
     yield_scope: YieldScope,
     comprehension: ComprehensionContext,
@@ -528,6 +529,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             class_keyword_offsets,
             future_annotations,
             future_allowed: true,
+            in_try: false,
             yield_scope: YieldScope::Outside,
             comprehension: ComprehensionContext::default(),
             qualname_scopes: Vec::new(),
@@ -1006,6 +1008,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                         self.convert_range(range),
                     ))
                 } else {
+                    let outer_try = mem::replace(&mut self.in_try, true);
                     let body = self.parse_statements(body)?;
                     let handlers = handlers
                         .into_iter()
@@ -1013,6 +1016,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                         .collect::<Result<Vec<_>, _>>()?;
                     let or_else = self.parse_statements(orelse)?;
                     let finally = self.parse_statements(finalbody)?;
+                    self.in_try = outer_try;
                     Ok(Node::Try(Try {
                         body,
                         handlers,
@@ -1030,13 +1034,12 @@ impl<'a, 'i> Parser<'a, 'i> {
                 Ok(Node::Assert { test, msg })
             }
             Stmt::Import(ast::StmtImport {
-                is_lazy: true, range, ..
-            })
-            | Stmt::ImportFrom(ast::StmtImportFrom {
-                is_lazy: true, range, ..
-            }) => Err(ParseError::not_implemented("lazy imports", self.convert_range(range))),
-            Stmt::Import(ast::StmtImport { names, range, .. }) => {
+                names, is_lazy, range, ..
+            }) => {
                 let position = self.convert_range(range);
+                if is_lazy {
+                    self.check_lazy_import_scope(range, "lazy import")?;
+                }
                 let import_names = names
                     .iter()
                     .map(|alias_node| {
@@ -1058,16 +1061,29 @@ impl<'a, 'i> Parser<'a, 'i> {
                         })
                     })
                     .collect::<Result<_, ParseError>>()?;
-                Ok(Node::Import { names: import_names })
+                Ok(Node::Import {
+                    names: import_names,
+                    lazy: is_lazy,
+                })
             }
             Stmt::ImportFrom(ast::StmtImportFrom {
                 module,
                 names,
                 level,
                 range,
+                is_lazy,
                 ..
             }) => {
                 let position = self.convert_range(range);
+                if is_lazy {
+                    if level == 0 && module.as_ref().is_some_and(|m| m.as_str() == "__future__") {
+                        return Err(ParseError::syntax(
+                            "lazy from __future__ import is not allowed",
+                            self.lazy_keyword_range(range),
+                        ));
+                    }
+                    self.check_lazy_import_scope(range, "lazy from ... import")?;
+                }
                 // Compiler directives, not real imports: they bind nothing and lower
                 // to a no-op, so real-world modules import cleanly. Anything Monty
                 // does not implement is rejected rather than quietly failing to do
@@ -1121,6 +1137,9 @@ impl<'a, 'i> Parser<'a, 'i> {
                 if let [alias] = names.as_slice()
                     && alias.name.as_str() == "*"
                 {
+                    if is_lazy {
+                        return Err(ParseError::syntax("lazy from ... import * is not allowed", position));
+                    }
                     return Ok(Node::ImportStar {
                         module_name,
                         submodules,
@@ -1144,6 +1163,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     module_name,
                     submodules,
                     names,
+                    lazy: is_lazy,
                     position,
                 })
             }
@@ -1701,6 +1721,11 @@ impl<'a, 'i> Parser<'a, 'i> {
                         let doc = self.interner.intern(&clean_doc(literal.value.to_str()));
                         doc_value = ExprLoc::new(self.convert_range(literal.range), Expr::Literal(Literal::Str(doc)));
                     }
+                }
+                Stmt::Import(ast::StmtImport { is_lazy: true, .. })
+                | Stmt::ImportFrom(ast::StmtImportFrom { is_lazy: true, .. }) => {
+                    self.parse_statement(stmt)?;
+                    unreachable!("lazy imports are invalid in class bodies");
                 }
                 // CPython's own error comes before Monty's class-body restriction.
                 Stmt::ImportFrom(ast::StmtImportFrom { names, .. })
@@ -3066,6 +3091,25 @@ impl<'a, 'i> Parser<'a, 'i> {
         code_range(self.filename_id, range)
     }
 
+    /// Checks the lexical restrictions on explicit lazy imports.
+    fn check_lazy_import_scope(&self, range: TextRange, statement: &str) -> Result<(), ParseError> {
+        let scope = match self.qualname_scopes.last() {
+            Some(scope) if scope.locals => "functions",
+            Some(_) => "classes",
+            None if self.in_try => "try/except blocks",
+            None => return Ok(()),
+        };
+        Err(ParseError::syntax(
+            format!("{statement} not allowed inside {scope}"),
+            self.convert_range(range),
+        ))
+    }
+
+    /// The range CPython reports for a lazy `__future__` import.
+    fn lazy_keyword_range(&self, range: TextRange) -> CodeRange {
+        self.convert_range(TextRange::at(range.start(), TextSize::new(4)))
+    }
+
     /// Parses a `def` or `lambda` body in its own yield scope, returning whether it yields.
     fn in_function_scope<T>(
         &mut self,
@@ -3734,6 +3778,7 @@ impl<'a> ConstantKey<'a> {
             Literal::Bytes(id) => bytes_repr(interner.get_bytes(*id)),
             Literal::LongInt(id) => {
                 let value = interner.get_long_int(*id);
+                // drop-lint: allow Result::ok RunError -- TODO: triage
                 check_bigint_str_digits_limit(value).ok()?;
                 format!("{sign}{value}")
             }

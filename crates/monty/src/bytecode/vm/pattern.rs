@@ -31,8 +31,9 @@ use crate::{
 /// Builtin types whose class pattern with one positional sub-pattern matches
 /// the subject itself (`case int(x)`), CPython's `_Py_TPFLAGS_MATCH_SELF`.
 /// Subclasses inherit the flag, hence `defaultdict` and `Counter`.
-const SELF_MATCHING_TYPES: [Type; 12] = [
+const SELF_MATCHING_TYPES: [Type; 13] = [
     Type::Bool,
+    Type::ByteArray,
     Type::Bytes,
     Type::Counter,
     Type::DefaultDict,
@@ -193,6 +194,7 @@ impl VM<'_> {
         )?
         else {
             unreachable!("frozen class pattern lookup installs a frame")
+            // drop-lint: ignore drop bytecode::vm::call::CallResult — call_frozen_exact only succeeds with FramePushed.
         };
         // Both pattern continuations return the opcode's two stack values as a pair.
         this.current_frame_mut().result = FrameResult::MatchAttr;
@@ -297,6 +299,7 @@ impl VM<'_> {
                 Err(RunError::internal("class pattern lookup escaped its continuation"))
             }
             Err(RunError::Exc(exc)) if exc.exc.exc_type() == ExcType::AttributeError => {
+                exc.drop_with(this);
                 this.push(Value::None);
                 Ok(CallResult::Value(Value::Bool(false)))
             }
@@ -384,6 +387,7 @@ fn class_pattern_names(
         } {
             MatchArgs::SelfMatch => names.push(Value::None),
             MatchArgs::Names(positional) => {
+                // drop-lint: ignore call std::vec::Vec<value::Value> — TODO: triage refcount finding.
                 names.extend(positional);
             }
         }

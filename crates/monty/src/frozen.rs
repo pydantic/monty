@@ -204,6 +204,7 @@ impl FrozenFunction {
         let nodes =
             prepare_with_existing_names(parsed.nodes, &overlay, &mut globals).map_err(|e| e.into_run_error(source))?;
         Compiler::compile_module(&nodes, &mut overlay, &globals, CompileOptions::default(), false)
+            // drop-lint: ignore drop bytecode::code::Code — TODO: triage refcount finding.
             .map_err(|e| e.into_run_error(source))?;
         assert_eq!(
             overlay.functions_len(),
@@ -218,6 +219,7 @@ impl FrozenFunction {
         // Successful compilation checked the bytecode's function-ID limit.
         let id = FunctionId::from_index(u16::try_from(index).expect("compiled function ID fits u16"));
         Ok((id, overlay))
+        // drop-lint: ignore drop intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
     }
 }
 

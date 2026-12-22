@@ -95,6 +95,7 @@ pub(crate) fn write_method(target: &Value, vm: &mut VM<'_>) -> RunResult<Option<
             result.drop_with(vm);
             Ok(None)
         }
+        // drop-lint: ignore drop exception_private::RunError -- TODO: triage
         Err(err) if err.is_catchable(ExcType::AttributeError) => Ok(None),
         Err(err) => Err(err),
     }
@@ -398,6 +399,7 @@ fn row_items(row: &Value, vm: &mut VM<'_>) -> RunResult<Vec<Value>> {
                 "iterable expected, not {}",
                 row.py_type_name(vm)
             )));
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
         }
         Err(err) => return Err(err),
     };

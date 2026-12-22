@@ -127,11 +127,13 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
     // Suspendable path
     // Count each item before advancing the iterator again.
     let extras = Dict::init_sync(vm, None, mem::replace(kwargs, KwargsValues::Empty))?;
+    // drop-lint: ignore drop args::KwargsValues -- The discarded field was replaced with KwargsValues::Empty.
     let ((source, _), vm) = inputs.into_parts();
     vm.call_frozen_exact(
         FrozenFunction::Counter,
         [source, extras, Value::Builtin(Builtins::Type(Type::Counter))],
     )
+    // drop-lint: ignore 2 drop args::ArgPosIter -- After the arity check, pos.next() exhausts the iterator.
 }
 
 /// Runs synchronously in these cases. `Ok(None)` leaves the arguments for the fallback.
@@ -206,6 +208,7 @@ pub(crate) fn defaultdict_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Ca
     // Suspendable path
     // Build the dict before attaching the factory.
     let extras = Dict::init_sync(vm, None, mem::replace(extras, KwargsValues::Empty))?;
+    // drop-lint: ignore drop args::KwargsValues -- The discarded field was replaced with KwargsValues::Empty.
     let (((source, factory), _), vm) = inputs.into_parts();
     vm.call_frozen_exact(
         FrozenFunction::DefaultDict,

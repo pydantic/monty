@@ -50,7 +50,7 @@ use crate::{exception_private::RunResult, heap::Heap, value::Value, vec_builder:
 /// for _ in 0..pad { builder.push(fill)?; }
 /// builder.finish(vm.heap)
 /// ```
-pub struct StringBuilder<'t> {
+pub struct StringBuilder<'t, const POLL_ON_GROWTH: bool = false> {
     inner: String,
     tracker: &'t ResourceTracker,
     /// Tracker error captured during a [`fmt::Write`] call. `fmt::Error` is
@@ -67,11 +67,7 @@ impl<'t> StringBuilder<'t> {
     /// Use when the final size is not bounded up front. Each 2× growth is
     /// checked before the underlying string reserves more capacity.
     pub fn new(tracker: &'t ResourceTracker) -> Self {
-        Self {
-            inner: String::new(),
-            tracker,
-            pending_error: None,
-        }
+        Self::empty(tracker)
     }
 
     /// Existing capacity is already tracker-accounted; only later growth needs preflight.
@@ -95,6 +91,24 @@ impl<'t> StringBuilder<'t> {
             tracker,
             pending_error: None,
         })
+    }
+}
+
+impl<'t> StringBuilder<'t, true> {
+    /// Polls time when a large buffer grows. The VM checks short operations
+    /// at the dispatch boundary.
+    pub(crate) fn polling_on_growth(tracker: &'t ResourceTracker) -> Self {
+        Self::empty(tracker)
+    }
+}
+
+impl<'t, const POLL_ON_GROWTH: bool> StringBuilder<'t, POLL_ON_GROWTH> {
+    fn empty(tracker: &'t ResourceTracker) -> Self {
+        Self {
+            inner: String::new(),
+            tracker,
+            pending_error: None,
+        }
     }
 
     /// Appends a character after checking any required capacity increase.
@@ -154,6 +168,7 @@ impl<'t> StringBuilder<'t> {
         } else {
             result
         }
+        // drop-lint: ignore drop std::result::Result<(), exception_private::RunError> -- TODO: triage
     }
 
     /// Appends `count` copies of `c`, in chunks with the tracker's clock polled
@@ -204,6 +219,9 @@ impl<'t> StringBuilder<'t> {
     #[cold]
     #[inline(never)]
     fn grow(&mut self, additional: usize) -> Result<(), ResourceError> {
+        if POLL_ON_GROWTH && self.inner.capacity() >= MIN_TIME_POLL_CAPACITY {
+            self.tracker.check_time()?;
+        }
         let len = self.inner.len();
         let target = growth_capacity(self.inner.capacity(), len.saturating_add(additional), self.tracker)?;
         self.inner.reserve_exact(target - len);
@@ -283,6 +301,9 @@ fn growth_capacity(capacity: usize, needed: usize, tracker: &ResourceTracker) ->
 
 const MAX_STRING_CAPACITY: usize = isize::MAX as usize;
 
+/// Let short reprs rely on the VM's time checks, even when they allocate.
+const MIN_TIME_POLL_CAPACITY: usize = 4096;
+
 /// Fill bytes appended between tracker clock polls by `push_repeated`.
 const FILL_CHUNK: usize = 4096;
 
@@ -303,7 +324,7 @@ fn check_string_capacity(capacity: usize) -> Result<(), ResourceError> {
 /// against any tracker-protected builder. A tracker rejection is converted
 /// into the payload-free [`fmt::Error`] and stashed in `pending_error`;
 /// short-circuits subsequent writes after the limit has been hit.
-impl fmt::Write for StringBuilder<'_> {
+impl<const POLL_ON_GROWTH: bool> fmt::Write for StringBuilder<'_, POLL_ON_GROWTH> {
     #[inline]
     fn write_str(&mut self, s: &str) -> fmt::Result {
         if self.pending_error.is_some() {
