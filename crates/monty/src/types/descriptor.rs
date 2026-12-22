@@ -6,7 +6,7 @@
 
 use super::{
     Dict, TupleVec, Type, bind_method,
-    builtin_descriptor::{self, DescriptorMethod},
+    builtin_descriptor::{self, BuiltinDescriptor, DescriptorMethod},
     instance::{class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
     str::PyStr,
 };
@@ -447,7 +447,16 @@ pub(crate) fn discard_call(function: Value, args: TupleVec, vm: &mut VM<'_>) -> 
 }
 
 /// Descriptor writes use a continuation because Python ignores a setter's return value.
-pub(crate) fn set_attr<'h>(object: &Value, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<CallResult> {
+///
+/// `in_statement` is true for `obj.name = value`, whose `StoreAttr` drops the setter's result
+/// itself, so a plain function setter can be called directly (see [`mutate_in_statement`]).
+pub(crate) fn set_attr<'h>(
+    object: &Value,
+    name: &PyStr<'h>,
+    value: Value,
+    in_statement: bool,
+    vm: &mut VM<'h>,
+) -> RunResult<CallResult> {
     defer_drop!(value, vm);
     if let Some(class) = descriptor_class(object, vm) {
         let key = name.clone_value(vm.heap);
@@ -460,10 +469,78 @@ pub(crate) fn set_attr<'h>(object: &Value, name: &PyStr<'h>, value: Value, vm: &
         && let Some(member) = data_member(class, name.as_str(vm), vm)
     {
         defer_drop!(member, vm);
-        return mutate(member, object, Some(value.clone_with_heap(vm.heap)), vm);
+        let value = value.clone_with_heap(vm.heap);
+        return if in_statement {
+            mutate_in_statement(member, object, value, vm)
+        } else {
+            mutate(member, object, Some(value), vm)
+        };
     }
     object.py_set_attr(name, value.clone_with_heap(vm.heap), vm)?;
     Ok(CallResult::Value(Value::None))
+}
+
+/// [`mutate`] for a statement assignment, whose `StoreAttr` drops the setter's result.
+///
+/// A plain function setter (a property's `fset`, or a user descriptor's `__set__` called with the
+/// descriptor) runs directly instead of through the frozen helpers, which exist only to discard the
+/// result where an expression needs `None`. Any other setter, such as a class or a host function,
+/// whose call can produce a result `StoreAttr` cannot handle, keeps the helpers.
+pub(crate) fn mutate_in_statement(
+    descriptor: &Value,
+    object: &Value,
+    value: Value,
+    vm: &mut VM<'_>,
+) -> RunResult<CallResult> {
+    match direct_setter(descriptor, vm) {
+        Some((setter, receiver)) => {
+            defer_drop!(setter, vm);
+            let object = object.clone_with_heap(vm.heap);
+            let args = match receiver {
+                Some(receiver) => ArgValues::ArgsKargs {
+                    args: vec![receiver, object, value],
+                    kwargs: KwargsValues::Empty,
+                },
+                None => ArgValues::Two(object, value),
+            };
+            vm.call_function(setter, args)
+        }
+        None => mutate(descriptor, object, Some(value), vm),
+    }
+}
+
+/// The setter [`mutate_in_statement`] can call directly, and the descriptor a user `__set__` binds.
+fn direct_setter(descriptor: &Value, vm: &VM<'_>) -> Option<(Value, Option<Value>)> {
+    let Value::Ref(id) = descriptor else {
+        return None;
+    };
+    let (setter, receiver) = match vm.heap.get(*id) {
+        HeapData::BuiltinDescriptor(d) => match &**d {
+            BuiltinDescriptor::Property { fset, .. } if is_plain_function(fset, vm) => {
+                (fset.clone_with_heap(vm.heap), None)
+            }
+            _ => return None,
+        },
+        HeapData::Instance(instance) => {
+            let setter = class_dunder(instance.class(), "__set__", vm).filter(|f| is_plain_function(f, vm))?;
+            (
+                setter.clone_with_heap(vm.heap),
+                Some(descriptor.clone_with_heap(vm.heap)),
+            )
+        }
+        _ => return None,
+    };
+    Some((setter, receiver))
+}
+
+/// A Python function whose call pushes a frame or returns a value (a generator or coroutine),
+/// never a host call or a constructor's initializer frame.
+fn is_plain_function(value: &Value, vm: &VM<'_>) -> bool {
+    match value {
+        Value::DefFunction(_) => true,
+        Value::Ref(id) => matches!(vm.heap.get(*id), HeapData::Closure(_) | HeapData::FunctionDefaults(_)),
+        _ => false,
+    }
 }
 
 /// Resolve a data descriptor's mutation hook on its type and discard the hook's result.
