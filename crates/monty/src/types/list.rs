@@ -156,6 +156,20 @@ impl List {
         }
     }
 
+    /// The address of the items, how many there are and how many the buffer has room for:
+    /// native code appends numbers into the spare room, see [`Self::native_items_mut`].
+    #[cfg(feature = "jit")]
+    pub(crate) fn native_buffer(&self) -> (*const Value, usize, usize) {
+        (self.items.as_ptr(), self.items.len(), self.items.capacity())
+    }
+
+    /// The item buffer, for the VM to take in the numbers native code wrote into its spare
+    /// room. None of them is a reference, so `contains_refs` stays as it is.
+    #[cfg(feature = "jit")]
+    pub(crate) fn native_items_mut(&mut self) -> &mut Vec<Value> {
+        &mut self.items
+    }
+
     #[must_use]
     pub(crate) fn items(&self) -> SequenceItems<'_> {
         SequenceItems::from_slice(&self.items)

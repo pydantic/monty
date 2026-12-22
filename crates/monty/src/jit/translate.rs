@@ -181,8 +181,12 @@ pub(crate) enum Iterating {
     /// unpacks them.
     Pairs(Ty, Ty),
     /// A `zip` of two list or tuple iterators, or an `enumerate` of one, whose next pair has
-    /// these types. The VM advances the sources; no tuple is built when the loop unpacks it.
+    /// these types. Native code reads the sources through the [`Compiled::LAZY`] words; no
+    /// tuple is built when the loop unpacks the pair.
     Lazy(Ty, Ty),
+    /// An `enumerate` of a list or tuple iterator whose next item has this type, with an
+    /// `int` count; read as [`Self::Lazy`] is.
+    Counted(Ty),
 }
 
 /// A variable of a compiled unit and how the VM moves it in and out of `scratch`.
@@ -332,6 +336,9 @@ pub(crate) struct Request<'a> {
     pub interns: &'a Interns,
     /// The iterator on top of the operand stack.
     pub iterator: Iterating,
+    /// Operand-stack values of the frame at the header, as a local index: a comprehension
+    /// loads its variables as locals at or above it.
+    pub stack_top: usize,
     pub observe: &'a dyn Fn(Query) -> Observed,
     pub helpers: &'a Helpers,
 }
@@ -357,9 +364,6 @@ pub(crate) struct Helpers {
     /// `(scratch, items, len, index) -> tags`: reads the two items of the pair at `index` into
     /// `TEMP` and `TEMP_LEN`, returning 16 times the first [`type_tag`] plus the second, or -1.
     pub pair_item: extern "C" fn(*mut i64, *const Value, i64, i64) -> i64,
-    /// `(scratch) -> tags`: advances the `zip` or `enumerate` being iterated and leaves its
-    /// pair as `pair_item` does; -1, with nothing advanced, when the interpreter must.
-    pub lazy_pair: extern "C" fn(*mut i64) -> i64,
     /// `(scratch) -> status`: draws `random.random()` from the seeded module generator into
     /// `TEMP` as float bits; -1 with nothing drawn when it is not seeded.
     pub random_next: extern "C" fn(*mut i64) -> i64,
@@ -624,7 +628,13 @@ impl Compiled {
     pub(crate) const ARENA: usize = 11;
     /// Bit per slot the VM already holds the current value of: an exit must not write it back.
     pub(crate) const KEEP: usize = 12;
-    pub(crate) const EXIT_STACK: usize = 13;
+    /// Non-zero when native code appended to a list without telling it: the VM takes the
+    /// items in before it does anything else, see `VM::sync_appends`.
+    pub(crate) const PENDING: usize = 13;
+    /// Six words for a `zip` or `enumerate` being iterated: the items address, item count
+    /// and next index of each of two sources. An `enumerate` keeps its count in the last.
+    pub(crate) const LAZY: usize = 14;
+    pub(crate) const EXIT_STACK: usize = 20;
     pub(crate) const EXIT_WORDS: usize = 24;
     pub(crate) const SLOTS: usize = Self::EXIT_STACK + Self::EXIT_WORDS;
     /// The exit a function entry takes when its body bailed, having changed nothing.
@@ -658,7 +668,8 @@ impl Compiled {
     }
 
     /// Index of the value of `slots[index]`. The next word is its flag, or a sequence's item
-    /// count; the one after is a string's length.
+    /// count; the one after is a string's length, or the item count native code may append
+    /// a list up to.
     pub(crate) fn slot_word(index: usize) -> usize {
         Self::SLOTS + 3 * index
     }
@@ -1241,6 +1252,10 @@ impl Compare {
 /// The subset of bytecode the translator understands.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Ins {
+    /// A comprehension's `ListAppend`, with its depth operand.
+    ListAppend(usize),
+    /// `LiftToTop`: moves the value this many below the top to the top.
+    Lift(usize),
     Nop,
     Pop,
     Dup,
@@ -1361,6 +1376,8 @@ fn decode(code: Bytecode<'_>, ip: usize) -> (Ins, usize) {
         Opcode::CallFunction => (Ins::Call(usize::from(u8_at(ip + 1))), ip + 2),
         Opcode::BuildTuple => (Ins::BuildTuple(usize::from(u16_at(ip + 1))), ip + 3),
         Opcode::UnpackSequence => (Ins::Unpack(usize::from(u8_at(ip + 1))), ip + 2),
+        Opcode::ListAppend => (Ins::ListAppend(usize::from(u8_at(ip + 1))), ip + 2),
+        Opcode::LiftToTop => (Ins::Lift(usize::from(u8_at(ip + 1))), ip + 2),
         Opcode::GetIter => (Ins::GetIter, ip + 1),
         Opcode::BinarySubscr => (Ins::Subscript, ip + 1),
         Opcode::CallBuiltinFunction if (u8_at(ip + 1), u8_at(ip + 2)) == (BuiltinsFunctions::Ord as u8, 1) => {
@@ -1722,7 +1739,9 @@ fn native_iterator(request: &Request<'_>, cfg: &Cfg) -> Iterating {
         .is_some_and(|ip| matches!(cfg.instructions.get(&ip), Some((Ins::Unpack(2), _))) && !cfg.leaders.contains(&ip));
     match request.iterator {
         Iterating::Sequence(None) => Iterating::Other,
-        Iterating::Pairs(..) | Iterating::Lazy(..) if !unpacked => Iterating::Other,
+        Iterating::Pairs(..) | Iterating::Lazy(..) | Iterating::Counted(_) if !unpacked => Iterating::Other,
+        // Their items are read in place, which needs the layout of a `Value`.
+        Iterating::Lazy(..) | Iterating::Counted(_) if value_layout().is_none() => Iterating::Other,
         other => other,
     }
 }
@@ -1908,6 +1927,8 @@ struct Unit<'a> {
     slots: Vec<SlotInfo>,
     /// How many of `slots` belong to the region and are loaded into registers at entry.
     region_slots: usize,
+    /// The local index a region's code uses for the bottom of its operand stack.
+    stack_local: usize,
     exits: Vec<Exit>,
     sites: Vec<Site>,
     /// What each region slot held when the unit was compiled.
@@ -1931,6 +1952,7 @@ impl<'a> Unit<'a> {
             module,
             slots: Vec::new(),
             region_slots: 0,
+            stack_local: usize::MAX,
             exits: Vec::new(),
             sites: Vec::new(),
             observed: Vec::new(),
@@ -2051,6 +2073,8 @@ impl<'a> Unit<'a> {
             });
         }
         self.region_slots = cfg.slots.len();
+        // A `for` loop's iterator is the first value of the region's stack.
+        self.stack_local = self.request.stack_top.saturating_sub(usize::from(cfg.for_iter));
         let mut builder_ctx = FunctionBuilderContext::new();
         let fb = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
         let mode = Mode::Region {
@@ -2578,9 +2602,10 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     fn instruction(&mut self, ip: usize, ins: Ins, next: usize) -> Result<(), Reject> {
         // Only tests against `None` and of truth work on a value of several possible types.
         let operands = match ins {
-            Ins::Dup | Ins::Store(_) | Ins::Neg | Ins::Pos | Ins::Invert => 1,
+            Ins::Dup | Ins::Store(_) | Ins::Neg | Ins::Pos | Ins::Invert | Ins::ListAppend(_) => 1,
             Ins::Dup2 | Ins::Rot2 | Ins::Binary(_) | Ins::Subscript => 2,
             Ins::Rot3 | Ins::StoreSubscript => 3,
+            Ins::Lift(below) => below + 1,
             Ins::Call(count) | Ins::BuildTuple(count) | Ins::CallMethod(count) | Ins::CallAttr(_, count) => count,
             _ => 0,
         };
@@ -2665,6 +2690,22 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 _ => self.exit_here()?,
             },
             Ins::Step => self.leave()?,
+            Ins::Load(SlotRef::Local(local)) if self.stack_index(local).is_some() => {
+                // A comprehension variable: a copy of a value already on the operand stack.
+                let index = self.stack_index(local).unwrap_or_default();
+                match self.live()?.get(index).cloned() {
+                    Some(value) if value.is_plain() => self.push(value),
+                    _ => self.leave()?,
+                }
+            }
+            Ins::ListAppend(depth) => self.list_append(depth)?,
+            Ins::Lift(below) => {
+                let stack = self.live()?;
+                match stack.len().checked_sub(below + 1) {
+                    Some(start) if stack[start..].iter().all(StackValue::is_plain) => stack[start..].rotate_left(1),
+                    _ => self.leave()?,
+                }
+            }
             Ins::Load(slot) => self.load(slot)?,
             Ins::Store(slot) => self.store(slot)?,
             Ins::Callable(slot, name) => self.callable(slot, name)?,
@@ -3128,6 +3169,109 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         }
     }
 
+    /// Reads the next item of source `which` of the `zip` or `enumerate` the region iterates
+    /// and returns it with the source's index after it, which the caller stores.
+    fn lazy_item(&mut self, which: usize, ty: Ty) -> Result<(StackValue, Ssa), Reject> {
+        let (Some(layout), base) = (value_layout(), Compiled::LAZY + 3 * which) else {
+            return Err("no value layout");
+        };
+        let expected = layout.tag_of(ty).ok_or("not a type read in place")?;
+        let index = load_word(&mut self.fb, self.scratch, Ty::Int, base + 2);
+        let len = load_word(&mut self.fb, self.scratch, Ty::Int, base + 1);
+        let spent = self.fb.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, index, len);
+        self.guard(spent)?;
+        let items = load_word(&mut self.fb, self.scratch, Ty::Int, base);
+        let size = i64::try_from(size_of::<Value>()).unwrap_or_default();
+        let offset = self.fb.ins().imul_imm_s(index, size);
+        let address = self.fb.ins().iadd(items, offset);
+        let value = self.load_item(layout, address, ty, expected)?;
+        Ok((StackValue::Value(ty, value), self.fb.ins().iadd_imm_s(index, 1)))
+    }
+
+    /// The operand-stack position a region's code calls local `local`, when that is above
+    /// the region's base: comprehension variables stay on the stack and load as locals.
+    fn stack_index(&self, local: u16) -> Option<usize> {
+        match self.mode {
+            Mode::Region { .. } => usize::from(local).checked_sub(self.unit.stack_local),
+            Mode::Direct { .. } => None,
+        }
+    }
+
+    /// Appends `item` to the list in `slot`; `false`, with nothing emitted, for an item
+    /// native code cannot box.
+    fn append(&mut self, slot: usize, item: &StackValue) -> Result<bool, Reject> {
+        let Some((tag, bits, len)) = self.boxable(item) else {
+            return Ok(false);
+        };
+        // A number goes straight into the list's spare room, when the VM reported any.
+        let inline = match (item, value_layout()) {
+            (StackValue::Value(ty, value), Some(layout)) if layout.tag_of(*ty).is_some() => Some((layout, *ty, *value)),
+            _ => None,
+        };
+        let (call, done) = (self.fb.create_block(), self.fb.create_block());
+        if let Some((layout, ty, value)) = inline {
+            let word = Compiled::slot_word(slot);
+            let count = load_word(&mut self.fb, self.scratch, Ty::Int, word + 1);
+            let room = load_word(&mut self.fb, self.scratch, Ty::Int, word + 2);
+            let full = self.fb.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, count, room);
+            let write = self.fb.create_block();
+            self.fb.ins().brif(full, call, &[], write, &[]);
+            self.fb.switch_to_block(write);
+            let items = load_word(&mut self.fb, self.scratch, Ty::Int, word);
+            let size = i64::try_from(size_of::<Value>()).unwrap_or_default();
+            let offset = self.fb.ins().imul_imm_s(count, size);
+            let address = self.fb.ins().iadd(items, offset);
+            self.store_item(layout, address, ty, value);
+            let count = self.fb.ins().iadd_imm_s(count, 1);
+            store_word(&mut self.fb, self.scratch, Ty::Int, count, word + 1);
+            let pending = self.fb.ins().iconst(I64, 1);
+            store_word(&mut self.fb, self.scratch, Ty::Int, pending, Compiled::PENDING);
+            self.fb.ins().jump(done, &[]);
+            self.fb.set_cold_block(call);
+        } else {
+            self.fb.ins().jump(call, &[]);
+        }
+        self.fb.switch_to_block(call);
+        let slot = self.fb.ins().iconst(I64, i64::try_from(slot).unwrap_or_default());
+        let address = self.unit.request.helpers.list_append as usize;
+        let status = self.call_helper(address, &[self.scratch, slot, tag, bits, len]);
+        // Not a list any more, or out of memory: the interpreter redoes the instruction.
+        self.guard(status)?;
+        self.reload_iterator();
+        self.fb.ins().jump(done, &[]);
+        self.fb.switch_to_block(done);
+        Ok(true)
+    }
+
+    /// A comprehension's `ListAppend`: the list is `depth` values below the item, on the
+    /// operand stack under the region, where the VM reads it like a local.
+    fn list_append(&mut self, depth: usize) -> Result<(), Reject> {
+        let item = self.top()?;
+        let below = self.live()?.len().saturating_sub(2);
+        // Above the region's base the list would be one the region built itself.
+        let local = (self.unit.stack_local + below)
+            .checked_sub(depth)
+            .filter(|local| *local < self.unit.stack_local && matches!(self.mode, Mode::Region { .. }))
+            .and_then(|local| u16::try_from(local).ok());
+        let slot = local.and_then(|local| {
+            let slot = SlotRef::Local(local);
+            let Observed::List(elem) = (self.unit.request.observe)(Query::Slot(slot)) else {
+                return None;
+            };
+            let index = self.unit.guarded(slot, SlotKind::Sequence, false)?;
+            self.unit.slots[index].elem = elem;
+            self.unit.slots[index].list = true;
+            Some(index)
+        });
+        match slot {
+            Some(slot) if self.append(slot, &item)? => {
+                self.pop()?;
+                Ok(())
+            }
+            _ => self.leave(),
+        }
+    }
+
     /// The method `name` of `receiver`, if native code can call it.
     fn resolve_method(&mut self, name: StringId, receiver: &StackValue) -> Result<Option<Method>, Reject> {
         let method = match (self.unit.request.interns.static_string(name), receiver.clone()) {
@@ -3214,15 +3358,9 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     ) -> Result<Option<StackValue>, Reject> {
         let result = match (method, receiver, args) {
             (Method::Append, StackValue::Sequence(slot), [item]) => {
-                let Some((tag, bits, len)) = self.boxable(item) else {
+                if !self.append(slot, item)? {
                     return Ok(None);
-                };
-                let slot = self.fb.ins().iconst(I64, i64::try_from(slot).unwrap_or_default());
-                let address = self.unit.request.helpers.list_append as usize;
-                let status = self.call_helper(address, &[self.scratch, slot, tag, bits, len]);
-                // Not a list any more, or out of memory: the interpreter redoes the call.
-                self.guard(status)?;
-                self.reload_iterator();
+                }
                 let none = zero(&mut self.fb, Ty::None);
                 StackValue::Value(Ty::None, none)
             }
@@ -4538,23 +4676,33 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     return Ok(());
                 }
                 if let Mode::Region {
-                    iterator: Iterating::Lazy(first, second),
+                    iterator: iterator @ (Iterating::Lazy(..) | Iterating::Counted(_)),
                     ..
                 } = self.mode
                 {
-                    let address = self.unit.request.helpers.lazy_pair as usize;
-                    let tags = self.call_helper(address, &[self.scratch]);
-                    // Spent, or not a pair of these types: the interpreter takes this step.
-                    let expected = 16 * type_tag(first) + type_tag(second);
-                    let unexpected = self.fb.ins().icmp_imm_s(IntCC::NotEqual, tags, expected);
-                    self.guard(unexpected)?;
-                    let pair = [
-                        StackValue::Value(first, load_word(&mut self.fb, self.scratch, first, Compiled::TEMP)),
-                        StackValue::Value(
-                            second,
-                            load_word(&mut self.fb, self.scratch, second, Compiled::TEMP_LEN),
-                        ),
-                    ];
+                    // A source spent, or an item of another type: the interpreter takes this
+                    // step, with nothing advanced since the indexes are stored last.
+                    let pair = match iterator {
+                        Iterating::Lazy(first, second) => {
+                            let (first, first_next) = self.lazy_item(0, first)?;
+                            let (second, second_next) = self.lazy_item(1, second)?;
+                            store_word(&mut self.fb, self.scratch, Ty::Int, first_next, Compiled::LAZY + 2);
+                            store_word(&mut self.fb, self.scratch, Ty::Int, second_next, Compiled::LAZY + 5);
+                            [first, second]
+                        }
+                        Iterating::Counted(item) => {
+                            let count = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::LAZY + 5);
+                            // The count after `i64::MAX` is a long int.
+                            let last = self.fb.ins().icmp_imm_s(IntCC::Equal, count, i64::MAX);
+                            self.guard(last)?;
+                            let (item, next) = self.lazy_item(0, item)?;
+                            store_word(&mut self.fb, self.scratch, Ty::Int, next, Compiled::LAZY + 2);
+                            let counted = self.fb.ins().iadd_imm_s(count, 1);
+                            store_word(&mut self.fb, self.scratch, Ty::Int, counted, Compiled::LAZY + 5);
+                            [StackValue::Value(Ty::Int, count), item]
+                        }
+                        _ => return Err("not a lazy iterator"),
+                    };
                     // `native_iterator` checked that the next instruction unpacks it.
                     self.push(StackValue::Tuple(Rc::new(pair)));
                     return Ok(());

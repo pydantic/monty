@@ -42,7 +42,6 @@ static HELPERS: Helpers = Helpers {
     dict_store,
     site,
     pair_item,
-    lazy_pair,
     random_next,
     module_call,
     list_store,
@@ -189,6 +188,7 @@ impl VM<'_> {
                 kind,
                 interns: self.interns,
                 iterator: self.iterator_state().0,
+                stack_top: self.jit.bottom.saturating_sub(self.jit.base),
                 observe: &|query| self.observe(query),
                 helpers: &HELPERS,
             })
@@ -356,10 +356,7 @@ impl VM<'_> {
             }
             HeapReadOutput::TupleIterator(iter) => iter.get(self.heap).native_state(),
             HeapReadOutput::Itertools(_) => {
-                return match self.lazy_pair(*id) {
-                    Some(pair) => (Iterating::Lazy(pair.types.0, pair.types.1), [0; 3]),
-                    None => other,
-                };
+                return (self.lazy_iterating(*id), [0; 3]);
             }
             HeapReadOutput::StringIterator(iter) => {
                 return match iter.get(self.heap).native_suffix(self) {
@@ -505,6 +502,7 @@ impl VM<'_> {
                 return false;
             }
         }
+        self.fill_room(compiled, scratch);
         if compiled.iterator != Iterating::Other {
             let (iterating, [next, remaining, step]) = self.iterator_state();
             // Any range suits code compiled for a range; a sequence must yield the same type next.
@@ -514,6 +512,7 @@ impl VM<'_> {
             scratch[Compiled::ITER_NEXT] = next;
             scratch[Compiled::ITER_REMAINING] = remaining;
             scratch[Compiled::ITER_STEP] = step;
+            self.load_lazy(compiled, scratch, true);
         }
         true
     }
@@ -642,10 +641,58 @@ impl VM<'_> {
                 let address = ptr::from_ref(dict).expose_provenance().cast_signed() as i64;
                 Some((address, i64::try_from(dict.len()).unwrap_or(0)))
             }
-            (SlotKind::Sequence, data) if !info.list || matches!(data, HeapData::List(_)) => {
-                self.sequence_items(*id).map(slice_words)
-            }
+            (SlotKind::Sequence, data) if !info.list || matches!(data, HeapData::List(_)) => self.items_words(*id),
             _ => None,
+        }
+    }
+
+    /// The list in a container slot native code may call list methods on.
+    fn slot_list(&self, info: &SlotInfo) -> Option<HeapId> {
+        match self.slot_value(info.slot) {
+            Some(Value::Ref(id)) if info.list && matches!(self.heap.get(*id), HeapData::List(_)) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Writes, for each list native code may append to, the item count its buffer has room
+    /// for: native code appends numbers up to it without a call. A list two slots hold gets
+    /// 0, since each slot has its own count.
+    fn fill_room(&self, compiled: &Compiled, scratch: &mut [i64]) {
+        let lists: SmallVec<[(usize, HeapId); 8]> = compiled
+            .containers
+            .iter()
+            .filter_map(|index| Some((*index, self.slot_list(&compiled.slots[*index])?)))
+            .collect();
+        for (index, id) in &lists {
+            let shared = lists.iter().filter(|(_, other)| other == id).count() > 1;
+            let room = match self.heap.get(*id) {
+                HeapData::List(list) if !shared => i64::try_from(list.native_buffer().2).unwrap_or(0),
+                _ => 0,
+            };
+            scratch[Compiled::slot_word(*index) + 2] = room;
+        }
+    }
+
+    /// Makes each list take in the items native code appended after its last one, which
+    /// [`Compiled::PENDING`] reports: the slot's count word is then ahead of the list's length.
+    fn sync_appends(&mut self, compiled: &Compiled, scratch: &[i64]) {
+        for index in &compiled.containers {
+            let word = Compiled::slot_word(*index);
+            let (Some(id), Ok(count)) = (
+                self.slot_list(&compiled.slots[*index]),
+                usize::try_from(scratch[word + 1]),
+            ) else {
+                continue;
+            };
+            let HeapReadOutput::List(list) = self.heap.read(id) else {
+                continue;
+            };
+            let (_, len, capacity) = list.get(self.heap).native_buffer();
+            if len < count && count <= capacity && scratch[word + 2] != 0 {
+                // SAFETY: native code appends only below the room the VM reported, which was
+                // this list's capacity, and writes a number, bool or `None` for each item.
+                unsafe { list.get_mut(self.heap).native_items_mut().set_len(count) };
+            }
         }
     }
 
@@ -683,6 +730,9 @@ impl VM<'_> {
                 (scratch[word], scratch[word + 1]) = words;
             }
         }
+        self.fill_room(compiled, scratch);
+        // A source may be a list that grew; native code holds the indexes.
+        self.load_lazy(compiled, scratch, false);
         if let Iterating::Sequence(_) | Iterating::Pairs(..) = compiled.iterator {
             let (_, [_, remaining, step]) = self.iterator_state();
             scratch[Compiled::ITER_REMAINING] = remaining;
@@ -709,6 +759,10 @@ impl VM<'_> {
     /// Every new value is built before any slot is replaced: a string native code holds may
     /// borrow from the old value of a slot this writes.
     fn apply_scratch(&mut self, compiled: &Compiled, exit: usize, scratch: &[i64]) {
+        if scratch[Compiled::PENDING] != 0 {
+            self.sync_appends(compiled, scratch);
+        }
+        self.flush_lazy(compiled, scratch);
         // SAFETY: `scratch` belongs to the call `run_native` is applying.
         unsafe { arena(scratch) }.remember_copies();
         let mut stored: SmallVec<[(SlotRef, Value); 8]> = SmallVec::new();
@@ -914,7 +968,13 @@ unsafe fn context<'a, 'h>(scratch: *mut i64) -> (&'a mut VM<'h>, &'a Compiled, &
     unsafe {
         let compiled = &*ptr::with_exposed_provenance::<Compiled>(address(*scratch.add(Compiled::UNIT)));
         let vm = &mut *ptr::with_exposed_provenance_mut::<VM<'h>>(address(*scratch.add(Compiled::VM)));
-        (vm, compiled, slice::from_raw_parts_mut(scratch, compiled.scratch_len()))
+        let scratch = slice::from_raw_parts_mut(scratch, compiled.scratch_len());
+        // Before the helper reads any list: native code may have appended to one.
+        if scratch[Compiled::PENDING] != 0 {
+            vm.sync_appends(compiled, scratch);
+            scratch[Compiled::PENDING] = 0;
+        }
+        (vm, compiled, scratch)
     }
 }
 
@@ -935,17 +995,21 @@ unsafe fn unit<'a>(scratch: *mut i64) -> (&'a Compiled, &'a mut [i64]) {
 /// Performs site `index` of the running unit for native code, see [`Site`].
 extern "C" fn site(scratch: *mut i64, index: i64) -> i64 {
     // SAFETY: native code passes the scratch pointer it was called with.
-    let (vm, compiled, _) = unsafe { context(scratch) };
+    let (vm, compiled, words) = unsafe { context(scratch) };
     let index = usize::try_from(index).unwrap_or(usize::MAX);
     compiled.count_site(index);
     let Some(site) = compiled.sites.get(index) else {
         return SITE_REFUSED;
     };
+    // Code the site runs sees the `zip` or `enumerate` where native code left it.
+    vm.flush_lazy(compiled, words);
     let status = vm.site(scratch, compiled, site);
+    // SAFETY: the site has returned, so nothing else refers to the scratch words.
+    let (vm, compiled, words) = unsafe { context(scratch) };
+    // Any site may have advanced that iterator or rebound a module: a store does the
+    // latter, and so can code a step runs.
+    vm.load_lazy(compiled, words, true);
     if status == SITE_DONE || status == SITE_EXHAUSTED {
-        // Any site may have rebound a module: a store does, and so can code a step runs.
-        // SAFETY: the site has returned, so nothing else refers to the scratch words.
-        let (vm, compiled, words) = unsafe { context(scratch) };
         vm.refresh_modules(compiled, words);
     }
     status
@@ -1010,6 +1074,14 @@ extern "C" fn pair_item(scratch: *mut i64, items: *const Value, len: i64, index:
     }
 }
 
+/// Where a list or tuple iterator that a `zip` or `enumerate` draws from stands.
+#[derive(Clone, Copy)]
+struct SourceCursor {
+    iterator: HeapId,
+    sequence: HeapId,
+    index: usize,
+}
+
 /// A number, bool or `None` as the type and word native code holds it as.
 fn native_word(value: &Value) -> Option<(Ty, i64)> {
     match value {
@@ -1019,51 +1091,6 @@ fn native_word(value: &Value) -> Option<(Ty, i64)> {
         Value::None => Some((Ty::None, 0)),
         _ => None,
     }
-}
-
-/// The next item of a `zip` or `enumerate` source, see [`VM::source_item`].
-struct SourceItem {
-    ty: Ty,
-    word: i64,
-    /// The source iterator and the index it has after yielding the item.
-    cursor: (HeapId, usize),
-}
-
-/// The next pair of a `zip` or `enumerate`, see [`VM::lazy_pair`].
-struct LazyPair {
-    types: (Ty, Ty),
-    words: (i64, i64),
-    /// An `enumerate`'s index after this pair.
-    count: Option<i64>,
-    /// The source iterators to advance, with their new indexes.
-    sources: [Option<(HeapId, usize)>; 2],
-}
-
-/// Advances the `zip` or `enumerate` the native loop iterates, which is the value below the
-/// native code's part of the stack: the pair goes to `TEMP` and `TEMP_LEN`.
-///
-/// Returns the pair's type tags as [`pair_item`] does, or -1 with nothing advanced.
-extern "C" fn lazy_pair(scratch: *mut i64) -> i64 {
-    // SAFETY: native code passes the scratch pointer it was called with.
-    let (vm, _, scratch) = unsafe { context(scratch) };
-    let id = match vm.jit.bottom.checked_sub(1).and_then(|top| vm.stack.get(top)) {
-        Some(Value::Ref(id)) => *id,
-        _ => return -1,
-    };
-    let Some(pair) = vm.lazy_pair(id) else {
-        return -1;
-    };
-    for (iterator, index) in pair.sources.into_iter().flatten() {
-        vm.set_source_index(iterator, index);
-    }
-    if let Some(count) = pair.count
-        && let HeapReadOutput::Itertools(iter) = vm.heap.read(id)
-        && let ItertoolsIter::Enumerate(enumerate) = iter.get_mut(vm.heap)
-    {
-        enumerate.set_native_index(count);
-    }
-    (scratch[Compiled::TEMP], scratch[Compiled::TEMP_LEN]) = pair.words;
-    16 * type_tag(pair.types.0) + type_tag(pair.types.1)
 }
 
 /// Looks an int or string key up in the dict in `slots[slot]`: the value goes to `TEMP` and
@@ -1368,10 +1395,10 @@ impl VM<'_> {
         }
     }
 
-    /// The pair the `zip` or `enumerate` at `id` yields next, when native code can take it:
-    /// a `zip` of two list or tuple iterators or an `enumerate` of one, none of them spent,
-    /// with items that are numbers, bools or `None`.
-    fn lazy_pair(&self, id: HeapId) -> Option<LazyPair> {
+    /// The list or tuple iterators the `zip` or `enumerate` at `id` draws from, each as the
+    /// iterator, its sequence and its index, and an `enumerate`'s count: a `zip` of two such
+    /// iterators or an `enumerate` of one with an `int` count.
+    fn lazy_sources(&self, id: HeapId) -> Option<([Option<SourceCursor>; 2], Option<i64>)> {
         let HeapData::Itertools(iter) = self.heap.get(id) else {
             return None;
         };
@@ -1380,34 +1407,24 @@ impl VM<'_> {
                 let [first, second] = zip.native_sources() else {
                     return None;
                 };
-                let (first, second) = (self.source_item(first)?, self.source_item(second)?);
-                Some(LazyPair {
-                    types: (first.ty, second.ty),
-                    words: (first.word, second.word),
-                    count: None,
-                    sources: [Some(first.cursor), Some(second.cursor)],
-                })
+                Some((
+                    [Some(self.source_cursor(first)?), Some(self.source_cursor(second)?)],
+                    None,
+                ))
             }
             ItertoolsIter::Enumerate(enumerate) => {
                 let (source, index) = enumerate.native_state();
                 let Value::Int(index) = *index else {
                     return None;
                 };
-                let item = self.source_item(source)?;
-                Some(LazyPair {
-                    types: (Ty::Int, item.ty),
-                    words: (index, item.word),
-                    count: Some(index.checked_add(1)?),
-                    sources: [Some(item.cursor), None],
-                })
+                Some(([Some(self.source_cursor(source)?), None], Some(index)))
             }
             _ => None,
         }
     }
 
-    /// The next item of a list or tuple iterator as a native word, and where the iterator
-    /// stands after yielding it.
-    fn source_item(&self, source: &Value) -> Option<SourceItem> {
+    /// Where a list or tuple iterator stands.
+    fn source_cursor(&self, source: &Value) -> Option<SourceCursor> {
         let Value::Ref(iterator) = *source else {
             return None;
         };
@@ -1416,12 +1433,96 @@ impl VM<'_> {
             HeapData::TupleIterator(iter) => iter.native_state(),
             _ => return None,
         };
-        let (ty, word) = native_word(self.sequence_items(sequence)?.get(index)?)?;
-        Some(SourceItem {
-            ty,
-            word,
-            cursor: (iterator, index + 1),
+        Some(SourceCursor {
+            iterator,
+            sequence,
+            index,
         })
+    }
+
+    /// What native code iterates for the `zip` or `enumerate` at `id`: its next pair must be
+    /// numbers, bools or `None`, read from sources that are not spent.
+    fn lazy_iterating(&self, id: HeapId) -> Iterating {
+        let Some((sources, count)) = self.lazy_sources(id) else {
+            return Iterating::Other;
+        };
+        let next = |source: Option<SourceCursor>| {
+            let source = source?;
+            native_word(self.sequence_items(source.sequence)?.get(source.index)?).map(|(ty, _)| ty)
+        };
+        match (next(sources[0]), next(sources[1]), count) {
+            (Some(first), Some(second), None) => Iterating::Lazy(first, second),
+            (Some(item), None, Some(count)) if count < i64::MAX => Iterating::Counted(item),
+            _ => Iterating::Other,
+        }
+    }
+
+    /// The `zip` or `enumerate` a region compiled for one iterates, with its sources.
+    fn region_lazy(&self, compiled: &Compiled) -> Option<(HeapId, [Option<SourceCursor>; 2], Option<i64>)> {
+        if !matches!(compiled.iterator, Iterating::Lazy(..) | Iterating::Counted(_)) {
+            return None;
+        }
+        let Some(Value::Ref(id)) = self.jit.bottom.checked_sub(1).and_then(|top| self.stack.get(top)) else {
+            return None;
+        };
+        let (sources, count) = self.lazy_sources(*id)?;
+        Some((*id, sources, count))
+    }
+
+    /// Writes the [`Compiled::LAZY`] words: the items and length of each source, and with
+    /// `indexes` where each iterator stands and an `enumerate`'s count. A source that is
+    /// gone gets a length of 0, so native code leaves at its next step.
+    fn load_lazy(&self, compiled: &Compiled, scratch: &mut [i64], indexes: bool) {
+        if !matches!(compiled.iterator, Iterating::Lazy(..) | Iterating::Counted(_)) {
+            return;
+        }
+        let lazy = self.region_lazy(compiled);
+        for which in 0..2 {
+            let base = Compiled::LAZY + 3 * which;
+            let source = lazy.and_then(|(_, sources, _)| sources[which]);
+            let words = source.and_then(|source| self.items_words(source.sequence));
+            (scratch[base], scratch[base + 1]) = words.unwrap_or((0, 0));
+            if indexes {
+                scratch[base + 2] = source.map_or(0, |source| i64::try_from(source.index).unwrap_or(i64::MAX));
+            }
+        }
+        if let (true, Some((_, _, Some(count)))) = (indexes, lazy) {
+            scratch[Compiled::LAZY + 5] = count;
+        }
+    }
+
+    /// Moves the sources of the region's `zip` or `enumerate`, and an `enumerate`'s count, to
+    /// where native code advanced them in the [`Compiled::LAZY`] words.
+    fn flush_lazy(&mut self, compiled: &Compiled, scratch: &[i64]) {
+        let Some((id, sources, count)) = self.region_lazy(compiled) else {
+            return;
+        };
+        for (which, source) in sources.into_iter().enumerate() {
+            if let (Some(source), Ok(index)) = (source, usize::try_from(scratch[Compiled::LAZY + 3 * which + 2])) {
+                self.set_source_index(source.iterator, index);
+            }
+        }
+        if count.is_some()
+            && let HeapReadOutput::Itertools(iter) = self.heap.read(id)
+            && let ItertoolsIter::Enumerate(enumerate) = iter.get_mut(self.heap)
+        {
+            enumerate.set_native_index(scratch[Compiled::LAZY + 5]);
+        }
+    }
+
+    /// The address and count of the items of a list, tuple or named tuple; a list's address
+    /// is its buffer's, which native code appends numbers into.
+    fn items_words(&self, id: HeapId) -> Option<(i64, i64)> {
+        match self.heap.get(id) {
+            HeapData::List(list) => {
+                let (items, len, _) = list.native_buffer();
+                Some((
+                    items.expose_provenance().cast_signed() as i64,
+                    i64::try_from(len).unwrap_or(0),
+                ))
+            }
+            _ => self.sequence_items(id).map(slice_words),
+        }
     }
 
     /// Moves a list or tuple iterator to `index`.
