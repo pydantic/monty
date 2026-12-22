@@ -95,17 +95,9 @@ objects except `tee`, which is a plain function — so `isinstance(x, count)`,
 
 ## Infinite iterators and the eager builtins
 
-`enumerate()` is eager in Monty: it drains its source into a list rather than returning a lazy iterator.
-Applied to an infinite `itertools` iterator it therefore never returns until a resource limit trips:
-
-```python test="skip"
-import itertools
-
-enumerate(itertools.count())
-```
-
-`zip()` is also eager, but stops at the shortest input, so `zip(itertools.count(), 'ab')` stays bounded.
-See [builtins.md](builtins.md) for the other consequences of eager iteration.
+`reversed()` is eager in Monty: it builds a list rather than returning a lazy iterator.
+`enumerate()` and `zip()` are lazy, so `enumerate(itertools.count())` returns at once.
+See [builtins.md](builtins.md) for the consequences of eager iteration.
 
 ## Resource limits
 

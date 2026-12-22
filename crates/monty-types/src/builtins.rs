@@ -53,6 +53,7 @@ pub enum BuiltinsFunctions {
     // dict - handled by Type enum
     // Dir,
     Divmod = 5,
+    // Legacy bytecode operand; new programs resolve enumerate as a type.
     Enumerate = 6,
     // Legacy bytecode operand; new programs resolve filter as a type.
     Filter = 7,
@@ -100,6 +101,7 @@ pub enum BuiltinsFunctions {
     // tuple - handled by Type enum
     Type = 30,
     // Vars,
+    // Legacy bytecode operand; new programs resolve zip as a type.
     Zip = 31,
     // __import__ - not planned
     // These codes were assigned after the original alphabetical block.
