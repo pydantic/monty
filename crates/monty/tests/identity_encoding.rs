@@ -44,6 +44,11 @@ fn inline_identities_keep_legacy_numbers() {
             "type(iter(''))",
             "type(map(abs, ()))",
             "type(filter(None, ()))",
+            "type(reversed(()))",
+            "type(reversed([]))",
+            "type(reversed({}))",
+            "type(reversed({}.items()))",
+            "type(reversed({}.values()))",
             "datetime.date",
             "datetime.datetime",
             "datetime.time",
@@ -124,6 +129,7 @@ fn inline_identities_keep_legacy_numbers() {
             // Old bytecode can still name the builtin function rather than the constructor type.
             "map" => "legacy_map",
             "filter" => "legacy_filter",
+            "reversed" => "legacy_reversed",
             "FrozenInstanceError" => "dataclasses.FrozenInstanceError",
             "asyncio.exceptions.InvalidStateError" => "asyncio.InvalidStateError",
             "io.UnsupportedOperation" => "unsupported_operation",
@@ -145,6 +151,7 @@ fn inline_identities_keep_legacy_numbers() {
             "serialization_error".to_owned(),
             "legacy_map".to_owned(),
             "legacy_filter".to_owned(),
+            "legacy_reversed".to_owned(),
         ],
         CompileOptions::default(),
     )
@@ -154,6 +161,7 @@ fn inline_identities_keep_legacy_numbers() {
         MontyObject::type_object(MontyType::Exception(ExcType::PydanticSerializationError)),
         MontyObject::builtin_function(BuiltinsFunctions::Map),
         MontyObject::builtin_function(BuiltinsFunctions::Filter),
+        MontyObject::builtin_function(BuiltinsFunctions::Reversed),
     ])
     .unwrap();
     assert_snapshot!(result.to_string());

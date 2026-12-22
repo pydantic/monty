@@ -3720,3 +3720,41 @@ sources = [
         serde_json::json!({})
     );
 }
+
+#[test]
+fn repl_suspendable_reversed_protocols() {
+    let (repl, _) = init_repl(
+        r"
+class Hook:
+    def __reversed__(self):
+        ext_fn('reversed')
+        return iter([42])
+
+class Sequence:
+    def __len__(self):
+        ext_fn('len')
+        return 3
+
+    def __getitem__(self, index):
+        ext_fn('getitem', index)
+        if index == 1:
+            raise IndexError('early end')
+        return index
+",
+    );
+    let progress = repl.feed_start(
+        "assert list(reversed(Hook())) == [42]\nitems = reversed(Sequence())\nassert list(items) == [2]\nassert next(items, 99) == 99\n42",
+        vec![],
+        PrintWriter::Disabled,
+    ).unwrap();
+    let (_, value) = resume_iteration_events(
+        progress,
+        [
+            ("reversed", vec![]),
+            ("len", vec![]),
+            ("getitem", vec![2]),
+            ("getitem", vec![1]),
+        ],
+    );
+    assert_eq!(value, MontyObject::int(42));
+}

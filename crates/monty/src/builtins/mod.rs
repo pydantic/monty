@@ -38,7 +38,7 @@ mod ord;
 mod pow;
 mod print;
 mod repr;
-mod reversed;
+pub(crate) mod reversed;
 mod round;
 mod setattr;
 mod sorted;
@@ -192,7 +192,7 @@ impl BuiltinsFunctionsExt for BuiltinsFunctions {
             Self::Pow => pow::builtin_pow(vm, args),
             Self::Print => print::builtin_print(vm, args),
             Self::Repr => repr::builtin_repr(vm, args),
-            Self::Reversed => reversed::builtin_reversed(vm, args),
+            Self::Reversed => return reversed::builtin_reversed(vm, args),
             Self::Round => round::builtin_round(vm, args),
             Self::Delattr => return delattr::builtin_delattr(vm, args),
             Self::Setattr => return setattr::builtin_setattr(vm, args),

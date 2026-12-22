@@ -24,6 +24,7 @@ use crate::{
         iter::builtin_iter,
         map::builtin_map,
         object::{Object, builtin_object},
+        reversed::builtin_reversed,
         type_::builtin_type,
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
@@ -485,6 +486,13 @@ impl Type {
             Self::ByteArray => 182,
             Self::ByteArrayIterator => 183,
             Self::BufferError => 184,
+            Self::Reversed => 187,
+            Self::ListReverseIterator => 188,
+            Self::DictReverseKeyIterator => 189,
+            Self::DictReverseItemIterator => 190,
+            Self::DictReverseValueIterator => 191,
+            Self::DequeReverseIterator => 192,
+            Self::LongRangeIterator => 193,
         }
     }
 
@@ -1410,6 +1418,35 @@ native_types! {
         .sync_iterable()
         .attrs(IteratorMethods::TABLE),
     BufferError("BufferError", Exception).builtin().exc(ExcType::BufferError),
+    Reversed("reversed")
+        .iterator()
+        .attrs(IteratorMethods::TABLE)
+        .builtin()
+        .ctor(Constructor::Call(builtin_reversed)),
+    ListReverseIterator("list_reverseiterator")
+        .iterator()
+        .attrs(IteratorMethods::TABLE)
+        .sync_iterable(),
+    DictReverseKeyIterator("dict_reversekeyiterator")
+        .iterator()
+        .attrs(IteratorMethods::TABLE)
+        .sync_iterable(),
+    DictReverseItemIterator("dict_reverseitemiterator")
+        .iterator()
+        .attrs(IteratorMethods::TABLE)
+        .sync_iterable(),
+    DictReverseValueIterator("dict_reversevalueiterator")
+        .iterator()
+        .attrs(IteratorMethods::TABLE)
+        .sync_iterable(),
+    DequeReverseIterator("_collections._deque_reverse_iterator")
+        .iterator()
+        .attrs(IteratorMethods::TABLE)
+        .sync_iterable(),
+    LongRangeIterator("longrange_iterator")
+        .iterator()
+        .attrs(IteratorMethods::TABLE)
+        .sync_iterable(),
 }
 
 #[cfg(test)]
@@ -1543,6 +1580,7 @@ mod tests {
             }
         }
         assert_eq!(Type::callable_from_u8(17), Some(Type::ByteArray));
-        assert_eq!(Type::callable_from_u8(18), None);
+        assert_eq!(Type::callable_from_u8(18), Some(Type::Reversed));
+        assert_eq!(Type::callable_from_u8(19), None);
     }
 }

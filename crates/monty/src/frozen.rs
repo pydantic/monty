@@ -20,8 +20,8 @@ use crate::{
     prepare::prepare_with_existing_names,
     truthiness,
     types::{
-        bytes, deque, descriptor, dict, forward_ref, generic_alias, io::bytes_io, iter, list, lru_cache, map_filter,
-        set, tuple,
+        bytes, deque, descriptor, dict, forward_ref, generic_alias, io::bytes_io, iter, itertools::reverse, list,
+        lru_cache, map_filter, set, tuple,
     },
 };
 
@@ -77,6 +77,8 @@ pub(crate) enum FrozenFunction {
     /// Search a filter's source for its next accepted item.
     #[serde(rename = "builtins.filter_next")]
     FilterNext,
+    ReverseInit,
+    ReverseNext,
     /// Return a default when a suspendable iterator is exhausted.
     #[serde(rename = "builtins.next_default")]
     NextDefault,
@@ -196,6 +198,8 @@ impl FrozenFunction {
             Self::MapNext => map_filter::MAP_NEXT_SOURCE,
             Self::FilterInit => map_filter::FILTER_INIT_SOURCE,
             Self::FilterNext => map_filter::FILTER_NEXT_SOURCE,
+            Self::ReverseInit => reverse::REVERSE_INIT_SOURCE,
+            Self::ReverseNext => reverse::REVERSE_NEXT_SOURCE,
             Self::ReSub => re::SUB_SOURCE,
         };
         let mut globals = NameMap::new();
@@ -225,7 +229,7 @@ impl FrozenFunction {
 
 /// Native primitives passed directly to internal Python functions.
 /// These identities and their signatures are part of the captured bytecode's ABI.
-#[monty_macros::explicit_discriminants(checksum = 0x8811_4b42_f7aa_d708)]
+#[monty_macros::explicit_discriminants(checksum = 0x19d6_ba25_5041_e28e)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::Display)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum FrozenFunctions {
@@ -277,6 +281,9 @@ pub(crate) enum FrozenFunctions {
     BindTruthHook = 26,
     /// Invoke a bound truth hook, treating `None` as an opt-out.
     InvokeBoolHook = 27,
+    BuildReverse = 33,
+    ReverseGetItem = 34,
+    ReverseAdvance = 35,
 }
 
 /// Dispatches private helpers using the same argument ownership rules as public natives.
@@ -306,6 +313,9 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
         | FrozenFunctions::ValidateIndex => truthiness::call_helper(function, args, vm),
         FrozenFunctions::BuildMap => map_filter::build_map(args, vm).map(CallResult::Value),
         FrozenFunctions::BuildFilter => map_filter::build_filter(args, vm).map(CallResult::Value),
+        FrozenFunctions::BuildReverse => reverse::build(args, vm).map(CallResult::Value),
+        FrozenFunctions::ReverseGetItem => reverse::call_getitem(args, vm),
+        FrozenFunctions::ReverseAdvance => reverse::advance(args, vm).map(CallResult::Value),
         FrozenFunctions::EndForIter => vm.end_for_iter(args),
         FrozenFunctions::MapLengthError => map_filter::map_length_error(args, vm).map(CallResult::Value),
     }

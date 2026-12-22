@@ -298,6 +298,56 @@ assert list(reversed('abc')) == ['c', 'b', 'a']
 # reversed range
 assert list(reversed(range(1, 4))) == [3, 2, 1]
 
+items = [1, 2, 3]
+backwards = reversed(items)
+assert type(backwards).__name__ == 'list_reverseiterator'
+assert iter(backwards) is backwards
+items[2] = 9
+items.append(99)
+assert next(backwards) == 9
+assert list(backwards) == [2, 1]
+assert next(backwards, None) is None
+assert list(reversed('aé𝄞')) == ['𝄞', 'é', 'a']
+
+mapping = {'a': 1, 'b': 2, 'c': 3}
+del mapping['b']
+backwards = reversed(mapping.items())
+assert type(backwards).__name__ == 'dict_reverseitemiterator'
+mapping['c'] = 4
+assert next(backwards) == ('c', 4)
+assert next(backwards) == ('a', 1)
+
+
+class ReverseHook:
+    def __reversed__(self):
+        return iter([3, 2, 1])
+
+
+class ReverseByIndex:
+    def __len__(self):
+        return 3
+
+    def __getitem__(self, index):
+        if index == 1:
+            raise IndexError('end')
+        return index
+
+
+assert list(reversed(ReverseHook())) == [3, 2, 1]
+assert list(reversed(ReverseByIndex())) == [2]
+
+
+class ReverseWithoutLength:
+    def __getitem__(self, index):
+        return index
+
+
+try:
+    reversed(ReverseWithoutLength())
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "object of type 'ReverseWithoutLength' has no len()"
+
 # === enumerate() ===
 # Basic enumerate operations
 assert list(enumerate(['a', 'b', 'c'])) == [(0, 'a'), (1, 'b'), (2, 'c')]

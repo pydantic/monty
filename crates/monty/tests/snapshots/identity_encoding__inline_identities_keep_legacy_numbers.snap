@@ -136,6 +136,11 @@ type(iter(b'')): 2115242
 type(iter('')): 2115178
 type(map(abs, ())): 542400554
 type(filter(None, ())): 542408746
+type(reversed(())): 542597162
+type(reversed([])): 542605354
+type(reversed({})): 542613546
+type(reversed({}.items())): 542621738
+type(reversed({}.values())): 542629930
 datetime.date: 2113866
 datetime.datetime: 2113898
 datetime.time: 2115978

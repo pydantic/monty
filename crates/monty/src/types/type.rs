@@ -273,7 +273,7 @@ pub(crate) fn bind_init_subclass(class: Value, hook: Value, heap: &Heap) -> Valu
 /// The types the `CallBuiltinType` opcode can name, indexed by operand.
 ///
 /// Append-only: the index is a bytecode operand persisted in dumps.
-const CALLABLE_TYPES: [Type; 18] = [
+const CALLABLE_TYPES: [Type; 19] = [
     Type::Bool,
     Type::Int,
     Type::Float,
@@ -292,6 +292,7 @@ const CALLABLE_TYPES: [Type; 18] = [
     Type::Map,
     Type::Filter,
     Type::ByteArray,
+    Type::Reversed,
 ];
 
 /// `float(x=0.0, /)`: numeric coercion, then string or buffer parsing.

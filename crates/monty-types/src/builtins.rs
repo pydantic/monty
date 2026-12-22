@@ -87,6 +87,7 @@ pub enum BuiltinsFunctions {
     // Property,
     // range - handled by Type enum
     Repr = 24,
+    // Legacy bytecode operand; new programs resolve reversed as a type.
     Reversed = 25,
     Round = 26,
     // set - handled by Type enum
