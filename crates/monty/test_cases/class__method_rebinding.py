@@ -224,3 +224,27 @@ class Q:
 
 q = Q()
 assert [q.m(), q.m()] == ['cached', 'cached']
+
+
+# === A data descriptor added to a base after warm reads and writes ===
+class DBase:
+    pass
+
+
+class DLeaf(DBase):
+    pass
+
+
+d = DLeaf()
+for i in range(3):
+    d.x = i
+    assert d.x == i
+stored = []
+DBase.x = property(lambda self: 'prop', lambda self, v: stored.append(v))
+assert d.x == 'prop'
+d.x = 5
+assert stored == [5]
+
+# replacing the descriptor with a plain value exposes the instance value again
+DBase.x = 'plain'
+assert d.x == 2

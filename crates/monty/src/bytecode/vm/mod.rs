@@ -7,6 +7,7 @@ mod async_exec;
 mod attr;
 mod binary;
 mod call;
+mod class_lookup_cache;
 mod collections;
 mod compare;
 mod context_manager;
@@ -22,7 +23,6 @@ pub(crate) use iteration::compile_iteration_catcher;
 mod lazy_import;
 use lazy_import::LazyBinding;
 pub(crate) use lazy_import::LazyImports;
-mod method_cache;
 mod module_cache;
 mod module_finder;
 mod namespace;
@@ -35,10 +35,10 @@ use std::{hint::cold_path, mem, sync::Arc};
 
 pub(crate) use attr::PendingLookupEffect;
 pub(crate) use call::CallResult;
+pub(crate) use class_lookup_cache::ClassLookupCache;
 pub(crate) use collections::unpack_exact;
 use exceptions::CaughtException;
 pub(crate) use execution_state::ExecutionState;
-pub(crate) use method_cache::{CachedMethod, MethodCache};
 pub(crate) use module_cache::ModuleCache;
 pub(crate) use module_finder::PendingImport;
 use monty_types::{InvalidInputError, MontyObject, MontyUuid, OsFunctionCall, PrintWriter, ResourceError, SourceRange};
@@ -901,9 +901,9 @@ pub struct VM<'h> {
     /// `call_sync_function`, so one shared buffer is safe under recursion.
     namespace_scratch: Vec<Value>,
 
-    /// Method lookups on user classes, keyed by class version and name.
+    /// Attribute lookups through user classes' MROs, keyed by class version and name.
     /// Holds no references, so it needs no cleanup and is never dumped.
-    pub(crate) method_cache: MethodCache,
+    pub(crate) class_lookup_cache: ClassLookupCache,
     /// Remaining native stack budget for `evaluate_function`, partials and callable-instance dispatch.
     /// Not serialized: nested runs cannot suspend, and callable wrappers release their
     /// charge before returning a suspending `CallResult`. Checked by [`Self::snapshot`].
@@ -967,7 +967,7 @@ impl<'h> VM<'h> {
             list_iteration_steps: 0,
             frozen_frame_depth: 0,
             namespace_scratch: Vec::new(),
-            method_cache: MethodCache::default(),
+            class_lookup_cache: ClassLookupCache::default(),
             run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
             re_pattern_cache: RePatternCache::default(),
             random: &mut state.random,
@@ -1050,7 +1050,7 @@ impl<'h> VM<'h> {
             list_iteration_steps: 0,
             frozen_frame_depth: current_frozen_depth,
             namespace_scratch: Vec::new(),
-            method_cache: MethodCache::default(),
+            class_lookup_cache: ClassLookupCache::default(),
             // Always default value at a restore boundary — see the `run_reentry_depth` field doc.
             run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
             re_pattern_cache: RePatternCache::default(),

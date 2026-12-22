@@ -176,6 +176,21 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
     resolve_instance_with(id, name, vm, |class_id| class_dunder(class_id, name, vm))
 }
 
+/// [`resolve_instance`] for an attribute name, using the VM's class lookup cache when the name is interned.
+pub(crate) fn resolve_instance_attr<'a, 'h>(
+    id: HeapId,
+    attr: &'a PyStr<'h>,
+    vm: &'a VM<'h>,
+) -> AttributeResolution<'a> {
+    let name = attr.as_str(vm);
+    match attr {
+        PyStr::Interned(name_id) => resolve_instance_with(id, name, vm, |class_id| {
+            vm.class_lookup_cache.lookup(class_id, *name_id, vm)
+        }),
+        _ => resolve_instance(id, name, vm),
+    }
+}
+
 /// [`resolve_instance`] with the MRO lookup supplied by the caller, so a cached member can stand in for it.
 ///
 /// `class_member` must return what `class_dunder` would for the instance's class.
@@ -229,6 +244,18 @@ pub(crate) fn resolve_instance_with<'a>(
                 AttributeResolution::ObjectMethod(f, implicit_receiver(name, id, class_id))
             }),
         }
+    }
+}
+
+/// [`data_member`] for an attribute name, using the VM's class lookup cache when the name is interned.
+pub(crate) fn data_member_attr<'h>(class: HeapId, attr: &PyStr<'h>, vm: &VM<'h>) -> Option<Value> {
+    match attr {
+        PyStr::Interned(name_id) if !class_descriptor_free(class, vm) => vm
+            .class_lookup_cache
+            .lookup(class, *name_id, vm)
+            .filter(|member| is_data(member, vm))
+            .map(|member| member.clone_with_heap(vm.heap)),
+        _ => data_member(class, attr.as_str(vm), vm),
     }
 }
 
@@ -469,7 +496,7 @@ pub(crate) fn set_attr<'h>(object: &Value, name: &PyStr<'h>, value: Value, vm: &
         }
     }
     if let Some(class) = descriptor_class(object, vm)
-        && let Some(member) = data_member(class, name.as_str(vm), vm)
+        && let Some(member) = data_member_attr(class, name, vm)
     {
         defer_drop!(member, vm);
         return mutate(member, object, Some(value.clone_with_heap(vm.heap)), vm);

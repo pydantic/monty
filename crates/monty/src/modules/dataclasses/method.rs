@@ -400,6 +400,9 @@ pub(crate) fn is_generated_init(value: &Value, vm: &VM<'_>) -> bool {
 /// Every instance assignment passes through here, so it is one namespace lookup
 /// for a plain class.
 pub(crate) fn frozen_assignment_error(class_id: HeapId, name: &Value, vm: &mut VM<'_>) -> Option<RunError> {
+    // Every instance write lands here, so rule out the common case through the lookup cache first.
+    let setattr = vm.interns.intern_static(StaticStrings::DunderSetattr);
+    vm.class_lookup_cache.lookup(class_id, setattr, vm)?;
     generated_method(class_id, "__setattr__", vm)?;
     Some(match frozen_field_error("assign to", name, vm) {
         Ok(error) | Err(error) => error,

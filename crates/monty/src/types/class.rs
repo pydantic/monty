@@ -74,7 +74,7 @@ pub(crate) struct Class {
     /// User-defined members remain candidates because their types can acquire setter/deleter hooks.
     #[serde(default)]
     data_descriptor_free: bool,
-    /// Process-unique identity tag that keys the VM's `MethodCache`.
+    /// Process-unique identity tag that keys the VM's `ClassLookupCache`.
     /// Not dumped: a restored class draws a fresh tag.
     #[serde(skip, default = "next_class_version")]
     version: u64,
@@ -85,13 +85,13 @@ static NEXT_CLASS_VERSION: AtomicU64 = AtomicU64::new(1);
 
 /// Draws a class tag no other class, past or present, has held.
 ///
-/// Uniqueness lets the method cache hold raw ids without refcounts: a freed
+/// Uniqueness lets the class lookup cache hold raw ids without refcounts: a freed
 /// class's tag can never match a live one.
 fn next_class_version() -> u64 {
     NEXT_CLASS_VERSION.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Counts writes to any class namespace, invalidating every cached method lookup.
+/// Counts writes to any class namespace, invalidating every cached class lookup.
 ///
 /// One global counter rather than a tag per class: a write to a base must
 /// invalidate lookups cached on every subclass, and bases do not know their subclasses.
@@ -102,7 +102,7 @@ pub(crate) fn namespace_epoch() -> u64 {
     NAMESPACE_EPOCH.load(Ordering::Relaxed)
 }
 
-/// Invalidates cached method lookups after a class namespace write.
+/// Invalidates cached class lookups after a class namespace write.
 ///
 /// Runs after the write, since storing a key may run user `__eq__` code
 /// that fills the cache from the old contents.
@@ -152,7 +152,7 @@ impl Class {
         }
     }
 
-    /// This class's `MethodCache` key.
+    /// This class's `ClassLookupCache` key.
     #[must_use]
     pub(crate) fn version(&self) -> u64 {
         self.version
