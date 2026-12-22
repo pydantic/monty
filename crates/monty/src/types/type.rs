@@ -13,7 +13,7 @@ use super::native::Constructor;
 pub use super::native::Type;
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::BuiltinsFunctions,
+    builtins::{Builtins, BuiltinsFunctions, type_},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -33,8 +33,29 @@ use crate::{
 };
 
 #[monty_macros::pyattrs]
-impl PyAttrs<'_> for Type {
-    type Receiver = ();
+impl<'h> PyAttrs<'h> for Type {
+    type Receiver = PyValue<'h>;
+
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        type_::builtin_type_new(vm, args)
+    }
+
+    #[pyclassmethod(DunderPrepare)]
+    #[expect(clippy::unnecessary_wraps, reason = "native classmethod signature")]
+    fn __prepare__(_name: StaticStrings, _cls: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        args.drop_with(vm);
+        Ok(CallResult::Value(Value::allocate(super::Dict::new(), vm.heap)))
+    }
+
+    #[pymethod(DunderCall)]
+    fn __call__<'h>(receiver: &mut PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        match receiver {
+            PyValue::Class(class) => class.default_call(args, vm),
+            PyValue::Builtin(Builtins::Type(ty)) => ty.call(vm, args),
+            other => other.py_call(args, vm),
+        }
+    }
 
     #[pyvalue(Mro)]
     fn mro_function(_: &mut VM<'_>) -> Value {
@@ -225,7 +246,22 @@ impl Type {
             }
             // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
             "__init_subclass__" => bind_init_subclass(Value::from(self), self.class_constant(attr, vm)?, vm.heap),
-            _ => py_attrs::read_class_member(self, attr, vm)?,
+            // `type`'s own methods bind to the class; `type` defines no accessors that could fail.
+            _ => {
+                if let Some(value) = py_attrs::read_class_member(self, attr, vm) {
+                    value
+                } else {
+                    let class = Value::from(self);
+                    defer_drop!(class, vm);
+                    match py_attrs::read_member(Self::Type, attr, class, vm)? {
+                        Ok(value) => value,
+                        Err(error) => {
+                            error.drop_with(vm);
+                            return None;
+                        }
+                    }
+                }
+            }
         })
     }
 

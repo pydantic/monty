@@ -44,3 +44,17 @@ class Custom:
 
 
 assert Custom.__new__(Custom, 42).x == 42
+
+
+class Meta(type):
+    pass
+
+
+new_class = super(Meta, Meta).__new__
+assert new_class is Meta.__new__ is type.__new__
+assert new_class.__self__ is type
+assert new_class.__module__ is None
+assert new_class.__qualname__ == 'type.__new__'
+assert type(new_class) is type(len)
+assert not hasattr(new_class, '__get__')
+assert type(new_class(Meta, 'Created', (), {})) is Meta

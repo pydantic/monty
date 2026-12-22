@@ -795,14 +795,9 @@ isolated = true
 "test.test_string.test_string.TestTemplate.test_unicode_values" = "Monty does not provide string.Template."
 
 [suites."test_super.py".exclude]
-"test.test_super.TestSuper.test___class___delayed" = "Monty does not dispatch custom metaclass __new__."
 "test.test_super.TestSuper.test___class___modification_multithreaded" = "Monty does not provide threading."
 "test.test_super.TestSuper.test___class___mro" = "Monty does not dispatch custom metaclass mro."
-"test.test_super.TestSuper.test___class___new" = "Monty does not dispatch custom metaclass __new__."
-"test.test_super.TestSuper.test___classcell___expected_behaviour" = "Requires custom metaclass __new__ and function closure cells."
-"test.test_super.TestSuper.test___classcell___missing" = "Requires custom metaclass __new__ to discard the class cell."
-"test.test_super.TestSuper.test___classcell___overwrite" = "Requires custom metaclass __new__ to replace the class cell."
-"test.test_super.TestSuper.test___classcell___wrong_cell" = "Requires custom metaclass __new__ to reuse the class cell."
+"test.test_super.TestSuper.test___classcell___expected_behaviour" = "Monty does not expose function closure cells."
 "test.test_super.TestSuper.test_cell_as_self" = "Monty does not expose function closure cells."
 "test.test_super.TestSuper.test_pickling" = "Monty does not provide pickle."
 "test.test_super.TestSuper.test_reassigned_new" = "Monty does not expose a class's __dict__, and this test uses CPython's internal specialization threshold."

@@ -69,14 +69,16 @@ A plain function defined as `__class_getitem__` in the class body becomes a clas
     user-defined exception classes yet (see [exceptions.md](exceptions.md)).
 - **`super` uses the actual type of its receiver.** Unlike CPython, it does not fall back to a receiver's overridden `__class__` attribute.
     Unbound `super` objects do not act as descriptors when stored on a class, and `super.__get__` is not exposed.
-- **Some custom metaclass hooks raise `NotImplementedError`.**
-    A custom `__prepare__` raises before the class body runs.
-    Class allocation rejects metaclasses that override `__new__`, `__init__` or `mro`.
-    Calling a class rejects an override of `__call__` on its metaclass.
-    Apart from class subscription, Monty ignores metaclass operator overrides.
+- **Default class creation raises `NotImplementedError` for metaclasses that override `__init__` or `mro`.**
+    A custom `__new__` can avoid both checks by returning an unrelated object without calling `type.__new__`.
+    Apart from class subscription and calls, Monty ignores metaclass operator overrides.
     Ordinary class attribute lookup does not expose arbitrary metaclass attributes.
     When an ordinary class's `__new__` returns a class object, Monty returns it directly.
     CPython may run its metaclass's `__init__` when the result is an instance of the class being called.
+- **`type.__call__` reports `method_descriptor`.**
+    Its bound form reports `builtin_function_or_method`.
+    CPython reports `wrapper_descriptor` and `method-wrapper`, respectively.
+    Calling the unbound descriptor with a missing or invalid receiver raises `TypeError` with different wording.
 - **Callable factories used as metaclasses raise `NotImplementedError`** before the class body runs.
 - **`**kwargs` unpacking in a class header raises `NotImplementedError`** at parse time.
 - **`__bases__` cannot be reassigned**: `Foo.__bases__ = (...)` and
@@ -88,9 +90,9 @@ A plain function defined as `__class_getitem__` in the class body becomes a clas
     `__new__`, `__init_subclass__` and `__setattr__` come from `object`; its
     other dunders (`__repr__`, `__eq__`, `__hash__`, ...) raise `AttributeError`
     when looked up explicitly (`object.__repr__`, `Foo.__eq__`).
-- **`__new__` and `__init_subclass__` cannot suspend**: they run to completion
-    synchronously, so one that calls an external/OS function raises rather than
-    yielding to the host. `__init__` still can.
+- **An ordinary class's `__new__` and `__init_subclass__` run synchronously.**
+    Calling an external or OS function from either hook raises an exception.
+    Instance `__init__` and metaclass `__new__` can suspend.
 
 ## Dynamic class creation — `type(name, bases, dict)`
 
@@ -424,7 +426,6 @@ every construction request. Divergences:
 ## What does NOT exist for user code
 
 - Subclassing native types and exceptions (see "Inheritance" above).
-- Custom class namespace preparation (see "Inheritance" above).
 - `__slots__`.
 - Abstract base classes (`abc.ABC`, `@abstractmethod`).
 - **Classes are barely introspectable**: `__dict__` and `dir()` are
@@ -487,15 +488,12 @@ every construction request. Divergences:
     class-variable values, method parameter defaults, lambda parameter
     defaults, and a nested class's decorators, base classes, or keyword
     arguments (rejected at parse time). In CPython the walrus target becomes a
-    class member (`class C: x = (y := 5)` gives `C.y`); Monty's class-namespace
-    assembly only records directly-assigned names, so the syntax is reserved
-    rather than silently dropping the binding. A walrus inside a lambda *body*
+    class member (`class C: x = (y := 5)` gives `C.y`). A walrus inside a lambda *body*
     (`f = lambda: (z := 1)`) or a nested class's method body binds in that
     inner scope and works. A walrus in a comprehension in the class body is also
     rejected (CPython rejects that too, but as a `SyntaxError` with different
     wording).
-- **Implicit class attributes are not all bound during the class body.** For example, `del __module__` raises
-    `NameError`, where CPython deletes the binding.
+- Monty does not add `__static_attributes__` or `__classdictcell__` to any class namespace.
 
 ## `object`
 
