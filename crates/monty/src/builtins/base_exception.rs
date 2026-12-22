@@ -12,7 +12,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, ExceptionArgs, PyException, RunResult},
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapReadOutput},
     py_attrs::PyAttrs,
-    types::{Dict, OwnedTypeRef, Type, TypeRef},
+    types::{OwnedTypeRef, Type, TypeRef},
     value::Value,
 };
 
@@ -241,15 +241,7 @@ pub(crate) fn builtin_base_exception_new(vm: &mut VM<'_>, args: ArgValues) -> Ru
         .unwrap_or(ExcType::BaseException);
 
     let exc_args = ExceptionArgs::from_values(pos_vec, vm);
-    let mut exc = PyException::from_parts(type_ref.to_owned_ref(vm.heap), exc_type, exc_args);
-    // Mark `StopIteration`/`SystemExit` instances built via `__new__` as having
-    // an empty attribute dict so `.value`/`.code` return `None` until `__init__` runs
-    // (distinguishing them from legacy dumps whose `attrs` is `None`).
-    if Type::from(exc_type).is_subclass_of(Type::StopIteration) || Type::from(exc_type).is_subclass_of(Type::SystemExit)
-    {
-        // drop-lint: ignore drop std::option::Option<types::dict::Dict> -- freshly constructed PyException has attrs: None
-        exc.attrs = Some(Dict::new());
-    }
+    let exc = PyException::from_parts(type_ref.to_owned_ref(vm.heap), exc_type, exc_args);
     let heap_id = vm.heap.allocate(HeapData::Exception(Box::new(exc)));
     Ok(Value::Ref(heap_id))
 }

@@ -4108,35 +4108,10 @@ impl<'h> HeapObjectRead<'h, PyException> {
                     return Some(CallResult::Value(BoundMethod::allocate(self_val, member, vm.heap)));
                 }
                 if name_str == "value" && Type::from(exc_type).is_subclass_of(Type::StopIteration) {
-                    let value = if exc.attrs.is_some() {
-                        Value::None
-                    } else {
-                        exc.stop_iteration_value(vm)
-                    };
-                    return Some(CallResult::Value(value));
+                    return Some(CallResult::Value(Value::None));
                 }
                 if name_str == "code" && Type::from(exc_type).is_subclass_of(Type::SystemExit) {
-                    let code = if exc.attrs.is_some() {
-                        Value::None
-                    } else {
-                        match &exc.args {
-                            ExceptionArgs::OneValue(v) => v.clone_with_heap(vm.heap),
-                            ExceptionArgs::OneStr(s) => Value::from_str(s.as_str(), vm.heap),
-                            ExceptionArgs::Tuple(id) => match vm.heap.get(*id) {
-                                HeapData::Tuple(t) => match t.as_slice() {
-                                    [] => Value::None,
-                                    [single] => single.clone_with_heap(vm.heap),
-                                    _ => {
-                                        vm.heap.inc_ref(*id);
-                                        Value::Ref(*id)
-                                    }
-                                },
-                                _ => Value::None,
-                            },
-                            ExceptionArgs::Empty => Value::None,
-                        }
-                    };
-                    return Some(CallResult::Value(code));
+                    return Some(CallResult::Value(Value::None));
                 }
                 if (name_str == "name" || name_str == "obj")
                     && Type::from(exc_type).is_subclass_of(Type::AttributeError)
