@@ -1,5 +1,5 @@
 use std::{
-    cell::OnceCell,
+    cell::{Cell, OnceCell},
     convert::Infallible,
     fmt::Write,
     iter::once,
@@ -67,6 +67,7 @@ pub(crate) struct Class {
     /// stable across restores.
     uuid: Option<MontyUuid>,
     /// No member needs descriptor-hook dispatch; native function binding is handled separately.
+    /// Always false for a class with a user-defined base; [`Self::descriptor_hints`] covers those.
     /// Missing hints in older dumps default to false, retaining full precedence checks.
     #[serde(default)]
     descriptor_free: bool,
@@ -78,7 +79,47 @@ pub(crate) struct Class {
     /// Not dumped: a restored class draws a fresh tag.
     #[serde(skip)]
     version: OnceCell<u64>,
+    /// Hints for this class's own namespace alone, scanned on first use and
+    /// narrowed before each write. Not dumped: a restored class rescans.
+    #[serde(skip)]
+    own_hints: Cell<Option<DescriptorHints>>,
+    /// Hints for the whole MRO and the namespace epoch they were derived at.
+    #[serde(skip)]
+    mro_hints: Cell<Option<(u64, DescriptorHints)>>,
 }
+
+/// Whether attribute access through a class can skip descriptor checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DescriptorHints {
+    /// No member needs descriptor-hook dispatch.
+    pub descriptor_free: bool,
+    /// No member can be a data descriptor.
+    pub data_descriptor_free: bool,
+}
+
+impl DescriptorHints {
+    /// Hints for a namespace holding only `value`.
+    fn of(value: &Value, heap: &Heap) -> Self {
+        Self {
+            descriptor_free: !descriptor::may_be_descriptor(value, heap),
+            data_descriptor_free: !descriptor::may_be_data_descriptor(value, heap),
+        }
+    }
+
+    /// Hints holding for both namespaces.
+    fn and(self, other: Self) -> Self {
+        Self {
+            descriptor_free: self.descriptor_free && other.descriptor_free,
+            data_descriptor_free: self.data_descriptor_free && other.data_descriptor_free,
+        }
+    }
+}
+
+/// Hints for an empty namespace.
+const NO_DESCRIPTORS: DescriptorHints = DescriptorHints {
+    descriptor_free: true,
+    data_descriptor_free: true,
+};
 
 /// Source of [`Class::version`] tags.
 static NEXT_CLASS_VERSION: AtomicU64 = AtomicU64::new(1);
@@ -149,6 +190,8 @@ impl Class {
             descriptor_free,
             data_descriptor_free,
             version: OnceCell::new(),
+            own_hints: Cell::new(None),
+            mro_hints: Cell::new(None),
         }
     }
 
@@ -158,14 +201,53 @@ impl Class {
         *self.version.get_or_init(next_class_version)
     }
 
-    /// No stored member can require descriptor-hook dispatch without a namespace write.
-    pub(crate) fn descriptor_free(&self) -> bool {
-        self.descriptor_free
+    /// Whether any member of this class or its ancestors can need descriptor dispatch.
+    ///
+    /// A class without a user-defined base keeps exact persisted hints. Otherwise a base
+    /// can gain a descriptor after the subclass exists, so the hints are the conjunction of
+    /// every class's own hints, rederived whenever any class namespace has been written.
+    pub(crate) fn descriptor_hints(&self, heap: &Heap) -> DescriptorHints {
+        if !self.mro.iter().any(|base| matches!(base, TypeRef::Class(_))) {
+            return DescriptorHints {
+                descriptor_free: self.descriptor_free,
+                data_descriptor_free: self.data_descriptor_free,
+            };
+        }
+        let epoch = namespace_epoch();
+        if let Some((at, hints)) = self.mro_hints.get()
+            && at == epoch
+        {
+            return hints;
+        }
+        let hints = self.mro.iter().fold(self.own_hints(heap), |hints, base| match base {
+            TypeRef::Class(id) => match heap.get(*id) {
+                HeapData::Class(base) => hints.and(base.own_hints(heap)),
+                _ => hints,
+            },
+            TypeRef::Native(_) => hints,
+        });
+        self.mro_hints.set(Some((epoch, hints)));
+        hints
     }
 
-    /// No stored member can become a data descriptor without a namespace write.
-    pub(crate) fn data_descriptor_free(&self) -> bool {
-        self.data_descriptor_free
+    /// Hints for this class's own namespace, scanning it on first use.
+    fn own_hints(&self, heap: &Heap) -> DescriptorHints {
+        self.own_hints.get().unwrap_or_else(|| {
+            let hints = self.namespace.iter().fold(NO_DESCRIPTORS, |hints, (_, value)| {
+                hints.and(DescriptorHints::of(value, heap))
+            });
+            self.own_hints.set(Some(hints));
+            hints
+        })
+    }
+
+    /// Narrows the hints before `value` is stored in this namespace.
+    ///
+    /// Scans first if needed, so a lookup that runs during the store cannot rescan the
+    /// namespace without `value` and miss it. Replacing or removing a member never widens them.
+    fn narrow_hints(&self, value: &Value, heap: &Heap) {
+        let hints = self.own_hints(heap).and(DescriptorHints::of(value, heap));
+        self.own_hints.set(Some(hints));
     }
 
     /// Boundary identity of the class, generated and stored on first use so
@@ -285,6 +367,7 @@ impl<'h> HeapReadMut<'h, Class> {
         if descriptor::may_be_data_descriptor(&value, vm.heap) {
             self.get_mut(vm.heap).data_descriptor_free = false;
         }
+        self.get(vm.heap).narrow_hints(&value, vm.heap);
         match name.as_str(vm) {
             Some("__bases__" | "__class__") => {
                 [name, value].drop_with(vm);
@@ -326,6 +409,7 @@ impl<'h> HeapReadMut<'h, Class> {
         if descriptor::may_be_data_descriptor(&value, heap) {
             self.get_mut(heap).data_descriptor_free = false;
         }
+        self.get(heap).narrow_hints(&value, heap);
         let previous = self.namespace_mut().set_interned_str(name, value, heap, interns);
         bump_namespace_epoch();
         previous

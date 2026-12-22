@@ -745,3 +745,99 @@ grandchild.late = 'stored'
 HookBase.late = property(lambda self: 'inherited')
 assert grandchild.late == 'inherited'
 assert getattr(grandchild, 'late') == 'inherited'
+
+
+# === Subclass fast paths see descriptors added to a base later ===
+class HintBase:
+    pass
+
+
+class HintMid(HintBase):
+    pass
+
+
+class HintLeaf(HintMid):
+    pass
+
+
+leaf = HintLeaf()
+for i in range(3):
+    leaf.x = i
+    assert leaf.x == i
+writes = []
+HintBase.x = property(lambda self: 'base', lambda self, value: writes.append(('base', value)))
+leaf.x = 10
+assert leaf.x == 'base'
+assert writes == [('base', 10)]
+
+# an intermediate class's descriptor shadows the base's
+HintMid.x = property(lambda self: 'mid', lambda self, value: writes.append(('mid', value)))
+leaf.x = 11
+assert leaf.x == 'mid'
+assert writes == [('base', 10), ('mid', 11)]
+
+# a plain value on the leaf class hides the descriptors below it
+# and the value stored before the descriptors appeared is visible again
+HintLeaf.x = 'plain'
+assert leaf.x == 2
+leaf.x = 12
+assert leaf.x == 12
+
+
+# === A user descriptor's class gaining __set__ makes it a data descriptor ===
+class LateHook:
+    def __get__(self, obj, owner):
+        return 'hook'
+
+
+class LateOwner:
+    y = LateHook()
+
+
+class LateChild(LateOwner):
+    pass
+
+
+late = LateChild()
+late.y = 'stored'
+assert late.y == 'stored'
+setter_calls = []
+LateHook.__set__ = lambda self, obj, value: setter_calls.append(value)
+assert late.y == 'hook'
+late.y = 'again'
+assert setter_calls == ['again']
+
+
+# === A subclass defined after its base already has a descriptor ===
+class EarlyBase:
+    z = property(lambda self: 'early')
+
+
+class EarlyChild(EarlyBase):
+    pass
+
+
+early = EarlyChild()
+assert early.z == 'early'
+try:
+    early.z = 1
+    assert False, 'expected AttributeError'
+except AttributeError as exc:
+    assert str(exc) == "property 'z' of 'EarlyChild' object has no setter"
+
+
+# === Writes to unrelated classes do not change subclass results ===
+class Counted:
+    count = 0
+
+
+class CountedChild(Counted):
+    pass
+
+
+obj = CountedChild()
+for i in range(5):
+    Counted.count += 1
+    obj.v = i
+    assert obj.v == i
+assert Counted.count == 5

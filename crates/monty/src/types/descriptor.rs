@@ -127,7 +127,7 @@ pub(crate) fn may_be_data_descriptor(value: &Value, heap: &Heap) -> bool {
 
 /// Whether namespace values can be read without checking descriptor hooks.
 pub(crate) fn class_descriptor_free(class: HeapId, vm: &VM<'_>) -> bool {
-    matches!(vm.heap.get(class), HeapData::Class(class) if class.descriptor_free())
+    matches!(vm.heap.get(class), HeapData::Class(class) if class.descriptor_hints(vm.heap).descriptor_free)
 }
 
 /// Selection without executing Python; the owning object keeps borrowed members alive.
@@ -208,7 +208,8 @@ pub(crate) fn resolve_instance_with<'a>(
         unreachable!("instance owns its class")
     };
     let stored = instance.attrs().get_by_str(name, vm.heap, vm.interns);
-    if (class.descriptor_free() || class.data_descriptor_free())
+    let hints = class.descriptor_hints(vm.heap);
+    if (hints.descriptor_free || hints.data_descriptor_free)
         && let Some(value) = stored
     {
         return AttributeResolution::Value(value);
@@ -220,7 +221,7 @@ pub(crate) fn resolve_instance_with<'a>(
         "__module__" => class.namespace().get_by_str(name, vm.heap, vm.interns),
         _ => class_member(class_id),
     };
-    let getter = !class.descriptor_free() && member.is_some_and(|member| has_get(member, vm));
+    let getter = !hints.descriptor_free && member.is_some_and(|member| has_get(member, vm));
     // A setter alone never overrides a read; only a data descriptor with a getter does.
     if getter
         && let Some(member) = member
