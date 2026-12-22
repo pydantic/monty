@@ -1927,7 +1927,7 @@ class Iterator:
 #[test]
 fn repl_native_iteration_needs_no_additional_frame() {
     let (mut repl, _) = init_repl(
-        "def consume():\n    it = iter([42])\n    assert next(it) == 42\n    assert next(it, None) is None\n    assert [x for x in map(abs, range(-2, 1))][0] == 2\n    assert list(iter([1]))[0] == 1\n    assert [x for x in filter(None, [0, 1])][0] == 1\n    assert len(list(iter(range(1)))) == 1\n    return 42",
+        "def consume():\n    it = iter([42])\n    assert next(it) == 42\n    assert next(it, None) is None\n    assert [x for x in map(abs, range(-2, 1))][0] == 2\n    assert list(iter([1]))[0] == 1\n    assert [x for x in filter(None, [0, 1])][0] == 1\n    assert len(list(iter(range(1)))) == 1\n    assert sorted([2, 1], reverse=False)[0] == 1\n    return 42",
     );
     *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_recursion_depth(1));
     assert_eq!(feed_run_print(&mut repl, "consume()").unwrap(), MontyObject::int(42));

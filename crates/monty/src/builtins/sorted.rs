@@ -49,7 +49,12 @@ pub fn builtin_sorted(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult>
         return Err(ExcType::type_error_expected_exact("sorted", 1, pos_count));
     }
     let iterable = pos_iter.next().expect("checked pos_count == 1");
-    if kwargs.is_empty() && iterable.py_type(vm).is_sync_iterable() {
+    // A boolean reverse flag needs no Python truth hook. Leave keyword validation
+    // to the normal sort binder, after the iterable has been collected.
+    if iterable.py_type(vm).is_sync_iterable()
+        && (kwargs.is_empty()
+            || kwargs.len() == 1 && matches!(kwargs.get("reverse", vm.heap, vm.interns), Some(Value::Bool(_))))
+    {
         return sorted_sync(iterable, kwargs, vm).map(CallResult::Value);
     }
     let mut fields = TupleVec::with_capacity(kwargs.len() * 2);

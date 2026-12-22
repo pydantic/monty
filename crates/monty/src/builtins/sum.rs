@@ -6,13 +6,11 @@ use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
-    heap::DropGuard,
-    modules::ModuleFunctions,
+    heap::{DropGuard, DropWithContext},
     py_value::PyValue,
     types::{Complex, PyTrait, Tuple, Type},
     value::Value,
@@ -41,17 +39,19 @@ pub fn builtin_sum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     if iterable.py_type(vm).is_sync_iterable() {
         return sum_sync(vm, iterable, start).map(CallResult::Value);
     }
+    // A bad start must raise only after acquiring the iterator. For valid starts,
+    // a for loop acquires it exactly once and advances it directly in the VM.
+    let invalid_start = rejected_start(&start, vm).is_some();
     vm.call_frozen_exact(
         FrozenFunction::Sum,
         [
             iterable,
             start,
-            Value::Builtin(Builtins::Type(Type::Iterator)),
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-            Value::Builtin(Builtins::Type(Type::StopIteration)),
-            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::SumStart)),
-            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::SumPush)),
-            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::SumFinish)),
+            Value::Bool(invalid_start),
+            Value::from(Type::Iterator),
+            Value::from(FrozenFunctions::SumStart),
+            Value::from(FrozenFunctions::SumPush),
+            Value::from(FrozenFunctions::SumFinish),
         ],
     )
 }
@@ -82,13 +82,20 @@ fn sum_sync(vm: &mut VM<'_>, iterable: Value, start: Value) -> RunResult<Value> 
     Ok(acc_guard.into_inner())
 }
 
-fn validate_start(start: &Value, vm: &VM<'_>) -> RunResult<()> {
+fn rejected_start(start: &Value, vm: &VM<'_>) -> Option<(&'static str, &'static str)> {
     match start.py_type(vm).native() {
-        Some(Type::Str) => Err(ExcType::type_error_sum_start("strings", "''")),
-        Some(Type::ByteArray) => Err(ExcType::type_error_sum_start("bytearray", "b''")),
-        Some(Type::Bytes) => Err(ExcType::type_error_sum_start("bytes", "b''")),
-        _ => Ok(()),
+        Some(Type::Str) => Some(("strings", "''")),
+        Some(Type::ByteArray) => Some(("bytearray", "b''")),
+        Some(Type::Bytes) => Some(("bytes", "b''")),
+        _ => None,
     }
+}
+
+fn validate_start(start: &Value, vm: &VM<'_>) -> RunResult<()> {
+    if let Some((kind, join)) = rejected_start(start, vm) {
+        return Err(ExcType::type_error_sum_start(kind, join));
+    }
+    Ok(())
 }
 
 fn add_item(total: &mut Value, phase: &mut Phase, item: &Value, vm: &mut VM<'_>) -> RunResult<()> {
@@ -102,14 +109,11 @@ fn add_item(total: &mut Value, phase: &mut Phase, item: &Value, vm: &mut VM<'_>)
 }
 
 pub(crate) const SOURCE: &str = r"
-def __monty_sum(iterable, start, iter_, next_, stop_iteration, begin, push, finish):
-    iterator = iter_(iterable)
+def __monty_sum(iterable, start, invalid_start, iter_, begin, push, finish):
+    if invalid_start:
+        iter_(iterable)
     state = begin(start)
-    while True:
-        try:
-            item = next_(iterator)
-        except stop_iteration:
-            break
+    for item in iterable:
         state = push(state, item)
     return finish(state)
 ";
@@ -117,7 +121,8 @@ def __monty_sum(iterable, start, iter_, next_, stop_iteration, begin, push, fini
 /// Packs the native compensated accumulator into ordinary VM values for snapshots.
 fn pack(total: Value, phase: Phase, vm: &VM<'_>) -> Value {
     let fields = match phase {
-        Phase::Int => smallvec![total, Value::Int(0)],
+        // The integer itself is the entire state until we need compensation or generic addition.
+        Phase::Int => return total,
         Phase::Generic => smallvec![total, Value::Int(1)],
         Phase::Float(real) => smallvec![total, Value::Float(real.hi), Value::Float(real.lo)],
         Phase::Complex(real, imag) => smallvec![
@@ -132,6 +137,9 @@ fn pack(total: Value, phase: Phase, vm: &VM<'_>) -> Value {
 }
 
 fn unpack(state: &Value, vm: &VM<'_>) -> (Value, Phase) {
+    if let Value::Int(n) = state {
+        return (Value::Int(*n), Phase::Int);
+    }
     let fields = state.get_as::<Tuple>(vm.heap).expect("sum state is a tuple").as_slice();
     let phase = match &fields[1..] {
         [Value::Int(0)] => Phase::Int,
@@ -162,6 +170,12 @@ pub(crate) fn start(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
 }
 
 pub(crate) fn push(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    if let ArgValues::Two(Value::Int(a), Value::Int(b)) = &args
+        && let Some(sum) = a.checked_add(*b)
+    {
+        args.drop_with(vm);
+        return Ok(Value::Int(sum));
+    }
     let (state, item) = args.get_two_args("sum_push", vm.heap)?;
     defer_drop!(state, vm);
     defer_drop!(item, vm);

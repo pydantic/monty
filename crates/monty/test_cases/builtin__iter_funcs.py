@@ -6,6 +6,8 @@ assert sum([1, 2, 3], start=10) == 16
 assert sum(()) == 0
 assert sum([], 5) == 5
 assert sum(range(5)) == 10
+assert sum(x for x in [2**63 - 1, 1, 2]) == 2**63 + 2
+assert sum(x for x in [1, 2, 0.0, 1e100, 1, -1e100]) == 4.0
 assert sum([1.5, 2.5, 3.0], 0.0) == 7.0
 # Note: sum of floats without start requires py_add to support int+float
 
@@ -20,6 +22,20 @@ assert sum([0.1, 0.1j, 0.2, 0.3]) == 0.6 + 0.1j
 assert str(sum([-0.0], -0.0)) == '-0.0'
 assert sum([float('inf'), 0.1]) == float('inf')
 assert sum([0.5, True]) == 1.5
+
+
+# Iterator acquisition precedes start validation, even when acquisition raises.
+class BrokenIterable:
+    def __iter__(self):
+        raise ValueError('iteration failed')
+
+
+try:
+    sum(BrokenIterable(), 'invalid')
+    assert False, 'expected iterator error'
+except ValueError as exc:
+    assert str(exc) == 'iteration failed'
+
 
 # str/bytes start values are rejected, pointing at join() instead
 try:
