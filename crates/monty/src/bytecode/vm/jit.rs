@@ -101,20 +101,19 @@ pub(super) struct JitState<'h> {
 }
 
 impl VM<'_> {
-    /// Runs the loop at the just-fetched `TryNative` instruction natively when it is hot and its
-    /// live values pass the compiled code's guards, leaving the frame where native code left.
+    /// Runs the loop a backward jump has just returned to natively when it is hot and its live
+    /// values pass the compiled code's guards, leaving the frame where native code left.
     ///
     /// Otherwise does nothing, and the interpreter carries on with the bytecode.
     ///
     /// Returns `true` when a site raised or began a call that suspends: the dispatch loop
     /// must then call [`Self::native_left`]. Kept to a flag so the loop's frame stays small.
     #[inline]
-    pub(super) fn try_native(&mut self, index: u16) -> bool {
-        if let Some(region) = self.current_frame.code.jit_region(index)
+    pub(super) fn try_native(&mut self) -> bool {
+        let header = self.current_frame.ip;
+        if let Some(region) = self.current_frame.code.jit_loop(header)
             && region.is_hot()
         {
-            // `fetch_u16` has already stepped over the three-byte instruction.
-            let header = self.current_frame.ip - 3;
             self.enter_loop(region, header)
         } else {
             false
@@ -145,9 +144,8 @@ impl VM<'_> {
     /// pass the guards, leaving the frame at a `ReturnValue` with the result on the stack.
     #[inline]
     pub(super) fn try_native_call(&mut self, function: FunctionId) {
-        if let Some(region) = self.current_frame.code.jit_entry()
-            && region.is_hot()
-        {
+        let region = self.current_frame.code.jit_entry();
+        if region.is_hot() {
             // A direct function has no sites, so there is nothing to continue from.
             let _ = self.run_native(region, 0, Kind::Function(function));
         }
@@ -180,6 +178,9 @@ impl VM<'_> {
 
     /// The body of [`Self::run_native`], with `self.jit` describing this frame.
     fn run_compiled(&mut self, region: &Region, header: usize, kind: Kind, code: &Code) -> Option<Outcome> {
+        if kind == Kind::Loop && self.iterator_exhausted(code, header) {
+            return None;
+        }
         let compile = || {
             jit::compile(&Request {
                 code,
@@ -209,6 +210,7 @@ impl VM<'_> {
         // Taken last: the helpers use this pointer while `self` is otherwise unused, until `run` returns.
         scratch[Compiled::VM] = ptr::from_mut(self).expose_provenance().cast_signed() as i64;
         let exit = compiled.run(&mut scratch);
+        jit::count_native_run();
         let outcome = self.jit.outcome.take();
         self.apply_scratch(&compiled, exit, &scratch);
         for value in arena.take_replaced() {
@@ -234,6 +236,17 @@ impl VM<'_> {
             self.dispatch_countdown = 1;
         }
         outcome
+    }
+
+    /// Whether the loop at `header` is a `for` whose iterator has nothing left. The interpreter
+    /// ends such a loop: it has no next item to compile for or to check a guard against.
+    fn iterator_exhausted(&self, code: &Code, header: usize) -> bool {
+        code.bytecode().get(header) == Some(&(Opcode::ForIter as u8))
+            && match self.iterator_state() {
+                (Iterating::Sequence(_), [next, len, _]) => next >= len,
+                (Iterating::Range | Iterating::Str, [_, remaining, _]) => remaining == 0,
+                _ => false,
+            }
     }
 
     /// Reports what a variable holds now, to specialise a compile.
@@ -654,6 +667,8 @@ impl VM<'_> {
     /// Every new value is built before any slot is replaced: a string native code holds may
     /// borrow from the old value of a slot this writes.
     fn apply_scratch(&mut self, compiled: &Compiled, exit: usize, scratch: &[i64]) {
+        // SAFETY: `scratch` belongs to the call `run_native` is applying.
+        unsafe { arena(scratch) }.remember_copies();
         let mut stored: SmallVec<[(SlotRef, Value); 8]> = SmallVec::new();
         for (index, info) in compiled.slots.iter().enumerate() {
             // A set bit: the VM's value is newer than the one native code holds.
@@ -758,14 +773,22 @@ impl VM<'_> {
                     .is_some_and(|text| slice_words(text.as_bytes()) == (address, len))
             });
         // SAFETY: `scratch` belongs to a call in progress or one `run_native` is applying.
-        match (original, unsafe { arena(scratch) }.lent(address, len)) {
+        let arena = unsafe { arena(scratch) };
+        match (original, arena.lent(address, len)) {
             (Some(value), _) => value.clone_with_heap(self.heap),
             (None, Some(Lent::Heap(id))) => {
                 self.heap.inc_ref(id);
                 Value::Ref(id)
             }
             (None, Some(Lent::Intern(id))) => Value::InternString(id),
-            (None, None) => self.copy_str(address, len),
+            (None, None) => {
+                let value = self.copy_str(address, len);
+                // Two variables that held one string native code built must share the copy.
+                if let (true, Value::Ref(id)) = (arena.remembers() && len > 0, &value) {
+                    arena.lend(address, len, Lent::Heap(*id));
+                }
+                value
+            }
         }
     }
 

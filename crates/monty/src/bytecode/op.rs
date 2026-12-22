@@ -104,7 +104,7 @@ pub fn decode_assert_flags(flags: u8) -> Option<Option<CmpOperator>> {
 /// Opcode bytes are part of Monty's serialized `Code` format. Explicit
 /// discriminants prevent source reordering or removal from changing that format
 /// accidentally; intentional renumbering requires a dump-format version bump.
-#[monty_macros::explicit_discriminants(checksum = 0x0d9e_46da_a93a_ffa2)]
+#[monty_macros::explicit_discriminants(checksum = 0xbb59_2d7f_05fa_66da)]
 #[repr(u8)]
 #[cfg_attr(test, derive(strum::EnumIter))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
@@ -652,11 +652,6 @@ pub enum Opcode {
     CallPreparedAttrExtended = 139,
     /// Push an unresolved import without running it. Operand: u16 resolver function ID.
     LoadLazyImport = 140,
-    /// Loop-header hook for the optimistic native compiler (`jit` feature). Operand: u16 region index.
-    ///
-    /// Runs native code for the loop when the live values have the compiled types, resuming bytecode
-    /// at the offset that code returns; otherwise it is a no-op and the bytecode after it runs.
-    TryNative = 141,
 }
 
 /// `LoadName` flag: the load is in call position, so an unresolved name under
@@ -695,6 +690,26 @@ enum OperandShape {
 }
 
 impl Opcode {
+    /// Length in bytes of the instruction at `ip`, operands included.
+    /// `None` past the end of `bytes` or at a byte that is no opcode.
+    #[cfg(feature = "jit")]
+    pub(crate) fn instruction_len(bytes: &[u8], ip: usize) -> Option<usize> {
+        let opcode = Self::from_repr(*bytes.get(ip)?)?;
+        // The keyword count is the last fixed operand byte; two bytes per name follow it.
+        let names = |fixed: usize| bytes.get(ip + fixed).map(|count| fixed + 2 * usize::from(*count));
+        let operands = match opcode.operand_shape() {
+            OperandShape::None => 0,
+            OperandShape::U8 | OperandShape::I8 => 1,
+            OperandShape::U16 | OperandShape::Offset | OperandShape::U8U8 => 2,
+            OperandShape::U16U8 => 3,
+            OperandShape::U16U16 | OperandShape::U16U8U8 => 4,
+            OperandShape::U16U16U8 => 5,
+            OperandShape::CallKw => names(2)?,
+            OperandShape::CallAttrKw => names(4)?,
+        };
+        Some(1 + operands)
+    }
+
     /// Returns this opcode's serialized operand shape.
     fn operand_shape(self) -> OperandShape {
         match self {
@@ -795,7 +810,6 @@ impl Opcode {
             Self::LoadModule
             | Self::LoadLazyImport
             | Self::LoadConst
-            | Self::TryNative
             | Self::LoadLocalW
             | Self::StoreLocalW
             | Self::LoadGlobal
@@ -1038,7 +1052,6 @@ impl Opcode {
             (Reraise | ClearException | CheckExcMatch, Operand::None) => 0,
             (ReturnValue, Operand::None) => -1,
             (Nop, Operand::None) => 0,
-            (TryNative, Operand::U16(_)) => 0,
 
             // === Fixed-effect, I8 operand ===
             (LoadSmallInt, Operand::I8(_)) => 1,

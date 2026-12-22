@@ -3,7 +3,7 @@
 //! A [`Unit`] is one compile: the function the VM calls plus every Python function that code
 //! calls natively, all in one `JITModule`. Two kinds of function are translated:
 //!
-//! - A *region* ([`Mode::Region`]) is entered from a loop's `TryNative`. It keeps the frame's
+//! - A *region* ([`Mode::Region`]) is entered at a loop's first instruction. It keeps the frame's
 //!   variables in registers and can leave at any instruction: an [`Exit`] records the bytecode
 //!   offset to resume at and the operand-stack values the VM must push first.
 //! - A *direct* function ([`Mode::Direct`]) is a whole Python function with unboxed arguments,
@@ -51,7 +51,7 @@ use crate::{
     bytecode::{Code, FORMAT_VALUE_HAS_SPEC, Opcode},
     function::ExactPositionalCall,
     heap::HeapId,
-    intern::{CompileInterns, FunctionId, Interns, StaticStrings, StringId},
+    intern::{FunctionId, Interns, StaticStrings, StringId},
     types::{
         Dict, Type as PyType,
         str::native::{split, strip},
@@ -295,7 +295,7 @@ pub(crate) struct Exit {
     pub stack: Vec<Materialize>,
 }
 
-/// What a `TryNative` instruction heads.
+/// What native code is compiled for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     /// A `for` or `while` loop.
@@ -307,7 +307,7 @@ pub(crate) enum Kind {
 /// Everything a compile needs from the VM.
 pub(crate) struct Request<'a> {
     pub code: &'a Code,
-    /// Offset of the `TryNative` instruction.
+    /// Offset of the loop's first instruction, or 0 for a function.
     pub header: usize,
     pub kind: Kind,
     pub interns: &'a Interns,
@@ -375,6 +375,8 @@ pub(crate) struct Arena {
     replaced: Vec<Value>,
     /// Whether the VM keeps each heap string it lends alive, see [`Self::new`].
     pins: bool,
+    /// Set once native code has returned, see [`Self::remember_copies`].
+    remembers: bool,
 }
 
 impl Arena {
@@ -394,6 +396,16 @@ impl Arena {
         self.index.extend(self.lent[self.indexed..].iter().copied());
         self.indexed = self.lent.len();
         self.index.get(&(address, len)).copied()
+    }
+
+    /// Has the VM record each string it copies out from now on, so that the same bytes leaving
+    /// twice are one object. Only for after native code has returned: a record owns no reference.
+    pub(crate) fn remember_copies(&mut self) {
+        self.remembers = true;
+    }
+
+    pub(crate) fn remembers(&self) -> bool {
+        self.remembers
     }
 
     /// Keeps a value a helper took out of a container alive until the VM drops it.
@@ -466,7 +478,7 @@ fn address_of<T>(pointer: *const T) -> i64 {
     pointer.expose_provenance().cast_signed() as i64
 }
 
-/// Native code for one `TryNative` instruction, with the layout the VM needs to call it.
+/// Native code for one loop or function, with the layout the VM needs to call it.
 ///
 /// `scratch` is an array of `i64` words: a header (the named constants), [`Self::EXIT_WORDS`]
 /// words for the operand stack of the exit taken, then three words per entry of `slots`: its
@@ -936,24 +948,13 @@ fn host_isa() -> Result<OwnedTargetIsa, Reject> {
 /// Whether the bytecode alone allows native code for it: a loop needs a path back to its
 /// header made of instructions the translator knows, a function a call or a loop.
 pub(crate) fn worth_compiling(code: &Code, interns: &Interns, header: usize, kind: Kind) -> bool {
-    Cfg::discover(Bytecode::of(code, interns), header, None).is_ok_and(|cfg| match kind {
+    Cfg::discover(Bytecode::of(code, interns), header).is_ok_and(|cfg| match kind {
         Kind::Loop => cfg.loops_to_header && cfg.work,
         Kind::Function(_) => cfg.calls_or_loops,
     })
 }
 
-/// Whether a loop the bytecode compiler has emitted all but the closing jump of can run an
-/// iteration natively. `bytes` ends where that jump will go and `header` is its `TryNative`.
-pub(crate) fn loop_can_run_natively(bytes: &[u8], constants: &[Value], names: &dyn Names, header: usize) -> bool {
-    let code = Bytecode {
-        bytes,
-        constants,
-        names,
-    };
-    Cfg::discover(code, header, Some(bytes.len())).is_ok_and(|cfg| cfg.loops_to_header && cfg.work)
-}
-
-/// Looks up the text of a string ID, in a finished intern table or one still compiling.
+/// Looks up the text of a string ID.
 pub(crate) trait Names {
     fn name(&self, id: StringId) -> &str;
 }
@@ -964,14 +965,8 @@ impl Names for Interns {
     }
 }
 
-impl Names for CompileInterns<'_> {
-    fn name(&self, id: StringId) -> &str {
-        self.get_str(id)
-    }
-}
-
 /// Whether native code can call a method of this name on some receiver. Any other method call
-/// is an instruction the translator does not know, so a loop that needs it keeps no hook.
+/// is an instruction the translator does not know, so a loop that needs it is not compiled.
 fn native_method(name: &str) -> bool {
     matches!(
         name,
@@ -1034,7 +1029,7 @@ impl<'a> Bytecode<'a> {
     }
 }
 
-/// Compiles native code for the `TryNative` instruction a request describes, specialised to the
+/// Compiles native code for the loop or function a request describes, specialised to the
 /// types its variables hold right now.
 pub(crate) fn compile(request: &Request<'_>) -> Option<Compiled> {
     let mut hints = Hints::default();
@@ -1128,8 +1123,6 @@ impl Compare {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Ins {
     Nop,
-    /// A `TryNative` hook: a no-op here.
-    Hook,
     Pop,
     Dup,
     Dup2,
@@ -1209,7 +1202,6 @@ fn decode(code: Bytecode<'_>, ip: usize) -> (Ins, usize) {
     let local = |slot: u16| Ins::Load(SlotRef::Local(slot));
     match opcode {
         Opcode::Nop => (Ins::Nop, ip + 1),
-        Opcode::TryNative => (Ins::Hook, ip + 3),
         Opcode::Pop => (Ins::Pop, ip + 1),
         Opcode::Dup => (Ins::Dup, ip + 1),
         Opcode::Dup2 => (Ins::Dup2, ip + 1),
@@ -1482,7 +1474,7 @@ fn step_effect(code: Bytecode<'_>, ip: usize) -> Option<Effect> {
 /// The instructions reachable from a start offset without passing an unsupported one.
 #[expect(clippy::struct_excessive_bools, reason = "independent facts about one loop")]
 struct Cfg {
-    /// Where translation starts: a `TryNative` instruction, or offset 0 of a function.
+    /// Where translation starts: a loop's first instruction, or offset 0 of a function.
     header: usize,
     /// Whether the header's first instruction is `ForIter`.
     for_iter: bool,
@@ -1509,32 +1501,23 @@ struct Cfg {
 impl Cfg {
     /// Explores the bytecode from `header`, tracking per instruction which variables may still
     /// hold their value from before the code was entered.
-    ///
-    /// Reaching `end` counts as jumping back to `header`: the bytecode compiler asks about a
-    /// loop before it has emitted that jump.
-    fn discover(code: Bytecode<'_>, header: usize, end: Option<usize>) -> Result<Self, Reject> {
-        let (first, next) = decode(code, header);
-        let body = if first == Ins::Hook { next } else { header };
+    fn discover(code: Bytecode<'_>, header: usize) -> Result<Self, Reject> {
         let mut cfg = Self {
             header,
-            for_iter: matches!(decode(code, body).0, Ins::ForIter(_)),
+            for_iter: matches!(decode(code, header).0, Ins::ForIter(_)),
             instructions: BTreeMap::new(),
             leaders: BTreeSet::from([header]),
             slots: Vec::new(),
             live_in: 0,
             loops_to_header: false,
             work: false,
-            loop_end: end.unwrap_or(0),
+            loop_end: 0,
             calls_or_loops: false,
         };
         // Per offset, the variables that may be unwritten there; absent means not reached yet.
         let mut unwritten: BTreeMap<usize, u64> = BTreeMap::new();
         let mut worklist = vec![(header, u64::MAX)];
         while let Some((ip, incoming)) = worklist.pop() {
-            if end == Some(ip) {
-                cfg.loops_to_header = true;
-                continue;
-            }
             let mut mask = match unwritten.get(&ip) {
                 Some(seen) if seen | incoming == *seen => continue,
                 Some(seen) => seen | incoming,
@@ -1592,7 +1575,6 @@ impl Cfg {
             work += usize::from(ins.is_work());
             sites += usize::from(matches!(ins, Ins::Step | Ins::Const(_)));
         }
-        // The bytecode compiler decides from this whether a loop gets a hook at all.
         cfg.work = work > 0 && work >= site_cost() * sites;
         Ok(cfg)
     }
@@ -1616,9 +1598,8 @@ fn native_iterator(request: &Request<'_>, cfg: &Cfg) -> Iterating {
         return Iterating::Other;
     }
     let after = |ip: usize| cfg.instructions.get(&ip).map(|(_, next)| *next);
-    // The header is the hook, then `ForIter`.
+    // The header is the loop's `ForIter`.
     let unpacked = after(cfg.header)
-        .and_then(after)
         .is_some_and(|ip| matches!(cfg.instructions.get(&ip), Some((Ins::Unpack(2), _))) && !cfg.leaders.contains(&ip));
     match request.iterator {
         Iterating::Sequence(None) => Iterating::Other,
@@ -1864,7 +1845,7 @@ impl<'a> Unit<'a> {
 
     /// Explores the request's bytecode and rejects what cannot pay for a Cranelift compile.
     fn discover(request: &Request<'_>) -> Result<Cfg, Reject> {
-        let cfg = Cfg::discover(Bytecode::of(request.code, request.interns), request.header, None)?;
+        let cfg = Cfg::discover(Bytecode::of(request.code, request.interns), request.header)?;
         if super::debug_enabled() {
             eprintln!(
                 "jit: {:?} at {}: slots {:?}, live-in {:#b}",
@@ -2063,7 +2044,7 @@ impl<'a> Unit<'a> {
         if python.exact_positional_call() != Some(ExactPositionalCall::Sync(types.len())) {
             return Err("call needs argument binding");
         }
-        let cfg = Cfg::discover(Bytecode::of(&python.code, self.request.interns), 0, None)?;
+        let cfg = Cfg::discover(Bytecode::of(&python.code, self.request.interns), 0)?;
         // A recursive call is translated before the function's returns: guess, and retry the
         // whole unit if a return disagrees.
         let ret = self.hints.returns.get(&key).copied().unwrap_or(type_bit(Ty::Int));
@@ -2485,7 +2466,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             return Ok(());
         }
         match ins {
-            Ins::Nop | Ins::Hook => {}
+            Ins::Nop => {}
             Ins::Pos => {
                 if !matches!(self.top()?, StackValue::Value(Ty::Int | Ty::Float, _)) {
                     self.leave()?;
@@ -4130,9 +4111,9 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             self.fb.ins().jump(block, &[]);
         } else if !self.translated.contains(&target) {
             // A jump to code before the header that nothing has reached yet: the back-edge of
-            // an enclosing loop. The interpreter takes it, and that loop's own region may follow.
+            // an enclosing loop. The interpreter takes it, which counts towards that loop's region.
             let stack = self.live()?.clone();
-            self.exit(target, &stack)?;
+            self.exit(ip, &stack)?;
         } else if matches!(self.mode, Mode::Region { .. }) {
             // A back-edge: spend fuel, and return to the interpreter when it runs out so the
             // loop cannot outrun the resource checks.

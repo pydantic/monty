@@ -55,12 +55,12 @@ pub struct Code {
     #[serde(rename = "U", default, skip_serializing_if = "Not::not")]
     future_annotations: bool,
 
-    /// Per-loop state of the native compiler, indexed by `TryNative`'s operand.
+    /// Native-compiler state of the function entry and of each loop.
     ///
-    /// Never dumped: native code is a cache, so a restored `Code` has no regions and its
-    /// `TryNative` instructions fall through to the bytecode.
+    /// Native code is a cache and is never dumped. A dump keeps only which regions were hot
+    /// or given up on, so a restored session compiles again without counting from zero.
     #[cfg(feature = "jit")]
-    #[serde(skip)]
+    #[serde(rename = "J", default, skip_serializing_if = "Regions::is_cold")]
     jit_regions: Regions,
 }
 
@@ -94,24 +94,18 @@ impl Code {
         }
     }
 
-    /// Allocates native-compiler state for the `count` loops this code's `TryNative` operands index.
+    /// Returns the native-compiler state of the loop a backward `Jump` to `header` closes.
     #[cfg(feature = "jit")]
-    #[must_use]
-    pub(crate) fn with_jit_regions(mut self, count: u16) -> Self {
-        self.jit_regions = Regions::new(count);
-        self
-    }
-
-    /// Returns the native-compiler state for a `TryNative` operand, if this code has any.
-    #[cfg(feature = "jit")]
-    pub(crate) fn jit_region(&self, index: u16) -> Option<&Region> {
-        self.jit_regions.get(index)
+    #[inline]
+    pub(crate) fn jit_loop(&self, header: usize) -> Option<&Region> {
+        self.jit_regions.loop_at(&self.bytecode, header)
     }
 
     /// Returns the native-compiler state for calls of this code as a function.
     #[cfg(feature = "jit")]
-    pub(crate) fn jit_entry(&self) -> Option<&Region> {
-        self.jit_regions.entry()
+    #[inline]
+    pub(crate) fn jit_entry(&self) -> &Region {
+        self.jit_regions.entry(&self.bytecode)
     }
 
     /// Marks the code as compiled under `from __future__ import annotations`.
@@ -202,7 +196,7 @@ impl Clone for Code {
             local_names: self.local_names.clone(),
             future_annotations: self.future_annotations,
             #[cfg(feature = "jit")]
-            jit_regions: self.jit_regions.clone(),
+            jit_regions: self.jit_regions.share(&self.bytecode),
         }
     }
 }

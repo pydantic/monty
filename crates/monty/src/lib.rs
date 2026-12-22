@@ -61,6 +61,9 @@ mod virtual_path;
 #[path = "../tests/heap_reader_compile_fail_cases/arena.rs"]
 mod heap_reader_arena_compile_fail_cases;
 
+#[cfg(feature = "jit")]
+#[doc(hidden)]
+pub use crate::jit::native_runs as jit_native_runs;
 #[cfg(feature = "ref-count-return")]
 pub use crate::run::RefCountOutput;
 /// The import names of every module the sandbox provides itself; see `SANDBOX_MODULE_NAMES` in `monty_types`.

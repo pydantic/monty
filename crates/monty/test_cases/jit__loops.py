@@ -544,3 +544,31 @@ def gen(n):
 
 
 assert list(gen(350)) == [0, 5050, 20100, 45150]
+
+
+# === a hot loop that is entered with one item ===
+def only(items):
+    total = 0
+    for item in items:
+        total += item
+    return total
+
+
+single = 0
+for n in range(3000):
+    single += only([n])
+assert single == 4498500
+assert only([1, 2, 3]) == 6
+
+# === a list that ends exactly where native code returns to check the limits ===
+fuel_total = 0
+for value in [1] * 100000:
+    fuel_total += value
+assert fuel_total == 100000
+
+# === a comprehension's own loop ===
+evens = [n for n in range(5000) if n % 2 == 0]
+assert len(evens) == 2500
+assert evens[-1] == 4998
+squares = {n: n * n for n in range(3000)}
+assert squares[2999] == 8994001

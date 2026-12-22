@@ -1716,6 +1716,15 @@ impl<'h> VM<'h> {
                 Opcode::Jump => {
                     let offset = self.current_frame.fetch_i16();
                     jump_relative!(self.current_frame.ip, offset);
+                    // A backward jump closes a loop: its target is the header native code starts at.
+                    #[cfg(feature = "jit")]
+                    if offset < 0 && self.try_native() {
+                        match self.native_left() {
+                            Ok(None) => {}
+                            Ok(Some(exit)) => return Ok(exit),
+                            Err(error) => catch!(self, error),
+                        }
+                    }
                 }
                 Opcode::JumpIfTrue | Opcode::JumpIfFalse | Opcode::JumpIfTrueOrPop | Opcode::JumpIfFalseOrPop => {
                     let offset = self.current_frame.fetch_i16();
@@ -2168,19 +2177,6 @@ impl<'h> VM<'h> {
                 // Special
                 Opcode::Nop => {
                     // No operation
-                }
-                Opcode::TryNative => {
-                    let index = self.current_frame.fetch_u16();
-                    #[cfg(feature = "jit")]
-                    if self.try_native(index) {
-                        match self.native_left() {
-                            Ok(None) => {}
-                            Ok(Some(exit)) => return Ok(exit),
-                            Err(error) => catch!(self, error),
-                        }
-                    }
-                    #[cfg(not(feature = "jit"))]
-                    let _ = index;
                 }
                 // Module Operations
                 Opcode::LoadLazyImport => {

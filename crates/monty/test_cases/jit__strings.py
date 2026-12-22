@@ -172,6 +172,19 @@ for i in range(300):
         seen += 1
 assert seen == 1350
 
+# === A string built in the loop is one object in every variable that holds it ===
+prefix = 'x' * 40
+for i in range(3000):
+    built = prefix + 'suffix'
+    alias = built
+assert built is alias
+
+for i in range(3000):
+    first = prefix + 'suffix'
+    second = prefix + 'suffix'
+assert first == second
+assert first is not second
+
 # === Index errors ===
 try:
     for i in range(100):
