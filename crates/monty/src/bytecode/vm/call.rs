@@ -482,6 +482,10 @@ impl<'h> VM<'h> {
     /// Pops the object and arguments from the stack, calls the attribute,
     /// and returns a `CallResult` which may indicate an OS or external call.
     pub(super) fn exec_call_attr(&mut self, name_id: StringId, arg_count: usize) -> Result<CallResult, RunError> {
+        let receiver_index = self.stack.len() - arg_count - 1;
+        if let Some(result) = self.try_call_exact_method(name_id, receiver_index, arg_count) {
+            return result;
+        }
         let args = self.pop_n_args(arg_count);
         let obj = self.pop();
         self.call_attr(obj, name_id, args)
@@ -498,6 +502,9 @@ impl<'h> VM<'h> {
     ) -> Result<CallResult, RunError> {
         // Prepared positional calls use this opcode too. Keep one or two arguments inline.
         if kw_count == 0 {
+            if prepared && let Some(result) = self.try_call_exact_prepared(pos_count) {
+                return result;
+            }
             let args = self.pop_n_args(pos_count);
             return self.invoke_stack_attr(name_id, args, prepared);
         }
@@ -982,6 +989,59 @@ impl<'h> VM<'h> {
         }
     }
 
+    /// `obj.name(...)` on an instance whose `name` is a plain `def` taking exactly `self`
+    /// and these positional arguments: the receiver and arguments already on the stack
+    /// become the frame's parameters, as [`Self::try_call_exact_def_function`] does for
+    /// direct calls. `None` leaves the stack untouched for the general path.
+    fn try_call_exact_method(
+        &mut self,
+        name_id: StringId,
+        receiver_index: usize,
+        arg_count: usize,
+    ) -> Option<Result<CallResult, RunError>> {
+        let Value::Ref(id) = self.stack[receiver_index] else {
+            return None;
+        };
+        if !matches!(self.heap.get(id), HeapData::Instance(_)) || self.interns.get_str(name_id).starts_with("__") {
+            return None;
+        }
+        let func_id = match descriptor::resolve_instance(id, self.interns.get_str(name_id), self) {
+            descriptor::AttributeResolution::Method(Value::DefFunction(func_id), receiver) if receiver == id => {
+                *func_id
+            }
+            _ => return None,
+        };
+        let func = self.interns.get_function(func_id);
+        match func.exact_positional_call() {
+            Some(ExactPositionalCall::Sync(count)) if count == arg_count + 1 => {
+                Some(self.push_exact_sync_frame(func_id, func, receiver_index))
+            }
+            _ => None,
+        }
+    }
+
+    /// A prepared call `[receiver, target, args...]` whose target is a plain `def` taking
+    /// exactly the receiver and these positional arguments: dropping the target leaves the
+    /// frame's parameters in place. `None` leaves the stack untouched for the general path.
+    fn try_call_exact_prepared(&mut self, arg_count: usize) -> Option<Result<CallResult, RunError>> {
+        let target_index = self.stack.len() - arg_count - 1;
+        let Value::DefFunction(func_id) = self.stack[target_index] else {
+            return None;
+        };
+        if matches!(self.stack[target_index - 1], Value::Undefined) {
+            return None;
+        }
+        let func = self.interns.get_function(func_id);
+        match func.exact_positional_call() {
+            Some(ExactPositionalCall::Sync(count)) if count == arg_count + 1 => {
+                let target = self.stack.remove(target_index);
+                debug_assert_exact_callable(&target, func_id);
+                Some(self.push_exact_sync_frame(func_id, func, target_index - 1))
+            }
+            _ => None,
+        }
+    }
+
     /// Pushes a simple function frame using arguments already present on the VM stack.
     ///
     /// Removing the immediate callable shifts its arguments into the parameter
@@ -992,20 +1052,31 @@ impl<'h> VM<'h> {
         func: &'h Function,
         callable_index: usize,
     ) -> Result<CallResult, RunError> {
+        let callable = self.stack.remove(callable_index);
+        debug_assert_exact_callable(&callable, func_id);
+        self.push_exact_sync_frame(func_id, func, callable_index)
+        // drop-lint: ignore 2 drop value::Value — TODO: triage refcount finding.
+    }
+
+    /// Pushes a frame for `func` whose parameters are the stack values from `locals_base` up.
+    fn push_exact_sync_frame(
+        &mut self,
+        func_id: FunctionId,
+        func: &'h Function,
+        locals_base: usize,
+    ) -> Result<CallResult, RunError> {
         let call_offset = self.current_offset();
         let namespace_size = func.namespace_size;
         let locals_count = u16::try_from(namespace_size).expect("function namespace size exceeds u16");
         let code = &func.code;
 
-        let callable = self.stack.remove(callable_index);
-        debug_assert_exact_callable(&callable, func_id);
         self.stack
-            .resize_with(callable_index + namespace_size, || Value::Undefined);
+            .resize_with(locals_base + namespace_size, || Value::Undefined);
 
         let exc_stack_base = self.exception_stack.len();
         self.push_frame(CallFrame::new_function(
             code,
-            callable_index,
+            locals_base,
             locals_count,
             exc_stack_base,
             func_id,
@@ -1014,7 +1085,6 @@ impl<'h> VM<'h> {
         ))?;
 
         Ok(CallResult::FramePushed)
-        // drop-lint: ignore 2 drop value::Value — TODO: triage refcount finding.
     }
 
     /// Creates a coroutine by moving exact positional arguments into its namespace.
