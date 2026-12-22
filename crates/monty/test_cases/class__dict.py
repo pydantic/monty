@@ -89,3 +89,17 @@ record = Owner()
 record.__dict__[CollidingKey()] = 0
 assert record.attr == 1
 assert not hasattr(record, 'attr')
+
+
+# A data descriptor on the metaclass takes precedence over type's namespace view.
+class NamespaceMeta(type):
+    @property
+    def __dict__(cls):  # pyright: ignore[reportIncompatibleVariableOverride]
+        return cls.name
+
+
+class WithMeta(metaclass=NamespaceMeta):
+    name = 'custom'
+
+
+assert WithMeta.__dict__ == 'custom'

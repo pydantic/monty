@@ -1142,7 +1142,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Instance> {
             Ok(copy)
         } else {
             let copy_id = self.allocate_empty_like(vm);
-            deep_copy_attrs(id, copy_id, source, memo, vm)
+            deep_copy_attrs(self.get(vm.heap).attrs.id(), copy_id, source, memo, vm)
         }
     }
 }

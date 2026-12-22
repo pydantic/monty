@@ -850,8 +850,8 @@ impl Dict {
     /// Keyword arguments are applied after the optional positional source, matching
     /// CPython precedence (`dict([('a', 1)], a=2)` yields `{'a': 2}`).
     ///
-    /// For now, only real `dict` values use mapping-copy semantics; other values
-    /// are interpreted as iterables of pairs.
+    /// Dictionaries and mapping proxies use mapping-copy semantics.
+    /// Other values are interpreted as iterables of pairs.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
 
@@ -2331,6 +2331,9 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
     fn fromkeys(_name: StaticStrings, class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let kind = if class == Type::DefaultDict {
             DictKind::defaultdict(None)
+        } else if class == Type::Counter {
+            // The raw dict descriptor bypasses Counter's own fromkeys override.
+            DictKind::counter()
         } else {
             DictKind::plain()
         };

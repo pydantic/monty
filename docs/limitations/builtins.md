@@ -62,7 +62,7 @@ It differs from CPython's:
     `tuple`, named tuples, `str`, `bytes`, `range`, `collections.deque` and dict key and item views, where CPython
     defines it too; use `item in x`.
 - **Date method receivers.** Direct calls to supported `date` methods accept `datetime` receivers (see [datetime.md](datetime.md)).
-- Native class dictionaries list the members in Monty's native attribute tables.
+- Native class dictionaries include only attributes exposed directly by the class. They omit inherited attributes.
     CPython also lists interpreter-provided slots such as `list.__dict__['__len__']`.
 - Bundled modules and functions do not expose an attribute dictionary.
 - **`str.translate()`** — a table entry (from a dict or `str.maketrans()`) that maps to a surrogate code point

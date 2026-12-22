@@ -148,6 +148,12 @@ fn module_file(path: &str, source: &str) -> ExtFunctionResult {
 const FOO: &str = "x = 41\ndef f():\n    return x + 1\n";
 
 #[test]
+fn module_dict_shares_the_function_globals() {
+    let code = "import foo\nd = foo.__dict__\nassert d is foo.__dict__\nd['x'] = 5\nfoo.f()";
+    assert_eq!(eval(code, &[("/proj/foo.py", FOO)]), MontyObject::int(6));
+}
+
+#[test]
 fn a_module_runs_once_per_session() {
     let files = &[("/proj/counter.py", "print('loading')\nitems = []\n")];
     let mut imports = Vec::new();

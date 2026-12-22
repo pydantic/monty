@@ -421,16 +421,21 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
 /// through the attribute dict rather than `setattr` so frozen ones can be
 /// rebuilt — the bypass CPython's `__dict__.update` is.
 pub(crate) fn deep_copy_attrs(
-    source_id: HeapId,
+    attrs_id: HeapId,
     copy_id: HeapId,
     source: &Value,
     memo: &mut Memo,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
+    // A child's __deepcopy__ can replace the parent's __dict__. Keep the original alive.
+    vm.heap.inc_ref(attrs_id);
+    let original = Value::Ref(attrs_id);
+    defer_drop!(original, vm);
+    let attrs = original.read_as::<Dict>(vm.heap).expect("instance namespace is a dict");
     let mut guard = DropGuard::new(Value::Ref(copy_id), vm);
     let (copy, vm) = guard.as_parts_mut();
     memo.insert(source, copy, vm)?;
-    let expected_len = attrs(source_id, vm).len();
+    let expected_len = attrs.get(vm.heap).len();
     // Preflighted whole, for the reason the dict copy is: the loop below
     // rejects a resize rather than following it, so this is the final width.
     vm.heap
@@ -441,7 +446,7 @@ pub(crate) fn deep_copy_attrs(
     for index in 0.. {
         let (_, vm) = guard.as_parts_mut();
         vm.heap.tracker().check_time_every(index)?;
-        let Some((key, value)) = attrs(source_id, vm).clone_next_pair(&mut cursor, vm.heap)? else {
+        let Some((key, value)) = attrs.get(vm.heap).clone_next_pair(&mut cursor, vm.heap)? else {
             break;
         };
         let (key_copy, value_copy) = deep_copy_pair(key, value, memo, vm)?;

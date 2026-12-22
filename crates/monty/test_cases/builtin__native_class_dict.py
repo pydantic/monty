@@ -1,4 +1,4 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
 
 namespace = list.__dict__
@@ -63,6 +63,9 @@ assert raw.__objclass__ is dict
 assert raw is dict.__dict__['fromkeys']
 assert raw(dict, ['a'], 42) == {'a': 42}
 assert type(raw(defaultdict, ['a'])) is defaultdict
+counter = raw(Counter, ['a'], 3)
+assert type(counter) is Counter
+assert counter['a'] == 3 and counter['missing'] == 0
 assert raw.__get__(None, defaultdict).__self__ is defaultdict
 assert raw.__get__({}).__self__ is dict
 for wrong in [list, {}]:

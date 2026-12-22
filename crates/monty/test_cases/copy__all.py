@@ -627,6 +627,19 @@ except RuntimeError as exc:
     assert str(exc) == 'dictionary changed size during iteration'
 
 
+# Replacing __dict__ leaves the original dictionary's iterator valid.
+class SwapAttrs:
+    def __deepcopy__(self, memo):
+        swap_source.__dict__ = {'k': 3, 'z': 4}
+        return 1
+
+
+swap_source = Holds(SwapAttrs())
+swap_source.z = 2
+assert copy.deepcopy(swap_source).__dict__ == {'k': 1, 'z': 2}
+assert swap_source.z == 4
+
+
 class ClearDeque:
     def __deepcopy__(self, memo):
         deque_source.clear()

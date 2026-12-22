@@ -486,7 +486,18 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
     let attr_str = attr.as_str(vm);
     let is_init_subclass = attr_str == "__init_subclass__";
     Ok(Some(CallResult::Value(match attr_str {
-        "__dict__" => MappingProxy::live(class.namespace.id(), vm.heap),
+        "__dict__" => {
+            if let Some(meta) = class.metaclass
+                && let Some(member) = class_dunder(meta, attr_str, vm)
+                && descriptor::has_get(member, vm)
+                && descriptor::is_data(member, vm)
+            {
+                let member = member.clone_with_heap(vm.heap);
+                defer_drop!(member, vm);
+                return descriptor::get(member, Some(class_id), meta, vm).map(Some);
+            }
+            MappingProxy::live(class.namespace.id(), vm.heap)
+        }
         "__call__" => return class_type_hook(class_id, StaticStrings::DunderCall, vm).map(Some),
         "__new__" if class.is_metaclass() => return class_type_hook(class_id, StaticStrings::DunderNew, vm).map(Some),
         "__prepare__" => return class_type_hook(class_id, StaticStrings::DunderPrepare, vm).map(Some),

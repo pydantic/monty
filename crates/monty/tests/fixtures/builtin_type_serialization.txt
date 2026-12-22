@@ -112,3 +112,5 @@ MemberDescriptor 179
 GetSetDescriptor 180
 ByteArray 182
 ByteArrayIterator 183
+MappingProxy 185
+ClassMethodDescriptor 186

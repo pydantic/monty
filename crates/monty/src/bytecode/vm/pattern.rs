@@ -61,7 +61,7 @@ impl VM<'_> {
     /// sequence or mapping (per `flags`) of an acceptable length.
     ///
     /// Sequences are `list`, `tuple`, namedtuples, `range` and `deque`, never
-    /// `str` or `bytes`; mappings are `dict` and its `collections` subclasses.
+    /// `str` or `bytes`; mappings include `dict`, its `collections` subclasses and mapping proxies.
     pub(super) fn match_shape(&mut self, length: u16, flags: u8) -> RunResult<()> {
         let this = self;
         let subject = this.peek();
