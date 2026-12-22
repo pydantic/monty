@@ -853,10 +853,10 @@ impl<'h> HeapRead<'h, NamedTuple> {
 
 /// The class object returned by `collections.namedtuple('Name', [...])`.
 ///
-/// Analogous to a [`Class`](super::Class) but purpose-built: calling it
+/// Analogous to a [`PyClass`](super::PyClass) but purpose-built: calling it
 /// constructs a [`NamedTuple`] instance (not a generic `Instance`), and it
 /// exposes the namedtuple class API (`_fields`, `_field_defaults`, `_make`).
-/// Like `Class`, its own [`HeapId`] is its type identity, so `type(p) is Point`
+/// Like `PyClass`, its own [`HeapId`] is its type identity, so `type(p) is Point`
 /// resolves by reference (see [`type_of`](crate::builtins::type_::builtin_type)).
 ///
 /// Names retain their original interned or heap identities through [`EitherStr`].

@@ -1,4 +1,4 @@
-use super::Class;
+use super::PyClass;
 use crate::{
     heap::Heap,
     intern::{Interns, StringId},
@@ -6,8 +6,8 @@ use crate::{
     value::EitherStr,
 };
 
-fn metaclass(heap: &Heap) -> Class {
-    Class::with_bases(
+fn metaclass(heap: &Heap) -> PyClass {
+    PyClass::with_bases(
         EitherStr::Interned(StringId::EMPTY),
         Dict::new(),
         None,
@@ -24,7 +24,7 @@ fn metaclass_layout_comes_from_mro_after_restore() {
     assert!(class.is_metaclass());
 
     let dump = minicbor_serde::to_vec(&class).unwrap();
-    let restored: Class = minicbor_serde::from_slice(&dump).unwrap();
+    let restored: PyClass = minicbor_serde::from_slice(&dump).unwrap();
     assert!(restored.is_metaclass.get().is_none());
     assert!(restored.is_metaclass());
 }
