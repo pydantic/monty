@@ -12,7 +12,11 @@ assert namespace != []
 assert str.__dict__['maketrans']('a', 'b') == {97: 98}
 assert complex.__dict__['real'].__get__(3 + 4j) == 3
 context = Context(prec=7)
-assert Context.__dict__['prec'].__get__(context) == 7
+if 'prec' in Context.__dict__:
+    assert Context.__dict__['prec'].__get__(context) == 7
+else:
+    # CPython's pure-Python decimal implementation stores precision on each instance.
+    assert context.__dict__['prec'] == 7
 assert namespace.get('append') is list.append
 assert namespace.get('missing', 42) == 42
 assert 'append' in namespace.keys()
