@@ -1418,13 +1418,13 @@ native_types! {
         .builtin()
         .iterator()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Value(builtin_zip)),
+        .ctor(Constructor::Call(builtin_zip)),
     Enumerate("enumerate")
         .builtin()
         .class_getitem()
         .iterator()
         .attrs(IteratorMethods::TABLE)
-        .ctor(Constructor::Value(builtin_enumerate)),
+        .ctor(Constructor::Call(builtin_enumerate)),
 }
 
 #[cfg(test)]

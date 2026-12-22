@@ -1,48 +1,15 @@
-//! Argument binding for the lazy `zip` iterator.
-
-use std::mem;
+//! Suspendable construction of the lazy `zip` iterator.
 
 use crate::{
     args::{ArgValues, FromArgs},
-    bytecode::VM,
-    defer_drop, defer_drop_mut,
+    bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    frozen::{FrozenFunction, FrozenFunctions},
     heap::{DropGuard, DropWithContext},
-    types::{
-        PyTrait,
-        itertools::{ItertoolsIter, Zip},
-    },
+    types::{Instance, List, PyTrait, Type, map_filter::MapFilter},
     value::Value,
 };
-
-/// `zip(*iterables, strict=False)`: resolves every argument's iterator without
-/// drawing an item, as CPython does.
-pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let keyword_count = match &args {
-        ArgValues::Kwargs(kwargs) | ArgValues::ArgsKargs { kwargs, .. } => kwargs.len(),
-        _ => 0,
-    };
-    if keyword_count > 1 {
-        args.drop_with(vm);
-        return Err(ExcType::type_error_method_at_most("zip", 1, keyword_count, true));
-    }
-    let ZipArgs { iterables, strict } = ZipArgs::from_args(args, vm)?;
-    defer_drop_mut!(iterables, vm);
-    // CPython truth-tests `strict` rather than requiring a `bool`.
-    defer_drop!(strict, vm);
-    let strict = strict.py_bool_sync(vm)?;
-
-    // The `Value::None` swap leaves the arguments not yet reached in the guarded
-    // vec, so a non-iterable one releases them too.
-    let mut guard = DropGuard::new(Vec::with_capacity(iterables.len()), vm);
-    for slot in iterables.iter_mut() {
-        let iterable = mem::replace(slot, Value::None);
-        let (sources, vm) = guard.as_parts_mut();
-        sources.push(iterable.into_py_iter(vm)?.require_synchronous(vm)?);
-    }
-    let (sources, vm) = guard.into_parts();
-    Ok(Value::allocate(ItertoolsIter::Zip(Zip::new(sources, strict)), vm.heap))
-}
 
 /// Argument shape for `zip(*iterables, strict=False)`.
 ///
@@ -56,3 +23,43 @@ struct ZipArgs {
     #[from_args(default = Value::Bool(false))]
     strict: Value,
 }
+
+pub(crate) fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    let keyword_count = match &args {
+        ArgValues::Kwargs(kwargs) | ArgValues::ArgsKargs { kwargs, .. } => kwargs.len(),
+        _ => 0,
+    };
+    if keyword_count > 1 {
+        args.drop_with(vm);
+        return Err(ExcType::type_error_method_at_most("zip", 1, keyword_count, true));
+    }
+    let ZipArgs { iterables, strict } = ZipArgs::from_args(args, vm)?;
+    if strict.get_as::<Instance>(vm.heap).is_some() {
+        // Truth-testing strict precedes the first source's __iter__ call.
+        let sources = List::allocate(iterables, vm.heap);
+        return vm.call_frozen_exact(
+            FrozenFunction::ZipInit,
+            [
+                sources,
+                strict,
+                Value::from(Type::Bool),
+                Value::from(Type::Iterator),
+                Value::from(FrozenFunctions::BuildZip),
+            ],
+        );
+    }
+    let mut iterables = DropGuard::new(iterables, vm);
+    let strict = {
+        let vm = iterables.ctx();
+        defer_drop!(strict, vm);
+        strict.py_bool_sync(vm)?
+    };
+    let (iterables, vm) = iterables.into_parts();
+    MapFilter::new_zip(iterables, strict, vm)
+}
+
+pub(crate) const ZIP_INIT_SOURCE: &str = r"
+def __monty_zip_init(sources, strict, truth, iter_, build):
+    strict = truth(strict)
+    return build(None, [iter_(source) for source in sources], strict)
+";

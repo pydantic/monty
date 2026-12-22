@@ -3,13 +3,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    bytecode::VM,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, HeapId, HeapReadMut},
-    types::{
-        Tuple, TupleVec,
-        itertools::{ItertoolsIter, step::next_item},
-    },
+    builtins::BuiltinsFunctions,
+    bytecode::{CallResult, VM},
+    exception_private::RunResult,
+    frozen::{FrozenFunction, FrozenFunctions},
+    heap::{DropGuard, HeapId, HeapObjectRead},
+    py_value::PyValue,
+    types::{List, Tuple, TupleVec, Type, itertools::ItertoolsIter, map_filter::length_error},
     value::Value,
 };
 
@@ -19,97 +19,95 @@ use crate::{
 /// sources again, starting with the first.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Zip {
-    /// The source iterators, already resolved by `py_iter`.
-    sources: Vec<Value>,
+    /// A private list of resolved source iterators shared with suspended frames.
+    sources: Value,
     /// Whether a source running out before or after the others raises `ValueError`.
     strict: bool,
 }
 
 impl Zip {
     /// Takes ownership of the resolved source iterators.
-    pub(crate) fn new(sources: Vec<Value>, strict: bool) -> Self {
-        Self { sources, strict }
+    pub(crate) fn allocate(sources: Value, strict: bool, vm: &VM<'_>) -> Value {
+        Value::allocate(ItertoolsIter::Zip(Self { sources, strict }), vm.heap)
     }
 
-    /// Invokes `on_child` for each heap id this iterator owns (GC trace hook).
-    pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
-        for source in &self.sources {
-            if let Value::Ref(id) = source {
-                on_child(*id);
-            }
+    pub(crate) fn for_each_child_id(&self, mut visit: impl FnMut(HeapId)) {
+        if let Value::Ref(id) = self.sources {
+            visit(id);
         }
     }
 
-    /// Releases the refs this iterator owns (mirrors `for_each_child_id`).
     pub(crate) fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
-        for source in &mut self.sources {
-            source.py_dec_ref_ids(stack);
-        }
+        self.sources.py_dec_ref_ids(stack);
     }
 }
 
-/// Draws one item per source, discarding the partial row when one runs out.
-pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+/// Choose the continuation before consuming any source so a pause never replays a partial row.
+pub(super) fn next<'h>(iter: &HeapObjectRead<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
     let ItertoolsIter::Zip(zip) = iter.get(vm.heap) else {
-        unreachable!("dispatched on Kind::Zip")
+        unreachable!()
     };
-    let (slots, strict) = (zip.sources.len(), zip.strict);
-    if slots == 0 {
+    let Some(sources) = zip.sources.read_as::<List>(vm.heap) else {
+        unreachable!("zip owns a private list of source iterators")
+    };
+    let len = sources.get(vm.heap).len();
+    if len == 0 {
         return Ok(None);
     }
-    let mut row_guard = DropGuard::new(TupleVec::with_capacity(slots), vm);
-    let (row, vm) = row_guard.as_parts_mut();
-    for slot in 0..slots {
-        if let Some(item) = next_slot(iter, slot, vm)? {
-            row.push(item);
-        } else {
-            return if strict {
-                check_lengths(iter, slot, slots, vm).map(|()| None)
-            } else {
-                Ok(None)
-            };
-        }
+    let strict = zip.strict;
+    if sources
+        .get(vm.heap)
+        .items()
+        .map(|source| PyValue::native_iterator(source, vm).is_some())
+        .all(|native| native)
+    {
+        return zip_next_native(&sources, len, strict, vm).map(|item| item.map(CallResult::Value));
     }
-    let (row, vm) = row_guard.into_parts();
-    Ok(Some(Tuple::allocate(row, vm.heap)))
+    let args = [
+        Value::from(FrozenFunctions::PackZip),
+        zip.sources.clone_with_heap(vm),
+        Value::Bool(strict),
+        Value::from(BuiltinsFunctions::Next),
+        Value::from(Type::StopIteration),
+        Value::from(FrozenFunctions::ZipLengthError),
+    ];
+    vm.call_frozen_exact(FrozenFunction::ParallelNext, args).map(Some)
 }
 
-/// Draws from source `slot`. The source is cloned for the call: `py_next`
-/// re-enters the VM, so no borrow of the adaptor can be held across it.
-fn next_slot<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, slot: usize, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-    let ItertoolsIter::Zip(zip) = iter.get(vm.heap) else {
-        unreachable!("dispatched on Kind::Zip")
-    };
-    next_item(zip.sources[slot].clone_with_heap(vm.heap), vm)
-}
-
-/// The `strict=True` check once source `spent` has run out: a later source that
-/// ran out first is shorter, and when the first ran out any other that still
-/// yields is longer.
-fn check_lengths<'h>(
-    iter: &HeapReadMut<'h, ItertoolsIter>,
-    spent: usize,
-    slots: usize,
+fn zip_next_native<'h>(
+    sources: &HeapObjectRead<'h, List>,
+    len: usize,
+    strict: bool,
     vm: &mut VM<'h>,
-) -> RunResult<()> {
-    if spent > 0 {
-        return Err(length_error(spent, "shorter"));
-    }
-    for slot in 1..slots {
-        if let Some(extra) = next_slot(iter, slot, vm)? {
-            extra.drop_with(vm);
-            return Err(length_error(slot, "longer"));
+) -> RunResult<Option<Value>> {
+    let next = |index, vm: &mut VM<'h>| {
+        let mut source = sources
+            .get(vm.heap)
+            .items()
+            .map_item(index, |source| PyValue::native_iterator(source, vm))
+            .expect("zip's native path checks every source");
+        source.next_sync(vm)
+    };
+    let mut items = DropGuard::new(TupleVec::with_capacity(len), vm);
+    let (row, vm) = items.as_parts_mut();
+    for index in 0..len {
+        if let Some(value) = next(index, vm)? {
+            row.push(value);
+        } else {
+            if strict {
+                if index > 0 {
+                    return Err(length_error("zip", index, false));
+                }
+                for index in 1..len {
+                    if let Some(value) = next(index, vm)? {
+                        value.drop_with(vm);
+                        return Err(length_error("zip", index, true));
+                    }
+                }
+            }
+            return Ok(None);
         }
     }
-    Ok(())
-}
-
-/// `zip() argument 3 is shorter than arguments 1-2`, for the source at zero-based `slot`.
-fn length_error(slot: usize, relation: &str) -> RunError {
-    let others = if slot == 1 {
-        "argument 1".to_owned()
-    } else {
-        format!("arguments 1-{slot}")
-    };
-    ExcType::value_error(format!("zip() argument {} is {relation} than {others}", slot + 1))
+    let (items, vm) = items.into_parts();
+    Ok(Some(Tuple::allocate(items, vm.heap)))
 }

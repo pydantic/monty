@@ -164,7 +164,7 @@ Each links to the page that owns it, which is where the full account lives:
     ([assert.md](assert.md)).
 - **`reversed` is eager**, not lazy: it returns a list ([builtins.md](builtins.md)).
     `enumerate`, `zip`, `map` and `filter` are lazy.
-    `map` and `filter` callbacks can suspend when driven by `list()` or `for`; `zip` and `enumerate` sources cannot.
+    All four can pause for host calls when driven by `list()` or `for`.
     `sorted()` runs those callbacks synchronously ([iter.md](iter.md)).
 - **`re` is backed by Rust's `fancy-regex`**, not CPython's engine.
     The implemented functions accept `str` and `bytes`, but `finditer` returns a list ([re.md](re.md)).

@@ -335,6 +335,34 @@ assert list(zip([1, 2], ['a', 'b'])) == [(1, 'a'), (2, 'b')]
 assert list(zip([1], ['a'])) == [(1, 'a')]
 assert list(zip([], [])) == []
 
+class StopsWithMessage:
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        raise StopIteration('source message')
+
+
+for adaptor in (zip(StopsWithMessage()), enumerate(StopsWithMessage())):
+    try:
+        next(adaptor)
+        assert False, 'expected StopIteration'
+    except StopIteration as e:
+        assert e.args == ('source message',)
+
+try:
+    next(zip(StopsWithMessage(), [], strict=True))
+    assert False, 'expected StopIteration'
+except StopIteration as e:
+    assert e.args == ()
+    assert e.__context__ is None
+
+try:
+    next(zip(StopsWithMessage(), [1], strict=True))
+    assert False, 'expected ValueError'
+except ValueError as e:
+    assert e.__context__ is None
+
 # zip truncates to shortest
 assert list(zip([1, 2, 3], ['a', 'b'])) == [(1, 'a'), (2, 'b')]
 assert list(zip([1], ['a', 'b', 'c'])) == [(1, 'a')]

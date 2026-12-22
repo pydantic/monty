@@ -400,8 +400,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ItertoolsIter> {
             Kind::Grouper => groupby::grouper_next(self, vm),
             Kind::Tee => tee::next(self, vm),
             Kind::TeeBlock => Ok(tee::block_next()),
-            Kind::Zip => zip::next(self, vm),
-            Kind::Enumerate => enumerate::next(self, vm),
+            Kind::Zip => return zip::next(self, vm),
+            Kind::Enumerate => return enumerate::next(self, vm),
         }
         .map(|item| item.map(CallResult::Value))
     }

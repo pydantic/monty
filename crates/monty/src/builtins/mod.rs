@@ -168,7 +168,7 @@ impl BuiltinsFunctionsExt for BuiltinsFunctions {
             Self::Callable => callable::builtin_callable(vm, args),
             Self::Chr => chr::builtin_chr(vm, args),
             Self::Divmod => divmod::builtin_divmod(vm, args),
-            Self::Enumerate => enumerate::builtin_enumerate(vm, args),
+            Self::Enumerate => return enumerate::builtin_enumerate(vm, args),
             Self::Filter => return filter::builtin_filter(vm, args),
             Self::Map => return map::builtin_map(vm, args),
             Self::Format => format::builtin_format(vm, args),
@@ -204,7 +204,7 @@ impl BuiltinsFunctionsExt for BuiltinsFunctions {
             Self::Sorted => sorted::builtin_sorted(vm, args),
             Self::Sum => sum::builtin_sum(vm, args),
             Self::Type => return type_::builtin_type(vm, args),
-            Self::Zip => zip::builtin_zip(vm, args),
+            Self::Zip => return zip::builtin_zip(vm, args),
             // `eval()` / `exec()` push the compiled snippet's frame.
             Self::Eval => return eval_exec::builtin_eval(vm, args),
             Self::Exec => return eval_exec::builtin_exec(vm, args),

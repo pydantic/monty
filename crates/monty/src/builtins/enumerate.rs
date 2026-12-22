@@ -1,51 +1,15 @@
-//! Argument binding for the lazy `enumerate` iterator.
+//! Suspendable construction of the lazy `enumerate` iterator.
 
 use crate::{
     args::ArgValues,
-    bytecode::VM,
+    bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{DropGuard, DropWithContext, HeapReadOutput},
-    types::itertools::{Enumerate, ItertoolsIter},
+    frozen::{FrozenFunction, FrozenFunctions},
+    heap::{DropGuard, DropWithContext},
+    types::{Instance, Type, map_filter::MapFilter},
     value::Value,
 };
-
-/// `enumerate(iterable, start=0)`: checks `start` and resolves the iterator
-/// without drawing an item.
-pub fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let (iterable, start) = extract_enumerate_args(args, vm)?;
-    // CPython converts `start` before it asks for the iterator.
-    let mut iterable_guard = DropGuard::new(iterable, vm);
-    let index = start_index(start, iterable_guard.ctx())?;
-    let (iterable, vm) = iterable_guard.into_parts();
-    let mut index_guard = DropGuard::new(index, vm);
-    let vm = index_guard.ctx();
-    let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    let (index, vm) = index_guard.into_parts();
-    Ok(Value::allocate(
-        ItertoolsIter::Enumerate(Enumerate::new(source, index)),
-        vm.heap,
-    ))
-}
-
-/// The first index: `0` by default, else `start`, which must be an `int`.
-fn start_index(start: Option<Value>, vm: &mut VM<'_>) -> RunResult<Value> {
-    match start {
-        None => Ok(Value::Int(0)),
-        Some(Value::Bool(start)) => Ok(Value::Int(i64::from(start))),
-        Some(start @ Value::Int(_)) => Ok(start),
-        Some(start) => {
-            if let Value::Ref(id) = &start
-                && matches!(vm.heap.read(*id), HeapReadOutput::LongInt(_))
-            {
-                Ok(start)
-            } else {
-                let error = ExcType::type_error_not_integer(&start.py_type_name(vm));
-                start.drop_with(vm);
-                Err(error)
-            }
-        }
-    }
-}
 
 /// Extracts `enumerate(iterable, start=0)` arguments, faithfully mirroring
 /// CPython's hand-written `enumerate_vectorcall` (Objects/enumobject.c) —
@@ -153,3 +117,33 @@ fn key_check(key: &Value, expected: &str, vm: &VM<'_>) -> RunResult<()> {
         Err(ExcType::type_error_invalid_keyword_argument("enumerate", key))
     }
 }
+
+pub(crate) fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    let (iterable, start) = extract_enumerate_args(args, vm)?;
+    let start = start.unwrap_or(Value::Int(0));
+    if start.get_as::<Instance>(vm.heap).is_some() {
+        return vm.call_frozen_exact(
+            FrozenFunction::EnumerateInit,
+            [
+                iterable,
+                start,
+                Value::from(FrozenFunctions::Index),
+                Value::from(Type::Iterator),
+                Value::from(FrozenFunctions::BuildEnumerate),
+            ],
+        );
+    }
+    let mut iterable = DropGuard::new(iterable, vm);
+    let index = {
+        let vm = iterable.ctx();
+        defer_drop!(start, vm);
+        start.py_index(vm)?.require_synchronous(vm)?
+    };
+    let (iterable, vm) = iterable.into_parts();
+    MapFilter::new_enumerate(index, iterable, vm)
+}
+
+pub(crate) const ENUMERATE_INIT_SOURCE: &str = r"
+def __monty_enumerate_init(iterable, start, index, iter_, build):
+    return build(index(start), iter_(iterable))
+";
