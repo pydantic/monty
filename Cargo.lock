@@ -181,18 +181,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
-name = "arrow-buffer"
-version = "60.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c6bf2edf52662586214410c6030204215453eb86b8715037e8951326e173b19"
-dependencies = [
- "bytes",
- "half",
- "num-bigint 0.5.1",
- "num-traits",
-]
-
-[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1010,7 +998,7 @@ dependencies = [
  "asn1-rs",
  "displaydoc",
  "nom",
- "num-bigint 0.4.8",
+ "num-bigint",
  "num-traits",
  "rusticata-macros",
 ]
@@ -1977,7 +1965,7 @@ checksum = "4027f86130c7a1997f880ed407580e58514b867af49e7ce44370f80fa6ff999f"
 dependencies = [
  "bitvec",
  "lexical-parse-float",
- "num-bigint 0.4.8",
+ "num-bigint",
  "num-traits",
  "pyo3",
  "smallvec",
@@ -2391,7 +2379,7 @@ dependencies = [
  "monty-macros",
  "monty-numpy",
  "monty-types",
- "num-bigint 0.4.8",
+ "num-bigint",
  "num-integer",
  "num-traits",
  "ruff_python_ast",
@@ -2515,7 +2503,7 @@ dependencies = [
  "napi",
  "napi-build",
  "napi-derive",
- "num-bigint 0.4.8",
+ "num-bigint",
  "opentelemetry",
  "opentelemetry_sdk",
  "serde",
@@ -2537,7 +2525,7 @@ dependencies = [
 name = "monty-numpy"
 version = "1.8.0-beta.2"
 dependencies = [
- "arrow-buffer",
+ "bytemuck",
  "serde",
  "serde_bytes",
  "smallvec",
@@ -2570,7 +2558,7 @@ dependencies = [
  "monty-proto",
  "monty-types",
  "nix 0.32.0",
- "num-bigint 0.4.8",
+ "num-bigint",
  "num-traits",
  "opentelemetry",
  "opentelemetry-proto",
@@ -2603,7 +2591,7 @@ dependencies = [
  "monty-proto",
  "monty-type-checking",
  "monty-types",
- "num-bigint 0.4.8",
+ "num-bigint",
  "prost",
  "prost-build",
  "protox",
@@ -2677,7 +2665,7 @@ dependencies = [
  "minicbor-serde",
  "monty-macros",
  "nix 0.32.0",
- "num-bigint 0.4.8",
+ "num-bigint",
  "num-traits",
  "ruff_python_stdlib",
  "serde",
@@ -2851,16 +2839,6 @@ dependencies = [
  "num-integer",
  "num-traits",
  "serde",
-]
-
-[[package]]
-name = "num-bigint"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
-dependencies = [
- "num-integer",
- "num-traits",
 ]
 
 [[package]]
@@ -3491,7 +3469,7 @@ dependencies = [
  "monty-pool",
  "monty-proto",
  "monty-types",
- "num-bigint 0.4.8",
+ "num-bigint",
  "opentelemetry",
  "opentelemetry_sdk",
  "pyo3",
@@ -3508,7 +3486,7 @@ checksum = "229ca13b8a15bb0d1487b81ab975bfcd97513416499a8312011b6036e42e0de4"
 dependencies = [
  "indexmap",
  "libc",
- "num-bigint 0.4.8",
+ "num-bigint",
  "num-traits",
  "once_cell",
  "portable-atomic",

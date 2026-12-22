@@ -15,8 +15,8 @@ repository = { workspace = true }
 name = "monty_numpy"
 
 [dependencies]
-# Safe byte views of typed element slices, for dumps; no arrow kernels are linked.
-arrow-buffer = { version = "60.2", default-features = false }
+# Safe byte views of typed element slices, for dumps.
+bytemuck = "1.25"
 serde = { workspace = true }
 serde_bytes = { workspace = true }
 smallvec = { version = "1.13", features = ["serde", "union"] }

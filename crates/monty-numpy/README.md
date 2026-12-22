@@ -8,4 +8,4 @@ Deserializing an array does not: a dump is trusted.
 The `monty` crate holds the Python-facing module and maps errors to Python exceptions.
 
 Element buffers are one `Vec` per dtype, and the kernels are plain loops over typed slices.
-[`arrow-buffer`](https://docs.rs/arrow-buffer) provides the byte view a dump writes; none of arrow's compute kernels are linked.
+[`bytemuck`](https://docs.rs/bytemuck) provides the byte view a dump writes.

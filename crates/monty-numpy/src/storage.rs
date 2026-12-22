@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 
-use arrow_buffer::ToByteSlice;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 use crate::dtype::{DType, Scalar};
@@ -73,8 +72,8 @@ impl Storage {
     fn le_bytes(&self) -> Cow<'_, [u8]> {
         match self {
             Self::Bool(data) => Cow::Borrowed(data),
-            Self::Int64(data) if cfg!(target_endian = "little") => Cow::Borrowed(data.to_byte_slice()),
-            Self::Float64(data) if cfg!(target_endian = "little") => Cow::Borrowed(data.to_byte_slice()),
+            Self::Int64(data) if cfg!(target_endian = "little") => Cow::Borrowed(bytemuck::cast_slice(data)),
+            Self::Float64(data) if cfg!(target_endian = "little") => Cow::Borrowed(bytemuck::cast_slice(data)),
             Self::Int64(data) => Cow::Owned(data.iter().flat_map(|value| value.to_le_bytes()).collect()),
             Self::Float64(data) => Cow::Owned(data.iter().flat_map(|value| value.to_le_bytes()).collect()),
         }
