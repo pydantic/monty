@@ -240,8 +240,7 @@ fn jump(block_id: HeapId, vm: &mut VM<'_>) -> HeapId {
 
 /// Reads one item from the source into `block_id`, reporting whether it got one.
 fn fill(block_id: HeapId, vm: &mut VM<'_>) -> RunResult<bool> {
-    let source = read_block(block_id, vm, |block, heap| block.source.clone_with_heap(heap));
-    defer_drop!(source, vm);
+    defer_drop!(let source = read_block(block_id, vm, |block, heap| block.source.clone_with_heap(heap)), vm);
     // A source whose `__next__` steps any consumer of this group would
     // otherwise drive it again from inside its own read. CPython refuses the
     // same way rather than working out what the item belongs to.

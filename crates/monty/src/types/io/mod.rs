@@ -76,11 +76,7 @@ fn overflow_index_sized() -> RunError {
 ///
 /// Keywords are refused with `{kw_name}() takes no keyword arguments`.
 pub(crate) fn seek_args(args: ArgValues, kw_name: &str, vm: &mut VM<'_>) -> RunResult<(i64, i64)> {
-    let (pos, whence) = args
-        .reject_kwargs(kw_name, vm.heap)?
-        .get_one_two_args("seek", vm.heap)?;
-    defer_drop!(pos, vm);
-    defer_drop!(whence, vm);
+    defer_drop!(let (pos, whence) = args.reject_kwargs(kw_name, vm.heap)?.get_one_two_args("seek", vm.heap)?, vm);
     let pos = pos.as_int(vm)?;
     isize::try_from(pos).map_err(|_| ExcType::overflow_c_ssize_t())?;
     let whence = match whence {

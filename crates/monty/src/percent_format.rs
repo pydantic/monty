@@ -170,8 +170,7 @@ impl Target for StrTarget {
         _argument: &FormatArgument,
         vm: &mut VM<'_>,
     ) -> RunResult<Text<Self>> {
-        let text = value.py_str(vm)?;
-        defer_drop!(text, vm);
+        defer_drop!(let text = value.py_str(vm)?, vm);
         let text = text.as_str(vm).expect("py_str returns str");
         let (prefix, len) = str_text_prefix(text, spec);
         check_estimated_size(prefix.len(), vm.heap.tracker())?;
@@ -389,10 +388,8 @@ fn format_template<'h, T: Target>(
     args: &Value,
     vm: &mut VM<'h>,
 ) -> RunResult<T::Output> {
-    let arguments = Arguments::new(args, T::IS_BYTES, vm)?;
-    defer_drop!(arguments, vm);
-    let cursor = Cursor::default();
-    defer_drop_mut!(cursor, vm);
+    defer_drop!(let arguments = Arguments::new(args, T::IS_BYTES, vm)?, vm);
+    defer_drop_mut!(let cursor = Cursor::default(), vm);
 
     let tracker = vm.heap.tracker();
     let mut output = T::Builder::from_existing(T::Output::default(), tracker);
@@ -809,8 +806,7 @@ fn star_operand<'h>(
             position(vm)
         )));
     }
-    let value = next_argument(arguments, cursor, false, vm)?;
-    defer_drop!(value, vm);
+    defer_drop!(let value = next_argument(arguments, cursor, false, vm)?, vm);
     let argument = FormatArgument {
         key: None,
         position: Some(cursor.next),
@@ -854,8 +850,7 @@ fn format_integer<T: Target>(
     argument: &FormatArgument,
     vm: &mut VM<'_>,
 ) -> RunResult<T::Output> {
-    let operand = integer_operand(value, conversion, argument, vm)?;
-    defer_drop!(operand, vm);
+    defer_drop!(let operand = integer_operand(value, conversion, argument, vm)?, vm);
     // CPython checks this once the operand is an int, before rendering digits.
     if spec
         .precision

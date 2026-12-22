@@ -235,7 +235,7 @@ struct HashNewArgs {
 
 /// `_hashlib.new(name, data=b'', *, usedforsecurity=True, string=None)`.
 #[derive(FromArgs)]
-#[from_args(name = "new", style = c_named, bad_arg_named, at_most_total)]
+#[from_args(name = "new", style = c_named, bad_arg_named, at_most_total, guarded)]
 struct OpensslNewArgs {
     name: StrArg,
     #[from_args(default)]
@@ -260,21 +260,12 @@ fn call_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // but nothing is copied into a fresh buffer before the parser's checks.
     let mut positional = args;
     positional.insert(0, name);
-    let OpensslNewArgs {
-        name,
-        data,
-        usedforsecurity,
-        string,
-    } = OpensslNewArgs::from_args(ArgValues::from_parts(positional, kwargs), vm)?;
-    defer_drop!(name, vm);
-    defer_drop!(data, vm);
-    defer_drop!(usedforsecurity, vm);
-    defer_drop!(string, vm);
+    defer_drop!(let args = OpensslNewArgs::from_args(ArgValues::from_parts(positional, kwargs), vm)?, vm);
     // The data is checked before the name is resolved, as `_hashlib.new` does.
-    let input_bytes = initial_data(data.as_ref(), string.as_ref())?
+    let input_bytes = initial_data(args.data.as_ref(), args.string.as_ref())?
         .map(|input| hash_input(input, vm))
         .transpose()?;
-    let name = name.as_str(vm);
+    let name = args.name.as_str(vm);
     let algorithm = HashAlgorithm::from_name(name).ok_or_else(|| unsupported_hash_type(name))?;
     let mut hash = HashObject::new(algorithm);
     if let Some(input) = input_bytes {
@@ -652,7 +643,7 @@ fn overflow_error(msg: impl Display) -> RunError {
 /// function whose `password`, `salt` and `iterations` convert in the body so
 /// their errors come out in signature order.
 #[derive(FromArgs)]
-#[from_args(name = "pbkdf2_hmac", style = c_named, bad_arg_named, at_most_total)]
+#[from_args(name = "pbkdf2_hmac", style = c_named, bad_arg_named, at_most_total, guarded)]
 struct Pbkdf2HmacArgs {
     hash_name: StrArg,
     password: Value,
@@ -666,18 +657,14 @@ struct Pbkdf2HmacArgs {
 /// algorithm, checked in CPython's order — the algorithm, then `iterations`,
 /// then `dklen`.
 fn call_pbkdf2_hmac(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    defer_drop!(let args = Pbkdf2HmacArgs::from_args(args, vm)?, vm);
     let Pbkdf2HmacArgs {
         hash_name,
         password,
         salt,
         iterations,
         dklen,
-    } = Pbkdf2HmacArgs::from_args(args, vm)?;
-    defer_drop!(hash_name, vm);
-    defer_drop!(password, vm);
-    defer_drop!(salt, vm);
-    defer_drop!(iterations, vm);
-    defer_drop!(dklen, vm);
+    } = args;
     let password = password.try_as_buffer(vm)?;
     let salt = salt.try_as_buffer(vm)?;
     let iterations = c_long(iterations, vm)?;

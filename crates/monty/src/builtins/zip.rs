@@ -18,8 +18,7 @@ use crate::{
 /// Note: In Python this returns an iterator, but we return a list for simplicity.
 pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ZipArgs { iterables, strict } = ZipArgs::from_args(args, vm)?;
-    let iterables = iterables.into_iter();
-    defer_drop_mut!(iterables, vm);
+    defer_drop_mut!(let iterables = iterables.into_iter(), vm);
     // CPython's `strict` is truthy-checked (not strict typed), so test the raw
     // value rather than asking the macro to coerce to a strict `bool`.
     defer_drop!(strict, vm);

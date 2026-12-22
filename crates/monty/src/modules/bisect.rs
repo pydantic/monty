@@ -64,53 +64,29 @@ fn convert_hi(value: &Value, vm: &mut VM<'_>) -> RunResult<i64> {
     result
 }
 
-// Separate derives preserve each function's name in Clinic binding errors.
-macro_rules! arguments {
-    ($ty:ident, $name:literal) => {
-        #[derive(FromArgs)]
-        #[from_args(name = $name, style = c_named)]
-        struct $ty {
-            a: Value,
-            x: Value,
-            #[from_args(default = Value::Int(0))]
-            lo: Value,
-            #[from_args(default = Value::None)]
-            hi: Value,
-            #[from_args(kw_only, default = Value::None)]
-            key: Value,
-        }
-    };
+/// The four functions share a signature and use their own name in binding errors.
+#[derive(FromArgs)]
+#[from_args(name = dynamic, style = c_named, guarded)]
+struct BisectArgs {
+    a: Value,
+    x: Value,
+    #[from_args(default = Value::Int(0))]
+    lo: Value,
+    #[from_args(default = Value::None)]
+    hi: Value,
+    #[from_args(kw_only, default = Value::None)]
+    key: Value,
 }
-arguments!(BisectLeftArgs, "bisect_left");
-arguments!(BisectRightArgs, "bisect_right");
-arguments!(InsortLeftArgs, "insort_left");
-arguments!(InsortRightArgs, "insort_right");
 
 /// Dispatch with shared search logic and CPython's key evaluation order.
 pub(super) fn call(vm: &mut VM<'_>, function: BisectFunctions, args: ArgValues) -> RunResult<Value> {
-    let (a, x, lo, hi, key) = match function {
-        BisectFunctions::BisectLeft => {
-            let BisectLeftArgs { a, x, lo, hi, key } = BisectLeftArgs::from_args(args, vm)?;
-            (a, x, lo, hi, key)
-        }
-        BisectFunctions::BisectRight => {
-            let BisectRightArgs { a, x, lo, hi, key } = BisectRightArgs::from_args(args, vm)?;
-            (a, x, lo, hi, key)
-        }
-        BisectFunctions::InsortLeft => {
-            let InsortLeftArgs { a, x, lo, hi, key } = InsortLeftArgs::from_args(args, vm)?;
-            (a, x, lo, hi, key)
-        }
-        BisectFunctions::InsortRight => {
-            let InsortRightArgs { a, x, lo, hi, key } = InsortRightArgs::from_args(args, vm)?;
-            (a, x, lo, hi, key)
-        }
+    let name = match function {
+        BisectFunctions::BisectLeft => "bisect_left",
+        BisectFunctions::BisectRight => "bisect_right",
+        BisectFunctions::InsortLeft => "insort_left",
+        BisectFunctions::InsortRight => "insort_right",
     };
-    defer_drop!(a, vm);
-    defer_drop!(x, vm);
-    defer_drop!(key, vm);
-    defer_drop!(lo, vm);
-    defer_drop!(hi, vm);
+    defer_drop!(let BisectArgs { a, x, lo, hi, key } = BisectArgs::from_args(args, vm, name)?, vm);
     let lo = lo.as_int(vm)?;
     if lo < 0 {
         return Err(ExcType::value_error("lo cannot be negative"));
@@ -209,10 +185,8 @@ fn less_than(vm: &mut VM<'_>, a: &Value, b: &Value) -> RunResult<bool> {
         let step = i.cast_unsigned() as usize;
         vm.heap.tracker().check_time_every(step)?;
         let index = Value::Int(i);
-        let av = a.py_getitem(&index, vm)?;
-        defer_drop!(av, vm);
-        let bv = b.py_getitem(&index, vm)?;
-        defer_drop!(bv, vm);
+        defer_drop!(let av = a.py_getitem(&index, vm)?, vm);
+        defer_drop!(let bv = b.py_getitem(&index, vm)?, vm);
         if !av.py_eq(bv, vm)? {
             return less_than(vm, av, bv);
         }

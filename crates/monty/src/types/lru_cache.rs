@@ -131,8 +131,7 @@ pub(crate) fn call(cache_id: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunRes
 
     let CallArgs { positional, keywords } = CallArgs::from_args(args, vm)?;
     defer_drop_mut!(positional, vm);
-    let keywords = keywords.into_iter().collect::<Vec<_>>();
-    defer_drop_mut!(keywords, vm);
+    defer_drop_mut!(let keywords = keywords.into_iter().collect::<Vec<_>>(), vm);
 
     // Disabled caches must accept unhashable arguments and still use a frame,
     // rather than recursively dispatching nested wrappers on the Rust stack.
@@ -220,16 +219,14 @@ pub(crate) fn bad_maxsize_error() -> RunError {
 
 /// Private native entry for storing a successful frozen call's result.
 pub(crate) fn call_store(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let StoreArgs { cache, key, value } = StoreArgs::from_args(args, vm)?;
-    defer_drop!(cache, vm);
-    defer_drop!(value, vm);
-    store_result(cache, key, value, vm)?;
+    defer_drop_mut!(let StoreArgs { cache, key, value } = StoreArgs::from_args(args, vm)?, vm);
+    store_result(cache, key.take(), value, vm)?;
     Ok(Value::None)
 }
 
 /// Arguments to the private cache insertion primitive.
 #[derive(FromArgs)]
-#[from_args(name = "store")]
+#[from_args(name = "store", guarded)]
 struct StoreArgs {
     #[from_args(pos_only)]
     cache: Value,
@@ -405,8 +402,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LruCache> {
         if attr.static_string(vm) == Some(StaticStrings::DunderWrapped)
             && let Some(func) = self.get(vm.heap).func.as_ref()
         {
-            let func = func.clone_with_heap(vm);
-            defer_drop!(func, vm);
+            defer_drop!(let func = func.clone_with_heap(vm), vm);
             return vm.call_function(func, args);
         }
         Err(ExcType::attribute_error_method(Type::LruCacheWrapper, attr, args, vm))

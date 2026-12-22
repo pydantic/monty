@@ -16,10 +16,10 @@ use super::LazyHeapSet;
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::HashValue,
-    heap::{DropGuard, HeapId, HeapItem, HeapObjectRead},
+    heap::{HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
     py_attrs::PyAttrs,
     types::{PyTrait, Tuple, Type, TypeRef, str::PyStr},
@@ -60,8 +60,7 @@ impl Slice {
     ///
     /// Each argument can be None to indicate "use default".
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let pos_args = args.into_pos_only("slice", vm.heap)?;
-        defer_drop!(pos_args, vm);
+        defer_drop!(let pos_args = args.into_pos_only("slice", vm.heap)?, vm);
 
         let slice = match pos_args.as_slice() {
             [] => return Err(ExcType::type_error_at_least("slice", 1, 0)),
@@ -165,7 +164,7 @@ pub(crate) fn value_to_option_i64(value: &Value, vm: &mut VM<'_>) -> RunResult<O
 
 /// Positional arguments shared by `list.index` and `tuple.index`.
 #[derive(FromArgs)]
-#[from_args(name = "index", style = unpack)]
+#[from_args(name = "index", style = unpack, guarded)]
 struct SequenceIndexArgs {
     #[from_args(pos_only)]
     value: Value,
@@ -177,15 +176,10 @@ struct SequenceIndexArgs {
 
 /// Returns the search value and coerced bounds before the caller reads the sequence length.
 pub(crate) fn sequence_index_args(args: ArgValues, name: &str, vm: &mut VM<'_>) -> RunResult<(Value, i64, i64)> {
-    let SequenceIndexArgs { value, start, stop } =
-        SequenceIndexArgs::from_args(args.reject_kwargs(name, vm.heap)?, vm)?;
-    let bounds = (start, stop);
-    defer_drop!(bounds, vm);
-    let mut value = DropGuard::new(value, vm);
-    let vm = value.ctx();
-    let start = value_to_i64_bound(&bounds.0, vm)?;
-    let stop = value_to_i64_bound(&bounds.1, vm)?;
-    Ok((value.into_inner(), start, stop))
+    defer_drop_mut!(let args = SequenceIndexArgs::from_args(args.reject_kwargs(name, vm.heap)?, vm)?, vm);
+    let start = value_to_i64_bound(&args.start, vm)?;
+    let stop = value_to_i64_bound(&args.stop, vm)?;
+    Ok((args.value.take(), start, stop))
 }
 
 /// Converts a bound for searches that do not accept `None`, such as `list.index`.
@@ -317,8 +311,7 @@ impl<'heap> PyAttrs<'heap> for PySliceImpl {
 
     #[pymethod(Indices)]
     fn indices<'h>(slice: &HeapObjectRead<'h, Slice>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let len_val = args.get_one_arg("slice.indices", vm.heap)?;
-        defer_drop!(len_val, vm);
+        defer_drop!(let len_val = args.get_one_arg("slice.indices", vm.heap)?, vm);
         let index = len_val.saturating_index(vm)?;
         if index < 0 {
             return Err(ExcType::value_error("length should not be negative"));

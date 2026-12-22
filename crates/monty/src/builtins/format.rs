@@ -15,7 +15,7 @@ use crate::{
 /// `format() takes no keyword arguments` rejection; `bad_arg` supplies
 /// `format() argument 2 must be str, not int`.
 #[derive(FromArgs)]
-#[from_args(name = "format", style = unpack, bad_arg)]
+#[from_args(name = "format", style = unpack, bad_arg, guarded)]
 struct FormatArgs {
     #[from_args(pos_only)]
     value: Value,
@@ -29,9 +29,7 @@ struct FormatArgs {
 /// path f-strings and `str.format()` use, so every spec and error behaves the
 /// same across all three entry points.
 pub fn builtin_format(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let FormatArgs { value, format_spec } = FormatArgs::from_args(args, vm)?;
-    defer_drop!(value, vm);
-    defer_drop!(format_spec, vm);
+    defer_drop!(let FormatArgs { value, format_spec } = FormatArgs::from_args(args, vm)?, vm);
     // The spec borrows `vm`, which the formatter needs mutably; it is already
     // tracked so copying it out is bounded.
     let spec = format_spec.as_ref().map(|spec| spec.as_str(vm).to_owned());

@@ -8,9 +8,9 @@ use crate::{
     args::ArgValues,
     builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
-    defer_drop,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, DropWithContext},
+    heap::DropWithContext,
     intern::{StaticStrings, StringId},
     py_value::PyValue,
     types::{
@@ -253,8 +253,7 @@ impl PyAttrs<'_> for NativeMethod {
 
     #[pymethod(DunderGet)]
     fn __get__(method: NativeMethod, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-        let pair = args.get_one_two_args("__get__", vm.heap)?;
-        defer_drop!(pair, vm);
+        defer_drop!(let pair = args.get_one_two_args("__get__", vm.heap)?, vm);
         match pair {
             (Value::None, None | Some(Value::None)) => Err(ExcType::type_error("__get__(None, None) is invalid")),
             (Value::None, _) => Ok(Value::NativeMethod(method)),
@@ -319,8 +318,7 @@ pub(crate) fn call_unbound<'h>(
             )));
         }
     };
-    let mut pending = DropGuard::new((receiver, args), vm);
-    let ((receiver, args), vm) = pending.as_parts_mut();
+    defer_drop_mut!(let (receiver, args) = (receiver, args), vm);
     // The guard owns the receiver until after the view drops.
     let mut view = receiver.py_value(vm);
     let receiver_type = view.py_type(vm);

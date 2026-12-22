@@ -69,7 +69,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: IoFunctions, args: ArgValues) -> R
 
 /// `open_code(path)`.
 #[derive(FromArgs)]
-#[from_args(name = "open_code", style = c_named, bad_arg_named)]
+#[from_args(name = "open_code", style = c_named, bad_arg_named, guarded)]
 struct OpenCodeArgs {
     path: StrArg,
 }
@@ -77,8 +77,7 @@ struct OpenCodeArgs {
 /// `_io.open_code(path)`: `open(path, 'rb')` for a `str` path, as CPython's
 /// default hook does.
 fn open_code(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let OpenCodeArgs { path } = OpenCodeArgs::from_args(args, vm)?;
-    defer_drop!(path, vm);
+    defer_drop!(let OpenCodeArgs { path } = OpenCodeArgs::from_args(args, vm)?, vm);
     let path = Value::from_str(path.as_str(vm), vm.heap);
     builtin_open(vm, ArgValues::Two(path, Value::from_str("rb", vm.heap)))
 }

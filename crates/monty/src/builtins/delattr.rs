@@ -13,8 +13,7 @@ use crate::{
 
 /// Delete instance storage or dispatch its type's data-descriptor hook.
 pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let args = args.into_pos_only("delattr", vm.heap)?;
-    defer_drop!(args, vm);
+    defer_drop!(let args = args.into_pos_only("delattr", vm.heap)?, vm);
     let [object, name] = args.as_slice() else {
         return Err(ExcType::type_error_arg_count("delattr", 2, args.len()));
     };
@@ -35,8 +34,7 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
         defer_drop!(member, vm);
         return descriptor::mutate(member, object, None, vm);
     }
-    let key = attr.clone_value(vm.heap);
-    defer_drop!(key, vm);
+    defer_drop!(let key = attr.clone_value(vm.heap), vm);
     let removed = match object {
         Value::Ref(id) => match vm.heap.read(*id) {
             HeapReadOutput::Instance(instance) => instance.attrs_mut().pop(key, vm)?.map(|(key, value)| {

@@ -37,7 +37,7 @@ r2 = results[2]
 subject = 'hello' + ' world of strings'
 
 # Non-string pattern: binding succeeds, pattern coercion fails in the body —
-# the subject is dropped by its defer_drop guard
+# the subject is dropped by its guard
 try:
     re.search(123, subject)
     assert False, 'expected re.search with int pattern to raise TypeError'

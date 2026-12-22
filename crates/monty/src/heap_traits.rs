@@ -240,20 +240,26 @@ impl<C, V: DropWithContext<C>> Drop for DropGuard<'_, C, V> {
 /// in every branch of complex control flow. For mutable access to the value, use
 /// [`defer_drop_mut!`](crate::defer_drop_mut).
 ///
+/// Use `defer_drop!(value, vm)` for an existing binding or `defer_drop!(let (key, value) = pair, vm)`
+/// to bind a pattern directly. Both forms evaluate the value once before borrowing the context.
+///
 /// # Limitation
 ///
 /// The macro rebinds `$ctx` as a new `let` binding, so it cannot be used when `$ctx`
 /// is `self`. In `&mut self` methods, first assign `let this = self;` and pass `this`.
 #[macro_export]
 macro_rules! defer_drop {
-    ($value:ident, $ctx:ident) => {
+    ($value:ident, $ctx:ident $(,)?) => {
+        $crate::defer_drop!(let $value = $value, $ctx);
+    };
+    (let $pattern:pat = $value:expr, $ctx:ident $(,)?) => {
         let mut _guard = $crate::heap::DropGuard::new($value, $ctx);
         #[allow(
             clippy::allow_attributes,
             reason = "the reborrowed parts may not both be used in every case, so allow unused vars to avoid warnings"
         )]
         #[allow(unused_variables)]
-        let ($value, $ctx) = _guard.as_parts();
+        let ($pattern, $ctx) = _guard.as_parts();
     };
 }
 
@@ -263,13 +269,16 @@ macro_rules! defer_drop {
 /// iterator with `for_next()`, or swapping values during a min/max comparison.
 #[macro_export]
 macro_rules! defer_drop_mut {
-    ($value:ident, $ctx:ident) => {
+    ($value:ident, $ctx:ident $(,)?) => {
+        $crate::defer_drop_mut!(let $value = $value, $ctx);
+    };
+    (let $pattern:pat = $value:expr, $ctx:ident $(,)?) => {
         let mut _guard = $crate::heap::DropGuard::new($value, $ctx);
         #[allow(
             clippy::allow_attributes,
             reason = "the reborrowed parts may not both be used in every case, so allow unused vars to avoid warnings"
         )]
         #[allow(unused_variables)]
-        let ($value, $ctx) = _guard.as_parts_mut();
+        let ($pattern, $ctx) = _guard.as_parts_mut();
     };
 }

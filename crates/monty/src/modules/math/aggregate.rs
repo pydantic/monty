@@ -21,7 +21,7 @@ use crate::{
 
 /// Coordinates remain owned until all conversions have succeeded.
 #[derive(FromArgs)]
-#[from_args(name = "hypot")]
+#[from_args(name = "hypot", guarded)]
 struct HypotArgs {
     #[from_args(varargs)]
     coordinates: Vec<Value>,
@@ -30,8 +30,7 @@ struct HypotArgs {
 /// Computes a norm without overflowing intermediate squares.
 pub(super) fn hypot(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let args = args.reject_kwargs("math.hypot", vm.heap)?;
-    let HypotArgs { coordinates } = HypotArgs::from_args(args, vm)?;
-    defer_drop!(coordinates, vm);
+    defer_drop!(let HypotArgs { coordinates } = HypotArgs::from_args(args, vm)?, vm);
     let mut values = coordinates
         .iter()
         .map(|value| value_to_float(value, vm).map(f64::abs))
@@ -41,7 +40,7 @@ pub(super) fn hypot(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// Positional-only points; CPython qualifies only the keyword error.
 #[derive(FromArgs)]
-#[from_args(name = "dist", style = unpack, kwarg_error_name = "math.dist")]
+#[from_args(name = "dist", style = unpack, kwarg_error_name = "math.dist", guarded)]
 struct DistArgs {
     #[from_args(pos_only)]
     p: Value,
@@ -51,13 +50,9 @@ struct DistArgs {
 
 /// Collects both points before checking dimensions and converting coordinates.
 pub(super) fn dist(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let DistArgs { p, q } = DistArgs::from_args(args, vm)?;
-    defer_drop!(p, vm);
-    defer_drop!(q, vm);
-    let p = collect_iterable(p, vm)?;
-    defer_drop!(p, vm);
-    let q = collect_iterable(q, vm)?;
-    defer_drop!(q, vm);
+    defer_drop!(let DistArgs { p, q } = DistArgs::from_args(args, vm)?, vm);
+    defer_drop!(let p = collect_iterable(p, vm)?, vm);
+    defer_drop!(let q = collect_iterable(q, vm)?, vm);
     if p.len() != q.len() {
         return Err(SimpleException::new_msg(
             ExcType::ValueError,
@@ -139,8 +134,7 @@ fn two_product(a: f64, b: f64) -> (f64, f64) {
 pub(crate) fn fsum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let args = args.reject_kwargs("math.fsum", vm.heap)?;
     let iterable = args.get_one_arg("math.fsum", vm.heap)?;
-    let iterator = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(iterator, vm);
+    defer_drop!(let iterator = iterable.into_py_iter(vm)?.require_synchronous(vm)?, vm);
     let mut iterator = iterator.read(vm);
     let mut partials = SmallVec::<[f64; 32]>::new();
     let mut special_sum = 0.0;
@@ -234,8 +228,7 @@ pub(super) fn prod(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let mut result = DropGuard::new(start, vm);
     {
         let (total, vm) = result.as_parts_mut();
-        let iterator = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-        defer_drop!(iterator, vm);
+        defer_drop!(let iterator = iterable.into_py_iter(vm)?.require_synchronous(vm)?, vm);
         let mut iterator = iterator.read(vm);
         while let Some(item) = iterator.py_next(vm)? {
             defer_drop!(item, vm);
@@ -280,7 +273,7 @@ impl Triple {
 
 /// Dot-product inputs are advanced in pairs, with strict length checking.
 #[derive(FromArgs)]
-#[from_args(name = "sumprod", style = unpack, kwarg_error_name = "math.sumprod")]
+#[from_args(name = "sumprod", style = unpack, kwarg_error_name = "math.sumprod", guarded)]
 struct SumprodArgs {
     #[from_args(pos_only)]
     p: Value,
@@ -290,13 +283,9 @@ struct SumprodArgs {
 
 /// Uses exact integer arithmetic and compensated float products before generic arithmetic.
 pub(crate) fn sumprod(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let SumprodArgs { p, q } = SumprodArgs::from_args(args, vm)?;
-    defer_drop!(p, vm);
-    defer_drop!(q, vm);
-    let p = p.py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(p, vm);
-    let q = q.py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(q, vm);
+    defer_drop!(let SumprodArgs { p, q } = SumprodArgs::from_args(args, vm)?, vm);
+    defer_drop!(let p = p.py_iter(vm)?.require_synchronous(vm)?, vm);
+    defer_drop!(let q = q.py_iter(vm)?.require_synchronous(vm)?, vm);
     let mut p = p.read(vm);
     let mut q = q.read(vm);
     let mut result = DropGuard::new(Value::Int(0), vm);
@@ -305,10 +294,8 @@ pub(crate) fn sumprod(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let mut float_total = Some(Triple::default());
     let mut float_used = false;
     loop {
-        let a = p.py_next(vm)?;
-        defer_drop!(a, vm);
-        let b = q.py_next(vm)?;
-        defer_drop!(b, vm);
+        defer_drop!(let a = p.py_next(vm)?, vm);
+        defer_drop!(let b = q.py_next(vm)?, vm);
         if a.is_some() != b.is_some() {
             return Err(SimpleException::new_msg(ExcType::ValueError, "Inputs are not the same length").into());
         }
@@ -346,8 +333,7 @@ pub(crate) fn sumprod(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             }
         }
         if let Some((a, b)) = pair {
-            let product = multiply(a, b, vm)?;
-            defer_drop!(product, vm);
+            defer_drop!(let product = multiply(a, b, vm)?, vm);
             let next = add(total, product, vm)?;
             mem::replace(total, next).drop_with(vm);
         } else {
@@ -389,8 +375,8 @@ fn add(a: &Value, b: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
 
 /// Three positional real numbers, converted in declaration order.
 #[derive(FromArgs)]
-#[from_args(name = "fma", style = unpack, kwarg_error_name = "math.fma")]
-struct FmaArgs {
+#[from_args(name = "fma", style = unpack, kwarg_error_name = "math.fma", guarded)]
+struct MathFmaArgs {
     #[from_args(pos_only)]
     x: Value,
     #[from_args(pos_only)]
@@ -401,10 +387,7 @@ struct FmaArgs {
 
 /// Performs one rounding and raises CPython's errors for invalid operations and overflow.
 pub(super) fn fma(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let FmaArgs { x, y, z } = FmaArgs::from_args(args, vm)?;
-    defer_drop!(x, vm);
-    defer_drop!(y, vm);
-    defer_drop!(z, vm);
+    defer_drop!(let MathFmaArgs { x, y, z } = MathFmaArgs::from_args(args, vm)?, vm);
     let x = value_to_float(x, vm)?;
     let y = value_to_float(y, vm)?;
     let z = value_to_float(z, vm)?;

@@ -182,8 +182,7 @@ impl Value {
 
     /// Truth-tests a rich comparison without an identity shortcut, releasing its owned result.
     pub(crate) fn py_richcompare_bool(&self, other: &Self, op: RichCompareOp, vm: &mut VM<'_>) -> RunResult<bool> {
-        let result = self.py_richcompare(other, op, vm)?;
-        defer_drop!(result, vm);
+        defer_drop!(let result = self.py_richcompare(other, op, vm)?, vm);
         result.py_bool_sync(vm)
     }
 

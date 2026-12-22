@@ -24,34 +24,21 @@ use crate::{
 /// - `flush`: whether to flush the stream (accepted but ignored — Monty
 ///   doesn't buffer stdout)
 pub fn builtin_print(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let PrintArgs {
-        objects,
-        sep,
-        end,
-        file,
-        flush,
-    } = PrintArgs::from_args(args, vm)?;
-    flush.drop_with(vm);
-    defer_drop!(objects, vm);
-    defer_drop!(sep, vm);
-    defer_drop!(end, vm);
-    defer_drop!(file, vm);
-
+    defer_drop!(let args = PrintArgs::from_args(args, vm)?, vm);
     // `sep` and `end` are checked before `file` because CPython reports them in
     // that order: `print(x, sep=1, file=3)` raises about `sep`, not the file.
-    let sep_str = extract_string_kwarg(sep, "sep", vm)?;
-    let end_str = extract_string_kwarg(end, "end", vm)?;
-    let target = print_target(file, vm)?;
+    let sep_str = extract_string_kwarg(&args.sep, "sep", vm)?;
+    let end_str = extract_string_kwarg(&args.end, "end", vm)?;
+    let target = print_target(&args.file, vm)?;
 
     let mut first = true;
-    for value in objects.as_slice() {
+    for value in &args.objects {
         if first {
             first = false;
         } else {
             target.write_or_push(sep_str.as_deref(), ' ', vm)?;
         }
-        let s = value.py_str(vm)?;
-        defer_drop!(s, vm);
+        defer_drop!(let s = value.py_str(vm)?, vm);
         match &target {
             // Resolve the `str` `Value` against the heap/interns tables directly so
             // the `&str` borrow stays disjoint from the `&mut vm.print_writer` write.
@@ -129,7 +116,7 @@ fn print_target<'a>(file: &'a Value, vm: &VM<'_>) -> RunResult<PrintTarget<'a>> 
 /// "must be None or str" coercion inline, and so `flush` can be accepted
 /// without forcing a type check. `file` is resolved by `print_stream`.
 #[derive(FromArgs)]
-#[from_args(name = "print")]
+#[from_args(name = "print", guarded)]
 struct PrintArgs {
     #[from_args(varargs)]
     objects: Vec<Value>,
@@ -139,7 +126,7 @@ struct PrintArgs {
     end: Value,
     #[from_args(default = Value::None)]
     file: Value,
-    /// Accepted for compatibility; Monty doesn't buffer stdout.
+    /// Monty accepts `flush` but writes to the stream immediately.
     #[from_args(default = Value::None)]
     flush: Value,
 }

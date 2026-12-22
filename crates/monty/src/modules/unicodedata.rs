@@ -30,9 +30,9 @@ use unicode_normalization::{UnicodeNormalization, char::canonical_combining_clas
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
     bytecode::VM,
-    defer_drop,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
-    heap::{DropGuard, HeapReader},
+    heap::HeapReader,
     intern::StaticStrings,
     modules::ModuleFunctions,
     string_builder::StringBuilder,
@@ -101,8 +101,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: UnicodedataFunctions, args: ArgVal
 /// Returns e.g. `"Lu"` (uppercase letter), `"Nd"` (decimal digit), or `"Cn"`
 /// for unassigned code points.
 fn uni_category(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args.get_one_arg("category", vm.heap)?;
-    defer_drop!(value, vm);
+    defer_drop!(let value = args.get_one_arg("category", vm.heap)?, vm);
     let c = single_char(value, "category", None, vm)?;
     Ok(Value::from_str(category_abbrev(get_general_category(c)), vm.heap))
 }
@@ -112,21 +111,14 @@ fn uni_category(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Raises `ValueError("no such name")` when the character has no name and no
 /// `default` is supplied; otherwise returns `default`.
 fn uni_name(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let NameArgs {
-        chr: chr_val,
-        default: default_val,
-    } = NameArgs::from_args(args, vm)?;
-    defer_drop!(chr_val, vm);
-    let mut default_guard = DropGuard::new(default_val, vm);
-    let vm = default_guard.ctx();
-    let c = single_char(chr_val, "name", Some(1), vm)?;
-
+    defer_drop_mut!(let args = NameArgs::from_args(args, vm)?, vm);
+    let c = single_char(&args.chr, "name", Some(1), vm)?;
     match unicode_names2::name(c) {
         Some(name) => Ok(Value::from_str(name.to_string(), vm.heap)),
-        None => match default_guard.into_inner() {
-            Some(default) => Ok(default),
-            None => Err(SimpleException::new_msg(ExcType::ValueError, "no such name").into()),
-        },
+        None => args
+            .default
+            .take()
+            .ok_or_else(|| SimpleException::new_msg(ExcType::ValueError, "no such name").into()),
     }
 }
 
@@ -135,8 +127,7 @@ fn uni_name(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Raises `KeyError("undefined character name '<name>'")` when no character has
 /// that name. Unlike CPython, named sequences are not resolved.
 fn uni_lookup(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args.get_one_arg("lookup", vm.heap)?;
-    defer_drop!(value, vm);
+    defer_drop!(let value = args.get_one_arg("lookup", vm.heap)?, vm);
     let name = value.try_as_str(vm)?;
     match unicode_names2::character(name) {
         Some(c) => Ok(Value::from_str(c.to_string(), vm.heap)),
@@ -148,31 +139,28 @@ fn uni_lookup(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 ///
 /// Returns `0` for characters with no combining class (the common case).
 fn uni_combining(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args.get_one_arg("combining", vm.heap)?;
-    defer_drop!(value, vm);
+    defer_drop!(let value = args.get_one_arg("combining", vm.heap)?, vm);
     let c = single_char(value, "combining", None, vm)?;
     Ok(Value::Int(i64::from(canonical_combining_class(c))))
 }
 
 /// `unicodedata.normalize(form, unistr)` — normalize a string to NFC/NFD/NFKC/NFKD.
 fn uni_normalize(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let NormalizeArgs { form, unistr } = NormalizeArgs::from_args(args, vm)?;
-    defer_drop!(form, vm);
-    defer_drop!(unistr, vm);
-    let form = NormForm::parse(form.as_str(vm))?;
-    normalize_with(form, unistr.as_str(vm), vm.heap)
+    defer_drop!(let args = NormalizeArgs::from_args(args, vm)?, vm);
+    let form = NormForm::parse(args.form.as_str(vm))?;
+    normalize_with(form, args.unistr.as_str(vm), vm.heap)
 }
 
 /// `unicodedata.is_normalized(form, unistr)` — whether a string is already normalized.
 fn uni_is_normalized(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let IsNormalizedArgs { form, unistr } = IsNormalizedArgs::from_args(args, vm)?;
-    defer_drop!(form, vm);
-    defer_drop!(unistr, vm);
-    let normalized = match NormForm::parse(form.as_str(vm))? {
-        NormForm::Nfc => unicode_normalization::is_nfc(unistr.as_str(vm)),
-        NormForm::Nfd => unicode_normalization::is_nfd(unistr.as_str(vm)),
-        NormForm::Nfkc => unicode_normalization::is_nfkc(unistr.as_str(vm)),
-        NormForm::Nfkd => unicode_normalization::is_nfkd(unistr.as_str(vm)),
+    defer_drop!(let args = IsNormalizedArgs::from_args(args, vm)?, vm);
+    let form = NormForm::parse(args.form.as_str(vm))?;
+    let text = args.unistr.as_str(vm);
+    let normalized = match form {
+        NormForm::Nfc => unicode_normalization::is_nfc(text),
+        NormForm::Nfd => unicode_normalization::is_nfd(text),
+        NormForm::Nfkc => unicode_normalization::is_nfkc(text),
+        NormForm::Nfkd => unicode_normalization::is_nfkd(text),
     };
     Ok(Value::Bool(normalized))
 }
@@ -186,7 +174,7 @@ fn uni_is_normalized(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// character has no name. `style = unpack` gives the `PyArg_UnpackTuple` arity
 /// wording CPython uses here (`name expected at most 2 arguments, got 3`).
 #[derive(FromArgs)]
-#[from_args(name = "name", style = unpack, kwarg_error_name = "unicodedata.name")]
+#[from_args(name = "name", guarded, style = unpack, kwarg_error_name = "unicodedata.name")]
 struct NameArgs {
     #[from_args(pos_only)]
     chr: Value,
@@ -204,7 +192,7 @@ struct NameArgs {
 /// `ValueError`. `style = unpack` (with min == max here) reproduces CPython's
 /// `normalize expected 2 arguments, got N` arity error.
 #[derive(FromArgs)]
-#[from_args(name = "normalize", style = unpack, bad_arg, kwarg_error_name = "unicodedata.normalize")]
+#[from_args(name = "normalize", guarded, style = unpack, bad_arg, kwarg_error_name = "unicodedata.normalize")]
 struct NormalizeArgs {
     #[from_args(pos_only)]
     form: StrArg,
@@ -214,7 +202,7 @@ struct NormalizeArgs {
 
 /// Argument shape for `is_normalized(form, unistr, /)` — see [`NormalizeArgs`].
 #[derive(FromArgs)]
-#[from_args(name = "is_normalized", style = unpack, bad_arg, kwarg_error_name = "unicodedata.is_normalized")]
+#[from_args(name = "is_normalized", guarded, style = unpack, bad_arg, kwarg_error_name = "unicodedata.is_normalized")]
 struct IsNormalizedArgs {
     #[from_args(pos_only)]
     form: StrArg,

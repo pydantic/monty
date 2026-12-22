@@ -28,18 +28,14 @@ pub(crate) enum FnmatchFunctions {
 pub(super) fn call(vm: &mut VM<'_>, function: FnmatchFunctions, args: ArgValues) -> RunResult<Value> {
     match function {
         FnmatchFunctions::Fnmatch => {
-            let FnmatchArgs { name, pat } = FnmatchArgs::from_args(args, vm)?;
-            defer_drop!(name, vm);
-            defer_drop!(pat, vm);
+            defer_drop!(let FnmatchArgs { name, pat } = FnmatchArgs::from_args(args, vm)?, vm);
             // `normcase` runs `os.fspath` on both, so a `Path` is accepted and a bad type gets its wording.
             let name = Text::from_path_like(name, vm)?;
             let pat = Text::from_path_like(pat, vm)?;
             Ok(Value::Bool(fnmatchcase(&name, &pat, vm.heap.tracker())?))
         }
         FnmatchFunctions::Fnmatchcase => {
-            let FnmatchcaseArgs { name, pat } = FnmatchcaseArgs::from_args(args, vm)?;
-            defer_drop!(name, vm);
-            defer_drop!(pat, vm);
+            defer_drop!(let FnmatchcaseArgs { name, pat } = FnmatchcaseArgs::from_args(args, vm)?, vm);
             // The pattern compiles first, then the subject gets `re`'s wording.
             let pat = Text::from_pattern(pat, vm)?;
             let name = Text::from_subject(name, vm)?;
@@ -50,8 +46,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: FnmatchFunctions, args: ArgValues)
             filter(names, pat, vm)
         }
         FnmatchFunctions::Translate => {
-            let TranslateArgs { pat } = TranslateArgs::from_args(args, vm)?;
-            defer_drop!(pat, vm);
+            defer_drop!(let TranslateArgs { pat } = TranslateArgs::from_args(args, vm)?, vm);
             let pat = Text::from_pattern_str(pat, vm)?;
             Ok(Value::from_str(translate(&compile(&pat)), vm.heap))
         }
@@ -60,7 +55,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: FnmatchFunctions, args: ArgValues)
 
 /// Argument shape for `fnmatch(name, pat)`.
 #[derive(FromArgs)]
-#[from_args(name = "fnmatch", style = def)]
+#[from_args(name = "fnmatch", style = def, guarded)]
 struct FnmatchArgs {
     name: Value,
     pat: Value,
@@ -68,7 +63,7 @@ struct FnmatchArgs {
 
 /// Argument shape for `fnmatchcase(name, pat)`.
 #[derive(FromArgs)]
-#[from_args(name = "fnmatchcase", style = def)]
+#[from_args(name = "fnmatchcase", style = def, guarded)]
 struct FnmatchcaseArgs {
     name: Value,
     pat: Value,
@@ -84,7 +79,7 @@ struct FilterArgs {
 
 /// Argument shape for `translate(pat)`.
 #[derive(FromArgs)]
-#[from_args(name = "translate", style = def)]
+#[from_args(name = "translate", style = def, guarded)]
 struct TranslateArgs {
     pat: Value,
 }
@@ -100,8 +95,7 @@ fn filter(names: Value, pat: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     };
     let (names, vm) = names_guard.into_parts();
     let tokens = compile(&pat.chars);
-    let iter = names.into_py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(iter, vm);
+    defer_drop!(let iter = names.into_py_iter(vm)?.require_synchronous(vm)?, vm);
     let mut iter = iter.read(vm);
 
     let mut out_guard = DropGuard::new(Vec::new(), vm);

@@ -68,7 +68,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         )
     };
     defer_drop!(step, vm);
-    // `item` needs a guard rather than `defer_drop!`: a failed `py_add` must
+    // Use `DropGuard` for `item` because a failed `py_add` must
     // release it, but the success path hands it back to the caller.
     let mut item_guard = DropGuard::new(item, vm);
     let (item, vm) = item_guard.as_parts();

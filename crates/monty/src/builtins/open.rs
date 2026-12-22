@@ -32,41 +32,22 @@ use crate::{
 /// The resume effect preserves the supplied filename for `.name` and `repr()`;
 /// subsequent I/O uses the handle's path, independent of later directory changes.
 pub(crate) fn builtin_open(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let OpenArgs {
-        file,
-        mode,
-        buffering,
-        encoding,
-        errors,
-        newline,
-        closefd,
-        opener,
-    } = OpenArgs::from_args(args, vm)?;
-
-    // `file` and the unsupported kwargs are raw `Value`s; `mode` holds a
-    // borrowed str — all need cleanup on every path.
-    defer_drop!(file, vm);
-    defer_drop!(mode, vm);
-    defer_drop!(buffering, vm);
-    defer_drop!(encoding, vm);
-    defer_drop!(errors, vm);
-    defer_drop!(newline, vm);
-    defer_drop!(closefd, vm);
-    defer_drop!(opener, vm);
+    defer_drop!(let args = OpenArgs::from_args(args, vm)?, vm);
 
     // Reject non-default values for ignored kwargs so caller code can't
     // silently rely on (e.g.) `buffering=0` semantics Monty doesn't model.
-    validate_ignored_open_kwarg("buffering", buffering, vm)?;
-    validate_ignored_open_kwarg("encoding", encoding, vm)?;
-    validate_ignored_open_kwarg("errors", errors, vm)?;
-    let newline = newline_argument(newline, vm)?;
-    validate_ignored_open_kwarg("closefd", closefd, vm)?;
-    validate_ignored_open_kwarg("opener", opener, vm)?;
+    validate_ignored_open_kwarg("buffering", &args.buffering, vm)?;
+    validate_ignored_open_kwarg("encoding", &args.encoding, vm)?;
+    validate_ignored_open_kwarg("errors", &args.errors, vm)?;
+    let newline = newline_argument(&args.newline, vm)?;
+    validate_ignored_open_kwarg("closefd", &args.closefd, vm)?;
+    validate_ignored_open_kwarg("opener", &args.opener, vm)?;
 
-    let path = extract_path_string(file, vm)?;
+    let path = extract_path_string(&args.file, vm)?;
     // Parse here purely to reject malformed modes before the OS round-trip;
     // the file wrapper itself is built from the host's returned FileHandle.
-    let file_mode = mode
+    let file_mode = args
+        .mode
         .as_ref()
         .map_or("r", |m| m.as_str(vm))
         .parse::<FileMode>()
@@ -80,7 +61,7 @@ pub(crate) fn builtin_open(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
         return Err(ExcType::not_implemented("binary update mode requires positional filesystem writes").into());
     }
 
-    let name = if file.py_type(vm) == Type::Bytes {
+    let name = if args.file.py_type(vm) == Type::Bytes {
         FileName::Bytes(path.as_bytes().to_vec())
     } else {
         FileName::Str(path.clone())
@@ -109,7 +90,7 @@ pub(crate) fn builtin_open(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
 /// error wording (`expected str, bytes or os.PathLike object, not …`) doesn't
 /// follow the `_PyArg_BadArgument` shape that `bad_arg_named` emits.
 #[derive(FromArgs)]
-#[from_args(name = "open", bad_arg_named)]
+#[from_args(name = "open", bad_arg_named, guarded)]
 struct OpenArgs {
     file: Value,
     #[from_args(default)]

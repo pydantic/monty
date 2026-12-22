@@ -18,8 +18,7 @@ use crate::{
 ///
 /// Signature: `callable(obj, /)`
 pub fn builtin_callable(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let positional = args.into_pos_only("callable", vm.heap)?;
-    defer_drop!(positional, vm);
+    defer_drop!(let positional = args.into_pos_only("callable", vm.heap)?, vm);
 
     let object = match positional.as_slice() {
         [object] => object,

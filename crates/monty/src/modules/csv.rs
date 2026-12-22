@@ -15,7 +15,7 @@ use std::mem;
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     bytecode::{CallResult, VM},
-    defer_drop,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::{DropGuard, DropWithContext},
     intern::StaticStrings,
@@ -234,8 +234,7 @@ fn call_writer(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `csv.get_dialect(name)`: one of the built-in dialects.
 fn call_get_dialect(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let GetDialectArgs { name } = GetDialectArgs::from_args(args, vm)?;
-    defer_drop!(name, vm);
+    defer_drop!(let GetDialectArgs { name } = GetDialectArgs::from_args(args, vm)?, vm);
     let dialect = name.as_str(vm).and_then(Dialect::by_name);
     dialect
         .map(|dialect| CsvObject::Dialect(dialect).allocate(vm))
@@ -254,15 +253,14 @@ fn call_list_dialects(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `get_dialect(name)`: Argument Clinic, so `name` may be a keyword.
 #[derive(FromArgs)]
-#[from_args(name = "get_dialect", style = c_named, at_most_total)]
+#[from_args(name = "get_dialect", style = c_named, at_most_total, guarded)]
 struct GetDialectArgs {
     name: Value,
 }
 
 /// `csv.field_size_limit([new_limit])`: reports CPython's default; the limit cannot change.
 fn call_field_size_limit(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let FieldSizeLimitArgs { new_limit: limit } = FieldSizeLimitArgs::from_args(args, vm)?;
-    defer_drop!(limit, vm);
+    defer_drop!(let FieldSizeLimitArgs { new_limit: limit } = FieldSizeLimitArgs::from_args(args, vm)?, vm);
     match limit {
         None => Ok(Value::Int(
             i64::try_from(FIELD_SIZE_LIMIT).expect("the limit fits an int"),
@@ -276,7 +274,7 @@ fn call_field_size_limit(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `field_size_limit(new_limit=<unrepresentable>)`: Argument Clinic, so the keyword form works.
 #[derive(FromArgs)]
-#[from_args(name = "field_size_limit", style = c_named, at_most_total)]
+#[from_args(name = "field_size_limit", style = c_named, at_most_total, guarded)]
 struct FieldSizeLimitArgs {
     #[from_args(default)]
     new_limit: Option<Value>,
@@ -396,16 +394,16 @@ fn forwarded_args(f: Value, dialect: Value, args: Vec<Value>, kwds: KwargsValues
 
 /// `DictWriter(f, fieldnames, restval='', extrasaction='raise', dialect='excel', *args, **kwds)`.
 #[derive(FromArgs)]
-#[from_args(name = "DictWriter.__init__", style = def)]
+#[from_args(name = "DictWriter.__init__", guarded, style = def)]
 struct DictWriterArgs {
     f: Value,
     fieldnames: Value,
-    #[from_args(default = None)]
-    restval: Option<Value>,
-    #[from_args(default = None)]
-    extrasaction: Option<Value>,
-    #[from_args(default = None)]
-    dialect: Option<Value>,
+    #[from_args(default = static_str(StaticStrings::EmptyString, vm))]
+    restval: Value,
+    #[from_args(default = static_str(StaticStrings::Raise, vm))]
+    extrasaction: Value,
+    #[from_args(default = excel_name(vm))]
+    dialect: Value,
     #[from_args(varargs)]
     args: Vec<Value>,
     #[from_args(varkwargs)]
@@ -414,36 +412,24 @@ struct DictWriterArgs {
 
 /// Builds a `csv.DictWriter`; the wrapped `_csv.writer` gets `f`, `dialect` and the extras.
 pub(crate) fn dict_writer_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let DictWriterArgs {
-        f,
-        fieldnames,
-        restval,
-        extrasaction,
-        dialect,
-        args,
-        kwds,
-    } = DictWriterArgs::from_args(args, vm)?;
-    let restval = restval.unwrap_or_else(|| static_str(StaticStrings::EmptyString, vm));
-    let extrasaction = extrasaction.unwrap_or_else(|| static_str(StaticStrings::Raise, vm));
-    let dialect = dialect.unwrap_or_else(|| excel_name(vm));
-    // Everything is guarded before the first fallible step, so any rejection releases it all.
-    let mut owned = DropGuard::new(
-        (
-            [fieldnames, restval, extrasaction],
-            forwarded_args(f, dialect, args, kwds),
-        ),
-        vm,
+    defer_drop_mut!(let args = DictWriterArgs::from_args(args, vm)?, vm);
+    materialize_fieldnames(&mut args.fieldnames, vm)?;
+    let lowered = check_extrasaction(&args.extrasaction, vm)?;
+    mem::replace(&mut args.extrasaction, lowered).drop_with(vm);
+    let writer_args = forwarded_args(
+        args.f.take(),
+        args.dialect.take(),
+        mem::take(&mut args.args),
+        mem::replace(&mut args.kwds, KwargsValues::Empty),
     );
-    let (([fieldnames, _, extrasaction], _), vm) = owned.as_parts_mut();
-    materialize_fieldnames(fieldnames, vm)?;
-    let lowered = check_extrasaction(extrasaction, vm)?;
-    mem::replace(extrasaction, lowered).drop_with(vm);
-    let ((owned_values, writer_args), vm) = owned.into_parts();
-    let mut owned = DropGuard::new(owned_values, vm);
-    let (_, vm) = owned.as_parts_mut();
     let writer = call_writer(vm, writer_args)?;
-    let ([fieldnames, restval, extrasaction], vm) = owned.into_parts();
-    Ok(CsvObject::DictWriter(DictWriter::new(writer, fieldnames, restval, extrasaction)).allocate(vm))
+    let dict_writer = DictWriter::new(
+        writer,
+        args.fieldnames.take(),
+        args.restval.take(),
+        args.extrasaction.take(),
+    );
+    Ok(CsvObject::DictWriter(dict_writer).allocate(vm))
 }
 
 /// `if fieldnames is not None and iter(fieldnames) is fieldnames: fieldnames = list(fieldnames)`,
@@ -453,8 +439,7 @@ fn materialize_fieldnames(fieldnames: &mut Value, vm: &mut VM<'_>) -> RunResult<
     if matches!(fieldnames, Value::None) {
         return Ok(());
     }
-    let iterator = fieldnames.py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(iterator, vm);
+    defer_drop!(let iterator = fieldnames.py_iter(vm)?.require_synchronous(vm)?, vm);
     if iterator.is(fieldnames) {
         let names = collect_iterable(fieldnames, vm)?;
         mem::replace(fieldnames, List::allocate(names, vm.heap)).drop_with(vm);

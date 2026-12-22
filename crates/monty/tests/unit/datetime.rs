@@ -19,10 +19,8 @@ fn tzinfo_from_datetime_dump_without_retained_reference() {
     let mut tables = SessionTables::default();
     let program = Program::for_tests();
     program.with_test_vm(&mut heap, &mut tables, |vm| {
-        let dt = vm.heap.allocate_as(datetime);
-        defer_drop_mut!(dt, vm);
-        let tz = dt.read(vm.heap).tzinfo_value(vm);
-        defer_drop!(tz, vm);
+        defer_drop_mut!(let dt = vm.heap.allocate_as(datetime), vm);
+        defer_drop!(let tz = dt.read(vm.heap).tzinfo_value(vm), vm);
         let tz = tz.read_as::<TimeZone>(vm.heap).unwrap();
         let tz = tz.get(vm.heap);
         assert_eq!(tz.offset_seconds, 5400);

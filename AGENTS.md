@@ -457,6 +457,8 @@ All types that implement `DropWithContext<C>` hold heap (and possibly VM-side) r
 
 #### 1. `defer_drop!` macro (preferred)
 
+Import `defer_drop` and `defer_drop_mut` as needed at module scope and call them by name. Keep crate-qualified paths in macro expansions for hygiene.
+
 The simplest and safest approach. Use `defer_drop!` (or `defer_drop_mut!` when mutable access to the value is needed) to bind a value into a guard that automatically drops it when scope exits — whether that's normal completion, early return via `?`, `continue`, or any other branch. The macro rebinds the value and heap variables as borrows from the guard, so you keep using them by name as before:
 
 ```rust
@@ -465,7 +467,7 @@ defer_drop!(value, heap);          // value is now &Value, heap is now &mut Heap
 let result = value.py_repr(heap)?; // guard handles cleanup on all paths
 ```
 
-Beyond safety, `defer_drop!` is often much more concise than inserting `drop_with` calls in every branch of complex control flow.
+Use `defer_drop!(let (key, value) = pair, vm);` to bind a pattern directly. Both forms evaluate the value once before borrowing the context.
 
 `defer_drop!` gives you an immutable reference to the value. Use `defer_drop_mut!` when you need a mutable reference (e.g. iterators, values you may swap):
 
@@ -512,7 +514,7 @@ iter.drop_with(self); // single path, no branching
 
 - The same value has `drop_with` called in multiple places (e.g. a loop with `continue` or `?` in the middle). This implies `defer_drop!` or `DropGuard` will be easier to read.
 - The explicit call to `drop_with` produces more lines of code than `defer_drop!` or `DropGuard` would. The latter often avoid rightward drift and make the cleanup logic easier.
-- The value is part of a container (e.g. `Vec<Value>`). Ideally the container itself implements `DropWithContext` and so `defer_drop` or `DropGuard` can be used on the whole container. Consider if a `DropWithContext` implementation for the container might be missing.
+- The value is part of a container (e.g. `Vec<Value>`). Ideally the container itself implements `DropWithContext` and so `defer_drop!` or `DropGuard` can be used on the whole container. Consider if a `DropWithContext` implementation for the container might be missing.
 
 ### `#[strum(use_phf)]` only on large `EnumString` enums
 

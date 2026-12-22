@@ -232,8 +232,7 @@ pub(super) fn grouper_next<'h>(
 fn step<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<bool> {
     let groupby = groupby_ref(iter, vm);
     let source = groupby.source.clone_with_heap(vm.heap);
-    let keyfunc = groupby.keyfunc.clone_with_heap(vm.heap);
-    defer_drop!(keyfunc, vm);
+    defer_drop!(let keyfunc = groupby.keyfunc.clone_with_heap(vm.heap), vm);
     let Some(item) = next_item(source, vm)? else {
         return Ok(false);
     };

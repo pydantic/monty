@@ -14,8 +14,7 @@ use crate::{
 /// Like `repr()`, returns a string containing a printable representation of an
 /// object, but escapes non-ASCII characters using `\x`, `\u`, or `\U` escapes.
 pub fn builtin_ascii(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args.reject_kwargs("ascii", vm.heap)?.get_one_arg("ascii", vm.heap)?;
-    defer_drop!(value, vm);
+    defer_drop!(let value = args.reject_kwargs("ascii", vm.heap)?.get_one_arg("ascii", vm.heap)?, vm);
 
     let mut repr_guard = DropGuard::new(value.py_repr(vm)?, vm);
     let (repr_val, vm) = repr_guard.as_parts();

@@ -61,14 +61,7 @@ impl ByteArray {
 
     /// Constructs from encoded text, a zero-filled size, a buffer, or an iterable of byte values.
     pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let InitArgs {
-            source,
-            encoding,
-            errors,
-        } = InitArgs::from_args(args, vm)?;
-        defer_drop!(source, vm);
-        defer_drop!(encoding, vm);
-        defer_drop!(errors, vm);
+        defer_drop!(let InitArgs { source, encoding, errors } = InitArgs::from_args(args, vm)?, vm);
 
         // Encoding requires text; validate this before trying the index or iterator protocols.
         let source_str = source.as_ref().and_then(|value| value.as_str(vm));
@@ -115,7 +108,7 @@ impl ByteArray {
 }
 
 #[derive(FromArgs)]
-#[from_args(name = "bytearray", at_most_total, bad_arg_named)]
+#[from_args(name = "bytearray", at_most_total, bad_arg_named, guarded)]
 struct InitArgs {
     #[from_args(default)]
     source: Option<Value>,
@@ -294,8 +287,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
     }
 
     fn py_mod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let export = self.export(vm);
-        defer_drop!(export, vm);
+        defer_drop!(let export = self.export(vm), vm);
         let field = heap_read_ref_as_field!(self, ByteArray, bytes);
         percent_format_bytes(&field.as_slice(), other, vm).map(|bytes| Some(ByteArray::allocate(bytes, vm.heap)))
     }
@@ -407,8 +399,7 @@ impl<'h> HeapObjectRead<'h, ByteArray> {
     }
 
     fn resize(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let value = args.get_one_arg("bytearray.resize", vm.heap)?;
-        defer_drop!(value, vm);
+        defer_drop!(let value = args.get_one_arg("bytearray.resize", vm.heap)?, vm);
         // `__index__` may mutate this bytearray; finish conversion before borrowing its storage.
         let size = value.as_int(vm)?;
         if size < 0 {
@@ -423,8 +414,7 @@ impl<'h> HeapObjectRead<'h, ByteArray> {
     }
 
     fn extend(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let value = args.get_one_arg("bytearray.extend", vm.heap)?;
-        defer_drop!(value, vm);
+        defer_drop!(let value = args.get_one_arg("bytearray.extend", vm.heap)?, vm);
         if let PyValue::Str(text) = value.py_value(vm) {
             if text.as_str(vm).is_empty() {
                 return Ok(Value::None);
@@ -445,8 +435,7 @@ impl<'h> HeapObjectRead<'h, ByteArray> {
     }
 
     fn append(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let value = args.get_one_arg("bytearray.append", vm.heap)?;
-        defer_drop!(value, vm);
+        defer_drop!(let value = args.get_one_arg("bytearray.append", vm.heap)?, vm);
         let byte = byte_value(value, vm)?;
         let data = self.get(vm.heap);
         data.check_no_exports()?;
@@ -458,8 +447,7 @@ impl<'h> HeapObjectRead<'h, ByteArray> {
     }
 
     fn remove(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let value = args.get_one_arg("bytearray.remove", vm.heap)?;
-        defer_drop!(value, vm);
+        defer_drop!(let value = args.get_one_arg("bytearray.remove", vm.heap)?, vm);
         let byte = byte_value(value, vm)?;
         let Some(index) = self.get(vm.heap).bytes.iter().position(|b| *b == byte) else {
             return Err(SimpleException::new_msg(ExcType::ValueError, "value not found in bytearray").into());
@@ -470,8 +458,7 @@ impl<'h> HeapObjectRead<'h, ByteArray> {
     }
 
     fn insert(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let values = args.into_pos_only("bytearray.insert", vm.heap)?;
-        defer_drop!(values, vm);
+        defer_drop!(let values = args.into_pos_only("bytearray.insert", vm.heap)?, vm);
         let [index, value] = values.as_slice() else {
             return Err(ExcType::type_error_arg_count("insert", 2, values.len()));
         };
@@ -492,8 +479,7 @@ impl<'h> HeapObjectRead<'h, ByteArray> {
     }
 
     fn pop(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let values = args.into_pos_only("bytearray.pop", vm.heap)?;
-        defer_drop!(values, vm);
+        defer_drop!(let values = args.into_pos_only("bytearray.pop", vm.heap)?, vm);
         let index = match values.as_slice() {
             [] => -1,
             [index] => index.as_int(vm)?,

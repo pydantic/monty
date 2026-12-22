@@ -421,8 +421,7 @@ fn descend_into_dirnames<'h>(
         spelled,
         dirnames,
     } = pending;
-    let dirnames = Value::Ref(dirnames);
-    defer_drop!(dirnames, vm);
+    defer_drop!(let dirnames = Value::Ref(dirnames), vm);
     let Some(list) = dirnames.get_as::<List>(vm.heap) else {
         unreachable!("a walk's dirnames is always a list")
     };

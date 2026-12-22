@@ -145,7 +145,7 @@ fn call_cache(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// Arguments to the configurable caching decorator; the first may itself be callable.
 #[derive(FromArgs)]
-#[from_args(name = "lru_cache", style = def)]
+#[from_args(name = "lru_cache", style = def, guarded)]
 struct LruCacheArgs {
     #[from_args(default = Value::Int(128))]
     maxsize: Value,
@@ -155,9 +155,7 @@ struct LruCacheArgs {
 
 /// Returns a configured decorator, or wraps a callable passed as the first argument.
 fn call_lru_cache_factory(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let LruCacheArgs { maxsize, typed } = LruCacheArgs::from_args(args, vm)?;
-    defer_drop!(maxsize, vm);
-    defer_drop!(typed, vm);
+    defer_drop!(let LruCacheArgs { maxsize, typed } = LruCacheArgs::from_args(args, vm)?, vm);
     let size = match maxsize {
         Value::Int(size) => Some(u64::try_from(*size).unwrap_or(0)),
         Value::Bool(flag) => Some(u64::from(*flag)),

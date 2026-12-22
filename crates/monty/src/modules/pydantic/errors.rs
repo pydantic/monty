@@ -667,7 +667,7 @@ fn errors_json(
 
 /// Arguments of `ValidationError.from_exception_data(title, line_errors, input_type='python', hide_input=False)`.
 #[derive(FromArgs)]
-#[from_args(name = "ValidationError.from_exception_data", style = def)]
+#[from_args(name = "ValidationError.from_exception_data", style = def, guarded)]
 struct FromExceptionDataArgs {
     title: Value,
     line_errors: Value,
@@ -683,16 +683,13 @@ struct FromExceptionDataArgs {
 /// the `input_type` value. pydantic panics on a non-`str` title, where this
 /// raises a `TypeError` once the other arguments pass.
 fn from_exception_data(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    defer_drop!(let args = FromExceptionDataArgs::from_args(args, vm)?, vm);
     let FromExceptionDataArgs {
         title,
         line_errors,
         input_type,
         hide_input,
-    } = FromExceptionDataArgs::from_args(args, vm)?;
-    defer_drop!(title, vm);
-    defer_drop!(line_errors, vm);
-    defer_drop!(input_type, vm);
-    defer_drop!(hide_input, vm);
+    } = args;
     let entries = list_items(line_errors, vm)
         .ok_or_else(|| ExcType::type_error_not_instance(&line_errors.py_type_name(vm), "list"))?;
     defer_drop!(entries, vm);
@@ -751,14 +748,12 @@ fn line_from_dict(entry: &Value, loc_text_since_check: &mut usize, vm: &mut VM<'
             .get_by_str(name, vm.heap, vm.interns)
             .map(|value| value.clone_with_heap(vm.heap))
     };
-    let type_value = get("type", vm).ok_or_else(|| SimpleException::new_msg(ExcType::KeyError, "type"))?;
-    defer_drop!(type_value, vm);
+    defer_drop!(let type_value = get("type", vm).ok_or_else(|| SimpleException::new_msg(ExcType::KeyError, "type"))?, vm);
     let type_name = type_value
         .as_str(vm)
         .map(str::to_owned)
         .ok_or_else(|| ExcType::type_error("`type` should be a `str` or `PydanticCustomError`"))?;
-    let ctx = get("ctx", vm);
-    defer_drop!(ctx, vm);
+    defer_drop!(let ctx = get("ctx", vm), vm);
     let ctx_pairs = match ctx {
         None => Vec::new(),
         Some(ctx) => {
@@ -783,8 +778,7 @@ fn line_from_dict(entry: &Value, loc_text_since_check: &mut usize, vm: &mut VM<'
 
 /// A `loc` list or tuple as innermost-first steps, batching text checks across lines.
 fn loc_items(loc: &Value, text_since_check: &mut usize, vm: &mut VM<'_>) -> RunResult<Vec<PendingLoc>> {
-    let items = snapshot_loc_items(loc, vm)?;
-    defer_drop!(items, vm);
+    defer_drop!(let items = snapshot_loc_items(loc, vm)?, vm);
     let mut steps = Vec::with_capacity(items.len());
     for item in items.iter().rev() {
         let step = loc_item(item, vm)?;
@@ -870,7 +864,7 @@ pub(crate) fn dict_pairs(value: &Value, vm: &VM<'_>) -> Option<Vec<(Value, Value
 /// Arguments of `PydanticUserError(message, *, code)`; pydantic's errors name
 /// the mixin that defines `__init__`.
 #[derive(FromArgs)]
-#[from_args(name = "PydanticErrorMixin.__init__", style = def)]
+#[from_args(name = "PydanticErrorMixin.__init__", style = def, guarded)]
 struct UserErrorArgs {
     message: Value,
     /// Required, but the derive needs a default for a keyword-only field.
@@ -880,7 +874,7 @@ struct UserErrorArgs {
 
 /// Arguments of `PydanticSchemaGenerationError(message)`, whose code is fixed.
 #[derive(FromArgs)]
-#[from_args(name = "PydanticSchemaGenerationError.__init__", style = def)]
+#[from_args(name = "PydanticSchemaGenerationError.__init__", style = def, guarded)]
 struct SchemaGenerationErrorArgs {
     message: Value,
 }
@@ -888,13 +882,10 @@ struct SchemaGenerationErrorArgs {
 /// Calls the `PydanticUserError` or `PydanticSchemaGenerationError` class.
 pub(crate) fn new_user_error(exc_type: ExcType, args: ArgValues, vm: &mut VM<'_>) -> RunResult<SimpleException> {
     let (message, code) = if exc_type == ExcType::PydanticSchemaGenerationError {
-        let SchemaGenerationErrorArgs { message } = SchemaGenerationErrorArgs::from_args(args, vm)?;
-        defer_drop!(message, vm);
+        defer_drop!(let SchemaGenerationErrorArgs { message } = SchemaGenerationErrorArgs::from_args(args, vm)?, vm);
         (str_string(message, vm)?, Some(SCHEMA_GENERATION_CODE.to_owned()))
     } else {
-        let UserErrorArgs { message, code } = UserErrorArgs::from_args(args, vm)?;
-        defer_drop!(message, vm);
-        defer_drop!(code, vm);
+        defer_drop!(let UserErrorArgs { message, code } = UserErrorArgs::from_args(args, vm)?, vm);
         let code = match code {
             None => {
                 return Err(ExcType::type_error_missing_kwonly_with_names(

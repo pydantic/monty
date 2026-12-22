@@ -129,7 +129,7 @@ pub(crate) struct ForwardRef {
 
 /// Arguments of `ForwardRef(arg, *, module=None, owner=None, is_argument=True, is_class=False)`.
 #[derive(FromArgs)]
-#[from_args(name = "ForwardRef.__init__", style = def)]
+#[from_args(name = "ForwardRef.__init__", style = def, guarded)]
 struct ForwardRefArgs {
     #[from_args(static_string = "Arg")]
     arg: Value,
@@ -145,7 +145,7 @@ struct ForwardRefArgs {
 
 /// Arguments of `ForwardRef.evaluate(*, globals=None, locals=None, type_params=None, owner=None, format=Format.VALUE)`.
 #[derive(FromArgs)]
-#[from_args(name = "ForwardRef.evaluate", style = def)]
+#[from_args(name = "ForwardRef.evaluate", style = def, guarded)]
 struct EvaluateArgs {
     #[from_args(kw_only, default = Value::None)]
     globals: Value,
@@ -163,21 +163,16 @@ struct EvaluateArgs {
 impl ForwardRef {
     /// `ForwardRef(arg, ...)`: `arg` must be a `str`; the keywords are stored as given.
     pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+        defer_drop!(let args = ForwardRefArgs::from_args(args, vm)?, vm);
         let ForwardRefArgs {
             arg,
             module,
             owner,
             is_argument,
             is_class,
-        } = ForwardRefArgs::from_args(args, vm)?;
-        defer_drop!(is_argument, vm);
-        defer_drop!(is_class, vm);
-        defer_drop!(arg, vm);
-        defer_drop!(module, vm);
-        defer_drop!(owner, vm);
+        } = args;
         let Some(text) = arg.as_str(vm) else {
-            let repr = arg.py_repr(vm)?;
-            defer_drop!(repr, vm);
+            defer_drop!(let repr = arg.py_repr(vm)?, vm);
             return Err(ExcType::type_error(format!(
                 "Forward reference must be a string -- got {}",
                 repr.as_str(vm).unwrap_or_default()
@@ -376,18 +371,14 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
     /// `ForwardRef.evaluate(...)`: resolves the namespaces, then hands the text to the
     /// frozen evaluator, which applies the `VALUE` / `FORWARDREF` failure rules.
     fn evaluate(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        defer_drop!(let args = EvaluateArgs::from_args(args, vm)?, vm);
         let EvaluateArgs {
             globals,
             locals,
-            type_params,
             owner,
             format,
-        } = EvaluateArgs::from_args(args, vm)?;
-        defer_drop!(globals, vm);
-        defer_drop!(locals, vm);
-        defer_drop!(type_params, vm);
-        defer_drop!(owner, vm);
-        defer_drop!(format, vm);
+            ..
+        } = args;
         let (arg, module, own_owner, is_class, own_globals) = {
             let this = self.get(vm.heap);
             (
@@ -406,8 +397,7 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
             Some(1) => false,
             Some(3) => true,
             _ => {
-                let repr = format.py_repr(vm)?;
-                defer_drop!(repr, vm);
+                defer_drop!(let repr = format.py_repr(vm)?, vm);
                 return Err(SimpleException::new_msg(
                     ExcType::NotImplementedError,
                     repr.as_str(vm).unwrap_or_default(),
@@ -493,8 +483,7 @@ fn module_globals(module: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
 
 /// A copy of a native module's attributes for annotation evaluation.
 fn bundled_module_dict(module_id: HeapId, vm: &mut VM<'_>) -> RunResult<Value> {
-    let module = Value::Ref(module_id);
-    defer_drop!(module, vm);
+    defer_drop!(let module = Value::Ref(module_id), vm);
     let HeapData::Module(module) = vm.heap.get(module_id) else {
         unreachable!("import_native returns a module");
     };
@@ -698,8 +687,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
             // A tuple key lists its items bare, as `ast.unparse` writes a subscript,
             // keeping the `()` and trailing comma that make `Later[()]` and `Later[int,]` tuples.
             Value::Ref(id) if let HeapData::Tuple(tuple) = vm.heap.get(*id) => {
-                let items = SequenceItems::from_slice(tuple.as_slice()).to_vec(vm.heap)?;
-                defer_drop!(items, vm);
+                defer_drop!(let items = SequenceItems::from_slice(tuple.as_slice()).to_vec(vm.heap)?, vm);
                 if items.is_empty() {
                     text.push_str("()")?;
                 } else {
@@ -803,8 +791,7 @@ fn write_call<'h>(
 ) -> RunResult<()> {
     let (positional, keywords) = args.into_parts();
     defer_drop!(positional, vm);
-    let keywords = keywords.into_iter();
-    defer_drop_mut!(keywords, vm);
+    defer_drop_mut!(let keywords = keywords.into_iter(), vm);
     write_callee(text, vm)?;
     text.push('(')?;
     render_items(positional.as_slice(), vm, text)?;

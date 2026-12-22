@@ -15,8 +15,7 @@ fn replacing_a_module_attribute_releases_its_old_value() {
     let mut heap = TrackedHeap::new(16, ResourceTracker::default());
     Program::for_tests().with_test_vm(&mut heap, &mut SessionTables::default(), |vm| {
         let mut module = Module::new(StaticStrings::Sys, vm.interns);
-        let value = Value::allocate(List::new(Vec::new()), vm.heap);
-        defer_drop!(value, vm);
+        defer_drop!(let value = Value::allocate(List::new(Vec::new()), vm.heap), vm);
         let id = value.ref_id().unwrap();
         module.set_attr(StaticStrings::Argv, value.clone_with_heap(vm), vm);
         assert_eq!(vm.heap.heap().get_refcount(id), 2);

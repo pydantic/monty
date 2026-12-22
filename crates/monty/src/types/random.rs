@@ -143,8 +143,7 @@ impl Random {
     /// `random.Random(x=None)`: `x` seeds like `seed(x)`; `None` (the default)
     /// leaves the instance unseeded until its first draw.
     pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let RandomInitArgs { x } = RandomInitArgs::from_args(args, vm)?;
-        defer_drop!(x, vm);
+        defer_drop!(let RandomInitArgs { x } = RandomInitArgs::from_args(args, vm)?, vm);
         let random = if matches!(x, Value::None) {
             Self::default()
         } else {
@@ -156,7 +155,7 @@ impl Random {
 
 /// `Random(x=None)` — `random.Random.__init__` is a plain Python `def`.
 #[derive(FromArgs)]
-#[from_args(name = "Random", style = def)]
+#[from_args(name = "Random", style = def, guarded)]
 struct RandomInitArgs {
     #[from_args(default = Value::None)]
     x: Value,

@@ -181,15 +181,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
             let Some((key, _)) = self.get(vm.heap).attrs.iter().nth(i) else {
                 return Ok((String::new(), None));
             };
-            let key = key.clone_with_heap(vm.heap);
-            defer_drop!(key, vm);
+            defer_drop!(let key = key.clone_with_heap(vm.heap), vm);
             // Keys are strings in practice; render a non-string key (possible
             // in host-built attrs) via repr rather than fail.
             let key_str = if let Some(s) = key.as_str(vm) {
                 s.to_owned()
             } else {
-                let repr = key.py_repr(vm)?;
-                defer_drop!(repr, vm);
+                defer_drop!(let repr = key.py_repr(vm)?, vm);
                 repr.as_str(vm).expect("py_repr returns str").to_owned()
             };
             // The value is cloned only after the fallible key formatting, so a

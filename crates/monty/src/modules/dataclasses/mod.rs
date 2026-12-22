@@ -266,8 +266,7 @@ fn apply_dataclass(vm: &mut VM<'_>, cls: Value, options: DataclassOptions) -> Ru
 /// alive by the caller.
 fn decorate_class(cls: &Value, class_id: HeapId, options: DataclassOptions, vm: &mut VM<'_>) -> RunResult<()> {
     // Evaluated before the class is read: an annotation may refer to the class.
-    let annotations = dataclass_annotations(cls, vm)?;
-    defer_drop!(annotations, vm);
+    defer_drop!(let annotations = dataclass_annotations(cls, vm)?, vm);
     // Read once and pass the handle down: everything below then works from a
     // value already known to be a class.
     let HeapReadOutput::Class(class) = vm.heap.read(class_id) else {

@@ -75,7 +75,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
             return Ok(None);
         };
         // `datum` outlives the selector step, which may raise, and is handed
-        // back only when kept — hence a guard rather than `defer_drop!`.
+        // back only when kept, so it needs an explicit `DropGuard`.
         let mut datum_guard = DropGuard::new(datum, vm);
         let vm = datum_guard.ctx();
         let Some(selector) = step(iter, selectors, vm)? else {

@@ -547,8 +547,7 @@ impl<'heap> PyAttrs<'heap> for PyHashImpl {
                 args.drop_with(vm);
                 return Err(ExcType::type_error_no_kwargs(&method("update")));
             }
-            let data = args.get_one_arg(&method("update"), vm.heap)?;
-            defer_drop!(data, vm);
+            defer_drop!(let data = args.get_one_arg(&method("update"), vm.heap)?, vm);
             // The input borrows the heap, so the state is lifted out while
             // it is absorbed and put back on every path.
             let mut hash = mem::take(this.get_mut(vm.heap));

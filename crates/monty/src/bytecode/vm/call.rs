@@ -17,7 +17,7 @@ use crate::{
     asyncio::Coroutine,
     builtins::{Builtins, BuiltinsFunctions, BuiltinsFunctionsExt, object::takes_no_arguments},
     bytecode::FrameExit,
-    defer_drop,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::FrozenFunction,
     function::{ExactPositionalCall, Function},
@@ -795,14 +795,13 @@ impl<'h> VM<'h> {
         // Building the argument pack is fallible (a refused `*args` clone) and the
         // kwargs are handed on only once it succeeds, so the guard releases them on
         // the error paths in between.
-        let mut pending_kwargs = DropGuard::new(kwargs, this);
-        let (pending, this) = pending_kwargs.as_parts_mut();
+        defer_drop_mut!(kwargs, this);
 
         // Extract positional args from tuple
         let copied_args = this.extract_args_tuple(args_tuple)?;
 
         // Build ArgValues from positional args and optional kwargs
-        let args = if let Some(kwargs_ref) = pending.take() {
+        let args = if let Some(kwargs_ref) = kwargs.take() {
             this.build_args_with_kwargs(copied_args, kwargs_ref)?
         } else {
             Self::build_args_positional_only(copied_args)
@@ -1651,8 +1650,7 @@ fn host_method_id(receiver: &Value, vm: &VM<'_>) -> Option<MontyUuid> {
 /// type from `val` and Monty has no traceback objects (see
 /// `limitations/with.md`).
 fn dispatch_exit(heap_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> Result<CallResult, RunError> {
-    let positional = args.into_pos_only("__exit__", vm.heap)?;
-    defer_drop!(positional, vm);
+    defer_drop!(let positional = args.into_pos_only("__exit__", vm.heap)?, vm);
     let [typ, val, tb] = positional.as_slice() else {
         return Err(ExcType::type_error_arg_count("__exit__", 3, positional.len()));
     };

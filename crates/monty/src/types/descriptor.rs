@@ -274,8 +274,7 @@ pub(crate) fn get(value: &Value, instance: Option<HeapId>, owner: HeapId, vm: &m
             return Ok(CallResult::Value(Value::NativeMethod(*method)));
         };
         vm.heap.inc_ref(id);
-        let receiver = Value::Ref(id);
-        defer_drop!(receiver, vm);
+        defer_drop!(let receiver = Value::Ref(id), vm);
         return method.bind(receiver, vm).map(CallResult::Value);
     }
     if let Value::Ref(id) = value
@@ -306,7 +305,7 @@ pub(crate) fn get(value: &Value, instance: Option<HeapId>, owner: HeapId, vm: &m
 
 /// Arguments passed by frozen attribute wrappers; validate them like any callable boundary.
 #[derive(FromArgs)]
-#[from_args(name = "attribute lookup", style = unpack)]
+#[from_args(name = "attribute lookup", style = unpack, guarded)]
 struct LookupArgs {
     #[from_args(pos_only)]
     object: Value,
@@ -316,9 +315,7 @@ struct LookupArgs {
 
 /// Resolve an attribute for a frozen continuation, rejecting malformed helper arguments.
 pub(crate) fn get_attribute(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let LookupArgs { object, name } = LookupArgs::from_args(args, vm)?;
-    defer_drop!(object, vm);
-    defer_drop!(name, vm);
+    defer_drop!(let LookupArgs { object, name } = LookupArgs::from_args(args, vm)?, vm);
     let Some(name) = PyStr::from_value(name, vm) else {
         return Err(ExcType::type_error("attribute name must be a string"));
     };
@@ -350,8 +347,7 @@ pub(crate) fn call_attr<'h>(
 /// Keep call arguments alive in Python containers while a getter suspends.
 fn pack_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Value)> {
     let (pos, kwargs) = args.into_parts();
-    let pos = Tuple::allocate(pos.collect(), vm.heap);
-    defer_drop!(pos, vm);
+    defer_drop!(let pos = Tuple::allocate(pos.collect(), vm.heap), vm);
     let kwargs = pack_kwargs(kwargs, vm)?;
     Ok((pos.clone_with_heap(vm.heap), kwargs))
 }
@@ -362,14 +358,7 @@ fn pack_kwargs(kwargs: KwargsValues, vm: &mut VM<'_>) -> RunResult<Value> {
 
 /// Bind the member selected by a frozen continuation after checking its receiver and owner.
 pub(crate) fn bind_descriptor(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let BindingArgs {
-        member,
-        instance,
-        owner,
-    } = BindingArgs::from_args(args, vm)?;
-    defer_drop!(member, vm);
-    defer_drop!(instance, vm);
-    defer_drop!(owner, vm);
+    defer_drop!(let BindingArgs { member, instance, owner } = BindingArgs::from_args(args, vm)?, vm);
     let instance = match instance {
         Value::None => None,
         Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Instance(_)) => Some(*id),
@@ -386,7 +375,7 @@ pub(crate) fn bind_descriptor(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Cal
 
 /// Explicit frozen-helper arguments, with no references supplied through user globals.
 #[derive(FromArgs)]
-#[from_args(name = "descriptor binding", style = unpack)]
+#[from_args(name = "descriptor binding", style = unpack, guarded)]
 struct BindingArgs {
     #[from_args(pos_only)]
     member: Value,
@@ -450,8 +439,7 @@ pub(crate) fn discard_call(function: Value, args: TupleVec, vm: &mut VM<'_>) -> 
 pub(crate) fn set_attr<'h>(object: &Value, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<CallResult> {
     defer_drop!(value, vm);
     if let Some(class) = descriptor_class(object, vm) {
-        let key = name.clone_value(vm.heap);
-        defer_drop!(key, vm);
+        defer_drop!(let key = name.clone_value(vm.heap), vm);
         if let Some(error) = dataclasses::frozen_assignment_error(class, key, vm) {
             return Err(error);
         }
@@ -563,9 +551,7 @@ pub(crate) fn init_subclass(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallR
 
 /// Earlier name hooks may replace a later descriptor type's hook.
 pub(crate) fn lookup_set_name(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let NameHookArgs { descriptor, missing } = NameHookArgs::from_args(args, vm)?;
-    defer_drop!(descriptor, vm);
-    defer_drop!(missing, vm);
+    defer_drop!(let NameHookArgs { descriptor, missing } = NameHookArgs::from_args(args, vm)?, vm);
     if let Value::Ref(id) = descriptor
         && let HeapData::BuiltinDescriptor(d) = vm.heap.get(*id)
         && d.kind() == Type::Property
@@ -585,7 +571,7 @@ pub(crate) fn lookup_set_name(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Cal
 
 /// The next namespace descriptor and the caller's unique missing sentinel.
 #[derive(FromArgs)]
-#[from_args(name = "descriptor name hook", style = unpack)]
+#[from_args(name = "descriptor name hook", style = unpack, guarded)]
 struct NameHookArgs {
     #[from_args(pos_only)]
     descriptor: Value,

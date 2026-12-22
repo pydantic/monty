@@ -1116,8 +1116,7 @@ mod tests {
     fn identity_and_unsupported_hash_protocols_survive_conversion() {
         with_vm(|vm, _| {
             let cell_id = vm.heap.allocate(HeapData::Cell(CellValue(Value::None)));
-            let cell = Value::Ref(cell_id);
-            defer_drop!(cell, vm);
+            defer_drop!(let cell = Value::Ref(cell_id), vm);
             assert_eq!(cell.py_value(vm).py_hash(vm).unwrap(), Some(identity_hash(cell_id)));
 
             let exception = ExceptionValue::allocate(SimpleException::new(ExcType::ValueError, None), vm.heap);
@@ -1130,8 +1129,7 @@ mod tests {
     fn native_method_descriptor_preserves_its_value_semantics() {
         with_vm(|vm, _| {
             let name = PyStr::Interned(vm.interns.intern_static(StaticStrings::Append));
-            let descriptor = Type::List.class_getattr(&name, vm).unwrap();
-            defer_drop!(descriptor, vm);
+            defer_drop!(let descriptor = Type::List.class_getattr(&name, vm).unwrap(), vm);
             let view = descriptor.py_value(vm);
             assert_eq!(view.py_type(vm), Type::MethodDescriptor);
             assert_eq!(descriptor.py_type_heap(vm.heap), Type::MethodDescriptor);
@@ -1220,10 +1218,8 @@ mod tests {
         with_vm(|vm, _| {
             let payload_id = vm.heap.allocate(HeapData::List(List::new(Vec::new())));
             {
-                let payload = Value::Ref(payload_id);
-                defer_drop!(payload, vm);
-                let subjects = vec![Value::None, Value::InlineString(InlineStr::new("text").unwrap())];
-                defer_drop!(subjects, vm);
+                defer_drop!(let payload = Value::Ref(payload_id), vm);
+                defer_drop!(let subjects = vec![Value::None, Value::InlineString(InlineStr::new("text").unwrap())], vm);
                 let name = PyStr::Inline(InlineStr::new("missing").unwrap());
                 for subject in subjects {
                     let mut view = subject.py_value(vm);

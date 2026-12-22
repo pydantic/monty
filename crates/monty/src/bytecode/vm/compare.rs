@@ -59,20 +59,16 @@ impl VM<'_> {
             return Ok(CallResult::Value(self.pop()));
         }
         let this = self;
-        let rhs = this.pop();
-        defer_drop!(rhs, this);
-        let lhs = this.pop();
-        defer_drop!(lhs, this);
+        defer_drop!(let rhs = this.pop(), this);
+        defer_drop!(let lhs = this.pop(), this);
         lhs.py_rich_ne_call(rhs, this)
     }
 
     /// Truth-tests `__contains__` after dispatch, so its result's truth hook can suspend.
     pub(super) fn compare_membership(&mut self, invert: bool) -> RunResult<CallResult> {
         let this = self;
-        let container = this.pop();
-        defer_drop!(container, this);
-        let item = this.pop();
-        defer_drop!(item, this);
+        defer_drop!(let container = this.pop(), this);
+        defer_drop!(let item = this.pop(), this);
         let raw = if let Some(HeapReadOutput::Instance(instance)) = container.read_heap(this) {
             instance.contains_result(item, this)?
         } else {
@@ -108,10 +104,8 @@ impl VM<'_> {
         }
 
         let this = self;
-        let rhs = this.pop();
-        defer_drop!(rhs, this);
-        let lhs = this.pop();
-        defer_drop!(lhs, this);
+        defer_drop!(let rhs = this.pop(), this);
+        defer_drop!(let lhs = this.pop(), this);
 
         let result = match op {
             CmpOperator::Eq => lhs.py_rich_eq(rhs, this)?,

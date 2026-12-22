@@ -33,7 +33,7 @@ pub(crate) struct Super {
 
 /// Positional arguments to `super()`, `super(type)` and `super(type, obj)`.
 #[derive(FromArgs)]
-#[from_args(name = "super()", style = unpack, kwarg_error_name = "super")]
+#[from_args(name = "super()", style = unpack, kwarg_error_name = "super", guarded)]
 struct SuperArgs {
     #[from_args(pos_only, default)]
     start: Option<Value>,
@@ -43,9 +43,7 @@ struct SuperArgs {
 
 /// Constructs a bound or unbound `super` proxy.
 pub(crate) fn super_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let SuperArgs { start, receiver } = SuperArgs::from_args(args, vm)?;
-    defer_drop!(start, vm);
-    defer_drop!(receiver, vm);
+    defer_drop!(let SuperArgs { start, receiver } = SuperArgs::from_args(args, vm)?, vm);
     let unbound = Value::None;
     let (start, receiver) = if let Some(start) = start {
         let start_type = TypeRef::from_value(start, vm.heap).ok_or_else(|| {
@@ -277,10 +275,8 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Super> {
         } else {
             let proxy = self.get(vm.heap);
             let start = proxy.start.borrow();
-            let receiver = proxy.receiver.clone_with_heap(vm.heap);
-            defer_drop!(receiver, vm);
-            let copied = deep_copy(receiver, memo, vm)?;
-            defer_drop!(copied, vm);
+            defer_drop!(let receiver = proxy.receiver.clone_with_heap(vm.heap), vm);
+            defer_drop!(let copied = deep_copy(receiver, memo, vm)?, vm);
             allocate_super(start, copied, vm)
         }
     }

@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bytecode::{CallResult, VM},
+    defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{ContainsHeap, DropGuard, DropWithContext},
+    heap::{ContainsHeap, DropWithContext},
     intern::StaticStrings,
     types::{CsvObject, PyTrait, Type, str::PyStr},
     value::Value,
@@ -144,8 +145,7 @@ impl Dialect {
     /// `base` is the `dialect` argument: a registered name, a `_csv.Dialect`, or any other object
     /// whose attributes supply the parameters `params` leaves unset. Consumes `params` on every path.
     pub(crate) fn resolve(base: Option<&Value>, params: FmtParams, vm: &mut VM<'_>) -> RunResult<Self> {
-        let mut params_guard = DropGuard::new(params, vm);
-        let (params, vm) = params_guard.as_parts_mut();
+        defer_drop_mut!(params, vm);
         let base = match base {
             None => Base::Defaults,
             Some(value) if let Some(name) = value.as_str(vm) => {

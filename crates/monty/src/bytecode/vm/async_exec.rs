@@ -78,8 +78,7 @@ impl<'h> VM<'h> {
     /// no `Await` instruction a wait future could be re-run from.
     pub(super) fn exec_get_awaitable(&mut self, at_await_opcode: bool) -> Result<AwaitResult, RunError> {
         let this = self;
-        let awaitable = this.pop();
-        defer_drop!(awaitable, this);
+        defer_drop!(let awaitable = this.pop(), this);
 
         let task_id = this
             .scheduler
@@ -1475,13 +1474,11 @@ impl<'h> VM<'h> {
     /// `None` when every downstream already settled.
     fn deliver_awaiter_success(&mut self, awaiter: Awaiter, value: Value) -> RunResult<Option<TaskId>> {
         let this = self;
-        let stack = vec![(awaiter, value)];
-        defer_drop_mut!(stack, this);
+        defer_drop_mut!(let stack = vec![(awaiter, value)], this);
         let mut first = None;
         while let Some((mut awaiter, mut value)) = stack.pop() {
             loop {
-                let current = awaiter;
-                defer_drop!(current, this);
+                defer_drop!(let current = awaiter, this);
                 match *current {
                     Awaiter::Task(task_id) => {
                         if let Some(awakened) = this.deliver_value_to_task(task_id, value) {
@@ -1537,8 +1534,7 @@ impl<'h> VM<'h> {
         let mut first = None;
         while let Some((mut awaiter, error)) = stack.pop() {
             loop {
-                let current = awaiter;
-                defer_drop!(current, this);
+                defer_drop!(let current = awaiter, this);
                 match *current {
                     Awaiter::Task(target) => {
                         if !this.scheduler.is_blocked(target) {
@@ -2120,8 +2116,7 @@ fn parse_wait_condition(value: Option<&Value>, vm: &mut VM<'_>) -> RunResult<Wai
             return Ok(condition);
         }
     }
-    let rendered = value.py_str(vm)?;
-    defer_drop!(rendered, vm);
+    defer_drop!(let rendered = value.py_str(vm)?, vm);
     let text = rendered.as_str(vm).expect("str() always returns a string");
     let prefix = "Invalid return_when value: ";
     let mut message = StringBuilder::with_capacity(prefix.len().saturating_add(text.len()), vm.heap.tracker())?;
