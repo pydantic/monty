@@ -385,6 +385,7 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
         // CPython manages to copy one of these and Monty does not.
         HeapReadOutput::HostClass(_)
         | HeapReadOutput::HashObject(_)
+        | HeapReadOutput::MappingProxy(_)
         | HeapReadOutput::DictKeysView(_)
         | HeapReadOutput::DictItemsView(_)
         | HeapReadOutput::DictValuesView(_)
@@ -425,16 +426,21 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
 /// through the attribute dict rather than `setattr` so frozen ones can be
 /// rebuilt — the bypass CPython's `__dict__.update` is.
 pub(crate) fn deep_copy_attrs(
-    source_id: HeapId,
+    attrs_id: HeapId,
     copy_id: HeapId,
     source: &Value,
     memo: &mut Memo,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
+    // A child's __deepcopy__ can replace the parent's __dict__. Keep the original alive.
+    vm.heap.inc_ref(attrs_id);
+    let original = Value::Ref(attrs_id);
+    defer_drop!(original, vm);
+    let attrs = original.read_as::<Dict>(vm.heap).expect("instance namespace is a dict");
     let mut guard = DropGuard::new(Value::Ref(copy_id), vm);
     let (copy, vm) = guard.as_parts_mut();
     memo.insert(source, copy, vm)?;
-    let expected_len = attrs(source_id, vm).len();
+    let expected_len = attrs.get(vm.heap).len();
     // Preflighted whole, for the reason the dict copy is: the loop below
     // rejects a resize rather than following it, so this is the final width.
     vm.heap
@@ -445,14 +451,14 @@ pub(crate) fn deep_copy_attrs(
     for index in 0.. {
         let (_, vm) = guard.as_parts_mut();
         vm.heap.tracker().check_time_every(index)?;
-        let Some((key, value)) = attrs(source_id, vm).clone_next_pair(&mut cursor, vm.heap)? else {
+        let Some((key, value)) = attrs.get(vm.heap).clone_next_pair(&mut cursor, vm.heap)? else {
             break;
         };
         let (key_copy, value_copy) = deep_copy_pair(key, value, memo, vm)?;
         let HeapReadOutput::Instance(instance) = vm.heap.read(copy_id) else {
             unreachable!("caller allocated an instance")
         };
-        let replaced = instance.attrs_mut().set(key_copy, value_copy, vm)?;
+        let replaced = instance.attrs_mut(vm.heap).set(key_copy, value_copy, vm)?;
         if let Some(replaced) = replaced {
             replaced.drop_with(vm);
         }
@@ -654,7 +660,7 @@ fn clone_attrs(id: HeapId, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
 /// Borrows an instance's attribute dict.
 fn attrs<'a>(id: HeapId, vm: &'a VM<'_>) -> &'a Dict {
     match vm.heap.get(id) {
-        HeapData::Instance(instance) => instance.attrs(),
+        HeapData::Instance(instance) => instance.attrs(vm.heap),
         _ => unreachable!("caller checked the type"),
     }
 }
@@ -703,7 +709,7 @@ fn insert_attrs(id: HeapId, pairs: Vec<(Value, Value)>, vm: &mut VM<'_>) -> RunR
         let HeapReadOutput::Instance(instance) = vm.heap.read(id) else {
             unreachable!("caller allocated an instance")
         };
-        let replaced = instance.attrs_mut().set(key, value, vm)?;
+        let replaced = instance.attrs_mut(vm.heap).set(key, value, vm)?;
         if let Some(replaced) = replaced {
             replaced.drop_with(vm);
         }

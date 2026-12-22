@@ -13,8 +13,8 @@ use crate::{
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, identity_hash},
     heap::{
-        BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
-        HeapReadMut, HeapReadOutput, heap_read_ref_as_field_mut,
+        DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadMut,
+        HeapReadOutput, HeapReader,
     },
     intern::Interns,
     modules::{
@@ -38,11 +38,21 @@ pub(crate) struct Instance {
     class: HeapId,
     /// Instance attributes (`__dict__`).
     #[serde(rename = "A")]
-    attrs: Dict,
+    pub(crate) attrs: InstanceAttrs,
     /// Boundary identity, generated lazily the first time the instance crosses
     /// to the host; dumped with the heap so it stays stable across restores.
     #[serde(rename = "U")]
     uuid: Option<MontyUuid>,
+}
+
+/// Only an exposed dictionary needs an identity of its own. The untagged form
+/// keeps older inline dumps readable and preserves aliases for shared dictionaries.
+// drop-lint: ignore 2 drop std::result::Result<types::instance::InstanceAttrs, <__D as heap::_::_serde::Deserializer<'_>>::Error> — Serde tries each variant before the restored heap owns any references.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum InstanceAttrs {
+    Inline(Dict),
+    Shared(HeapId),
 }
 
 impl Instance {
@@ -51,7 +61,7 @@ impl Instance {
     pub fn new(class: HeapId, attrs: Dict) -> Self {
         Self {
             class,
-            attrs,
+            attrs: InstanceAttrs::Inline(attrs),
             uuid: None,
         }
     }
@@ -77,8 +87,16 @@ impl Instance {
 
     /// Returns a reference to the instance's attribute dict (`__dict__`).
     #[must_use]
-    pub fn attrs(&self) -> &Dict {
-        &self.attrs
+    pub fn attrs<'a>(&'a self, heap: &'a Heap) -> &'a Dict {
+        match &self.attrs {
+            InstanceAttrs::Inline(dict) => dict,
+            InstanceAttrs::Shared(id) => {
+                let HeapData::Dict(dict) = heap.get(*id) else {
+                    unreachable!("instance namespace is a dictionary")
+                };
+                dict
+            }
+        }
     }
 }
 
@@ -152,9 +170,29 @@ impl<'h> HeapRead<'h, Instance> {
 }
 
 impl<'h> HeapReadMut<'h, Instance> {
-    /// Borrows the inline attribute dictionary without exposing a replaceable handle.
-    pub(crate) fn attrs_mut(&self) -> BorrowedHeapReadMut<'_, 'h, Dict> {
-        heap_read_ref_as_field_mut!(self, Instance, attrs)
+    /// Move the dictionary once, preserving all its keys, values and their references.
+    fn attrs_id(&self, heap: &mut HeapReader<'h>) -> HeapId {
+        let dict = match &mut self.get_mut(heap).attrs {
+            InstanceAttrs::Shared(id) => return *id,
+            InstanceAttrs::Inline(dict) => mem::take(dict),
+        };
+        let id = heap.allocate(HeapData::Dict(dict));
+        self.replace_attrs(InstanceAttrs::Shared(id), heap);
+        id
+    }
+
+    /// Copy operations may install arbitrary Python keys, so use a full dictionary.
+    pub(crate) fn attrs_mut(&self, heap: &mut HeapReader<'h>) -> HeapObjectRead<'h, Dict> {
+        let id = self.attrs_id(heap);
+        heap.read_as(id).expect("namespace is a dict")
+    }
+
+    /// Detach the old namespace. Existing aliases keep the shared dictionary alive.
+    pub(crate) fn replace_attrs(&self, attrs: InstanceAttrs, heap: &mut HeapReader<'h>) {
+        match mem::replace(&mut self.get_mut(heap).attrs, attrs) {
+            InstanceAttrs::Inline(dict) => dict.drop_with(heap),
+            InstanceAttrs::Shared(id) => Value::Ref(id).drop_with(heap),
+        }
     }
 
     /// Sets an instance attribute, returning the previous value (if any) for the
@@ -184,11 +222,27 @@ impl<'h> HeapReadMut<'h, Instance> {
     /// Whatever `set_attr` grows must stay above this line (see
     /// `limitations/classes.md`).
     pub fn set_attr_unchecked(&self, name: Value, value: Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        if name.as_str(vm) == Some("__dict__") && class_dunder(self.get(vm.heap).class(), "__dict__", vm).is_none() {
+            name.drop_with(vm);
+            if let Value::Ref(id) = value
+                && matches!(vm.heap.get(id), HeapData::Dict(_))
+            {
+                let id = value.into_ref_id().expect("matched a dictionary reference");
+                self.replace_attrs(InstanceAttrs::Shared(id), vm.heap);
+                return Ok(None);
+            }
+            let error = ExcType::type_error(format!(
+                "__dict__ must be set to a dictionary, not a '{}'",
+                value.py_type_name(vm)
+            ));
+            value.drop_with(vm);
+            return Err(error);
+        }
         if name.as_str(vm) == Some("__class__") {
             name.drop_with(vm);
             self.assign_class(value, vm).map(|()| None)
         } else {
-            self.attrs_mut().set(name, value, vm)
+            self.set_attr_entry(name, value, vm)
         }
     }
 
@@ -605,14 +659,30 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
 impl HeapItem for Instance {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         stack.push(self.class);
-        self.attrs.py_dec_ref_ids(stack);
+        match &mut self.attrs {
+            InstanceAttrs::Shared(id) => stack.push(*id),
+            InstanceAttrs::Inline(dict) => dict.py_dec_ref_ids(stack),
+        }
     }
+}
+
+/// Return an owned reference to the default instance dictionary.
+fn instance_dict(id: HeapId, heap: &mut HeapReader<'_>) -> Value {
+    let owner = heap.read_as::<Instance>(id).expect("instance receiver");
+    let dict = owner.attrs_id(heap);
+    heap.inc_ref(dict);
+    Value::Ref(dict)
 }
 
 /// Call the selected value, binding native methods without allocating a bound method.
 fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
     let name = attr.as_str(vm);
     match descriptor::resolve_instance(id, name, vm) {
+        descriptor::AttributeResolution::InstanceDict => {
+            let callable = instance_dict(id, vm.heap);
+            defer_drop!(callable, vm);
+            vm.call_function(callable, args)
+        }
         descriptor::AttributeResolution::Getter(member) => {
             let member = member.clone_with_heap(vm.heap);
             defer_drop!(member, vm);
@@ -658,6 +728,7 @@ pub(crate) fn resolve_attribute<'h>(
     vm: &mut VM<'h>,
 ) -> RunResult<(Option<HeapId>, CallResult)> {
     let result = match descriptor::resolve_instance(id, attr.as_str(vm), vm) {
+        descriptor::AttributeResolution::InstanceDict => CallResult::Value(instance_dict(id, vm.heap)),
         descriptor::AttributeResolution::Method(member, receiver) if for_call => {
             return Ok((Some(receiver), CallResult::Value(member.clone_with_heap(vm.heap))));
         }
@@ -694,7 +765,9 @@ pub(crate) fn lookup_attribute_fast<'h>(object: &Value, attr: &PyStr<'h>, vm: &V
     match vm.heap.get(*id) {
         HeapData::HostClass(_) | HeapData::HostClassType(_) => FastAttributeLookupResult::HostLookup,
         HeapData::Instance(_) => match descriptor::resolve_instance(*id, attr.as_str(vm), vm) {
-            descriptor::AttributeResolution::Getter(_) => FastAttributeLookupResult::Inconclusive,
+            descriptor::AttributeResolution::InstanceDict | descriptor::AttributeResolution::Getter(_) => {
+                FastAttributeLookupResult::Inconclusive
+            }
             resolution => match resolution.into_value(vm) {
                 Some(value) => FastAttributeLookupResult::Found(value),
                 None => FastAttributeLookupResult::Missing,
@@ -707,6 +780,7 @@ pub(crate) fn lookup_attribute_fast<'h>(object: &Value, attr: &PyStr<'h>, vm: &V
 /// Native consumers use the same resolver, requiring getters to complete synchronously.
 pub(crate) fn instance_attr(id: HeapId, name: &str, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
     match descriptor::resolve_instance(id, name, vm) {
+        descriptor::AttributeResolution::InstanceDict => Ok(Some(instance_dict(id, vm.heap))),
         descriptor::AttributeResolution::Getter(member) => {
             let member = member.clone_with_heap(vm.heap);
             defer_drop!(member, vm);
@@ -934,7 +1008,7 @@ pub(crate) fn namespace_member<'v>(
     interns: &Interns,
 ) -> Option<&'v Value> {
     match heap.get(class_id) {
-        HeapData::Class(class) => class.namespace().get_by_str(name, heap, interns),
+        HeapData::Class(class) => class.namespace(heap).get_by_str(name, heap, interns),
         _ => None,
     }
 }
@@ -1151,7 +1225,9 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Instance> {
             Ok(copy)
         } else {
             let copy_id = self.allocate_empty_like(vm);
-            deep_copy_attrs(id, copy_id, source, memo, vm)
+            let owner = vm.heap.read_as::<Instance>(id).expect("instance receiver");
+            let attrs = owner.attrs_id(vm.heap);
+            deep_copy_attrs(attrs, copy_id, source, memo, vm)
         }
     }
 }
@@ -1183,7 +1259,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_exposing_the_namespace_allocates_a_dict() {
+        with_result(
+            "class C: pass\no = C()\no.x = 1\no.y = 2\ndelattr(o, 'x')\nassert o.y == 2\no",
+            |value, vm| {
+                let instance = value.read_as::<Instance>(vm.heap).unwrap();
+                assert!(matches!(instance.get(vm.heap).attrs, InstanceAttrs::Inline(_)));
+                let dict = instance_attr(instance.id(), "__dict__", vm).unwrap().unwrap();
+                defer_drop!(dict, vm);
+                assert!(matches!(instance.get(vm.heap).attrs, InstanceAttrs::Shared(id) if Some(id) == dict.ref_id()));
+            },
+        );
+    }
+
     fn assert_repr_write_fails(source: &str) {
+        with_result(source, |value, vm| {
+            assert!(
+                value
+                    .py_repr_fmt(&mut FailingWriter, vm, &mut LazyHeapSet::default())
+                    .is_err()
+            );
+        });
+    }
+
+    fn with_result(source: &str, check: impl FnOnce(&Value, &mut VM<'_>)) {
         let mut executor = Executor::new(source.to_owned(), "test.py", Vec::new(), CompileOptions::default()).unwrap();
         let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let mut state = executor.execution_state();
@@ -1200,11 +1300,7 @@ mod tests {
                 unreachable!("the program returns its instance")
             };
             defer_drop!(value, vm);
-            assert!(
-                value
-                    .py_repr_fmt(&mut FailingWriter, vm, &mut LazyHeapSet::default())
-                    .is_err()
-            );
+            check(value, vm);
         });
         state.drop_with(&mut heap);
     }

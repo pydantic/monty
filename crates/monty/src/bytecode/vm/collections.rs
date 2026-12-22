@@ -9,7 +9,7 @@ use crate::{
     intern::{FunctionId, StringId},
     resource_checks::check_estimated_size,
     types::{
-        Dict, List, PyTrait, Set, Slice, Tuple, TupleVec, collect_iterable, collect_iterable_bounded,
+        Dict, List, MappingProxy, PyTrait, Set, Slice, Tuple, TupleVec, collect_iterable, collect_iterable_bounded,
         instance::instance_defines_iter, sequence::SequenceItems, slice::value_to_option_i64,
     },
     value::{VALUE_SIZE, Value},
@@ -175,7 +175,7 @@ impl VM<'_> {
     /// Merges a mapping into a dict for **kwargs unpacking.
     ///
     /// Stack: [dict, mapping] -> [dict]
-    /// Validates that mapping is a dict and that keys are strings.
+    /// Accepts dictionaries and mapping proxies and validates that all keys are strings.
     ///
     /// Uses `defer_drop!` for `mapping` (always dropped) and `DropGuard` for
     /// `dict_ref` (pushed back on success, dropped on error).
@@ -237,11 +237,9 @@ impl VM<'_> {
         let mut dict_ref_guard = DropGuard::new(this.pop(), this);
         let (dict_ref, this) = dict_ref_guard.as_parts();
 
-        // Check that mapping is a dict (Ref pointing to Dict) and clone key-value pairs
-        let copied_items: Vec<(Value, Value)> = if let Some(dict) = mapping.get_as::<Dict>(this.heap) {
-            dict.iter()
-                .map(|(k, v)| (k.clone_with_heap(this), v.clone_with_heap(this)))
-                .collect()
+        // Snapshot the dictionary or mapping proxy before merging its entries.
+        let copied_items: Vec<(Value, Value)> = if let Some(dict) = MappingProxy::source(mapping, this.heap) {
+            dict.clone_all_pairs(this)?
         } else {
             let type_name = mapping.py_type_name(this).to_string();
             return Err(ExcType::type_error_kwargs_not_mapping(&type_name));
@@ -300,7 +298,7 @@ impl VM<'_> {
     ///
     /// # Errors
     ///
-    /// Returns `TypeError: '{type}' object is not a mapping` if the TOS is not a dict.
+    /// Returns `TypeError: '{type}' object is not a mapping` if the source is neither a dict nor a mapping proxy.
     pub(super) fn dict_update(&mut self, depth: usize) -> Result<(), RunError> {
         let this = self;
 
@@ -308,10 +306,8 @@ impl VM<'_> {
         defer_drop!(mapping, this);
 
         // Clone all key/value pairs out of the mapping before mutating the target dict
-        let copied_items: Vec<(Value, Value)> = if let Some(dict) = mapping.get_as::<Dict>(this.heap) {
-            dict.iter()
-                .map(|(k, v)| (k.clone_with_heap(this), v.clone_with_heap(this)))
-                .collect()
+        let copied_items: Vec<(Value, Value)> = if let Some(dict) = MappingProxy::source(mapping, this.heap) {
+            dict.clone_all_pairs(this)?
         } else {
             let type_ = mapping.py_type_name(this);
             return Err(ExcType::type_error_not_mapping(&type_));

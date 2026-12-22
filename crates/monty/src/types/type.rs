@@ -23,7 +23,7 @@ use crate::{
     py_attrs::{self, AttrDef, NativeMethod, PyAttrs},
     py_value::PyValue,
     types::{
-        BoundMethod, GenericAlias, LongInt, PyTrait, Tuple, TypeRef,
+        BoundMethod, GenericAlias, LongInt, MappingProxy, PyTrait, Tuple, TypeRef,
         bytes::bytes_repr,
         long_int::INT_MAX_STR_DIGITS,
         str::{PyStr, StringRepr},
@@ -215,20 +215,20 @@ impl Type {
             let name = format!("{}.__class_getitem__", self.dunder_name());
             let key = args.get_one_arg(&name, vm.heap)?;
             Ok(CallResult::Value(GenericAlias::subscript(self, key, vm)))
-        } else if let Some(value) = self.class_getattr(attr, vm) {
+        } else {
+            let mut pending = DropGuard::new(args, vm);
+            let value = self.class_getattr(attr, pending.ctx())?;
+            let (args, vm) = pending.into_parts();
             defer_drop!(value, vm);
             vm.call_function(value, args)
-        } else {
-            args.drop_with(vm.heap);
-            Err(self.attribute_error(attr, vm))
         }
     }
 
     /// Resolves an attribute read on a type object itself — `list.__name__`,
-    /// `bool.__mro__`, `date.max`, `chain.from_iterable` — returning `None` when
-    /// there is no such member so the caller raises [`Self::attribute_error`].
-    pub(crate) fn class_getattr<'h>(self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
-        Some(match attr.as_str(vm) {
+    /// `bool.__mro__`, `date.max`, `chain.from_iterable`.
+    pub(crate) fn class_getattr<'h>(self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Value> {
+        Ok(match attr.as_str(vm) {
+            "__dict__" => MappingProxy::class_namespace(self, vm)?,
             "__name__" | "__qualname__" => Value::from_str(self.dunder_name(), vm.heap),
             "__module__" => Value::from_str(self.dunder_module(), vm.heap),
             "__doc__" => Value::None,
@@ -237,15 +237,21 @@ impl Type {
             // `type.mro` is the method itself; any other type's is bound to that type.
             "__class__" => Value::from(Self::Type),
             "mro" => {
-                let mro = Self::Type.class_constant(attr, vm)?;
+                let mro = Self::Type
+                    .class_constant(attr, vm)
+                    .ok_or_else(|| self.attribute_error(attr, vm))?;
                 if self == Self::Type {
                     mro
                 } else {
                     BoundMethod::allocate(Value::from(self), mro, vm.heap)
                 }
             }
-            // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
-            "__init_subclass__" => bind_init_subclass(Value::from(self), self.class_constant(attr, vm)?, vm.heap),
+            "__init_subclass__" => {
+                let hook = self
+                    .class_constant(attr, vm)
+                    .ok_or_else(|| self.attribute_error(attr, vm))?;
+                bind_init_subclass(Value::from(self), hook, vm.heap)
+            }
             // `type`'s own methods bind to the class; `type` defines no accessors that could fail.
             _ => {
                 if let Some(value) = py_attrs::read_class_member(self, attr, vm) {
@@ -253,13 +259,8 @@ impl Type {
                 } else {
                     let class = Value::from(self);
                     defer_drop!(class, vm);
-                    match py_attrs::read_member(Self::Type, attr, class, vm)? {
-                        Ok(value) => value,
-                        Err(error) => {
-                            error.drop_with(vm);
-                            return None;
-                        }
-                    }
+                    py_attrs::read_member(Self::Type, attr, class, vm)
+                        .ok_or_else(|| self.attribute_error(attr, vm))??
                 }
             }
         })

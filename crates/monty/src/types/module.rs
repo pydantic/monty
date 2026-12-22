@@ -229,6 +229,12 @@ impl<'h> HeapObjectRead<'h, Module> {
     /// Reads the attribute, resolving lazy imports and native properties before returning it.
     pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let name = attr.as_str(vm);
+        if name == "__dict__"
+            && let Some(id) = self.get(vm.heap).namespace()
+        {
+            vm.heap.inc_ref(id);
+            return Ok(Some(CallResult::Value(Value::Ref(id))));
+        }
         match self.attr_value(name, vm) {
             Some(Value::Property(prop)) => prop.get(vm).map(Some),
             Some(Value::LazyImport(resolver)) => {

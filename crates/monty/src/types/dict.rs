@@ -8,7 +8,9 @@ use std::{
 use monty_macros::pyattrs;
 use serde::ser::SerializeStruct;
 
-use super::{DictItemsView, DictKeysView, DictValuesView, LazyHeapSet, PyTrait, repr::repr_should_truncate};
+use super::{
+    DictItemsView, DictKeysView, DictValuesView, LazyHeapSet, MappingProxy, PyTrait, repr::repr_should_truncate,
+};
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     builtins::Builtins,
@@ -39,6 +41,7 @@ use crate::{
             CloneTableEntry, Live, PyHashTable, Slot, TableCursor, TableEntry, TableProbe, TableScan, TableSource,
             TableWalk,
         },
+        instance::{Instance, InstanceAttrs},
         key_hash::dict_key_hash,
         str::PyStr,
     },
@@ -615,6 +618,62 @@ impl Dict {
     }
 }
 
+impl<'h> HeapReadMut<'h, Instance> {
+    /// Private dictionaries contain only attribute names. Resolve the slot before borrowing
+    /// the instance mutably, without invoking Python or retaining a pointer across promotion.
+    /// Once exposed, a dictionary can contain arbitrary keys and needs normal Python equality.
+    pub(crate) fn set_attr_entry(&self, key: Value, value: Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        if matches!(self.get(vm.heap).attrs, InstanceAttrs::Shared(_)) {
+            return self.attrs_mut(vm.heap).set(key, value, vm);
+        }
+        let hash = match dict_key_hash(&key, vm) {
+            Ok(hash) => hash,
+            Err(err) => {
+                [key, value].drop_with(vm);
+                return Err(err);
+            }
+        };
+        let name = key.as_str(vm).expect("attribute name is a string");
+        let dict = self.get(vm.heap).attrs(vm.heap);
+        let found = dict.table.find(hash, |entry| entry.key.as_str(vm) == Some(name));
+        if found.is_none()
+            && let Err(err) = dict.table.check_growth(vm.heap.tracker())
+        {
+            [key, value].drop_with(vm);
+            return Err(err.into());
+        }
+        let InstanceAttrs::Inline(dict) = &mut self.get_mut(vm.heap).attrs else {
+            unreachable!("string lookup cannot expose the dictionary")
+        };
+        dict.contains_refs |= matches!(key, Value::Ref(_)) || matches!(value, Value::Ref(_));
+        if let Some(slot) = found {
+            let old = mem::replace(&mut dict.table.entry_mut(slot).value, value);
+            key.drop_with(vm);
+            Ok(Some(old))
+        } else {
+            dict.table.push(DictEntry { key, value, hash });
+            Ok(None)
+        }
+    }
+
+    /// Removing a private attribute leaves the remaining entries inline.
+    pub(crate) fn pop_attr_entry(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Option<(Value, Value)>> {
+        let hash = dict_key_hash(key, vm)?;
+        let InstanceAttrs::Inline(dict) = &self.get(vm.heap).attrs else {
+            return self.attrs_mut(vm.heap).pop(key, vm);
+        };
+        let name = key.as_str(vm).expect("attribute name is a string");
+        let Some(slot) = dict.table.find(hash, |entry| entry.key.as_str(vm) == Some(name)) else {
+            return Ok(None);
+        };
+        let InstanceAttrs::Inline(dict) = &mut self.get_mut(vm.heap).attrs else {
+            unreachable!("string lookup cannot expose the dictionary")
+        };
+        let entry = dict.table.remove(slot);
+        Ok(Some((entry.key, entry.value)))
+    }
+}
+
 impl<'h> HeapReadMut<'h, Dict> {
     /// Replaces the marker only if the namespace lookup still reaches the same resolver.
     pub(crate) fn resolve_lazy_import(
@@ -862,8 +921,8 @@ impl Dict {
     /// Keyword arguments are applied after the optional positional source, matching
     /// CPython precedence (`dict([('a', 1)], a=2)` yields `{'a': 2}`).
     ///
-    /// For now, only real `dict` values use mapping-copy semantics; other values
-    /// are interpreted as iterables of pairs.
+    /// Dictionaries and mapping proxies use mapping-copy semantics.
+    /// Other values are interpreted as iterables of pairs.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
 
@@ -899,7 +958,7 @@ impl Dict {
     /// Runs synchronously for a dict source, reusing cached hashes.
     /// `Ok(None)` leaves the arguments for the fallback.
     fn try_init_sync(vm: &mut VM<'_>, source: &mut Value, extras: &mut KwargsValues) -> RunResult<Option<Value>> {
-        if source.get_as::<Self>(vm.heap).is_some() {
+        if MappingProxy::source(source, vm.heap).is_some() {
             let source = mem::replace(source, Value::Undefined);
             let extras = mem::replace(extras, KwargsValues::Empty);
             return Self::init_sync(vm, Some(source), extras).map(Some);
@@ -924,7 +983,7 @@ impl Dict {
             if let Some(other_value) = source {
                 let mut source_guard = DropGuard::new(other_value, kwargs_guard.ctx());
                 let (source, vm) = source_guard.as_parts();
-                if let Some(source) = source.read_as::<Self>(vm.heap) {
+                if let Some(source) = MappingProxy::source(source, vm.heap) {
                     // Reuse cached hashes without key callbacks; dict() discards Counter/defaultdict metadata.
                     let copy = source.copy_as(DictKind::plain(), vm)?;
                     mem::replace(dict, copy).drop_with(vm);
@@ -1054,24 +1113,20 @@ impl<'h> HeapReadMut<'h, Dict> {
     fn merge_from_value(&self, other_value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         let mut guard = DropGuard::new(other_value, vm);
         let (other_value, vm) = guard.as_parts_mut();
-        if let Value::Ref(id) = other_value {
-            let src_id = *id;
-            if let HeapReadOutput::Dict(src) = vm.heap.read(src_id) {
-                // Self-merges preserve all entries; only later keyword overrides can change them.
-                if ptr::eq(self.get(vm.heap), src.get(vm.heap)) {
-                    return Ok(());
-                }
-
-                let iter = src.iter(vm)?;
-                defer_drop_mut!(iter, vm);
-                while let Some((key, value)) = iter.next_owned(vm)? {
-                    let old_value = self.set(key, value, vm)?;
-                    old_value.drop_with(vm);
-                }
-
-                // guard drops other_value here
+        if let Some(src) = MappingProxy::source(other_value, vm.heap) {
+            // Self-merges preserve all entries; only later keyword overrides can change them.
+            if ptr::eq(self.get(vm.heap), src.get(vm.heap)) {
                 return Ok(());
             }
+
+            let iter = src.iter(vm)?;
+            defer_drop_mut!(iter, vm);
+            while let Some((key, value)) = iter.next_owned(vm)? {
+                let old_value = self.set(key, value, vm)?;
+                old_value.drop_with(vm);
+            }
+
+            return Ok(());
         }
 
         // Non-dict values are interpreted as iterable-of-pairs
@@ -1818,7 +1873,8 @@ fn dict_merge_from_value(dict: &mut Dict, other_value: Value, vm: &mut VM<'_>) -
     let mut other_value_guard = DropGuard::new(other_value, vm);
     {
         let (other_value, vm) = other_value_guard.as_parts();
-        if let Some(src_dict) = other_value.get_as::<Dict>(vm.heap) {
+        if let Some(source) = MappingProxy::source(other_value, vm.heap) {
+            let src_dict = source.get(vm.heap);
             // The snapshot stays live while the pairs are applied, so charge it
             // up front. Only the snapshot: how much the target grows depends on
             // how many of these keys it already holds, and charging for all of
@@ -2346,6 +2402,9 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
     fn fromkeys(_name: StaticStrings, class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let kind = if class == Type::DefaultDict {
             DictKind::defaultdict(None)
+        } else if class == Type::Counter {
+            // The raw dict descriptor bypasses Counter's own fromkeys override.
+            DictKind::counter()
         } else {
             DictKind::plain()
         };

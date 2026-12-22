@@ -11,6 +11,7 @@ use std::{
     fmt,
     iter::once,
     marker::PhantomData,
+    mem,
     ops::Deref,
     ptr::{self, NonNull},
     sync::Arc,
@@ -21,7 +22,10 @@ use serde::{de::Error as _, ser::SerializeStruct};
 
 use crate::{
     asyncio::{Awaiter, ExternalFutureState, GatherState, TaskFutureState, WaitFutureState},
-    types::{ExtFunction, HostClassType, TimeZone, Tuple, TypeRef, decimal::py_context::DecimalSlot},
+    types::{
+        Dict, ExtFunction, HostClassType, TimeZone, Tuple, TypeRef, class::Namespace, decimal::py_context::DecimalSlot,
+        instance::InstanceAttrs,
+    },
     value::Value,
 };
 // Re-export items moved to `heap_traits` so that `crate::heap::DropGuard` etc. continue
@@ -1350,24 +1354,38 @@ fn restore_entries(entries: &mut StableHeap<HeapEntry>) -> Result<WeakIndexes, &
         if matches!(entry.color.get(), CcColor::Gray | CcColor::White) {
             return Err("snapshot contains a transient GC color");
         }
-        match entry.get_mut().data.0.get_mut() {
+        let namespace = match entry.get_mut().data.0.get_mut() {
             HeapData::ExtFunction(function) => {
                 *indexes
                     .ext_function_cache
                     .entry(function.cache_key())
                     .or_default()
                     .slot_mut(function.is_async()) = Some(id);
+                None
             }
             HeapData::Instance(instance) => {
                 indexes.index_boundary_uuid(instance.uuid(), id);
+                None
             }
             HeapData::Class(class) => {
                 indexes.index_boundary_uuid(class.uuid(), id);
+                Some(&mut class.namespace)
             }
             HeapData::HostClassType(ty) => {
                 indexes.host_type_index.insert(ty.type_id(), id);
+                None
             }
-            _ => {}
+            _ => None,
+        };
+        if let Some(Namespace::Inline(dict)) = namespace {
+            let data = HeapData::Dict(mem::replace(dict.as_mut(), Dict::new()));
+            let dict_id = entries.allocate(HeapEntry::new(data));
+            let mut entry = entries.entry(id).expect("class namespace owner");
+            let HeapData::Class(class) = entry.get_mut().data.0.get_mut() else {
+                unreachable!("only legacy class namespaces need promotion")
+            };
+            // drop-lint: ignore drop types::class::Namespace — The dictionary moved into the heap above, leaving an empty box.
+            class.namespace = Namespace::Shared(dict_id);
         }
     }
     Ok(indexes)
@@ -1430,6 +1448,17 @@ const GC_INTERVAL: usize = if cfg!(feature = "memory-model-checks") {
 } else {
     DEFAULT_GC_INTERVAL
 };
+
+impl HeapEntry {
+    fn new(data: HeapData) -> Self {
+        Self {
+            refcount: Cell::new(1),
+            readers: Cell::new(0),
+            data: UnsafeHeapData(UnsafeCell::new(data)),
+            color: Cell::new(CcColor::Black),
+        }
+    }
+}
 
 impl Heap {
     /// Creates an arena with capacity for the expected globals.
@@ -1512,12 +1541,7 @@ impl Heap {
                 .set(self.allocations_since_gc.get().wrapping_add(1));
         }
 
-        HeapEntry {
-            refcount: Cell::new(1),
-            readers: Cell::new(0),
-            data: UnsafeHeapData(UnsafeCell::new(data)),
-            color: Cell::new(CcColor::Black),
-        }
+        HeapEntry::new(data)
     }
 
     /// Returns the singleton empty tuple.
@@ -1942,6 +1966,26 @@ impl Drop for Heap {
     }
 }
 
+/// Both inline and shared dictionaries must report exactly the edges released
+/// by `Dict::py_dec_ref_ids`, including a defaultdict factory even for primitive entries.
+fn for_each_dict_child(dict: &Dict, mut on_child: impl FnMut(HeapId)) {
+    if let Some(Value::Ref(id)) = dict.default_factory() {
+        on_child(*id);
+    }
+    // Skip iteration if no refs - major GC optimization for dicts of primitives
+    if !dict.has_refs() {
+        return;
+    }
+    for (k, v) in dict {
+        if let Value::Ref(id) = k {
+            on_child(*id);
+        }
+        if let Value::Ref(id) = v {
+            on_child(*id);
+        }
+    }
+}
+
 /// Walks the GC-relevant children of a `HeapData` value and calls `on_child`
 /// for each contained `HeapId`.
 ///
@@ -2017,27 +2061,8 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
                 }
             }
         }
-        HeapData::Dict(dict) => {
-            // Report the default_factory (a defaultdict with a heap-ref factory,
-            // e.g. a lambda) before the `has_refs` early-out. MUST report exactly
-            // the same ids as `Dict::py_dec_ref_ids`: reporting fewer leaks,
-            // reporting more is a use-after-free.
-            if let Some(Value::Ref(id)) = dict.default_factory() {
-                on_child(*id);
-            }
-            // Skip iteration if no refs - major GC optimization for dicts of primitives
-            if !dict.has_refs() {
-                return;
-            }
-            for (k, v) in dict {
-                if let Value::Ref(id) = k {
-                    on_child(*id);
-                }
-                if let Value::Ref(id) = v {
-                    on_child(*id);
-                }
-            }
-        }
+        HeapData::Dict(dict) => for_each_dict_child(dict, on_child),
+        HeapData::MappingProxy(view) => on_child(view.dict_id()),
         HeapData::DictKeysView(view) => {
             on_child(view.dict_id());
         }
@@ -2136,25 +2161,13 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
                 }
             }
             // The class namespace holds method/class-variable values.
-            for (k, v) in class.namespace() {
-                if let Value::Ref(id) = k {
-                    on_child(*id);
-                }
-                if let Value::Ref(id) = v {
-                    on_child(*id);
-                }
-            }
+            on_child(class.namespace.id());
         }
         HeapData::Instance(instance) => {
-            // An instance references its class plus its attribute dict's entries.
             on_child(instance.class());
-            for (k, v) in instance.attrs() {
-                if let Value::Ref(id) = k {
-                    on_child(*id);
-                }
-                if let Value::Ref(id) = v {
-                    on_child(*id);
-                }
+            match &instance.attrs {
+                InstanceAttrs::Inline(dict) => for_each_dict_child(dict, on_child),
+                InstanceAttrs::Shared(id) => on_child(*id),
             }
         }
         HeapData::BuiltinDescriptor(d) => d.visit_children(&mut on_child),
@@ -2362,6 +2375,7 @@ fn py_dec_ref_ids_for_data(data: &mut HeapData, stack: &mut Vec<HeapId>) {
         HeapData::NamedTuple(nt) => nt.py_dec_ref_ids(stack),
         HeapData::NamedTupleClass(class) => class.py_dec_ref_ids(stack),
         HeapData::Dict(d) => d.py_dec_ref_ids(stack),
+        HeapData::MappingProxy(view) => view.py_dec_ref_ids(stack),
         HeapData::DictKeysView(view) => view.py_dec_ref_ids(stack),
         HeapData::DictItemsView(view) => view.py_dec_ref_ids(stack),
         HeapData::DictValuesView(view) => view.py_dec_ref_ids(stack),

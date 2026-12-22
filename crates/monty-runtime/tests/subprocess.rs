@@ -2525,6 +2525,24 @@ fn regex_replacement_budgets_capture_names() {
     child.shutdown();
 }
 
+/// Both dict displays and keyword calls snapshot the source before applying any entries.
+#[test]
+fn proxy_unpacking_preflights_the_pair_buffer() {
+    for code in ["{**C.__dict__}", "dict(**C.__dict__)"] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(1024 * 1024));
+        child.feed_complete(
+            "padding = bytes(100_000)\nclass C: pass\nfor i in range(8_000):\n    setattr(C, str(i), i)",
+        );
+        let (_, event) = child.feed(code);
+        let error = expect_error(event);
+        assert_eq!(error.exc_type, "MemoryError", "{code}");
+        assert_reported_usage(&error.message.unwrap(), 1_080_387, code);
+        assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2));
+        child.shutdown();
+    }
+}
+
 /// Reading annotations preflights a copy of the populated class namespace.
 #[test]
 fn class_annotations_preflight_namespace_copy() {

@@ -1110,3 +1110,48 @@ assert type(allocate(object)) is object
         )
         .unwrap();
 }
+
+#[test]
+fn inline_attributes_survive_restore_and_promotion() {
+    let mut session = repl();
+    session
+        .feed_run(
+            "class C: pass\no = C()\no.owner = o\no.items = [1]",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let mut session = restore_idle(session);
+    session
+        .feed_run(
+            "assert o.owner is o\no.items.append(2)\nd = o.__dict__\nother = C()\nother.__dict__ = d",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    restore_idle(session)
+        .feed_run(
+            "assert d is o.__dict__ is other.__dict__\nassert d['owner'] is o and other.items == [1, 2]",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
+
+#[test]
+fn live_namespaces_survive_restore() {
+    let mut repl = repl();
+    repl.feed_run(
+        "class C: pass\no = C()\nd = o.__dict__\nd['owner'] = o\np = C.__dict__\nC.proxy = p",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    let mut repl = restore_idle(repl);
+    repl.feed_run(
+        "assert o.__dict__ is d and d['owner'] is o\nC.x = 3\nassert p['x'] == 3 and p['proxy'] is p",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+}

@@ -7,7 +7,11 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{HeapData, HeapReadOutput},
     modules::dataclasses,
-    types::{descriptor, instance::class_name, str::PyStr},
+    types::{
+        Dict, descriptor,
+        instance::{InstanceAttrs, class_dunder, class_name},
+        str::PyStr,
+    },
     value::Value,
 };
 
@@ -39,7 +43,14 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
     defer_drop!(key, vm);
     let removed = match object {
         Value::Ref(id) => match vm.heap.read(*id) {
-            HeapReadOutput::Instance(instance) => instance.attrs_mut().pop(key, vm)?.map(|(key, value)| {
+            HeapReadOutput::Instance(instance)
+                if attr.as_str(vm) == "__dict__"
+                    && class_dunder(instance.get(vm.heap).class(), "__dict__", vm).is_none() =>
+            {
+                instance.replace_attrs(InstanceAttrs::Inline(Dict::new()), vm.heap);
+                return Ok(CallResult::Value(Value::None));
+            }
+            HeapReadOutput::Instance(instance) => instance.pop_attr_entry(key, vm)?.map(|(key, value)| {
                 key.drop_with(vm);
                 value
             }),

@@ -6,6 +6,7 @@ use smallvec::smallvec;
 use super::{
     BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
     instance::{class_dunder, class_member, is_method_value, namespace_member},
+    mapping_proxy::MappingProxy,
 };
 use crate::{
     annotations,
@@ -17,10 +18,7 @@ use crate::{
     dump_upgrade::names::StoredNames,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, identity_hash},
-    heap::{
-        BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut,
-        HeapReader, heap_read_ref_as_field_mut,
-    },
+    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut, HeapReader},
     intern::{Interns, StaticStrings, StringId},
     py_attrs::NativeMethod,
     types::{Tuple, Union, str::PyStr, r#type::bind_init_subclass},
@@ -41,7 +39,7 @@ pub(crate) struct Class {
     /// `class` statements, or a retained string from `type(name, bases, dict)`.
     name: EitherStr,
     /// Members: method name / class-variable name -> value.
-    namespace: Dict,
+    pub(crate) namespace: Namespace,
     /// An owned reference to the Python metaclass. `None` denotes native `type`, including in older dumps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     metaclass: Option<HeapId>,
@@ -101,7 +99,7 @@ impl Class {
                 .all(|(_, value)| !descriptor::may_be_data_descriptor(value, heap));
         Self {
             name,
-            namespace,
+            namespace: Namespace::Shared(heap.allocate(HeapData::Dict(namespace))),
             metaclass,
             bases,
             is_metaclass: OnceCell::from(mro.contains(&TypeRef::Native(Type::Type))),
@@ -143,8 +141,8 @@ impl Class {
 
     /// Returns a reference to the class member namespace.
     #[must_use]
-    pub fn namespace(&self) -> &Dict {
-        &self.namespace
+    pub fn namespace<'a>(&self, heap: &'a Heap) -> &'a Dict {
+        self.namespace.dict(heap)
     }
 
     pub(crate) fn metaclass(&self) -> TypeRef {
@@ -194,14 +192,14 @@ impl Class {
         interns: &Interns,
         mut poll: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Option<&'h Value>, E> {
-        if let Some(value) = self.namespace.get_by_str(name, heap, interns) {
+        if let Some(value) = self.namespace(heap).get_by_str(name, heap, interns) {
             return Ok(Some(value));
         }
         for (index, ancestor) in self.mro.iter().enumerate() {
             poll(index)?;
             if let TypeRef::Class(id) = ancestor
                 && let HeapData::Class(class) = heap.get(*id)
-                && let Some(value) = class.namespace.get_by_str(name, heap, interns)
+                && let Some(value) = class.namespace(heap).get_by_str(name, heap, interns)
             {
                 return Ok(Some(value));
             }
@@ -219,9 +217,10 @@ impl Class {
 }
 
 impl<'h> HeapReadMut<'h, Class> {
-    /// Borrows the inline namespace for reader-gated attribute mutation.
-    fn namespace_mut(&self) -> BorrowedHeapReadMut<'_, 'h, Dict> {
-        heap_read_ref_as_field_mut!(self, Class, namespace)
+    /// Returns the live attribute dictionary for mutation.
+    fn namespace_mut(&self, heap: &HeapReader<'h>) -> HeapObjectRead<'h, Dict> {
+        heap.read_as(self.get(heap).namespace.id())
+            .expect("namespace is a dict")
     }
 
     /// Sets a class attribute (`Foo.x = 1`), returning the previous value (if any)
@@ -243,9 +242,10 @@ impl<'h> HeapReadMut<'h, Class> {
                 [name, value].drop_with(vm);
                 Err(ExcType::type_error("type controls __class__ and __bases__"))
             }
-            Some("__mro__") => {
+            Some(attr @ ("__mro__" | "__dict__")) => {
+                let error = ExcType::attribute_error_not_writable(attr, "type");
                 [name, value].drop_with(vm);
-                Err(ExcType::attribute_error_not_writable("__mro__", "type"))
+                Err(error)
             }
             Some("__qualname__") if !value.is_str(vm.heap) => {
                 let class_name = self.get(vm.heap).name.as_str(vm.heap, vm.interns).to_owned();
@@ -255,7 +255,7 @@ impl<'h> HeapReadMut<'h, Class> {
                     "can only assign string to {class_name}.__qualname__, not '{value_type}'"
                 )))
             }
-            _ => self.namespace_mut().set(name, value, vm),
+            _ => self.namespace_mut(vm.heap).set(name, value, vm),
         }
     }
 
@@ -275,7 +275,7 @@ impl<'h> HeapReadMut<'h, Class> {
         if descriptor::may_be_data_descriptor(&value, heap) {
             self.get_mut(heap).data_descriptor_free = false;
         }
-        self.namespace_mut().set_interned_str(name, value, heap, interns)
+        self.namespace_mut(heap).set_interned_str(name, value, heap, interns)
     }
 
     /// Removes a class attribute, returning it for the caller to drop.
@@ -283,7 +283,10 @@ impl<'h> HeapReadMut<'h, Class> {
     /// Only `@dataclass` needs this, to clear the `field()` object a class body
     /// bound for a factory-only field — CPython's decorator `delattr`s it.
     pub fn pop_attr(&self, name: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Ok(self.namespace_mut().pop(name, vm)?.map(|(key, value)| {
+        if name.as_str(vm) == Some("__dict__") {
+            return Err(ExcType::attribute_error_not_writable("__dict__", "type"));
+        }
+        Ok(self.namespace_mut(vm.heap).pop(name, vm)?.map(|(key, value)| {
             key.drop_with(vm);
             value
         }))
@@ -483,20 +486,32 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
     let attr_str = attr.as_str(vm);
     let is_init_subclass = attr_str == "__init_subclass__";
     Ok(Some(CallResult::Value(match attr_str {
+        "__dict__" => {
+            if let Some(meta) = class.metaclass
+                && let Some(member) = class_dunder(meta, attr_str, vm)
+                && descriptor::has_get(member, vm)
+                && descriptor::is_data(member, vm)
+            {
+                let member = member.clone_with_heap(vm.heap);
+                defer_drop!(member, vm);
+                return descriptor::get(member, Some(class_id), meta, vm).map(Some);
+            }
+            MappingProxy::live(class.namespace.id(), vm.heap)
+        }
         "__call__" => return class_type_hook(class_id, StaticStrings::DunderCall, vm).map(Some),
         "__new__" if class.is_metaclass() => return class_type_hook(class_id, StaticStrings::DunderNew, vm).map(Some),
         "__prepare__" => return class_type_hook(class_id, StaticStrings::DunderPrepare, vm).map(Some),
         "__class__" => class.metaclass().to_value(vm.heap),
         "__name__" => class.name.clone_with_heap(vm.heap).into_value(),
         "__qualname__" => class
-            .namespace
+            .namespace(vm.heap)
             .get_by_str("__qualname__", vm.heap, vm.interns)
             .map_or_else(
                 || class.name.clone_with_heap(vm.heap).into_value(),
                 |value| value.clone_with_heap(vm.heap),
             ),
         "__module__" => {
-            if let Some(member) = class.namespace.get_by_str("__module__", vm.heap, vm.interns) {
+            if let Some(member) = class.namespace(vm.heap).get_by_str("__module__", vm.heap, vm.interns) {
                 let member = member.clone_with_heap(vm.heap);
                 if descriptor::has_get(&member, vm) {
                     defer_drop!(member, vm);
@@ -511,7 +526,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
         "__mro__" => mro_tuple(class_id, vm.heap),
         // Annotations are per class: an inherited `__annotate__` would describe the base.
         "__annotate__" | "__annotate_func__" => class
-            .namespace
+            .namespace(vm.heap)
             .get_by_str(attr_str, vm.heap, vm.interns)
             .map_or(Value::None, |value| value.clone_with_heap(vm.heap)),
         _ => {
@@ -621,7 +636,32 @@ impl HeapItem for Class {
         self.name.py_dec_ref_ids(stack);
         stack.extend(self.metaclass.take());
         stack.extend(self.bases.iter().filter_map(|base| base.class_id()));
-        self.namespace.py_dec_ref_ids(stack);
+        stack.push(self.namespace.id());
+    }
+}
+
+/// Older snapshots embed the dict in its owner. Heap restoration moves it to its own slot.
+// drop-lint: ignore 2 drop std::result::Result<types::class::Namespace, <__D as heap::_::_serde::Deserializer<'_>>::Error> — Serde tries each variant before the restored heap owns any references.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Namespace {
+    Shared(HeapId),
+    Inline(Box<Dict>),
+}
+
+impl Namespace {
+    pub(crate) fn id(&self) -> HeapId {
+        match self {
+            Self::Shared(id) => *id,
+            Self::Inline(_) => unreachable!("heap restore promotes inline namespaces"),
+        }
+    }
+
+    pub(crate) fn dict<'a>(&self, heap: &'a Heap) -> &'a Dict {
+        let HeapData::Dict(dict) = heap.get(self.id()) else {
+            unreachable!("namespace is a dict")
+        };
+        dict
     }
 }
 
