@@ -174,7 +174,7 @@ try:
     itertools.tee([1], -1)
     assert False, 'expected ValueError'
 except ValueError as exc:
-    assert str(exc) == 'n must be >= 0'
+    assert str(exc) == 'n cannot be negative'
 
 for bad_n in (1.0, 'x'):
     try:

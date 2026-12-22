@@ -83,7 +83,7 @@ def foo() -> int:
     return "not an int"
 `
   const error = await t.throwsAsync(() => run(code, { typeCheck: true }), { instanceOf: MontyTypingError })
-  t.is(error.message, 'TypeError: error[invalid-return-type]: Return type does not match returned value')
+  t.is(error.message, 'TypeError: error[invalid-explicit-return]: Return type does not match returned value')
 })
 
 test('type check undefined variable', async () => {

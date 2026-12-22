@@ -1,8 +1,8 @@
 //! Data-driven test harness: runs every Python file in
 //! `crates/monty/test_cases/` against both Monty and CPython (via pyo3) and
-//! compares the results. It also runs selected CPython stdlib suites from
-//! `vendor/cpython/` on both. Run via `make test-cases`; see `AGENTS.md` for
-//! the test-case file conventions.
+//! compares the results. Run via `make test-cases`; see `AGENTS.md` for the
+//! test-case file conventions. `make test-cpython` type-checks and runs
+//! selected upstream CPython suites.
 
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
@@ -41,22 +41,20 @@ use monty_types::{
     ResourceTracker, SandboxTimeZone, TypeHintsTarget, dir_stat, file_stat, find_module_file,
     scan::{EntryInfo, Listing, ScanSource, collect_scan},
 };
-use pyo3::{prelude::*, types::PyDict};
+use pyo3::{exceptions::PyImportError, prelude::*, types::PyDict};
 use similar::TextDiff;
+
+#[cfg(feature = "cpython-tests")]
+mod stdlib_suite;
+#[cfg(feature = "cpython-tests")]
+use stdlib_suite::{
+    STDLIB_TESTS_DIR, run_test_cases_cpython_stdlib, run_test_cases_monty_stdlib, run_type_check_stdlib, suite_pattern,
+};
 
 const SCRIPTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts");
 const TEST_CASES_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../monty/test_cases");
 const WORKSPACE_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const TEST_CASES_RELATIVE_DIR: &str = "crates/monty/test_cases";
-const STDLIB_TESTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/cpython/Lib/test");
-
-/// The patched `unittest` support files run in the suite's namespace, without package discovery.
-const STDLIB_TEST_PREAMBLE: &str = concat!(
-    include_str!("../vendor/cpython/Lib/unittest/util.py"),
-    "\n",
-    include_str!("../vendor/cpython/Lib/unittest/case.py"),
-    "\n",
-);
 
 static CANONICAL_WS_DIR: LazyLock<PathBuf> =
     LazyLock::new(|| canonicalize(WORKSPACE_ROOT).expect("Failed to canonicalize workspace root"));
@@ -120,6 +118,8 @@ struct TestConfig {
     /// path semantics (e.g. pathlib tests using `/` paths) which are correct for
     /// Monty's always-POSIX sandbox but behave differently on Windows CPython.
     skip_cpython_windows: bool,
+    /// The case asserts behavior specific to CPython's `_decimal` accelerator.
+    cpython_requires_decimal: bool,
     /// When true, seed CPython globals with script-style `__name__ = '__main__'`.
     /// This is intentionally opt-in because doing it globally changes CPython's
     /// function error messages to include `__main__.` qualifiers.
@@ -148,6 +148,7 @@ impl Default for TestConfig {
             async_mode: false,
             mount_fs: false,
             skip_cpython_windows: false,
+            cpython_requires_decimal: false,
             cpython_main_module: false,
             limits: default_test_limits(),
             os_policy: OsPolicy::default(),
@@ -225,6 +226,7 @@ fn parse_fixture(content: &str) -> (String, Expectation, TestConfig) {
         async_mode: header.run_async,
         mount_fs: header.mount_fs,
         skip_cpython_windows: header.skip_cpython_windows,
+        cpython_requires_decimal: header.cpython_requires_decimal,
         cpython_main_module: header.cpython_main_module,
         ..Default::default()
     };
@@ -388,10 +390,18 @@ fn dangling_symlink(target: &str, link: &Path) {
 ///
 /// This function must be called once before any parallel test execution to ensure
 /// all relevant modules are fully initialized.
-fn ensure_python_modules_imported() {
+pub(crate) fn ensure_python_modules_imported() {
     static INIT: OnceLock<()> = OnceLock::new();
     INIT.get_or_init(|| {
         Python::attach(|py| {
+            // Upstream tests launch child interpreters through sys.executable.
+            // Embedded CPython can initialize it to the datatest binary.
+            if let Some(executable) = option_env!("MONTY_TEST_PYTHON") {
+                py.import("sys")
+                    .and_then(|sys| sys.setattr("executable", executable))
+                    .expect("failed to set the CPython executable");
+            }
+
             // Import modules that are used by test_fixtures.py and can cause race conditions.
             // The order matters: import dependencies first.
             py.import("typing").expect("Failed to import typing");
@@ -400,6 +410,7 @@ fn ensure_python_modules_imported() {
             py.import("stat").expect("Failed to import stat");
             py.import("asyncio").expect("Failed to import asyncio");
             py.import("traceback").expect("Failed to import traceback");
+            add_site_packages(py);
 
             // Also pre-import `test_fixtures` once so its module-level
             // code (dataclass definitions, `os.environ` monkey-patch) runs
@@ -409,6 +420,34 @@ fn ensure_python_modules_imported() {
             import_shared_test_globals(py);
         });
     });
+}
+
+/// Appends the dev virtualenv's `site-packages` to CPython's `sys.path`, so cases can
+/// `import pydantic` there. The embedded interpreter is the one pyo3 linked, not the
+/// virtualenv's, so the packages `uv sync` installs are otherwise invisible to it. The
+/// virtualenv is `VIRTUAL_ENV` when set, else `.venv` in the workspace root; a missing
+/// `site-packages` is a setup error (`make install-py`).
+fn add_site_packages(py: Python<'_>) {
+    let venv = env::var_os("VIRTUAL_ENV").map_or_else(|| CANONICAL_WS_DIR.join(".venv"), PathBuf::from);
+    let venv = venv.to_str().expect("virtualenv path is not UTF-8");
+    let vars = PyDict::new(py);
+    vars.set_item("base", venv).expect("failed to build sysconfig vars");
+    vars.set_item("platbase", venv).expect("failed to build sysconfig vars");
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("vars", vars).expect("failed to build sysconfig kwargs");
+    let path: String = py
+        .import("sysconfig")
+        .and_then(|sysconfig| sysconfig.call_method("get_path", ("purelib", "venv"), Some(&kwargs)))
+        .and_then(|path| path.extract())
+        .expect("sysconfig.get_path failed");
+    assert!(
+        Path::new(&path).is_dir(),
+        "the CPython side needs the dev virtualenv's {path}: run `make install-py`"
+    );
+    py.import("sys")
+        .and_then(|sys| sys.getattr("path"))
+        .and_then(|sys_path| sys_path.call_method1("append", (path,)))
+        .expect("Failed to add site-packages to sys.path");
 }
 
 /// Result from dispatching an external function call.
@@ -1091,7 +1130,9 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
         // Only the tools fixture is available as a host module.
         OsFunctionCall::Import(args) if args.module == "tools" => FixtureRegistry::make_tools_module().into(),
         OsFunctionCall::Import(_) => ExtFunctionResult::NotFound(call.name().to_owned()),
-        OsFunctionCall::ImportStubs(_) => unreachable!("{} is asked only by a type-checking worker", call.name()),
+        OsFunctionCall::ImportStubs(_) | OsFunctionCall::ImportTypeFile(_) => {
+            unreachable!("{} is asked only by a type-checking worker", call.name())
+        }
         OsFunctionCall::GetTypeHints(target) => fixture_type_hints(target).into(),
         // Fixed bytes for `os.urandom()`; fixtures assert invariants because CPython reads real entropy.
         OsFunctionCall::Urandom(args) => MontyObject::bytes(fixture_entropy(args.size)).into(),
@@ -1870,12 +1911,6 @@ fn try_run_mount_fs_test(
     expectation: &Expectation,
     config: &TestConfig,
 ) -> Result<(), TestFailure> {
-    let test_name = path
-        .strip_prefix(TEST_CASES_RELATIVE_DIR)
-        .unwrap_or(path)
-        .display()
-        .to_string();
-
     let tmpdir = create_mount_fs_tempdir();
     let mut mount_table = MountTable::new();
     mount_table
@@ -1886,6 +1921,22 @@ fn try_run_mount_fs_test(
             None,
         )
         .expect("failed to mount temp dir for mount-fs test");
+    try_run_mounted_test(path, code, expectation, config, &mut mount_table)
+}
+
+/// Runs a fixture with mounts under the sandbox's `/mnt` working directory.
+fn try_run_mounted_test(
+    path: &Path,
+    code: &str,
+    expectation: &Expectation,
+    config: &TestConfig,
+    mount_table: &mut MountTable,
+) -> Result<(), TestFailure> {
+    let test_name = path
+        .strip_prefix(TEST_CASES_RELATIVE_DIR)
+        .unwrap_or(path)
+        .display()
+        .to_string();
 
     // Like the pool, the working directory defaults to the first mount.
     let exec = match new_monty_run(code, &test_name, config).map(|mut exec| {
@@ -1903,7 +1954,7 @@ fn try_run_mount_fs_test(
         }
     };
 
-    let result = run_mount_fs_iter_loop(exec, &mut mount_table, config.limits.clone());
+    let result = run_mount_fs_iter_loop(exec, mount_table, config);
 
     match result {
         Ok(_) => match expectation {
@@ -1952,16 +2003,13 @@ fn try_run_mount_fs_test(
     Ok(())
 }
 
-/// Execution loop for `mount-fs` tests.
-///
-/// Dispatches OS calls through the mount table. Name lookups resolve `root`
-/// to `Path('/mnt')` so Python code can access the mounted directory.
+/// Dispatches OS calls through the mounts. Only `mount-fs` fixtures get `root` and the host `tools` module.
 fn run_mount_fs_iter_loop(
     exec: MontyRun,
     mount_table: &mut MountTable,
-    limits: ResourceLimits,
+    config: &TestConfig,
 ) -> Result<MontyObject, MontyException> {
-    let mut progress = exec.start(vec![], ResourceTracker::new(limits), PrintWriter::Stdout)?;
+    let mut progress = exec.start(vec![], ResourceTracker::new(config.limits.clone()), PrintWriter::Stdout)?;
 
     loop {
         // As in `run_iter_loop`: every suspension goes through the dump format,
@@ -1982,7 +2030,7 @@ fn run_mount_fs_iter_loop(
             }
             RunProgress::NameLookup(lookup) => {
                 let result = match lookup.name.as_str() {
-                    "root" => NameLookupResult::from(MontyObject::path("/mnt".to_owned())),
+                    "root" if config.mount_fs => NameLookupResult::from(MontyObject::path("/mnt".to_owned())),
                     _ => NameLookupResult::Undefined,
                 };
                 progress = lookup.resume(result, PrintWriter::Stdout)?;
@@ -1990,8 +2038,7 @@ fn run_mount_fs_iter_loop(
             RunProgress::OsCall(call) => {
                 // Dispatch through the mount table first.
                 progress = call.resume_with(PrintWriter::Stdout, |fc| match fc {
-                    // Any module but the tools fixture is a file on the mount, or missing.
-                    OsFunctionCall::Import(args) if args.module != "tools" => {
+                    OsFunctionCall::Import(args) if !config.mount_fs || args.module != "tools" => {
                         find_module_file(&args, |path| mount_table.read_module(path))
                             .unwrap_or_else(|| ExtFunctionResult::NotFound(IMPORT_CALL.to_owned()))
                     }
@@ -2964,52 +3011,43 @@ where
 /// Handles xfail with strict semantics: if a test's header sets `xfail = ['monty']`, it must fail.
 /// If an xfail test passes unexpectedly, that's an error.
 fn run_test_cases_monty(path: &Path) -> Result<(), Box<dyn Error>> {
-    run_monty_fixture(path, "")
-}
-
-/// Runs a vendored CPython suite in Monty with the test-only `TestCase` subset in scope.
-fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Error>> {
-    run_monty_fixture(path, STDLIB_TEST_PREAMBLE)
-}
-
-/// Runs a Monty fixture, optionally with assertion helpers before its body.
-fn run_monty_fixture(path: &Path, preamble: &str) -> Result<(), Box<dyn Error>> {
     // Joined onto the workspace rather than read relative to the process cwd:
     // the harness never changes directory, so a CPython fixture that calls
     // `os.chdir` cannot race another thread's fixture read.
     let path = CANONICAL_WS_DIR.join(path).canonicalize()?;
-    let path = path.strip_prefix(CANONICAL_WS_DIR.as_path())?;
+    let (code, expectation, config) = parse_fixture(&fs::read_to_string(&path)?);
+    run_monty_case(&path, config.xfail_monty, move |path| {
+        if config.mount_fs {
+            try_run_mount_fs_test(path, &code, &expectation, &config)
+        } else if config.iter_mode {
+            try_run_iter_test(path, &code, &expectation, &config)
+        } else {
+            try_run_test(path, &code, &expectation, &config)?;
+            // Suspending cases already round-trip at every host call; this covers the rest.
+            // Not for xfail cases, whose expected failure must come from the run itself.
+            #[cfg(not(feature = "memory-model-checks"))]
+            if !config.xfail_monty {
+                idle_dump_round_trip(path, &code, &config)?;
+            }
+            Ok(())
+        }
+    })
+}
 
-    let content = fs::read_to_string(CANONICAL_WS_DIR.join(path))?;
-    let (code, expectation, config) = parse_fixture(&content);
+/// Runs a Monty case with the harness timeout and failure reporting.
+fn run_monty_case(
+    path: &Path,
+    xfail_monty: bool,
+    run: impl FnOnce(&Path) -> Result<(), TestFailure> + Send + 'static,
+) -> Result<(), Box<dyn Error>> {
+    let path = path.strip_prefix(CANONICAL_WS_DIR.as_path())?;
     let test_name = path
         .strip_prefix(TEST_CASES_RELATIVE_DIR)
         .unwrap_or(path)
         .display()
         .to_string();
-
-    let code = prepend_fixture_code(code, preamble);
-    let path_owned = path.to_owned();
-    let iter_mode = config.iter_mode;
-    let mount_fs = config.mount_fs;
-    let xfail_monty = config.xfail_monty;
-
-    let result = run_with_timeout(TEST_TIMEOUT, move || {
-        if mount_fs {
-            try_run_mount_fs_test(&path_owned, &code, &expectation, &config)
-        } else if iter_mode {
-            try_run_iter_test(&path_owned, &code, &expectation, &config)
-        } else {
-            try_run_test(&path_owned, &code, &expectation, &config)?;
-            // Suspending cases already round-trip at every host call; this covers the rest.
-            // Not for xfail cases, whose expected failure must come from the run itself.
-            #[cfg(not(feature = "memory-model-checks"))]
-            if !config.xfail_monty {
-                idle_dump_round_trip(&path_owned, &code, &config)?;
-            }
-            Ok(())
-        }
-    });
+    let path = path.to_owned();
+    let result = run_with_timeout(TEST_TIMEOUT, move || run(&path));
 
     // Handle timeout/panic errors from the test thread
     let result = match result {
@@ -3045,16 +3083,6 @@ fn run_monty_fixture(path: &Path, preamble: &str) -> Result<(), Box<dyn Error>> 
 /// Handles xfail with strict semantics: if a test's header sets `xfail = ['cpython']`, it must fail.
 /// If an xfail test passes unexpectedly, that's an error.
 fn run_test_cases_cpython(path: &Path) -> Result<(), Box<dyn Error>> {
-    run_cpython_fixture(path, "")
-}
-
-/// Runs the same adapted suite and assertions in CPython without changing `sys.modules`.
-fn run_test_cases_cpython_stdlib(path: &Path) -> Result<(), Box<dyn Error>> {
-    run_cpython_fixture(path, STDLIB_TEST_PREAMBLE)
-}
-
-/// Runs a CPython fixture, optionally with assertion helpers before its body.
-fn run_cpython_fixture(path: &Path, preamble: &str) -> Result<(), Box<dyn Error>> {
     // Joined onto the workspace rather than read relative to the process cwd:
     // the harness never changes directory, so a CPython fixture that calls
     // `os.chdir` cannot race another thread's fixture read.
@@ -3075,7 +3103,18 @@ fn run_cpython_fixture(path: &Path, preamble: &str) -> Result<(), Box<dyn Error>
         return Ok(());
     }
 
-    let code = prepend_fixture_code(code, preamble);
+    if config.cpython_requires_decimal {
+        let has_accelerator = Python::attach(|py| match py.import("_decimal") {
+            Ok(_) => Ok(true),
+            Err(err) if err.is_instance_of::<PyImportError>(py) => Ok(false),
+            Err(err) => Err(err),
+        })?;
+        if !has_accelerator {
+            eprintln!("[{test_name}] skipping CPython case: _decimal unavailable");
+            return Ok(());
+        }
+    }
+
     let result = try_run_cpython_test(path, &code, &expectation, &config);
 
     if config.xfail_cpython {
@@ -3090,20 +3129,19 @@ fn run_cpython_fixture(path: &Path, preamble: &str) -> Result<(), Box<dyn Error>
     Ok(())
 }
 
-/// Puts the assertion helpers in the fixture's scope without registering a module.
-fn prepend_fixture_code(code: String, preamble: &str) -> String {
-    if preamble.is_empty() {
-        code
-    } else {
-        format!("{preamble}{code}")
-    }
-}
-
+#[cfg(not(feature = "cpython-tests"))]
 datatest_stable::harness! {
     { test = run_test_cases_monty, root = TEST_CASES_DIR, pattern = r"^.*\.py$" },
     { test = run_test_cases_cpython, root = TEST_CASES_DIR, pattern = r"^.*\.py$" },
-    { test = run_test_cases_monty_stdlib, root = STDLIB_TESTS_DIR, pattern = r"^test_.*\.py$" },
-    { test = run_test_cases_cpython_stdlib, root = STDLIB_TESTS_DIR, pattern = r"^test_.*\.py$" },
+}
+
+#[cfg(feature = "cpython-tests")]
+datatest_stable::harness! {
+    { test = run_test_cases_monty, root = TEST_CASES_DIR, pattern = r"^.*\.py$" },
+    { test = run_test_cases_cpython, root = TEST_CASES_DIR, pattern = r"^.*\.py$" },
+    { test = run_test_cases_monty_stdlib, root = STDLIB_TESTS_DIR, pattern = suite_pattern() },
+    { test = run_test_cases_cpython_stdlib, root = STDLIB_TESTS_DIR, pattern = suite_pattern() },
+    { test = run_type_check_stdlib, root = STDLIB_TESTS_DIR, pattern = suite_pattern() },
 }
 
 #[cfg(test)]

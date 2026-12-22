@@ -79,7 +79,7 @@ opentelemetry_sdk = { workspace = true, optional = true }
 
 # CPU supervision is Linux-only: `nix` reads the child's CPU clock without `unsafe`.
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { version = "0.31.3", features = ["process", "time"] }
+nix = { version = "0.32.0", features = ["process", "time"] }
 
 [[example]]
 name = "cpu-test-worker"

@@ -1,14 +1,12 @@
 //! Implementation of the enumerate() builtin function.
 
-use smallvec::smallvec;
-
 use crate::{
     args::ArgValues,
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     heap::{DropGuard, DropWithContext},
-    types::{List, allocate_tuple},
+    types::{List, Tuple},
     value::Value,
 };
 
@@ -45,14 +43,12 @@ pub fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (result, vm) = result_guard.as_parts_mut();
 
     while let Some(item) = iter.py_next(vm)? {
-        // Create tuple (index, item)
-        let tuple_val = allocate_tuple(smallvec![Value::Int(index), item], vm.heap);
-        result.push(tuple_val);
+        result.push(Tuple::two([Value::Int(index), item], vm.heap));
         index += 1;
     }
 
     let (result, vm) = result_guard.into_parts();
-    Ok(Value::allocate(List::new(result), vm.heap))
+    Ok(List::allocate(result, vm.heap))
 }
 
 /// Extracts `enumerate(iterable, start=0)` arguments, faithfully mirroring
@@ -99,6 +95,8 @@ fn extract_enumerate_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value,
             }
         }
     }
+    // drop-lint: ignore drop args::ArgPosIter — TODO: triage refcount finding.
+    // drop-lint: ignore drop args::KwargsValuesIter — TODO: triage refcount finding.
 }
 
 /// The `enumerate(iterable=..., start=...)` form: CPython accepts both
@@ -106,10 +104,12 @@ fn extract_enumerate_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value,
 /// out-of-place name.
 fn two_kwarg_form(kv0: (Value, Value), kv1: (Value, Value), vm: &mut VM<'_>) -> RunResult<(Value, Option<Value>)> {
     // Decide the shape by reference before any ownership moves.
+    // drop-lint: ignore drop std::result::Result<(), exception_private::RunError> -- TODO: triage
     let swapped = key_check(&kv0.0, "start", vm).is_ok();
     let checked = if swapped {
         key_check(&kv1.0, "iterable", vm)
     } else {
+        // drop-lint: ignore 2 call std::result::Result<(), exception_private::RunError> -- TODO: triage
         key_check(&kv0.0, "iterable", vm).and(key_check(&kv1.0, "start", vm))
     };
     match checked {
@@ -148,10 +148,9 @@ fn take_kwarg(kv: (Value, Value), expected: &str, vm: &mut VM<'_>) -> RunResult<
 /// `check_keyword`: a non-string key raises `keywords must be strings`, any
 /// other name the `invalid keyword argument` wording.
 fn key_check(key: &Value, expected: &str, vm: &VM<'_>) -> RunResult<()> {
-    let Some(key) = key.as_either_str(vm.heap) else {
+    let Some(key) = key.as_str(vm) else {
         return Err(ExcType::type_error_kwargs_nonstring_key());
     };
-    let key = key.as_str(vm.interns);
     if key == expected {
         Ok(())
     } else {

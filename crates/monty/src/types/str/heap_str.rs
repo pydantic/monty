@@ -2,9 +2,11 @@
 
 use std::{cell::Cell, ops};
 
+use super::AccessCache;
 use crate::{
     hash::{HashValue, hash_python_str},
     heap::{HeapId, HeapItem},
+    resource_checks::check_ascii,
 };
 
 /// Heap string with lazy character-count, ASCII and Python hash metadata.
@@ -17,6 +19,8 @@ pub(crate) struct HeapStr {
     #[serde(skip)]
     // 0: unknown; 1: non-ASCII with unknown count; >= 2: character count.
     char_len: Cell<usize>,
+    #[serde(skip)]
+    pub(super) access_cache: AccessCache,
 }
 
 // Loading leaves metadata lazy, just like constructing a string from owned text.
@@ -48,13 +52,14 @@ impl HeapStr {
 
     /// Creates a heap string from owned text.
     ///
-    /// Use [`super::allocate_string`] or [`super::allocate_string_no_interning`] for values.
+    /// Use [`Value::from_str`](crate::value::Value::from_str) for values.
     #[must_use]
     pub(super) fn new(text: Box<str>) -> Self {
         Self {
             text,
             cached_hash: Cell::new(None),
             char_len: Cell::new(0),
+            access_cache: AccessCache::default(),
         }
     }
 
@@ -62,11 +67,7 @@ impl HeapStr {
     pub(super) fn with_ascii(ascii: bool, text: Box<str>) -> Self {
         debug_assert_eq!(ascii, text.is_ascii());
         let value = Self::new(text);
-        if ascii {
-            value.cache_char_len(value.text.len());
-        } else {
-            value.char_len.set(1);
-        }
+        value.cache_ascii(ascii);
         value
     }
 
@@ -76,6 +77,14 @@ impl HeapStr {
         let value = Self::new(text);
         value.cache_char_len(char_len);
         value
+    }
+
+    fn cache_ascii(&self, ascii: bool) {
+        if ascii {
+            self.cache_char_len(self.text.len());
+        } else {
+            self.char_len.set(1);
+        }
     }
 
     fn cache_char_len(&self, char_len: usize) {
@@ -92,12 +101,16 @@ impl HeapStr {
     pub(super) fn known_char_len(&self) -> Option<usize> {
         match self.char_len.get() {
             count @ 2.. => Some(count),
-            _ if self.text.len() <= 4 => Some(self.char_len()),
+            _ if self.text.len() <= 4 => {
+                let count = self.text.chars().count();
+                self.cache_char_len(count);
+                Some(count)
+            }
             _ => None,
         }
     }
 
-    /// Polls during a first offset lookup. An interrupted count leaves the cache untouched.
+    /// Polls during a first count. An interrupted count leaves the cache untouched.
     pub(super) fn checked_char_len<E>(&self, check_time: impl Fn() -> Result<(), E>) -> Result<usize, E> {
         if let Some(count) = self.known_char_len() {
             return Ok(count);
@@ -119,11 +132,7 @@ impl HeapStr {
         match self.char_len.get() {
             0 => {
                 let ascii = self.text.is_ascii();
-                if ascii {
-                    self.cache_char_len(self.text.len());
-                } else {
-                    self.char_len.set(1);
-                }
+                self.cache_ascii(ascii);
                 ascii
             }
             1 => false,
@@ -131,37 +140,14 @@ impl HeapStr {
         }
     }
 
-    /// ASCII search results can use byte offsets as character indices.
-    /// A single non-ASCII byte settles the classification while leaving the character count lazy.
+    /// An interrupted scan leaves the character metadata untouched.
     pub(super) fn checked_is_ascii<E>(&self, check_time: impl Fn() -> Result<(), E>) -> Result<bool, E> {
-        const CHUNK: usize = 64 * 1024;
-        // Cached metadata answers in O(1), and a short scan fits between deadline polls.
-        if self.char_len.get() != 0 || self.text.len() < CHUNK {
+        if self.char_len.get() != 0 {
             return Ok(self.is_ascii());
         }
-        // An uncached ASCII string can take a full pass to classify. Poll before each chunk.
-        for chunk in self.text.as_bytes().chunks(CHUNK) {
-            check_time()?;
-            if !chunk.is_ascii() {
-                self.char_len.set(1);
-                return Ok(false);
-            }
-        }
-        // Each ASCII byte is one character, so the same pass establishes the exact count.
-        self.cache_char_len(self.text.len());
-        Ok(true)
-    }
-
-    /// Counts Unicode code points on first use, then reuses counts of at least two.
-    #[inline]
-    pub fn char_len(&self) -> usize {
-        let count = self.char_len.get();
-        if count >= 2 {
-            return count;
-        }
-        let count = bytecount::num_chars(self.text.as_bytes());
-        self.cache_char_len(count);
-        count
+        let ascii = check_ascii(self.text.as_bytes(), check_time)?;
+        self.cache_ascii(ascii);
+        Ok(ascii)
     }
 }
 
@@ -194,8 +180,31 @@ mod tests {
 
         let borrowed: &str = &hashed;
         assert_eq!(borrowed, text);
-        assert_eq!(hashed.char_len(), 4);
+        assert_eq!(hashed.checked_char_len(|| Ok::<_, ()>(())), Ok(4));
         assert!(!hashed.is_ascii());
+    }
+
+    #[test]
+    fn cursor_state_is_omitted_from_dumps_and_reset_on_clone() {
+        let text = HeapStr::new("aé中🐍".repeat(4096).into_boxed_str());
+        let cold = minicbor_serde::to_vec(&text).unwrap();
+        let tracker = monty_types::ResourceTracker::default();
+        let char_len = text.checked_char_len(|| tracker.check_time()).unwrap();
+        assert_eq!(
+            text.access_cache
+                .byte_offset(text.as_str(), 2048, char_len, None, &tracker)
+                .unwrap(),
+            5120
+        );
+        assert_eq!(minicbor_serde::to_vec(&text).unwrap(), cold);
+        let restored: HeapStr = minicbor_serde::from_slice(&cold).unwrap();
+        let cloned = text.clone();
+        assert!(text.access_cache.has_cursor());
+        for reset in [cloned, restored] {
+            assert!(!reset.access_cache.has_cursor());
+            assert_eq!(reset.checked_char_len(|| tracker.check_time()).unwrap(), char_len);
+            assert_eq!(minicbor_serde::to_vec(&reset).unwrap(), cold);
+        }
     }
 }
 

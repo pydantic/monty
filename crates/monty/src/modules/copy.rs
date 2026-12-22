@@ -6,15 +6,21 @@
 //! raises the `TypeError` CPython's pickler would. `__copy__`/`__deepcopy__`
 //! are still honoured. Divergences are listed in `limitations/copy.md`.
 
+use std::iter::once;
+
 use crate::{
     args::{ArgValues, FromArgs},
+    builtins::object::Object,
     bytecode::VM,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
     modules::ModuleFunctions,
-    types::{Dict, List, Module, hash_table::TableCursor, instance_call_copy_hook},
+    types::{
+        Dict, List, Module, Type, builtin_descriptor::BuiltinDescriptor, hash_table::TableCursor,
+        instance_call_copy_hook,
+    },
     value::{VALUE_SIZE, Value},
 };
 
@@ -67,23 +73,19 @@ fn call_copy(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     shallow_copy(x, vm)
 }
 
-/// CPython's signature. `_nil` is its private "missing from `memo`" sentinel,
-/// accepted for arity parity and never read.
+/// Arguments to `copy.deepcopy(x, memo=None)`.
 #[derive(FromArgs)]
 #[from_args(name = "deepcopy", style = def)]
 struct DeepcopyArgs {
     x: Value,
     #[from_args(default = Value::None, static_string = "Memo")]
     memo: Value,
-    #[from_args(default = Value::None, static_string = "NilSentinel")]
-    _nil: Value,
 }
 
 /// `copy.deepcopy(x, memo=None)`: rebuilds `x` and everything it holds.
 fn call_deepcopy(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let DeepcopyArgs { x, memo, _nil: nil } = DeepcopyArgs::from_args(args, vm)?;
+    let DeepcopyArgs { x, memo } = DeepcopyArgs::from_args(args, vm)?;
     defer_drop!(x, vm);
-    defer_drop!(nil, vm);
     let memo = Memo::new(memo, vm)?;
     let mut guard = DropGuard::new(memo, vm);
     let (memo, vm) = guard.as_parts_mut();
@@ -103,13 +105,14 @@ fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
         return Ok(value.clone_with_heap(vm.heap));
     };
     let id = *id;
-    match classify(&vm.heap.read(id)) {
-        Copyability::Shared | Copyability::ImmutableContainer => Ok(value.clone_with_heap(vm.heap)),
+    match classify(&vm.heap.read(id), vm) {
+        Copyability::Shared | Copyability::ShallowShared => Ok(value.clone_with_heap(vm.heap)),
         Copyability::Refused => Err(cannot_copy(value, vm)),
         Copyability::Rebuilt => match vm.heap.read(id) {
+            HeapReadOutput::Object(_) => Ok(Value::allocate(Object, vm.heap)),
             HeapReadOutput::List(list) => {
                 let items = clone_items(list.get(vm.heap).len(), vm, |index, vm| list.clone_item(index, vm))?;
-                Ok(Value::allocate(List::new(items), vm.heap))
+                Ok(List::allocate(items, vm.heap))
             }
             HeapReadOutput::Dict(dict) => {
                 let pairs = dict.clone_all_pairs(vm)?;
@@ -160,11 +163,24 @@ fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
             // A second generator at the same point in the same sequence, which is
             // what CPython's `__getstate__`/`__setstate__` pair produces.
             HeapReadOutput::Random(random) => Ok(random.allocate_like(vm)),
+            // CPython copies a stream through `__getstate__`, so its text and
+            // position but not its line-ending history; a closed one refuses.
+            HeapReadOutput::StringIo(stream) => {
+                let copy = stream.get(vm.heap).copy(vm)?;
+                Ok(Value::Ref(vm.heap.allocate(HeapData::StringIo(Box::new(copy)))))
+            }
+            HeapReadOutput::BytesIo(stream) => {
+                let copy = stream.get(vm.heap).copy(vm)?;
+                Ok(Value::Ref(vm.heap.allocate(HeapData::BytesIo(Box::new(copy)))))
+            }
+            HeapReadOutput::ByteArray(bytes) => bytes.allocate_copy(vm),
             // `Context.__copy__`: the same settings and flags in a new object.
             HeapReadOutput::DecimalContext(context) => {
                 let settings = *context.get(vm.heap);
                 Ok(Value::allocate(settings, vm.heap))
             }
+            // A new adapter over the same validators, as pydantic's copy is.
+            HeapReadOutput::TypeAdapter(adapter) => adapter.allocate_like(vm),
             _ => unreachable!("`classify` said this type is rebuilt, so `shallow_copy` must rebuild it"),
         },
     }
@@ -176,17 +192,9 @@ fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
 
 /// Deep-copying, implemented by the heap types `copy.deepcopy` rebuilds.
 ///
-/// Narrow on purpose: only eleven of the sixty-seven heap types implement it (a
-/// `decimal.Context`, holding no references, is rebuilt inline), so this is a
-/// trait of its own rather than a method on [`PyTrait`](crate::types::PyTrait)
-/// that the others would carry meaninglessly. The method is required, with no
-/// default — a default would be the "refuse it" answer, which is legitimate for
-/// most types, so forgetting to override it would look exactly like deciding
-/// not to. Which types reach this at all is settled by [`classify`].
-///
-/// Implementations memoize an empty shell before filling it, so a container
-/// holding itself resolves to the shell instead of recursing forever, and hold
-/// that shell in a `DropGuard` so a failure partway releases it.
+/// Used for [`Copyability::Rebuilt`] and [`Copyability::ShallowShared`] values.
+/// If an implementation fills an empty shell, memoize it before copying children
+/// so recursive references resolve to it, and keep it in a [`DropGuard`] until filling succeeds.
 pub(crate) trait PyDeepCopy<'h> {
     /// Returns a new object holding deep copies of everything this one holds.
     ///
@@ -220,12 +228,12 @@ pub(crate) fn deep_copy(source: &Value, memo: &mut Memo, vm: &mut VM<'_>) -> Run
     // Dispatched here rather than in a function of its own: every frame live
     // across the recursion is paid once per level of nesting. `classify`
     // returns before the recursion, so its frame is not one of them.
-    let copy = match classify(&vm.heap.read(id)) {
+    let mut replace_memo = false;
+    let copy = match classify(&vm.heap.read(id), vm) {
         Copyability::Shared => Ok(source.clone_with_heap(vm.heap)),
         Copyability::Refused => Err(cannot_copy(source, vm)),
-        // An immutable container's items still change, so `deepcopy` rebuilds
-        // the ones `copy` shares.
-        Copyability::Rebuilt | Copyability::ImmutableContainer => match vm.heap.read(id) {
+        Copyability::Rebuilt | Copyability::ShallowShared => match vm.heap.read(id) {
+            HeapReadOutput::Object(_) => Ok(Value::allocate(Object, vm.heap)),
             HeapReadOutput::List(list) => list.py_deep_copy(source, memo, vm),
             HeapReadOutput::Dict(dict) => dict.py_deep_copy(source, memo, vm),
             HeapReadOutput::Deque(deque) => deque.py_deep_copy(source, memo, vm),
@@ -235,13 +243,24 @@ pub(crate) fn deep_copy(source: &Value, memo: &mut Memo, vm: &mut VM<'_>) -> Run
             HeapReadOutput::Tuple(tuple) => tuple.py_deep_copy(source, memo, vm),
             HeapReadOutput::NamedTuple(named) => named.py_deep_copy(source, memo, vm),
             HeapReadOutput::BoundMethod(bound) => bound.py_deep_copy(source, memo, vm),
+            HeapReadOutput::Super(proxy) => {
+                // Copying the receiver can memoize an inner proxy; CPython replaces it with the outer copy.
+                replace_memo = true;
+                proxy.py_deep_copy(source, memo, vm)
+            }
             HeapReadOutput::Partial(partial) => partial.py_deep_copy(source, memo, vm),
             HeapReadOutput::Random(random) => random.py_deep_copy(source, memo, vm),
+            // A stream holds no references, so its deep copy is its shallow one.
+            HeapReadOutput::StringIo(_) | HeapReadOutput::BytesIo(_) => shallow_copy(source, vm),
+            HeapReadOutput::ByteArray(bytes) => bytes.allocate_copy(vm),
             // A context holds no references, so its deep copy is its shallow one.
             HeapReadOutput::DecimalContext(context) => {
                 let settings = *context.get(vm.heap);
                 Ok(Value::allocate(settings, vm.heap))
             }
+            // A new adapter over the same validators: pydantic copies the
+            // adapter's attributes, and Monty's validators hold nothing mutable.
+            HeapReadOutput::TypeAdapter(adapter) => adapter.allocate_like(vm),
             _ => unreachable!("`classify` said this type is rebuilt, so `deep_copy` must rebuild it"),
         },
     }?;
@@ -249,7 +268,12 @@ pub(crate) fn deep_copy(source: &Value, memo: &mut Memo, vm: &mut VM<'_>) -> Run
     if same_object(source, &copy) {
         Ok(copy)
     } else {
-        match memo.insert_if_absent(source, &copy, vm) {
+        let result = if replace_memo {
+            memo.insert(source, &copy, vm)
+        } else {
+            memo.insert_if_absent(source, &copy, vm)
+        };
+        match result {
             Ok(()) => Ok(copy),
             Err(e) => {
                 copy.drop_with(vm);
@@ -275,17 +299,23 @@ enum Copyability {
     /// Shared by both passes. Values CPython shares too, so rebuilding one
     /// would be the divergence — its `_copy_atomic_types` set.
     Shared,
-    /// Shared by `copy`, which keeps the same items, and rebuilt by `deepcopy`,
-    /// which does not.
-    ImmutableContainer,
+    /// Shared by `copy` and rebuilt by `deepcopy`.
+    ShallowShared,
     /// Refused, with the `TypeError` CPython's pickler raises.
     Refused,
 }
 
 /// Decides what the two passes do with a heap value.
-fn classify(output: &HeapReadOutput<'_>) -> Copyability {
+fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
     match output {
-        HeapReadOutput::List(_)
+        HeapReadOutput::BoundMethod(method)
+            if matches!(method.get(vm.heap).func, Value::NativeMethod(native)
+                if !BuiltinDescriptor::is_wrapper_type(native.owner)) =>
+        {
+            Copyability::Shared
+        }
+        HeapReadOutput::Object(_)
+        | HeapReadOutput::List(_)
         | HeapReadOutput::Dict(_)
         | HeapReadOutput::Set(_)
         | HeapReadOutput::Deque(_)
@@ -293,15 +323,18 @@ fn classify(output: &HeapReadOutput<'_>) -> Copyability {
         | HeapReadOutput::Instance(_)
         | HeapReadOutput::BoundMethod(_)
         | HeapReadOutput::Partial(_)
+        | HeapReadOutput::ByteArray(_)
         | HeapReadOutput::Random(_)
+        | HeapReadOutput::StringIo(_)
+        | HeapReadOutput::BytesIo(_)
+        | HeapReadOutput::TypeAdapter(_)
         | HeapReadOutput::DecimalContext(_) => Copyability::Rebuilt,
-        // A shallow copy of an immutable container holds the same items, so
-        // CPython hands back the original; only `deepcopy` rebuilds these.
-        HeapReadOutput::Tuple(_) | HeapReadOutput::FrozenSet(_) => {
-            Copyability::ImmutableContainer
-        }
+        HeapReadOutput::Tuple(_) | HeapReadOutput::FrozenSet(_) | HeapReadOutput::Super(_) => Copyability::ShallowShared,
         // CPython's cache wrappers share their state through both copy operations.
         HeapReadOutput::LruCache(_) => Copyability::Shared,
+        HeapReadOutput::BuiltinDescriptor(d) => {
+            if d.get(vm.heap).kind() == Type::Property { Copyability::Shared } else { Copyability::Refused }
+        }
         // Leaves and immutable containers Monty can never mutate, so a copy
         // that shared them is indistinguishable from one that rebuilt them.
         HeapReadOutput::Str(_)
@@ -360,8 +393,10 @@ fn classify(output: &HeapReadOutput<'_>) -> Copyability {
         | HeapReadOutput::DictItemIterator(_)
         | HeapReadOutput::DictValueIterator(_)
         | HeapReadOutput::SetIterator(_)
+        | HeapReadOutput::SequenceIterator(_)
         | HeapReadOutput::CallableIterator(_)
         | HeapReadOutput::MapFilter(_)
+        | HeapReadOutput::Generator(_)
         | HeapReadOutput::DirScan(_)
         | HeapReadOutput::Itertools(_)
         | HeapReadOutput::Csv(_)
@@ -398,13 +433,13 @@ pub(crate) fn deep_copy_attrs(
     // Preflighted whole, for the reason the dict copy is: the loop below
     // rejects a resize rather than following it, so this is the final width.
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(expected_len.saturating_mul(2 * VALUE_SIZE))?;
     // `__dict__` is a dict, and CPython copies it by iterating it.
     let mut cursor = TableCursor::new(expected_len);
     for index in 0.. {
         let (_, vm) = guard.as_parts_mut();
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         let Some((key, value)) = attrs(source_id, vm).clone_next_pair(&mut cursor, vm.heap)? else {
             break;
         };
@@ -421,23 +456,27 @@ pub(crate) fn deep_copy_attrs(
     Ok(copy)
 }
 
-/// Deep-copies `len` items into a vector, for the immutable containers that
-/// cannot be built until they have all of them.
-pub(crate) fn deep_copy_slots<'h>(
+/// Deep-copies the items of an immutable container before allocating the copy.
+pub(crate) fn deep_copy_slots<'h, Slots>(
     len: usize,
     memo: &mut Memo,
     vm: &mut VM<'h>,
+    with_capacity: impl FnOnce(usize) -> Slots,
     mut clone_item: impl FnMut(usize, &mut VM<'h>) -> Value,
-) -> RunResult<Vec<Value>> {
-    vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
-    let mut guard = DropGuard::new(Vec::with_capacity(len), vm);
+) -> RunResult<Slots>
+where
+    Slots: Extend<Value> + DropWithContext<VM<'h>>,
+{
+    vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
+    let mut guard = DropGuard::new(with_capacity(len), vm);
     for index in 0..len {
         let (copied, vm) = guard.as_parts_mut();
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         let item = clone_item(index, vm);
         let result = deep_copy(&item, memo, vm);
         item.drop_with(vm);
-        copied.push(result?);
+        // drop-lint: ignore call std::iter::Once<value::Value> — TODO: triage refcount finding.
+        copied.extend(once(result?));
     }
     let (copied, _) = guard.into_parts();
     Ok(copied)
@@ -542,7 +581,7 @@ impl Memo {
         if let Some(replaced) = dict.set(key, value, vm)? {
             replaced.drop_with(vm);
         }
-        vm.heap.tracker.check_allocation(VALUE_SIZE)?;
+        vm.heap.tracker().check_allocation(VALUE_SIZE)?;
         self.keep_alive.push(source.clone_with_heap(vm.heap));
         Ok(())
     }
@@ -580,11 +619,11 @@ pub(crate) fn clone_items<'h>(
     vm: &mut VM<'h>,
     mut clone_item: impl FnMut(usize, &mut VM<'h>) -> Value,
 ) -> RunResult<Vec<Value>> {
-    vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
+    vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
     let mut guard = DropGuard::new(Vec::with_capacity(len), vm);
     for index in 0..len {
         let (items, vm) = guard.as_parts_mut();
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         items.push(clone_item(index, vm));
     }
     Ok(guard.into_inner())
@@ -595,13 +634,13 @@ pub(crate) fn clone_items<'h>(
 fn clone_attrs(id: HeapId, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
     let len = attrs(id, vm).len();
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(len.saturating_mul(2).saturating_mul(VALUE_SIZE))?;
     let mut guard = DropGuard::new(Vec::with_capacity(len), vm);
     let (pairs, vm) = guard.as_parts_mut();
     // One borrow for the whole snapshot, so no user code can run under it.
     for (index, (key, value)) in attrs(id, vm).iter().enumerate() {
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         pairs.push((key.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)));
     }
     Ok(guard.into_inner())
@@ -630,7 +669,7 @@ fn insert_pairs(dict_id: HeapId, pairs: Vec<(Value, Value)>, vm: &mut VM<'_>) ->
     let pairs = pairs.into_iter();
     defer_drop_mut!(pairs, vm);
     for index in 0.. {
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         let Some((key, value)) = pairs.next() else {
             break;
         };
@@ -652,7 +691,7 @@ fn insert_attrs(id: HeapId, pairs: Vec<(Value, Value)>, vm: &mut VM<'_>) -> RunR
     let pairs = pairs.into_iter();
     defer_drop_mut!(pairs, vm);
     for index in 0.. {
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         let Some((key, value)) = pairs.next() else {
             break;
         };

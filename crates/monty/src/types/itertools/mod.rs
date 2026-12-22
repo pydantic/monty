@@ -63,7 +63,6 @@ use crate::{
     exception_private::RunResult,
     heap::{HeapId, HeapItem, HeapObjectRead},
     types::{LazyHeapSet, PyTrait, Type, TypeRef},
-    value::Value,
 };
 
 /// The state of one `itertools` iterator, whichever adaptor produced it.
@@ -323,6 +322,10 @@ impl HeapItem for ItertoolsIter {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, ItertoolsIter> {
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        self.get(vm.heap).size_hint()
+    }
+
     fn py_is_iterator(&self, _: &VM<'h>) -> bool {
         true
     }
@@ -333,16 +336,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ItertoolsIter> {
 
     fn py_type(&self, vm: &VM<'h>) -> TypeRef {
         self.get(vm.heap).py_type().into()
-    }
-
-    /// `None` for every adaptor: CPython exposes remaining counts through
-    /// `__length_hint__`, never `__len__`.
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
-    }
-
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
     }
 
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {

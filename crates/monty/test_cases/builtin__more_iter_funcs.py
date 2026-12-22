@@ -220,7 +220,6 @@ assert sorted(['c', 'a', 'b']) == ['a', 'b', 'c']
 
 # sorted with heap-allocated strings (from split)
 assert sorted('banana,apple,cherry'.split(',')) == ['apple', 'banana', 'cherry']
-
 # sorted with multi-char string literals (heap-allocated)
 assert sorted(['banana', 'apple', 'cherry']) == ['apple', 'banana', 'cherry']
 

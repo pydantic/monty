@@ -12,11 +12,11 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
+    function,
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     heap_data::FunctionDefaults,
     intern::{FunctionId, StaticStrings},
-    modules::ModuleFunctions,
-    types::{Dict, dict},
+    types::{Dict, dict, str::PyStr},
     value::Value,
 };
 
@@ -33,35 +33,46 @@ def __monty_class_annotations(cls, annotate, classdict, call_annotate, cache):
     return result
 ";
 
-/// `f.__annotate__` and `f.__annotations__` of a `def`, the only attributes
-/// Monty's functions have (see `limitations/language.md`); `None` for any other
-/// name. `globals` is the exec dict the `def` was made under, if any.
-pub(crate) fn function_getattr(
+/// `f.__annotate__`, `f.__annotations__`, `f.__defaults__`, `f.__kwdefaults__` and the
+/// [metadata](function::metadata_attr) of a `def`, the only attributes Monty's functions have
+/// (see `limitations/language.md`); `None` for any other name. `globals` is the exec dict the
+/// `def` was made under, if any.
+pub(crate) fn function_getattr<'h>(
     func_id: FunctionId,
     globals: Option<HeapId>,
-    attr: &str,
-    vm: &mut VM<'_>,
+    defaults: &[Value],
+    attr: &PyStr<'h>,
+    vm: &mut VM<'h>,
 ) -> Option<RunResult<CallResult>> {
-    match attr {
+    match attr.as_str(vm) {
+        "__defaults__" => {
+            let sig = &vm.interns.get_function(func_id).signature;
+            Some(Ok(CallResult::Value(sig.defaults_tuple(defaults, vm.heap))))
+        }
+        "__kwdefaults__" => {
+            let sig = &vm.interns.get_function(func_id).signature;
+            Some(sig.kwdefaults_dict(defaults, vm).map(CallResult::Value))
+        }
         "__annotate__" => Some(Ok(CallResult::Value(function_annotate(func_id, globals, vm)))),
         "__annotations__" => Some(function_annotations(func_id, globals, vm)),
-        _ => None,
+        name => function::metadata_attr(func_id, globals, name, vm).map(|value| Ok(CallResult::Value(value))),
     }
 }
 
-/// `f.__annotate__(format)` and `f.__annotations__(...)`: the attribute, called.
-/// `None` for any other name, which has no attribute to call.
-pub(crate) fn function_call_attr(
+/// Calls a function attribute (`f.__annotate__(format)`, etc.).
+/// `None` for any unknown attribute name.
+pub(crate) fn function_call_attr<'h>(
     func_id: FunctionId,
     globals: Option<HeapId>,
-    attr: &str,
+    defaults: &[Value],
+    attr: &PyStr<'h>,
     args: ArgValues,
-    vm: &mut VM<'_>,
+    vm: &mut VM<'h>,
 ) -> Option<RunResult<CallResult>> {
     // The guard releases `args` when there is no attribute or computing it fails.
     let mut args_guard = DropGuard::new(args, vm);
     let (_, vm) = args_guard.as_parts_mut();
-    let callee = match function_getattr(func_id, globals, attr, vm) {
+    let callee = match function_getattr(func_id, globals, defaults, attr, vm) {
         Some(Ok(callee)) => callee.require_synchronous(vm),
         Some(Err(err)) => Err(err),
         None => return None,
@@ -125,8 +136,8 @@ pub(crate) fn class_annotations(class_id: HeapId, vm: &mut VM<'_>) -> RunResult<
                 Value::Ref(class_id),
                 annotate.clone_with_heap(vm),
                 classdict.clone_with_heap(vm),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::CallAnnotate)),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::CacheClassAnnotations)),
+                Value::from(FrozenFunctions::CallAnnotate),
+                Value::from(FrozenFunctions::CacheClassAnnotations),
             ],
         )
     } else {
@@ -189,8 +200,7 @@ pub(crate) fn class_namespace_copy(class_id: HeapId, vm: &mut VM<'_>) -> RunResu
         .iter()
         .map(|(name, value)| (name.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)))
         .collect();
-    let dict = Dict::from_pairs(pairs, vm)?;
-    Ok(Value::allocate(dict, vm.heap))
+    Dict::allocate_from_pairs(pairs, vm)
 }
 
 /// Frozen helper: calls `annotate(format)` under `classdict` for `owner`, with
@@ -210,7 +220,13 @@ pub(crate) fn call_annotate_helper(args: ArgValues, vm: &mut VM<'_>) -> RunResul
     let Value::Int(format) = format else {
         unreachable!("frozen code passes the format as an int")
     };
-    let missing = missing_names(&fake, owner, matches!(is_class, Value::Bool(true)), vm);
+    let Value::Bool(is_class) = is_class else {
+        unreachable!("frozen code passes the is_class flag as a bool")
+    };
+    let Value::Int(fake) = fake else {
+        unreachable!("frozen code passes the fake-globals mode as an int")
+    };
+    let missing = missing_names(fake, owner, is_class, vm);
     vm.call_annotate(annotate, format, classdict.ref_id(), missing)
 }
 
@@ -220,16 +236,16 @@ pub(crate) fn call_annotate_helper(args: ArgValues, vm: &mut VM<'_>) -> RunResul
 /// one for every name — CPython's `_StringifierDict` for `FORWARDREF` and
 /// `STRING` — and `3` a `NameError` without asking the host.
 /// `owner` is borrowed, cloned only when a stringifier needs it.
-fn missing_names(fake: &Value, owner: &Value, is_class: bool, vm: &VM<'_>) -> MissingNames {
+fn missing_names(fake: i64, owner: &Value, is_class: bool, vm: &VM<'_>) -> MissingNames {
     match fake {
-        Value::Int(0) => MissingNames::Raise,
-        Value::Int(every_name @ (1 | 2)) => MissingNames::ForwardRef {
+        0 => MissingNames::Raise,
+        1 | 2 => MissingNames::ForwardRef {
             owner: owner.clone_with_heap(vm.heap),
             is_class,
-            every_name: *every_name == 2,
+            every_name: fake == 2,
         },
-        Value::Int(3) => MissingNames::NameError,
-        _ => unreachable!("frozen code passes the fake-globals mode as an int"),
+        3 => MissingNames::NameError,
+        _ => unreachable!("invalid frozen fake-globals mode"),
     }
 }
 
@@ -263,7 +279,7 @@ pub(crate) fn cache_class_annotations_helper(args: ArgValues, vm: &mut VM<'_>) -
     if !matches!(annotations, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_))) {
         let type_name = annotations.py_type_name(vm);
         return Err(ExcType::type_error(format!(
-            "__annotate__ returned non-dict of type '{type_name}'"
+            "__annotate__() must return a dict, not {type_name}"
         )));
     }
     set_class_attr(

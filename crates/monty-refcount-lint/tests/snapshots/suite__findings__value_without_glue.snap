@@ -1,0 +1,6 @@
+---
+source: crates/monty-refcount-lint/tests/suite/findings.rs
+expression: "Fixture::with_files(&[(\"lib.rs\", program), (\"value.rs\", value)]).findings(\"\")"
+---
+lib.rs:25:2 lose_ref: abandon (value::Value)
+lib.rs:39:2 one_path_can_own: abandon (Value)

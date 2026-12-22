@@ -1,10 +1,5 @@
 # `tomllib` module
 
-Monty's `tomllib` provides `loads`, `load` and the `TOMLDecodeError` exception.
-The parser is a port of CPython's pure-Python implementation: the accepted grammar, the table and
-namespace rules (dotted keys, redefinition, frozen inline containers) and the error messages, with
-their `(at line N, column M)` / `(at end of document)` suffix, match CPython 3.14.
-
 ## `tomllib.loads(s, /)`
 
 - `s` must be a `str`; anything else raises `TypeError: Expected str object, not '<type>'`,
@@ -24,8 +19,7 @@ their `(at line N, column M)` / `(at end of document)` suffix, match CPython 3.1
 ## `tomllib.load(fp, /)`
 
 - `fp` must be a file object returned by `open()` in a binary mode. Any other object raises
-    `AttributeError: '<type>' object has no attribute 'read'`, even one that defines `read()`:
-    the function cannot call back into Python.
+    `AttributeError: '<type>' object has no attribute 'read'`, even one that defines `read()`.
 - A text-mode file raises CPython's `TypeError` about binary mode before anything is read; CPython
     reads the text first, so a closed or undecodable text file fails differently there.
 - `parse_float` is rejected as for `loads`.
@@ -38,10 +32,8 @@ Inherits from `ValueError` (catchable as `except ValueError:`). The qualified na
 Inside the sandbox the exception is message-only: the `msg`, `doc`, `pos`, `lineno` and `colno`
 attributes are not available, and the class cannot be instantiated with those arguments.
 When a sandbox `TOMLDecodeError` surfaces to the host (e.g. via `pydantic_monty`), it is rebuilt as
-a real `tomllib.TOMLDecodeError` with all five attributes from a structured payload attached at raise
-time, except that documents larger than 64 KiB are not carried, in which case `doc` is `''`.
-A `TOMLDecodeError` raised manually inside the sandbox has no payload and surfaces as a plain
-`ValueError` carrying the message.
+a real `tomllib.TOMLDecodeError` with all five attributes, except that `doc` is `''` for documents over 64 KiB.
+A `TOMLDecodeError` raised manually inside the sandbox surfaces as a plain `ValueError` carrying the message.
 In the other direction, a `TOMLDecodeError` a host callback raises into the sandbox carries the five
 attributes only on Python 3.14 or later; on 3.11 to 3.13 it enters without them, so if the sandbox
 re-raises it the host receives a `ValueError`.

@@ -482,10 +482,9 @@ class MontyClassProxy:
 
 @final
 class MontyClassTypeProxy:
-    """Read-only proxy for a host class the session has no class object for: a
-    `ClassType`, or `type(x)` of a `ClassInstance`, returned after a session
-    restore. It keeps the class `id`, so passed back in it is the same sandbox
-    type object. Proxies compare and hash by `id`.
+    """Read-only proxy for a sandbox-defined class or an unregistered host class.
+
+    Passing it back resolves the class by `id`. Proxies compare and hash by `id`.
     """
 
     @property
@@ -816,6 +815,7 @@ class Monty:
         self,
         *,
         script_name: str = 'main.py',
+        import_prelude: bool = True,
         limits: ResourceLimits | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,
@@ -837,11 +837,19 @@ class Monty:
                 basis of the sandbox's `__file__`: its final path component
                 placed under the working directory the feed starts in
                 (`/main.py` by default).
+            import_prelude: Start the session with a `lazy import` of
+                [common standard library modules](https://pydantic.dev/docs/monty/limitations/modules/#import-prelude)
+                such as `json` and `math`, each loaded on first use of its name.
+                `inputs` and assignments rebind those names, but `external_lookup`
+                is not asked for a name while its prelude binding stands.
+                Set to `False` to require explicit imports. A restored session
+                keeps the bindings of its dump.
             limits: Resource limits enforced inside the worker, plus `max_suspensions`,
                 which the pool enforces itself.
             type_check: Type-check each fed snippet before executing it; each
                 successfully executed snippet is appended to the accumulated
-                context used for type-checking subsequent snippets.
+                context used for type-checking subsequent snippets. Feeds with
+                mounts prefer `.pyi` to `.py` when checking static imports.
             type_check_stubs: Stub declarations made available to type checking.
                 A host module's own stub is the `stubs` of its `ExternalModule`
                 in `external_modules`.
@@ -1165,6 +1173,7 @@ class AsyncMonty:
         self,
         *,
         script_name: str = 'main.py',
+        import_prelude: bool = True,
         limits: ResourceLimits | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,
@@ -1335,6 +1344,7 @@ class AsyncMontyRemote:
         self,
         *,
         script_name: str = 'main.py',
+        import_prelude: bool = True,
         limits: ResourceLimits | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,
@@ -1359,9 +1369,11 @@ class AsyncMontyRemote:
                 `True` means the server never stores it on its own and it gets
                 no `session_id`; `False` asks for it to be stored; `None` takes
                 the server's default. Servers that store nothing ignore it.
-            profile: The name of the server-side profile to run the session
-                under; `None` takes the server's default. Sent to the server
-                as-is; the `monty` worker itself ignores it.
+            profile: The server-defined profile to run the session under;
+                Logfire Agent Sandboxes takes the UUID it generates for a
+                profile, which selects the volumes the session mounts. `None`
+                takes the server's default. Sent to the server as-is; the
+                `monty` worker itself ignores it.
         """
 
 @deprecated('`AsyncMontyWebsocket` is the former name of `AsyncMontyRemote`; use that instead.')

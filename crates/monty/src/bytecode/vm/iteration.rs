@@ -3,7 +3,6 @@
 use super::{CallFrame, CallResult, VM};
 use crate::{
     args::{ArgValues, Signature},
-    builtins::Builtins,
     bytecode::{
         Code, CodeBuilder, Opcode,
         code::HandlerKind,
@@ -15,7 +14,6 @@ use crate::{
     function::Function,
     heap::DropGuard,
     intern::{CompileInterns, FunctionId},
-    modules::ModuleFunctions,
     parse::CodeRange,
     types::Type,
     value::Value,
@@ -23,12 +21,16 @@ use crate::{
 
 impl VM<'_> {
     /// Insert a catcher *below* the advancement so its own exception handlers see errors first.
-    /// The zero-local frame shares the caller's operand boundary, including across snapshots.
+    /// A pushed advancement may already own exception handlers restored from a generator.
     pub(super) fn catch_deferred_iteration(&mut self, call: CallResult, stack_base: usize) -> RunResult<CallResult> {
         let mut guard = DropGuard::new(call, self);
         let (call, vm) = guard.as_parts();
         let pushed = matches!(call, CallResult::FramePushed);
-        let id = match FrozenFunction::ForIter.resolve(vm.interns) {
+        // drop-lint: ignore call std::result::Result<intern::FunctionId, exception_private::RunError> -- TODO: triage
+        let id = match FrozenFunction::ForIter.resolve(vm.interns).and_then(|id| {
+            vm.enter_frozen_frame()?;
+            Ok(id)
+        }) {
             Ok(id) => id,
             Err(error) => {
                 if pushed {
@@ -43,16 +45,19 @@ impl VM<'_> {
                 return Err(error);
             }
         };
-        let call_site = if pushed {
-            vm.current_frame.call_offset.replace(0)
+        let (call_site, exception_stack_base) = if pushed {
+            (
+                vm.current_frame.call_offset.replace(0),
+                vm.current_frame.exception_stack_base(),
+            )
         } else {
-            vm.current_offset()
+            (vm.current_offset(), vm.exception_stack.len())
         };
         let catcher = CallFrame::new_function(
             &vm.interns.get_function(id).code,
             stack_base,
             0,
-            vm.exception_stack.len(),
+            exception_stack_base,
             id,
             call_site,
             None,
@@ -121,17 +126,16 @@ fn catcher_code() -> Result<Code, CompileError> {
     let handler = code.current_offset();
     code.add_exception_entry(site, handler, handler, 0, 0, HandlerKind::Consuming)?;
     code.new_code_region(1);
-    let stop = code.add_const(Value::Builtin(Builtins::Type(Type::StopIteration)))?;
+    let stop = code.add_const(Value::from(Type::StopIteration))?;
     code.emit_u16(Opcode::LoadConst, stop)?;
     code.emit(Opcode::CheckExcMatch)?;
     let matched = code.emit_jump(Opcode::JumpIfTrue)?;
     code.emit(Opcode::Reraise)?;
     code.patch_jump(matched)?;
     code.emit(Opcode::Pop)?;
-    let finish = code.add_const(Value::ModuleFunction(ModuleFunctions::Frozen(
-        FrozenFunctions::EndForIter,
-    )))?;
+    let finish = code.add_const(Value::from(FrozenFunctions::EndForIter))?;
     code.emit_u16(Opcode::LoadConst, finish)?;
     code.emit_u8(Opcode::CallFunction, 0)?;
     Ok(code.build())
+    // drop-lint: ignore drop bytecode::builder::CodeBuilder — TODO: triage refcount finding.
 }

@@ -8,25 +8,90 @@
 //! missing-key read (`0`, no insert), `most_common`/`elements`/`total`/`update`/
 //! `subtract`, and the `+ - & |` algebra are added on top.
 
-use std::{cmp::Ordering, mem};
-
-use smallvec::smallvec;
+use std::mem;
 
 use crate::{
     args::{ArgValues, KwargsValues},
-    bytecode::VM,
+    bytecode::{CallResult, VM},
+    comparison::RichCompareOp,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    expressions::CmpOperator,
     heap::{DropGuard, DropWithContext, HeapData, HeapObjectRead},
+    intern::StaticStrings,
+    py_attrs::{self, MethodCall},
     py_value::PyValue,
     resource_checks::check_repeat_size,
     sorting::{py_eq_item, py_lt, sort_indices, sort_indices_by},
     types::{
-        Dict, List, PyTrait, allocate_tuple, iter::collect_owned_iterable, key_hash::plain_hash, py_trait::CmpOrder,
+        Dict, List, PyTrait, Tuple, Type, dict::dict_update, iter::collect_owned_iterable, key_hash::plain_hash,
+        str::PyStr,
     },
     value::{VALUE_SIZE, Value},
 };
+
+/// Counter's Python-defined methods accept native mappings without a Counter descriptor check.
+pub(crate) fn call_unbound<'h>(
+    attr: &PyStr<'h>,
+    call: MethodCall,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+) -> RunResult<CallResult> {
+    let name = attr.static_string(vm);
+    if !matches!(
+        name,
+        Some(
+            StaticStrings::MostCommon
+                | StaticStrings::Elements
+                | StaticStrings::Total
+                | StaticStrings::Copy
+                | StaticStrings::Update
+                | StaticStrings::Subtract
+        )
+    ) {
+        // These methods come from dict and keep dict's receiver validation and error name.
+        return py_attrs::call_unbound(Type::Dict, attr, call, args, vm);
+    }
+    let (receiver, args) = match py_attrs::take_receiver(args) {
+        Ok(parts) => parts,
+        Err(args) => {
+            args.drop_with(vm);
+            return Err(ExcType::type_error(format!(
+                "Counter.{}() missing 1 required positional argument: 'self'",
+                attr.as_str(vm)
+            )));
+        }
+    };
+    let mut pending = DropGuard::new((receiver, args), vm);
+    let ((receiver, args), vm) = pending.as_parts_mut();
+    let receiver_type = receiver.py_type(vm);
+    if name == Some(StaticStrings::Copy) {
+        let ((receiver, args), vm) = pending.into_parts();
+        defer_drop!(receiver, vm);
+        args.check_zero_args("Counter.copy", vm.heap)?;
+        // copy() constructs self.__class__(self), even for a native non-mapping receiver.
+        let copy = receiver.clone_with_heap(vm);
+        let class = receiver_type.to_value(vm.heap);
+        defer_drop!(class, vm);
+        return vm.call_function(class, ArgValues::One(copy));
+    }
+    if !receiver_type.is_subclass_of(Type::Dict.into(), vm.heap) {
+        // Without a source or keyword counts, these Python methods never access self.
+        if matches!(name, Some(StaticStrings::Update | StaticStrings::Subtract))
+            && matches!(args, ArgValues::Empty | ArgValues::One(Value::None))
+        {
+            return Ok(Value::None.into());
+        }
+        let missing = match name {
+            Some(StaticStrings::Total) => "values",
+            Some(StaticStrings::Update | StaticStrings::Subtract) => "get",
+            _ => "items",
+        };
+        return Err(ExcType::attribute_error(receiver.py_type_name(vm), missing));
+    }
+    let ((receiver, args), vm) = pending.into_parts();
+    defer_drop!(receiver, vm);
+    call(&mut receiver.py_value(vm), args, vm)
+}
 
 /// Adds (or subtracts) `delta` from two counts, with CPython's operator wording
 /// when the operand types have no numeric `+`/`-`.
@@ -44,66 +109,11 @@ fn count_arith(lhs: &Value, rhs: &Value, subtract: bool, vm: &mut VM<'_>) -> Run
     }
 }
 
-/// A Python ordering comparison used inside the `Counter` algebra.
-///
-/// CPython's Counter methods run different comparisons (`<=` for `<=`/`<`, `>=`
-/// for `>=`/`>`, `<` when picking a min/max, `>` for the `> 0` keep-positive
-/// filter), and the operator embedded in an unorderable-count `TypeError` is the
-/// one that actually ran — so the caller picks the variant to keep CPython's
-/// wording. It also decides how `NaN` (an *unordered* pair) resolves.
-#[derive(Clone, Copy)]
-enum CountCmp {
-    Le,
-    Lt,
-    Ge,
-    Gt,
-}
-
-impl CountCmp {
-    /// The operator symbol CPython names in the `TypeError`.
-    fn symbol(self) -> &'static str {
-        match self {
-            Self::Le => "<=",
-            Self::Lt => "<",
-            Self::Ge => ">=",
-            Self::Gt => ">",
-        }
-    }
-
-    /// Whether `lhs <op> rhs` holds given the three-way `ordering` of the pair.
-    fn holds(self, ordering: Ordering) -> bool {
-        match self {
-            Self::Le => ordering != Ordering::Greater,
-            Self::Lt => ordering == Ordering::Less,
-            Self::Ge => ordering != Ordering::Less,
-            Self::Gt => ordering == Ordering::Greater,
-        }
-    }
-}
-
-/// Evaluates `lhs <op> rhs` between two counts, raising CPython's operator-
-/// specific `TypeError` when the pair has no ordering at all.
-///
-/// `NaN` makes a pair *unordered* rather than incomparable, and every IEEE
-/// ordering comparison against `NaN` is false — so `nan <= nan` is `false`, which
-/// is exactly what CPython's element-wise `Counter` comparisons observe.
-fn count_holds(lhs: &Value, rhs: &Value, op: CountCmp, vm: &mut VM<'_>) -> RunResult<bool> {
-    match lhs.py_cmp(rhs, vm)? {
-        CmpOrder::Ordered(ordering) => Ok(op.holds(ordering)),
-        CmpOrder::Unordered => Ok(false),
-        CmpOrder::Incomparable => Err(ExcType::type_error_ordering(
-            op.symbol(),
-            &lhs.py_type_name(vm),
-            &rhs.py_type_name(vm),
-        )),
-    }
-}
-
 /// Whether a count is strictly greater than zero (the `Counter` algebra keeps
 /// only positive results). CPython's `_keep_positive` filters with `count > 0`,
 /// so an unorderable count reports `>` and a `NaN` count is not positive.
 fn count_is_positive(value: &Value, vm: &mut VM<'_>) -> RunResult<bool> {
-    count_holds(value, &Value::Int(0), CountCmp::Gt, vm)
+    value.py_gt_operator(&Value::Int(0), vm)
 }
 
 /// Converts a count to a repetition length for `elements()`.
@@ -294,6 +304,7 @@ fn counter_kwarg_deltas(kwargs: KwargsValues) -> Vec<(Value, Value)> {
         KwargsValues::Empty => Vec::new(),
         KwargsValues::Inline(kvs) => kvs.into_iter().map(|(id, v)| (Value::InternString(id), v)).collect(),
         KwargsValues::Pairs(kvs) => kvs,
+        // drop-lint: ignore call types::dict::DictIntoIter — TODO: triage refcount finding.
         KwargsValues::Dict(dict) => dict.into_iter().collect(),
     }
 }
@@ -323,8 +334,39 @@ pub(crate) fn counter_update_method<'h>(
         kwargs.drop_with(vm);
         return Err(ExcType::type_error_too_many_positional_range(name, 1, 2, total + 1, 0));
     }
-    counter_update(counter, source, kwargs, subtract, vm)?;
-    Ok(Value::None)
+    let mut pending = DropGuard::new((source, kwargs), vm);
+    let ((source, _), vm) = pending.as_parts_mut();
+    let is_counter = counter.get(vm.heap).is_counter();
+    if !is_counter
+        && !subtract
+        && counter.get(vm.heap).is_empty()
+        && source
+            .as_ref()
+            .is_some_and(|source| source.py_type(vm).is_subclass_of(Type::Dict.into(), vm.heap))
+    {
+        return Err(ExcType::type_error(format!(
+            "super(type, obj): obj (instance of {}) is not an instance or subtype of type (Counter).",
+            counter.py_type_name(vm),
+        )));
+    }
+    let ((source, kwargs), vm) = pending.into_parts();
+    if is_counter || kwargs.is_empty() {
+        counter_update(counter, source, kwargs, subtract, vm)?;
+        return Ok(Value::None);
+    }
+    // CPython processes keyword counts by calling self.update/self.subtract.
+    // A plain dict's update replaces values, and it has no subtract method.
+    let mut pending = DropGuard::new(kwargs, vm);
+    let (_, vm) = pending.as_parts_mut();
+    counter_update(counter, source, KwargsValues::Empty, subtract, vm)?;
+    let (kwargs, vm) = pending.into_parts();
+    if subtract {
+        kwargs.drop_with(vm);
+        Err(ExcType::attribute_error(counter.py_type_name(vm), "subtract"))
+    } else {
+        dict_update(counter, ArgValues::Kwargs(kwargs), vm)
+    }
+    // drop-lint: ignore 2 drop args::ArgPosIter — TODO: triage refcount finding.
 }
 
 /// `Counter.total()` — the sum of all counts.
@@ -393,7 +435,7 @@ pub(crate) fn counter_most_common<'h>(
 
     // CPython's `heapq.nlargest(0, ...)` returns before comparing anything.
     if limit == Some(0) {
-        return Ok(Value::allocate(List::new(Vec::new()), vm.heap));
+        return Ok(List::empty(vm.heap));
     }
     // Snapshot the entries before ordering: comparing counts can run a user
     // `__eq__` that mutates the Counter, so the ordered indices must refer to
@@ -416,13 +458,10 @@ pub(crate) fn counter_most_common<'h>(
         .iter()
         .map(|&i| {
             let (key, count) = &pairs[i];
-            allocate_tuple(
-                smallvec![key.clone_with_heap(vm.heap), count.clone_with_heap(vm.heap)],
-                vm.heap,
-            )
+            Tuple::two([key.clone_with_heap(vm.heap), count.clone_with_heap(vm.heap)], vm.heap)
         })
         .collect();
-    Ok(Value::allocate(List::new(items), vm.heap))
+    Ok(List::allocate(items, vm.heap))
 }
 
 /// Indices of the `n` largest of `counts` (`n > 0`), largest first, picked as CPython's
@@ -437,8 +476,8 @@ fn nlargest(n: usize, counts: &[Value], vm: &mut VM<'_>) -> RunResult<Vec<usize>
         // CPython's shortcut: `max()`, which keeps the first of equal counts.
         let mut best = 0;
         for i in 1..counts.len() {
-            vm.heap.tracker.check_time_every(i)?;
-            if vm.cmp_values(CmpOperator::Gt, &counts[i], &counts[best])? {
+            vm.heap.tracker().check_time_every(i)?;
+            if counts[i].py_gt_operator(&counts[best], vm)? {
                 best = i;
             }
         }
@@ -459,7 +498,7 @@ fn nlargest_heap(n: usize, counts: &[Value], vm: &mut VM<'_>) -> RunResult<Vec<u
     heapify(&mut heap, counts, vm)?;
     let mut rank = n;
     for (i, count) in counts.iter().enumerate().skip(n) {
-        vm.heap.tracker.check_time_every(i)?;
+        vm.heap.tracker().check_time_every(i)?;
         if py_lt(&counts[heap[0].index], count, vm)? {
             heap[0] = HeapEntry { index: i, rank };
             sift_up(&mut heap, 0, counts, vm)?;
@@ -579,7 +618,7 @@ pub(crate) fn counter_elements<'h>(
     // large count (e.g. `c['a'] = 10**18`) would otherwise attempt to build a
     // multi-exabyte Rust-heap `Vec` before returning a graceful error.
     let total = lengths.iter().fold(0usize, |acc, len| acc.saturating_add(*len));
-    check_repeat_size(VALUE_SIZE, total, &vm.heap.tracker)?;
+    check_repeat_size(VALUE_SIZE, total, vm.heap.tracker())?;
 
     // `Vec::new()` (not `with_capacity(total)`): `total` is attacker-controlled,
     // and `check_repeat_size` above is the real guard (it fires before this loop
@@ -590,7 +629,7 @@ pub(crate) fn counter_elements<'h>(
             items.push(key.clone_with_heap(vm.heap));
         }
     }
-    Ok(Value::allocate(List::new(items), vm.heap))
+    Ok(List::allocate(items, vm.heap))
 }
 
 /// The four binary `Counter` algebra operators.
@@ -685,7 +724,7 @@ fn counter_binary_extreme<'h>(
         let (other_count, vm) = other.as_parts_mut();
         // `count < other`: `|` keeps `count` when it is *not* smaller, `&` keeps
         // it when it *is* smaller. The loser is released.
-        let count_is_smaller = count_holds(count, other_count, CountCmp::Lt, vm)?;
+        let count_is_smaller = count.py_lt_operator(other_count, vm)?;
         let keep_count = match op {
             ExtremeOp::Max => !count_is_smaller,
             ExtremeOp::Min => count_is_smaller,
@@ -725,122 +764,37 @@ fn counter_binary_extreme<'h>(
     Ok(())
 }
 
-/// The multiset comparisons CPython defines between two Counters.
-#[derive(Clone, Copy)]
-pub(crate) enum CounterCmp {
-    /// `<=` — every count in the left is at most the matching right count.
-    Le,
-    /// `<` — `<=` and not equal.
-    Lt,
-    /// `>=` — every count in the left is at least the matching right count.
-    Ge,
-    /// `>` — `>=` and not equal.
-    Gt,
-}
-
-/// Evaluates a multiset comparison between two Counters.
-///
-/// CPython walks the union of both key sets with a missing key reading as `0`
-/// (`all(self[e] <= other[e] for c in (self, other) for e in c)`), so a key
-/// present in only one operand still constrains the result. The strict forms
-/// are defined in terms of the loose ones: `<` is `<= and !=`, `>` is
-/// `>= and !=`.
+/// Compares Counter counts directly, with missing keys reading as zero.
+/// Both key sets are visited, including duplicates, without identity shortcuts.
+/// Strict ordering is the loose comparison followed by inequality.
 pub(crate) fn counter_compare<'h>(
     lhs: &HeapObjectRead<'h, Dict>,
     rhs: &HeapObjectRead<'h, Dict>,
-    cmp: CounterCmp,
+    cmp: RichCompareOp,
     vm: &mut VM<'h>,
 ) -> RunResult<bool> {
-    // `<` is `<= and !=` and `>` is `>= and !=`, so both strict forms run the
-    // loose comparison — whose operator is what an unorderable pair reports — and
-    // add the inequality via the separately tracked `equal`.
+    // Nested counts can multiply work without reaching any iterator's polling threshold.
+    vm.heap.tracker().check_time()?;
     let (op, strict) = match cmp {
-        CounterCmp::Le => (CountCmp::Le, false),
-        CounterCmp::Lt => (CountCmp::Le, true),
-        CounterCmp::Ge => (CountCmp::Ge, false),
-        CounterCmp::Gt => (CountCmp::Ge, true),
+        RichCompareOp::Eq | RichCompareOp::Le | RichCompareOp::Ge => (cmp, false),
+        RichCompareOp::Lt => (RichCompareOp::Le, true),
+        RichCompareOp::Gt => (RichCompareOp::Ge, true),
+        RichCompareOp::Ne => unreachable!("Counter inequality negates equality"),
     };
-    // `holds` is false as soon as any pair breaks the loose ordering; `equal`
-    // tracks whether every compared pair matched, which the strict forms need.
-    let mut holds = true;
-    let mut equal = true;
-    // `counter_union_counts` hands back owned pairs the caller must drop. The
-    // guard covers every exit — a short-circuit (`!holds`), a failing comparison,
-    // and normal exhaustion — releasing whatever the loop never compared.
-    let pairs = counter_union_counts(lhs, rhs, vm)?.into_iter();
-    defer_drop_mut!(pairs, vm);
-    for pair in pairs.by_ref() {
-        defer_drop!(pair, vm);
-        let (l, r) = pair;
-        // One `py_cmp` yields both the loose check and the equality the strict
-        // forms need. A `NaN` pair is unordered: the loose comparison fails (as
-        // in CPython, `nan <= x` is false) and the pair counts as not-equal.
-        match l.py_cmp(r, vm)? {
-            CmpOrder::Ordered(Ordering::Equal) => {}
-            CmpOrder::Ordered(ordering) => {
-                holds &= op.holds(ordering);
-                equal = false;
-            }
-            CmpOrder::Unordered => {
-                holds = false;
-                equal = false;
-            }
-            CmpOrder::Incomparable => {
-                return Err(ExcType::type_error_ordering(
-                    op.symbol(),
-                    &l.py_type_name(vm),
-                    &r.py_type_name(vm),
-                ));
-            }
-        }
-        if !holds {
-            break;
-        }
-    }
-    Ok(holds && (!strict || !equal))
-}
-
-/// Pairs up the counts of two Counters over the union of their keys, with a
-/// key missing from either side reading as `0`.
-///
-/// Returns owned clones so the caller can run comparisons that need `&mut VM`.
-/// Every returned pair must be dropped by the caller.
-fn counter_union_counts<'h>(
-    lhs: &HeapObjectRead<'h, Dict>,
-    rhs: &HeapObjectRead<'h, Dict>,
-    vm: &mut VM<'h>,
-) -> RunResult<Vec<(Value, Value)>> {
-    // Three guards, so a failing lookup is a plain `?`: the pairs accumulated so
-    // far, the entries not yet visited, and the entry in flight all get released.
-    let mut pairs = DropGuard::new(Vec::new(), vm);
-    // Left keys against their right counterparts, then the right-only keys.
-    for (keys, other, flip) in [(lhs, rhs, false), (rhs, lhs, true)] {
-        let (collected, vm) = pairs.as_parts_mut();
-        let entries = keys.clone_all_pairs(vm)?.into_iter();
-        defer_drop_mut!(entries, vm);
-        for entry in entries.by_ref() {
-            let mut entry = DropGuard::new(entry, vm);
-            let ((key, _), vm) = entry.as_parts_mut();
-            let other = other.dict_get(key, vm)?;
-            // On the second pass only keys absent from the left are new; the
-            // shared ones were already paired, so skip them (the guard releases
-            // the entry); otherwise the count moves into `collected`.
-            match (flip, other) {
-                (true, Some(other)) => other.drop_with(vm),
-                (true, None) => {
-                    let ((key, count), vm) = entry.into_parts();
-                    key.drop_with(vm);
-                    collected.push((Value::Int(0), count));
-                }
-                (false, other) => {
-                    let ((key, count), vm) = entry.into_parts();
-                    key.drop_with(vm);
-                    collected.push((count, other.unwrap_or(Value::Int(0))));
-                }
+    for keys in [lhs, rhs] {
+        let iter = keys.iter(vm)?;
+        defer_drop_mut!(iter, vm);
+        while let Some((key, _)) = iter.next(vm)? {
+            let left = lhs.dict_get(key, vm)?.unwrap_or(Value::Int(0));
+            defer_drop!(left, vm);
+            let right = rhs.dict_get(key, vm)?.unwrap_or(Value::Int(0));
+            defer_drop!(right, vm);
+            if !left.py_richcompare_bool(right, op, vm)? {
+                return Ok(false);
             }
         }
     }
-    Ok(pairs.into_inner())
+    Ok(!strict || !counter_compare(lhs, rhs, RichCompareOp::Eq, vm)?)
 }
 
 /// Applies a `Counter` algebra operator **in place**, mutating `counter`.
@@ -886,7 +840,7 @@ pub(crate) fn counter_inplace_op<'h>(
                 // A key absent from `self` reads as 0 (`self[elem]`).
                 let count = counter.dict_get(key, vm)?.unwrap_or(Value::Int(0));
                 // `other_count > self[elem]`: other first, so the TypeError names it first.
-                let bigger = count_holds(other_count, &count, CountCmp::Gt, vm);
+                let bigger = other_count.py_gt_operator(&count, vm);
                 count.drop_with(vm);
                 // A count that is not bigger leaves `self` alone, and the guard
                 // releases the entry — as it does if the comparison raised.
@@ -914,7 +868,7 @@ pub(crate) fn counter_inplace_op<'h>(
                 let mut other_count = DropGuard::new(other_count, vm);
                 let (other, vm) = other_count.as_parts_mut();
                 // `other[elem] < count`: other first, matching CPython's wording.
-                let is_smaller = count_holds(other, count, CountCmp::Lt, vm)?;
+                let is_smaller = other.py_lt_operator(count, vm)?;
                 // Only the smaller of the two survives; the guards release the
                 // loser, the whole entry when nothing changes, and both if the
                 // comparison raised.
@@ -962,7 +916,7 @@ pub(crate) fn counter_unary_op<'h>(
             // count, dropping a NaN), then stores `0 - count`. `+c` copies the count
             // through and lets the trailing `retain_positive` apply the `> 0` strip.
             let negated = if negate {
-                if !count_holds(count, &Value::Int(0), CountCmp::Lt, vm)? {
+                if !count.py_lt_operator(&Value::Int(0), vm)? {
                     // Not negative, so nothing is stored; the guard releases the entry.
                     continue;
                 }

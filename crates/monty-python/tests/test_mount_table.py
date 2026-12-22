@@ -23,6 +23,8 @@ from conftest import RunMonty
 from inline_snapshot import snapshot
 
 from pydantic_monty import (
+    NOT_HANDLED,
+    ExternalModule,
     Monty,
     MontyFileHandle,
     MontyRuntimeError,
@@ -395,6 +397,62 @@ def test_mounted_calls_do_not_reach_os_callback(monty_run: RunMonty, test_dir: P
     result = monty_run("from pathlib import Path; Path('/data/hello.txt').read_text()", mount=md, os=fallback)
     assert result == snapshot('hello world')
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    'code',
+    [
+        'from helpers import double\ndouble(21)',
+        'def compute() -> int:\n    from helpers import double\n    return double(21)\n\ncompute()',
+    ],
+)
+def test_type_check_and_runtime_use_the_same_import_callback(pool: Monty, test_dir: Path, code: str):
+    (test_dir / 'subdir' / 'helpers.py').write_text('def double(x: str) -> str:\n    return x * 2\n')
+    md = MountDir(host_path=test_dir, virtual_path='/data', mode='read-only')
+    reads: list[str] = []
+
+    def os_handler(*, name: str, args: tuple[object, ...], **_: object) -> object:
+        if name == 'Path.read_text':
+            reads.append(str(args[0]))
+            if args[0] == PurePosixPath('/data/subdir/helpers.py'):
+                return 'def double(x: int) -> int:\n    return x * 2\n'
+        return NOT_HANDLED
+
+    with pool.checkout(type_check=True) as session:
+        session.feed_run("import os\nos.chdir('/data/subdir')", mount=md)
+        assert session.feed_run(code, mount=md, os=os_handler) == snapshot(42)
+    assert reads == snapshot(
+        [
+            '/data/subdir/helpers/__init__.pyi',
+            '/data/subdir/helpers/__init__.py',
+            '/data/subdir/helpers.pyi',
+            '/data/subdir/helpers.py',
+            '/data/subdir/helpers/__init__.py',
+            '/data/subdir/helpers.py',
+        ]
+    )
+
+
+def test_mounted_stub_only_module_cannot_be_imported_at_runtime(pool: Monty, test_dir: Path):
+    (test_dir / 'declarations.pyi').write_text('value: int\n')
+    with MountDir(host_path=test_dir, virtual_path='/data', mode='read-only') as mount:
+        with pool.checkout(type_check=True) as session:
+            with pytest.raises(MontyRuntimeError) as exc_info:
+                session.feed_run('from declarations import value\nvalue + 1', mount=mount)
+            assert str(exc_info.value) == snapshot("ModuleNotFoundError: No module named 'declarations'")
+
+
+def test_host_module_without_stubs_still_shadows_a_mounted_module(pool: Monty, test_dir: Path):
+    (test_dir / 'helpers.py').write_text('value: int = 42\n')
+    (test_dir / 'helpers.pyi').write_text('value: int\n')
+    md = MountDir(host_path=test_dir, virtual_path='/data', mode='read-only')
+    modules = {'helpers': ExternalModule({'value': 42})}
+    with pool.checkout(type_check=True, type_check_format='concise', external_modules=modules) as session:
+        with pytest.raises(MontyTypingError) as exc_info:
+            session.feed_run('from helpers import value\nvalue', mount=md)
+    assert str(exc_info.value) == snapshot(
+        'main.py:1:6: error[import-not-found] Cannot resolve imported module `helpers`\n'
+    )
 
 
 # =============================================================================

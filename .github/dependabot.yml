@@ -12,6 +12,17 @@ updates:
         patterns:
           - '*'
 
+  - package-ecosystem: pre-commit
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      pre-commit:
+        patterns:
+          - '*'
+
   - package-ecosystem: cargo
     directory: /
     schedule:

@@ -1,20 +1,20 @@
 //! Python-visible `asyncio.Task` construction and methods.
 //!
 //! [`create_task`] wraps a coroutine in a scheduler task or adopts a host
-//! `ExternalFuture`; [`task_call_method`] serves the non-suspending `Task`
+//! `ExternalFuture`; [`PyTaskImpl`] serves the non-suspending `Task`
 //! attributes. The rest of the `asyncio` surface lives in the parent module.
 
 use crate::{
     args::{ArgValues, FromArgs},
-    asyncio::{Awaiter, ExternalFutureState, TaskFuture, TaskFutureState},
-    bytecode::{CallResult, VM},
+    asyncio::{Awaiter, Coroutine, ExternalFuture, ExternalFutureState, TaskFuture, TaskFutureState, WaitFuture},
+    bytecode::VM,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
     heap::{HEAP_ENTRY_SIZE, HeapData, HeapId, HeapObjectRead, HeapReadOutput},
     heap_traits::{DropGuard, DropWithContext},
-    intern::StaticStrings,
-    types::{PyTrait, Type, str::allocate_string},
-    value::{EitherStr, Value},
+    py_attrs::PyAttrs,
+    types::PyTrait,
+    value::Value,
 };
 
 /// Implementation of `asyncio.create_task(coro, *, name=None)`.
@@ -34,10 +34,10 @@ pub(crate) fn create_task(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     let start = {
         let ((coro, _), vm) = args_guard.as_parts();
 
-        match coro {
-            Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Coroutine(_)) => TaskStart::Coroutine,
-            Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::ExternalFuture(_)) => TaskStart::ExternalFuture,
-            Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::WaitFuture(_)) => TaskStart::WaitFuture,
+        match coro.ref_id().map(|id| vm.heap.read(id)) {
+            Some(HeapReadOutput::Coroutine(coro)) => TaskStart::Coroutine(coro),
+            Some(HeapReadOutput::ExternalFuture(future)) => TaskStart::ExternalFuture(future),
+            Some(HeapReadOutput::WaitFuture(wait)) => TaskStart::WaitFuture(wait),
             _ => {
                 let rendered = coro.py_repr(vm)?;
                 defer_drop!(rendered, vm);
@@ -70,122 +70,119 @@ pub(crate) fn create_task(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
         .allocate(HeapData::Task(Box::new(TaskFuture::new(None, coro_id, name))));
 
     match start {
-        TaskStart::Coroutine => start_coroutine_task(vm, coro_id, handle),
-        TaskStart::ExternalFuture => start_external_future_task(vm, coro_id, handle),
-        TaskStart::WaitFuture => vm.start_wait_task(coro_id, handle)?,
+        TaskStart::Coroutine(coro) => start_coroutine_task(vm, coro.id(), handle),
+        TaskStart::ExternalFuture(future) => start_external_future_task(vm, &future, handle),
+        TaskStart::WaitFuture(wait) => vm.start_wait_task(wait, handle)?,
     }
 
     Ok(Value::Ref(handle))
 }
 
-/// How `create_task` starts the supplied awaitable.
-enum TaskStart {
-    Coroutine,
-    ExternalFuture,
-    WaitFuture,
+/// Typed access to the awaitable validated by `create_task`.
+enum TaskStart<'h> {
+    Coroutine(HeapObjectRead<'h, Coroutine>),
+    ExternalFuture(HeapObjectRead<'h, ExternalFuture>),
+    WaitFuture(HeapObjectRead<'h, WaitFuture>),
 }
 
-/// Serves `asyncio.Task` attributes that are plain Python values.
-///
-/// Methods that can run bytecode are not here: `Task` has none in the
-/// supported subset. `result` and `exception` clone the cached record, while
-/// pending access raises CPython's `InvalidStateError`.
-pub(crate) fn task_call_method<'h>(
-    task: &HeapObjectRead<'h, TaskFuture>,
-    attr: &EitherStr,
-    args: ArgValues,
-    vm: &mut VM<'h>,
-) -> RunResult<CallResult> {
-    let Some(name) = attr.static_string(vm.interns) else {
-        args.drop_with(vm);
+/// Task methods read the current state even when bound before the task finishes.
+pub(crate) struct PyTaskImpl;
 
-        return Err(ExcType::attribute_error(Type::Task.name(), attr.as_str(vm.interns)));
-    };
+#[monty_macros::pyattrs]
+impl<'heap> PyAttrs<'heap> for PyTaskImpl {
+    type Receiver = HeapObjectRead<'heap, TaskFuture>;
 
-    let value = match name {
-        StaticStrings::Done => {
-            args.check_zero_args("Task.done", vm.heap)?;
-            Value::Bool(task.get(vm.heap).is_done())
+    #[pymethod(Done)]
+    fn done<'h>(task: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("Task.done", vm.heap)?;
+        Ok(Value::Bool(task.get(vm.heap).is_done()))
+    }
+
+    #[pymethod(Cancelled)]
+    fn cancelled(_: &HeapObjectRead<'_, TaskFuture>, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        args.check_zero_args("Task.cancelled", vm.heap)?;
+        // Monty never cancels a task, so every task it can produce reports
+        // the same answer CPython gives a task that was not cancelled.
+        Ok(Value::Bool(false))
+    }
+
+    #[pymethod(Cancel)]
+    fn cancel<'h>(task: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let message = args.get_zero_one_arg("Task.cancel", vm.heap)?;
+        message.drop_with(vm);
+
+        // CPython refuses to cancel a finished task. Monty cannot stop a
+        // pending one at all, and `False` would claim it had refused.
+        if !task.get(vm.heap).is_done() {
+            return Err(ExcType::not_implemented(
+                "Task.cancel() is not implemented: Monty does not support cancelling tasks",
+            )
+            .into());
         }
-        StaticStrings::Cancelled => {
-            args.check_zero_args("Task.cancelled", vm.heap)?;
-            // Monty never cancels a task, so every task it can produce reports
-            // the same answer CPython gives a task that was not cancelled.
-            Value::Bool(false)
-        }
-        StaticStrings::Cancel => {
-            let message = args.get_zero_one_arg("Task.cancel", vm.heap)?;
-            message.drop_with(vm);
+        Ok(Value::Bool(false))
+    }
 
-            // CPython refuses to cancel a finished task. Monty cannot stop a
-            // pending one at all, and `False` would claim it had refused.
-            if !task.get(vm.heap).is_done() {
-                return Err(ExcType::not_implemented(
-                    "Task.cancel() is not implemented: Monty does not support cancelling tasks",
-                )
-                .into());
+    #[pymethod(GetName)]
+    fn get_name<'h>(task: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("Task.get_name", vm.heap)?;
+        let name = &task.get(vm.heap).name;
+        vm.heap.tracker().check_allocation(name.len())?;
+        Ok(Value::from_str(name.as_str(), vm.heap))
+    }
+
+    #[pymethod(SetName)]
+    fn set_name<'h>(task: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let name = args.get_one_arg("Task.set_name", vm.heap)?;
+        defer_drop!(name, vm);
+
+        let name = value_to_string(name, vm)?;
+        task.get_mut(vm.heap).name = name;
+
+        Ok(Value::None)
+    }
+
+    #[pymethod(GetCoro)]
+    fn get_coro<'h>(task: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("Task.get_coro", vm.heap)?;
+        let id = task.get(vm.heap).coroutine_id;
+        vm.heap.inc_ref(id);
+
+        Ok(Value::Ref(id))
+    }
+
+    #[pymethod(Result)]
+    fn result<'h>(task: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("Task.result", vm.heap)?;
+        match &task.get(vm.heap).state {
+            TaskFutureState::Pending => {
+                Err(SimpleException::new_msg(ExcType::InvalidStateError, "Result is not set.").into())
             }
-            Value::Bool(false)
+            TaskFutureState::Completed(value) => Ok(value.clone_with_heap(vm)),
+            TaskFutureState::Failed(error) => Err(error.clone()),
         }
-        StaticStrings::GetName => {
-            args.check_zero_args("Task.get_name", vm.heap)?;
-            let name = &task.get(vm.heap).name;
-            if let Err(error) = vm.heap.tracker.check_allocation(name.len()) {
-                return Err(error.into());
+    }
+
+    #[pymethod(Exception)]
+    fn exception<'h>(task: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("Task.exception", vm.heap)?;
+        match &task.get(vm.heap).state {
+            TaskFutureState::Pending => {
+                Err(SimpleException::new_msg(ExcType::InvalidStateError, "Exception is not set.").into())
             }
-            allocate_string(name.clone(), vm.heap)
-        }
-        StaticStrings::SetName => {
-            let name = args.get_one_arg("Task.set_name", vm.heap)?;
-            defer_drop!(name, vm);
-
-            let name = value_to_string(name, vm)?;
-            task.get_mut(vm.heap).name = name;
-
-            Value::None
-        }
-        StaticStrings::GetCoro => {
-            args.check_zero_args("Task.get_coro", vm.heap)?;
-            let id = task.get(vm.heap).coroutine_id;
-            vm.heap.inc_ref(id);
-
-            Value::Ref(id)
-        }
-        StaticStrings::Result => {
-            args.check_zero_args("Task.result", vm.heap)?;
-            match &task.get(vm.heap).state {
-                TaskFutureState::Pending => {
-                    return Err(SimpleException::new_msg(ExcType::InvalidStateError, "Result is not set.").into());
-                }
-                TaskFutureState::Completed(value) => value.clone_with_heap(vm),
-                TaskFutureState::Failed(error) => return Err(error.clone()),
+            TaskFutureState::Completed(_) => Ok(Value::None),
+            TaskFutureState::Failed(error) => {
+                // The cached error and the exception object built from it
+                // are alive together, so preflight both copies and the new
+                // heap entry.
+                vm.heap
+                    .tracker()
+                    .check_allocation(exception_value_allocation_size(error))?;
+                let error = error.clone();
+                Ok(exception_value(&error, vm))
+                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             }
         }
-        StaticStrings::Exception => {
-            args.check_zero_args("Task.exception", vm.heap)?;
-            match &task.get(vm.heap).state {
-                TaskFutureState::Pending => {
-                    return Err(SimpleException::new_msg(ExcType::InvalidStateError, "Exception is not set.").into());
-                }
-                TaskFutureState::Completed(_) => Value::None,
-                TaskFutureState::Failed(error) => {
-                    // The cached error and the exception object built from it
-                    // are alive together, so preflight both copies and the new
-                    // heap entry.
-                    vm.heap
-                        .tracker
-                        .check_allocation(exception_value_allocation_size(error))?;
-                    let error = error.clone();
-                    exception_value(&error, vm)
-                }
-            }
-        }
-        _ => {
-            args.drop_with(vm);
-            return Err(ExcType::attribute_error(Type::Task.name(), attr.as_str(vm.interns)));
-        }
-    };
-    Ok(CallResult::Value(value))
+    }
 }
 
 /// Queues a coroutine-backed task, or marks its handle failed when the
@@ -206,45 +203,22 @@ fn start_coroutine_task(vm: &mut VM<'_>, coro_id: HeapId, handle: HeapId) {
 }
 
 /// Adopts a host future as the state source for a Python-visible task.
-fn start_external_future_task(vm: &mut VM<'_>, future_id: HeapId, handle: HeapId) {
-    let start = match vm.heap.get(future_id) {
-        HeapData::ExternalFuture(future) => match &future.state {
-            ExternalFutureState::Pending { awaiter: None } => ExternalStart::Pending,
-            ExternalFutureState::Pending { awaiter: Some(_) } => ExternalStart::Busy,
-            ExternalFutureState::Resolved(value) => ExternalStart::Resolved(value.clone_with_heap(vm.heap)),
-            ExternalFutureState::Failed(error) => ExternalStart::Failed(error.clone()),
-        },
-        _ => unreachable!("create_task accepted a non-coroutine, non-future value"),
+fn start_external_future_task<'h>(vm: &mut VM<'h>, future: &HeapObjectRead<'h, ExternalFuture>, handle: HeapId) {
+    let state = match &future.get(vm.heap).state {
+        ExternalFutureState::Pending { awaiter: None } => {
+            let awaiter = Awaiter::user_task(handle, vm.heap);
+            // drop-lint: ignore drop asyncio::ExternalFutureState -- `Pending { awaiter: None }` owns no refs.
+            future.get_mut(vm.heap).state = ExternalFutureState::Pending { awaiter: Some(awaiter) };
+            return;
+        }
+        ExternalFutureState::Pending { awaiter: Some(_) } => {
+            TaskFutureState::Failed(ExcType::cannot_reuse_already_awaited_future())
+        }
+        ExternalFutureState::Resolved(value) => TaskFutureState::Completed(value.clone_with_heap(vm.heap)),
+        ExternalFutureState::Failed(error) => TaskFutureState::Failed(error.clone()),
     };
 
-    match start {
-        ExternalStart::Pending => {
-            let HeapReadOutput::ExternalFuture(future) = vm.heap.read(future_id) else {
-                unreachable!("create_task's future disappeared")
-            };
-
-            let awaiter = Awaiter::user_task(handle, vm.heap);
-            future.get_mut(vm.heap).state = ExternalFutureState::Pending { awaiter: Some(awaiter) };
-        }
-        ExternalStart::Busy => vm.settle_task_handle(
-            handle,
-            TaskFutureState::Failed(ExcType::cannot_reuse_already_awaited_future()),
-        ),
-        ExternalStart::Resolved(value) => vm.settle_task_handle(handle, TaskFutureState::Completed(value)),
-        ExternalStart::Failed(error) => vm.settle_task_handle(handle, TaskFutureState::Failed(error)),
-    }
-}
-
-/// How `create_task` starts a host-future-backed task.
-enum ExternalStart {
-    /// The future is pending with no awaiter.
-    Pending,
-    /// Somebody else already awaits the single-awaiter future.
-    Busy,
-    /// Already resolved; the new task starts completed with this value.
-    Resolved(Value),
-    /// Already failed; the new task starts failed with this error.
-    Failed(RunError),
+    vm.settle_task_handle(handle, state);
 }
 
 /// `asyncio.create_task(coro, *, name=None)` — a Python `def`, so `coro`
@@ -277,7 +251,7 @@ fn exception_value(error: &RunError, vm: &mut VM<'_>) -> Value {
         RunError::Exc(raise) | RunError::UncatchableExc(raise) => raise.exc.clone(),
         RunError::Internal(message) => SimpleException::new_msg(ExcType::RuntimeError, message),
     };
-    Value::allocate(exception, vm.heap)
+    ExceptionValue::allocate(exception, vm.heap)
 }
 
 /// Renders a value with `str()` and extracts the resulting text.
@@ -285,6 +259,6 @@ fn value_to_string(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
     let rendered = value.py_str(vm)?;
     defer_drop!(rendered, vm);
     let text = rendered.as_str(vm).unwrap_or_default();
-    vm.heap.tracker.check_allocation(text.len())?;
+    vm.heap.tracker().check_allocation(text.len())?;
     Ok(text.to_owned())
 }

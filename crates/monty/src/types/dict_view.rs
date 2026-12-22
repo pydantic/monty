@@ -1,21 +1,22 @@
 use std::{fmt::Write, mem};
 
-use smallvec::smallvec;
+use monty_macros::pyattrs;
 
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{ContainsHeap, DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput},
-    intern::StaticStrings,
+    heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput, HeapReader},
+    py_attrs::PyAttrs,
     types::{
-        Dict, FrozenSet, LazyHeapSet, PyTrait, Set, Type, TypeRef, allocate_tuple,
+        Dict, LazyHeapSet, PyTrait, Set, Tuple, Type, TypeRef,
         dict::{DictItemIterator, DictKeyIterator, DictValueIterator},
         iter::checked_preallocation_hint,
         sequence::SequenceItems,
+        set::SetStorage,
     },
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 /// Shared accessors for heap-backed dictionary view objects.
@@ -49,10 +50,8 @@ fn read_view_dict<'h>(dict_id: HeapId, vm: &VM<'h>) -> HeapObjectRead<'h, Dict> 
 
 /// Live view returned by `dict.keys()`.
 ///
-/// `dict_keys` is set-like in CPython, so this view supports the shared live-view
-/// behavior plus equality against other keys views and ordinary set-like values.
-/// The remaining set algebra operations are added incrementally in the VM layer.
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+/// A keys view compares by membership against other set-like views and sets.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DictKeysView {
     dict_id: HeapId,
 }
@@ -66,7 +65,7 @@ impl DictKeysView {
 
     /// Returns the underlying dictionary heap id.
     #[must_use]
-    pub fn dict_id(self) -> HeapId {
+    pub fn dict_id(&self) -> HeapId {
         self.dict_id
     }
 }
@@ -81,22 +80,11 @@ impl<'h> HeapRead<'h, DictKeysView> {
         read_view_dict(self.get(vm.heap).dict_id, vm)
     }
 
-    /// Compares this keys view to a mutable set using set membership semantics.
-    pub(crate) fn eq_set(&self, other: &HeapRead<'h, Set>, vm: &mut VM<'h>) -> RunResult<bool> {
+    fn eq_set(&self, other: &HeapRead<'h, SetStorage>, vm: &mut VM<'h>) -> RunResult<bool> {
         dict_keys_eq_set_like(
             &self.dict(vm),
             other.get(vm.heap).len(),
-            |key, vm| other.contains(key, vm),
-            vm,
-        )
-    }
-
-    /// Compares this keys view to a frozenset using set membership semantics.
-    pub(crate) fn eq_frozenset(&self, other: &HeapRead<'h, FrozenSet>, vm: &mut VM<'h>) -> RunResult<bool> {
-        dict_keys_eq_set_like(
-            &self.dict(vm),
-            other.get(vm.heap).len(),
-            |key, vm| other.contains(key, vm),
+            |item, vm| other.contains(item, vm),
             vm,
         )
     }
@@ -107,7 +95,7 @@ impl<'h> HeapRead<'h, DictKeysView> {
     /// so the VM uses this helper as the left-hand-side snapshot for `| ^ -`.
     pub(crate) fn to_set(&self, vm: &mut VM<'h>) -> RunResult<Set> {
         let dict = self.dict(vm);
-        let capacity = Set::preallocation_capacity(dict.get(vm.heap).len(), &vm.heap.tracker)?;
+        let capacity = Set::preallocation_capacity(dict.get(vm.heap).len(), vm.heap.tracker())?;
         let iter = dict.iter(vm)?;
         defer_drop_mut!(iter, vm);
         let mut result_guard = DropGuard::new(Set::with_capacity(capacity), vm);
@@ -166,8 +154,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictKeysView> {
         )))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        Some(self.get(vm.heap).dict(vm.heap).len())
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).dict(vm.heap).len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -186,9 +176,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictKeysView> {
                 )
                 .map(Some)
             }
-            Some(HeapReadOutput::Set(other)) => Ok(Some(self.eq_set(&other, vm)?)),
-            Some(HeapReadOutput::FrozenSet(other)) => Ok(Some(self.eq_frozenset(&other, vm)?)),
-            _ => Ok(None),
+            Some(HeapReadOutput::DictItemsView(other)) => {
+                let view = other.set_like(vm);
+                dict_keys_eq_set_like(&self.dict(vm), view.len(vm), |key, vm| view.contains(key, vm), vm).map(Some)
+            }
+            Some(other) => other.set_storage().map(|storage| self.eq_set(&storage, vm)).transpose(),
+            None => Ok(None),
         }
     }
 
@@ -229,18 +222,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictKeysView> {
         write_dict_keys_contents(f, &self.dict(vm), vm, heap_ids)?;
         Ok(f.write_str("])")?)
     }
-
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        match attr.static_string(vm.interns) {
-            Some(StaticStrings::Isdisjoint) => {
-                let other = args.get_one_arg("dict_keys.isdisjoint", vm.heap)?;
-                defer_drop!(other, vm);
-                let disjoint = view_isdisjoint(self.set_like(vm), self.id(), other, vm)?;
-                Ok(CallResult::Value(Value::Bool(disjoint)))
-            }
-            _ => Err(ExcType::attribute_error_method(Type::DictKeys, attr, args, vm)),
-        }
-    }
 }
 
 impl HeapItem for DictKeysView {
@@ -254,7 +235,7 @@ impl HeapItem for DictKeysView {
 /// The view stays linked to the original dictionary so iteration, `len()`, and
 /// repr all reflect subsequent dictionary mutations. Like CPython, equality is
 /// set-like: items views compare by their live `(key, value)` pairs.
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DictItemsView {
     dict_id: HeapId,
 }
@@ -268,7 +249,7 @@ impl DictItemsView {
 
     /// Returns the underlying dictionary heap id.
     #[must_use]
-    pub fn dict_id(self) -> HeapId {
+    pub fn dict_id(&self) -> HeapId {
         self.dict_id
     }
 }
@@ -283,18 +264,7 @@ impl<'h> HeapRead<'h, DictItemsView> {
         read_view_dict(self.get(vm.heap).dict_id, vm)
     }
 
-    /// Compares this items view to a mutable set using set membership semantics.
-    pub(crate) fn eq_set(&self, other: &HeapRead<'h, Set>, vm: &mut VM<'h>) -> RunResult<bool> {
-        dict_items_eq_set_like(
-            &self.dict(vm),
-            other.get(vm.heap).len(),
-            |item, vm| other.contains(item, vm),
-            vm,
-        )
-    }
-
-    /// Compares this items view to a frozenset using set membership semantics.
-    pub(crate) fn eq_frozenset(&self, other: &HeapRead<'h, FrozenSet>, vm: &mut VM<'h>) -> RunResult<bool> {
+    fn eq_set(&self, other: &HeapRead<'h, SetStorage>, vm: &mut VM<'h>) -> RunResult<bool> {
         dict_items_eq_set_like(
             &self.dict(vm),
             other.get(vm.heap).len(),
@@ -309,14 +279,13 @@ impl<'h> HeapRead<'h, DictItemsView> {
     /// membership checks observe standard Python tuple semantics.
     pub(crate) fn to_set(&self, vm: &mut VM<'h>) -> RunResult<Set> {
         let dict = self.dict(vm);
-        let capacity = Set::preallocation_capacity(dict.get(vm.heap).len(), &vm.heap.tracker)?;
+        let capacity = Set::preallocation_capacity(dict.get(vm.heap).len(), vm.heap.tracker())?;
         let iter = dict.iter(vm)?;
         defer_drop_mut!(iter, vm);
         let mut result_guard = DropGuard::new(Set::with_capacity(capacity), vm);
         let (result, vm) = result_guard.as_parts_mut();
         while let Some((key, value)) = iter.next_owned(vm)? {
-            let item = allocate_tuple(smallvec![key, value], vm.heap);
-            result.add(item, vm)?;
+            result.add(Tuple::two([key, value], vm.heap), vm)?;
         }
         Ok(result_guard.into_inner())
     }
@@ -367,8 +336,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictItemsView> {
         )))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        Some(self.get(vm.heap).dict(vm.heap).len())
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).dict(vm.heap).len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -381,9 +352,18 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictItemsView> {
                 let right = other.dict(vm);
                 Ok(Some(left.eq_dict(&right, vm)?))
             }
-            Some(HeapReadOutput::Set(other)) => Ok(Some(self.eq_set(&other, vm)?)),
-            Some(HeapReadOutput::FrozenSet(other)) => Ok(Some(self.eq_frozenset(&other, vm)?)),
-            _ => Ok(None),
+            Some(HeapReadOutput::DictKeysView(other)) => {
+                let right = other.dict(vm);
+                dict_items_eq_set_like(
+                    &self.dict(vm),
+                    right.get(vm.heap).len(),
+                    |item, vm| right.contains_key(item, vm),
+                    vm,
+                )
+                .map(Some)
+            }
+            Some(other) => other.set_storage().map(|storage| self.eq_set(&storage, vm)).transpose(),
+            None => Ok(None),
         }
     }
 
@@ -424,18 +404,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictItemsView> {
         write_dict_items_contents(f, &self.dict(vm), vm, heap_ids)?;
         Ok(f.write_str("])")?)
     }
-
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        match attr.static_string(vm.interns) {
-            Some(StaticStrings::Isdisjoint) => {
-                let other = args.get_one_arg("dict_items.isdisjoint", vm.heap)?;
-                defer_drop!(other, vm);
-                let disjoint = view_isdisjoint(self.set_like(vm), self.id(), other, vm)?;
-                Ok(CallResult::Value(Value::Bool(disjoint)))
-            }
-            _ => Err(ExcType::attribute_error_method(Type::DictItems, attr, args, vm)),
-        }
-    }
 }
 
 impl HeapItem for DictItemsView {
@@ -449,7 +417,7 @@ impl HeapItem for DictItemsView {
 /// Unlike keys/items views, `dict_values` is intentionally not set-like in
 /// CPython. Milestone one only needs it to be a real view object with the same
 /// live iteration, repr, and membership behavior users expect from Python.
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DictValuesView {
     dict_id: HeapId,
 }
@@ -463,7 +431,7 @@ impl DictValuesView {
 
     /// Returns the underlying dictionary heap id.
     #[must_use]
-    pub fn dict_id(self) -> HeapId {
+    pub fn dict_id(&self) -> HeapId {
         self.dict_id
     }
 }
@@ -513,13 +481,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictValuesView> {
         )))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        Some(self.get(vm.heap).dict(vm.heap).len())
-    }
-
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        // `dict_values` views use identity equality (handled before the heap read).
-        Ok(None)
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).dict(vm.heap).len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -575,7 +540,7 @@ fn dict_items_eq_set_like<'h>(
     let iter = dict.iter(vm)?;
     defer_drop_mut!(iter, vm);
     while let Some((key, value)) = iter.next(vm)? {
-        let item = allocate_tuple(smallvec![key.clone_with_heap(vm), value.clone_with_heap(vm)], vm.heap);
+        let item = Tuple::two([key.clone_with_heap(vm), value.clone_with_heap(vm)], vm.heap);
         defer_drop!(item, vm);
         if !contains(item, vm)? {
             return Ok(false);
@@ -694,7 +659,7 @@ impl SetLikeView {
             Self::Keys(_) => dict.contains_key(item, vm),
             Self::Items(_) => {
                 // A non-pair probe can never be a member.
-                let Some((key, value)) = cloned_items_view_candidate(item, vm) else {
+                let Some((key, value)) = cloned_items_view_candidate(item, vm.heap) else {
                     return Ok(false);
                 };
                 defer_drop!(key, vm);
@@ -712,12 +677,11 @@ impl SetLikeView {
     /// Allocates a new view of the same kind over the same dict, so the view
     /// can be iterated or passed on as an ordinary value.
     fn to_value(self, vm: &mut VM<'_>) -> Value {
-        let data = match self {
-            Self::Keys(dict_id) => HeapData::DictKeysView(DictKeysView::new(dict_id)),
-            Self::Items(dict_id) => HeapData::DictItemsView(DictItemsView::new(dict_id)),
-        };
         vm.heap.inc_ref(self.dict_id());
-        Value::Ref(vm.heap.allocate(data))
+        match self {
+            Self::Keys(dict_id) => Value::allocate(DictKeysView::new(dict_id), vm.heap),
+            Self::Items(dict_id) => Value::allocate(DictItemsView::new(dict_id), vm.heap),
+        }
     }
 }
 
@@ -728,8 +692,7 @@ impl SetLikeView {
 /// view, unless it is a larger keys or items view, which then probes this one.
 fn view_intersection(view: SetLikeView, other: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
     let len = view.len(vm);
-    if let Value::Ref(set_id) = other
-        && let HeapReadOutput::Set(set) = vm.heap.read(*set_id)
+    if let Some(set) = other.read_as::<Set>(vm.heap)
         && len <= set.get(vm.heap).len()
     {
         let view_value = view.to_value(vm);
@@ -820,7 +783,7 @@ fn dict_view_binary_op_value(
 
 /// Computes dictionary-view union.
 fn apply_dict_view_or(lhs: &Set, rhs: &Set, vm: &mut VM<'_>) -> RunResult<Set> {
-    let capacity = Set::preallocation_capacity(lhs.len().saturating_add(rhs.len()), &vm.heap.tracker)?;
+    let capacity = Set::preallocation_capacity(lhs.len().saturating_add(rhs.len()), vm.heap.tracker())?;
     let mut result_guard = DropGuard::new(Set::with_capacity(capacity), vm);
     let (result, vm) = result_guard.as_parts_mut();
     for value in lhs.iter().chain(rhs.iter()) {
@@ -831,7 +794,7 @@ fn apply_dict_view_or(lhs: &Set, rhs: &Set, vm: &mut VM<'_>) -> RunResult<Set> {
 
 /// Computes dictionary-view symmetric difference.
 fn apply_dict_view_xor(lhs: &Set, rhs: &Set, vm: &mut VM<'_>) -> RunResult<Set> {
-    let capacity = Set::preallocation_capacity(lhs.len().saturating_add(rhs.len()), &vm.heap.tracker)?;
+    let capacity = Set::preallocation_capacity(lhs.len().saturating_add(rhs.len()), vm.heap.tracker())?;
     let mut result_guard = DropGuard::new(Set::with_capacity(capacity), vm);
     let (result, vm) = result_guard.as_parts_mut();
     for value in lhs.iter() {
@@ -849,7 +812,7 @@ fn apply_dict_view_xor(lhs: &Set, rhs: &Set, vm: &mut VM<'_>) -> RunResult<Set> 
 
 /// Computes dictionary-view difference.
 fn apply_dict_view_sub(lhs: &Set, rhs: &Set, vm: &mut VM<'_>) -> RunResult<Set> {
-    let capacity = Set::preallocation_capacity(lhs.len(), &vm.heap.tracker)?;
+    let capacity = Set::preallocation_capacity(lhs.len(), vm.heap.tracker())?;
     let mut result_guard = DropGuard::new(Set::with_capacity(capacity), vm);
     let (result, vm) = result_guard.as_parts_mut();
     for value in lhs.iter() {
@@ -869,7 +832,7 @@ pub(crate) fn collect_iterable_to_set(value: Value, vm: &mut VM<'_>) -> Result<S
     let iter = value.py_iter(vm)?.require_synchronous(vm)?;
     defer_drop!(iter, vm);
     let mut iter = iter.read(vm);
-    let cap = checked_preallocation_hint(iter.iter_size_hint(vm), mem::size_of::<Value>() * 2, &vm.heap.tracker)?;
+    let cap = checked_preallocation_hint(iter.iter_size_hint(vm), mem::size_of::<Value>() * 2, vm.heap.tracker())?;
     let mut set_guard = DropGuard::new(Set::with_capacity(cap), vm);
     let (set, vm) = set_guard.as_parts_mut();
     while let Some(item) = iter.py_next(vm)? {
@@ -879,11 +842,53 @@ pub(crate) fn collect_iterable_to_set(value: Value, vm: &mut VM<'_>) -> Result<S
 }
 
 /// Clones the key and value of a two-element tuple or named tuple for item membership.
-pub(crate) fn cloned_items_view_candidate(item: &Value, heap: &impl ContainsHeap) -> Option<(Value, Value)> {
-    let heap = heap.heap();
+pub(crate) fn cloned_items_view_candidate(item: &Value, heap: &HeapReader<'_>) -> Option<(Value, Value)> {
     let items = SequenceItems::from_tuple(heap.get(item.ref_id()?))?;
     if items.len() != 2 {
         return None;
     }
     Some((items.clone_item(0, heap), items.clone_item(1, heap)))
+}
+
+#[pyattrs(pytrait_adapters(__iter__))]
+impl<'h> PyAttrs<'h> for DictValuesView {
+    type Receiver = HeapObjectRead<'h, DictValuesView>;
+}
+
+pub(crate) struct PyDictItemsViewImpl;
+
+#[pyattrs(pytrait_adapters(__iter__))]
+impl<'heap> PyAttrs<'heap> for PyDictItemsViewImpl {
+    type Receiver = HeapObjectRead<'heap, DictItemsView>;
+
+    #[pymethod(Isdisjoint)]
+    fn isdisjoint<'h>(
+        this: &mut HeapObjectRead<'h, DictItemsView>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        let other = args.get_one_arg("dict_items.isdisjoint", vm.heap)?;
+        defer_drop!(other, vm);
+        let disjoint = view_isdisjoint(this.set_like(vm), this.id(), other, vm)?;
+        Ok(CallResult::Value(Value::Bool(disjoint)))
+    }
+}
+
+pub(crate) struct PyDictKeysViewImpl;
+
+#[pyattrs(pytrait_adapters(__iter__))]
+impl<'heap> PyAttrs<'heap> for PyDictKeysViewImpl {
+    type Receiver = HeapObjectRead<'heap, DictKeysView>;
+
+    #[pymethod(Isdisjoint)]
+    fn isdisjoint<'h>(
+        this: &mut HeapObjectRead<'h, DictKeysView>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        let other = args.get_one_arg("dict_keys.isdisjoint", vm.heap)?;
+        defer_drop!(other, vm);
+        let disjoint = view_isdisjoint(this.set_like(vm), this.id(), other, vm)?;
+        Ok(CallResult::Value(Value::Bool(disjoint)))
+    }
 }

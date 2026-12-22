@@ -53,6 +53,20 @@ assert complex('inf-infj') == complex(float('inf'), float('-inf'))
 assert complex('1e500') == complex(float('inf'), 0)
 assert repr(complex('nan+nanj')) == '(nan+nanj)'
 assert repr(complex('-nanj')) == 'nanj'
+# Unicode decimal digits count as their ASCII digits.
+assert complex('\u0661+\u0662j') == 1 + 2j
+assert complex('(\uff11.\uff15j)') == 1.5j
+assert complex('\u0661_\u0660j') == 10j
+try:
+    complex('\u00b2j')
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    assert str(exc) == 'complex() arg is a malformed string'
+try:
+    complex('\u0661__\u0660j')
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    assert str(exc) == "could not convert string to complex: '\u0661__\u0660j'"
 
 # === Construction errors ===
 for bad in ['1 + 2j', '(1', '', '1j+2', '1+2', '1 j', '1e', '0x10', '1+2i', '++1j', '1+-2j', '-', '+', '()', '1.5.2j']:
@@ -467,12 +481,12 @@ try:
     '%f' % 1j
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == 'must be real number, not complex'
+    assert str(exc) == 'format argument: %f requires a real number, not complex'
 try:
     '%d' % 1j
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == '%d format: a real number is required, not complex'
+    assert str(exc) == 'format argument: %d requires a real number, not complex'
 
 # === Standard library interplay ===
 import copy

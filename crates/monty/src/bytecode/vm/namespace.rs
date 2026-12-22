@@ -9,16 +9,20 @@
 
 use std::{iter, ops::Not};
 
-use ahash::AHashSet;
+use ahash::{AHashMap, AHashSet};
 
-use super::{CallFrame, VM};
+use super::{CallFrame, LazyBinding, VM};
 use crate::{
-    bytecode::{FrameExit, NAME_CALLABLE, NAME_GLOBAL_ONLY},
+    bytecode::{
+        FrameExit, NAME_CALLABLE, NAME_CLASS, NAME_CLASS_CELL, NAME_GLOBAL_ONLY, NAME_IF_MISSING, NAME_REQUIRE_BINDING,
+    },
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
-    intern::{CompileInterns, FunctionId, StringId},
+    heap_data::CellValue,
+    intern::{CompileInterns, FunctionId, StaticStrings, StringId},
     prepare::SnippetNames,
-    types::{Dict, ForwardRef},
+    types::{Dict, ForwardRef, PyTrait, Type},
     value::Value,
 };
 
@@ -143,26 +147,26 @@ pub(crate) fn function_namespace(globals: Option<HeapId>, heap: &impl ContainsHe
     })
 }
 
-impl<C: ContainsHeap> DropWithContext<C> for Box<FrameNamespace> {
+impl<C: ContainsHeap> DropWithContext<C> for FrameNamespace {
     fn drop_with(self, ctx: &mut C) {
-        match *self {
-            FrameNamespace::Function { globals } => ctx.heap_mut().dec_ref(globals),
-            FrameNamespace::Snippet {
+        match self {
+            Self::Function { globals } => ctx.dec_ref(globals),
+            Self::Snippet {
                 globals,
                 locals,
                 missing,
                 ..
             }
-            | FrameNamespace::Annotate {
+            | Self::Annotate {
                 globals,
                 classdict: locals,
                 missing,
             } => {
                 if let FrameGlobals::Dict(globals) = globals {
-                    ctx.heap_mut().dec_ref(globals);
+                    ctx.dec_ref(globals);
                 }
                 if let Some(locals) = locals {
-                    ctx.heap_mut().dec_ref(locals);
+                    ctx.dec_ref(locals);
                 }
                 missing.drop_with(ctx);
             }
@@ -185,6 +189,20 @@ impl<'h> VM<'h> {
         globals: Option<HeapId>,
         locals: Option<HeapId>,
     ) -> RunResult<(SnippetNames, Box<FrameNamespace>)> {
+        let locals = if globals.is_none() && locals.is_none() && self.namespace_frame().code.class_namespace {
+            let frame = self.namespace_frame();
+            let mapping = &self.stack[frame.stack_base()];
+            let Some(dict) = mapping
+                .ref_id()
+                .filter(|id| matches!(self.heap.get(*id), HeapData::Dict(_)))
+            else {
+                return Err(ExcType::not_implemented("eval and exec require a dict class namespace").into());
+            };
+            self.heap.inc_ref(dict);
+            Some(dict)
+        } else {
+            locals
+        };
         let (globals, locals) = match globals {
             Some(dict) => (FrameGlobals::Dict(dict), locals),
             None => match self.namespace_frame().namespace.as_deref() {
@@ -285,6 +303,7 @@ impl<'h> VM<'h> {
         );
         vm.push_admitted_frame(frame);
         Ok(())
+        // drop-lint: ignore drop std::option::Option<CompileInterns<'_>> — Rejected code has only immediate constants.
     }
 
     /// The dict `locals()` returns in the current frame.
@@ -293,7 +312,11 @@ impl<'h> VM<'h> {
     /// straight in a globals dict returns the dict. Every other frame gets a
     /// snapshot: named stack slots for a function, bound slots for a module.
     pub(crate) fn locals_dict(&mut self) -> RunResult<Value> {
-        let dict_id = match self.namespace_frame().namespace.as_deref() {
+        let frame = self.namespace_frame();
+        if frame.code.class_namespace {
+            return Ok(self.stack[frame.stack_base()].clone_with_heap(self.heap));
+        }
+        let dict_id = match frame.namespace.as_deref() {
             Some(
                 FrameNamespace::Snippet { locals: Some(dict), .. }
                 | FrameNamespace::Snippet {
@@ -343,6 +366,17 @@ impl<'h> VM<'h> {
     /// compiled code. Dict globals see the dict and builtins only: CPython
     /// resolves nothing else for `exec(src, {})`.
     pub(super) fn load_name(&mut self, slot: u16, name_id: StringId, flags: u8) -> RunResult<Option<FrameExit>> {
+        if flags & NAME_CLASS != 0 {
+            let value = self.class_namespace_get(name_id)?;
+            if let Some(value) = value {
+                self.push(value);
+                return Ok(None);
+            }
+            if flags & NAME_CLASS_CELL != 0 {
+                self.load_cell(slot)?;
+                return Ok(None);
+            }
+        }
         let (globals, locals) = self.frame_namespace();
         let stringify = self.frame_stringifies_names();
         let without_host = self.frame_names_without_host();
@@ -359,17 +393,26 @@ impl<'h> VM<'h> {
                 && !matches!(self.globals[usize::from(slot)], Value::Undefined)
             {
                 let value = self.globals[usize::from(slot)].clone_with_heap(self.heap);
-                self.push(value);
+                self.push_import_binding(value, LazyBinding::Slot(slot), None)?;
                 return Ok(None);
             }
             if let Some(value) = self.namespace_get(locals, name_id)? {
-                self.push(value);
+                self.push_import_binding(value, LazyBinding::Name(name_id), Some(locals))?;
                 return Ok(None);
             }
         }
         match globals {
+            FrameGlobals::Slots if flags & NAME_REQUIRE_BINDING != 0 => {
+                let value = &self.globals[usize::from(slot)];
+                if matches!(value, Value::Undefined) {
+                    Err(self.name_error(slot, Some(name_id)))
+                } else {
+                    self.push_import_binding(value.clone_with_heap(self.heap), LazyBinding::Slot(slot), None)?;
+                    Ok(None)
+                }
+            }
             FrameGlobals::Slots if flags & NAME_CALLABLE != 0 && stringify.is_none() && !without_host => {
-                self.load_global_callable(slot, name_id);
+                self.load_global_callable(slot, name_id)?;
                 Ok(None)
             }
             // An unresolved name stringifies, or raises, rather than asking the host.
@@ -386,7 +429,14 @@ impl<'h> VM<'h> {
             },
             FrameGlobals::Dict(dict) => {
                 if let Some(value) = self.namespace_get(dict, name_id)? {
-                    self.push(value);
+                    self.push_import_binding(value, LazyBinding::Name(name_id), Some(dict))?;
+                } else if flags & NAME_REQUIRE_BINDING != 0 {
+                    return Err(self.name_error(slot, Some(name_id)));
+                } else if flags & NAME_CLASS != 0
+                    && self.interns.static_string(name_id) == Some(StaticStrings::DunderName)
+                {
+                    // With explicit globals CPython finds the builtins module's own __name__.
+                    self.push(Value::from_str("builtins", self.heap));
                 } else if let Some(builtin) = self.builtin_for_name(name_id) {
                     self.push(builtin);
                 } else if stringify.is_some() {
@@ -495,7 +545,22 @@ impl<'h> VM<'h> {
     /// `StoreName`: pops the value and binds `name_id` in the locals dict when
     /// there is one (and `NAME_GLOBAL_ONLY` is clear), else in the globals.
     pub(super) fn store_name(&mut self, slot: u16, name_id: StringId, flags: u8) -> RunResult<()> {
+        if flags & NAME_IF_MISSING != 0 {
+            match self.class_namespace_get(name_id) {
+                Ok(None) => {}
+                found => {
+                    self.pop().drop_with(self);
+                    return found.map(|value| value.drop_with(self));
+                }
+            }
+        }
         let value = self.pop();
+        if flags & NAME_CLASS != 0 {
+            let mut mapping = self.stack[self.current_frame.stack_base()].clone_with_heap(self.heap);
+            let result = mapping.py_setitem(Value::InternString(name_id), value, self);
+            mapping.drop_with(self);
+            return result;
+        }
         match self.frame_namespace() {
             (_, Some(locals)) if flags & NAME_GLOBAL_ONLY == 0 => self.namespace_set(locals, name_id, value),
             (FrameGlobals::Slots, _) => {
@@ -509,6 +574,19 @@ impl<'h> VM<'h> {
     /// `DeleteName`: unbinds `name_id` where [`store_name`](Self::store_name)
     /// would bind it; `NameError` if it is not bound there.
     pub(super) fn delete_name(&mut self, slot: u16, name_id: StringId, flags: u8) -> RunResult<()> {
+        if flags & NAME_CLASS != 0 {
+            let mapping = self.stack[self.current_frame.stack_base()].clone_with_heap(self.heap);
+            let result = mapping.py_delitem(Value::InternString(name_id), self);
+            mapping.drop_with(self);
+            return match result {
+                // CPython's DELETE_NAME replaces any Python exception from __delitem__.
+                Err(error @ RunError::Exc(_)) => {
+                    error.drop_with(self);
+                    Err(ExcType::name_error(self.interns.get_str(name_id)).into())
+                }
+                other => other,
+            };
+        }
         let removed = match self.frame_namespace() {
             (_, Some(locals)) if flags & NAME_GLOBAL_ONLY == 0 => self.namespace_pop(locals, name_id)?,
             (FrameGlobals::Slots, _) => return self.delete_global(slot),
@@ -539,11 +617,13 @@ impl<'h> VM<'h> {
                 .filter(|name_id| *name_id != StringId::default())
                 .map(|name_id| (usize::from(slot), name_id))
         });
-        // Cell slots go last so a captured parameter's live cell value replaces
-        // the stale copy left in its parameter slot under the same name.
-        let cell_slots: AHashSet<usize> = frame
-            .function_id
-            .map(|id| this.interns.get_function(id))
+        let function = frame.function_id.map(|id| this.interns.get_function(id));
+        let captured_params: AHashMap<usize, usize> = function
+            .into_iter()
+            .flat_map(|func| func.cell_var_slots.iter().zip(&func.cell_param_indices))
+            .filter_map(|(cell, param)| param.map(|slot| (slot, cell.index())))
+            .collect();
+        let cell_slots: AHashSet<usize> = function
             .into_iter()
             .flat_map(|func| {
                 func.cell_var_slots
@@ -553,17 +633,22 @@ impl<'h> VM<'h> {
             })
             .collect();
         for (slot, name_id) in names.clone().filter(|(slot, _)| !cell_slots.contains(slot)) {
-            let value = this.stack[base + slot].clone_with_heap(this.heap);
+            // Read captured parameters through their cells at their original positions.
+            let value = if let Some(&cell) = captured_params.get(&slot) {
+                this.stack[base + cell]
+                    .get_as::<CellValue>(this.heap)
+                    .expect("captured parameter has a cell")
+                    .0
+                    .clone_with_heap(this.heap)
+            } else {
+                this.stack[base + slot].clone_with_heap(this.heap)
+            };
             this.snapshot_entry(dict_id, name_id, value)?;
         }
         for (slot, name_id) in names.filter(|(slot, _)| cell_slots.contains(slot)) {
-            let value = match &this.stack[base + slot] {
-                Value::Ref(cell_id) => match this.heap.get(*cell_id) {
-                    HeapData::Cell(cell) => cell.0.clone_with_heap(this.heap),
-                    _ => Value::Undefined,
-                },
-                _ => Value::Undefined,
-            };
+            let value = this.stack[base + slot]
+                .get_as::<CellValue>(this.heap)
+                .map_or(Value::Undefined, |cell| cell.0.clone_with_heap(this.heap));
             this.snapshot_entry(dict_id, name_id, value)?;
         }
         let (dict, _) = dict_guard.into_parts();
@@ -583,6 +668,24 @@ impl<'h> VM<'h> {
                     .is_none_or(|id| !self.interns.is_internal_function(id))
             })
             .expect("frozen code has a Python caller")
+    }
+
+    /// The caller frame's module name (`__name__`), for synthesizing a new
+    /// class's `__module__`: the `"__name__"` entry of an explicit globals dict
+    /// when bound, otherwise `'__main__'`.
+    pub(crate) fn caller_module_name(&self) -> Value {
+        if let Some(globals) = self
+            .namespace_frame()
+            .namespace
+            .as_deref()
+            .and_then(FrameNamespace::dict_globals)
+            && let HeapData::Dict(dict) = self.heap.get(globals)
+            && let Some(name) = dict.get_by_str("__name__", self.heap, self.interns)
+        {
+            name.clone_with_heap(self.heap)
+        } else {
+            Value::InternString(self.interns.intern_static(StaticStrings::DunderMain))
+        }
     }
 
     /// Stores one `locals()` entry, skipping unbound slots.
@@ -615,6 +718,26 @@ impl<'h> VM<'h> {
                 ..
             })
         )
+    }
+
+    /// A class namespace can supply names dynamically through its subscription protocol.
+    fn class_namespace_get(&mut self, name_id: StringId) -> RunResult<Option<Value>> {
+        let mapping = self.stack[self.current_frame.stack_base()].clone_with_heap(self.heap);
+        let vm = &mut *self;
+        defer_drop!(mapping, vm);
+        if let Value::Ref(id) = mapping
+            && mapping.py_type(vm) == Type::Dict
+        {
+            return vm.namespace_get(*id, name_id);
+        }
+        match mapping.py_getitem(&Value::InternString(name_id), vm) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.is_catchable(ExcType::KeyError) => {
+                error.drop_with(vm);
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Looks `name_id` up in a namespace dict, returning an owned value.

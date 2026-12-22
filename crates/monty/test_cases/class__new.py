@@ -1,6 +1,33 @@
 # Tests for object.__new__ and Cls.__new__ safety and descriptor parity.
 
 
+# === object() construction ===
+sentinel = object()
+other = object.__new__(object)
+assert type(sentinel) is type(other) is object
+assert sentinel.__class__ is object
+assert sentinel is not other
+assert sentinel == sentinel
+assert sentinel != other
+assert {sentinel: 'missing', other: 'other'}[sentinel] == 'missing'
+assert bool(sentinel)
+assert repr(sentinel).startswith('<object object at 0x')
+assert str(sentinel) == repr(sentinel)
+assert not hasattr(sentinel, '__dict__')
+assert sentinel.__init__() is None
+assert sentinel.__init_subclass__() is None
+assert type(sentinel.__new__(object)) is object
+init_name = '__init'
+bound_init = getattr(sentinel, init_name + '__')
+assert bound_init() is None
+
+try:
+    sentinel.value = 1
+    assert False, 'expected AttributeError for object attribute assignment'
+except AttributeError as err:
+    assert str(err) == "'object' object has no attribute 'value' and no __dict__ for setting new attributes"
+
+
 # === object.__new__ rejects built-in exception classes ===
 for exc_cls in (BaseException, Exception, ValueError, KeyError):
     try:
@@ -74,7 +101,11 @@ import decimal
 NewPoint = namedtuple('NewPoint', ['x', 'y'])
 
 for bad_call, expected_msg in [
+    (lambda: object(1), 'object() takes no arguments'),
+    (lambda: object(k=1), 'object() takes no arguments'),
     (lambda: object.__new__(), 'object.__new__(): not enough arguments'),
+    (lambda: object.__new__(object, 1), 'object() takes no arguments'),
+    (lambda: object.__new__(object, k=1), 'object() takes no arguments'),
     (
         lambda: object.__new__(decimal.DivisionByZero),
         'object.__new__(DivisionByZero) is not safe, use DivisionByZero.__new__()',
@@ -94,6 +125,10 @@ for bad_call, expected_msg in [
     ),
     (
         lambda: object.__init__(int, 1),
+        'object.__init__() takes exactly one argument (the instance to initialize)',
+    ),
+    (
+        lambda: object.__init__(sentinel, 1),
         'object.__init__() takes exactly one argument (the instance to initialize)',
     ),
     (

@@ -81,6 +81,12 @@ If a first feed opens the session, the feed reply carries the metadata instead.
 If `load_session()` or `load_snapshot()` opens the session, the getter returns `None`: the restored snapshot can have tighter limits than the checkout configuration.
 Older peers may also omit this metadata.
 
+By default a session of any pool, local or remote, starts with an [import prelude](https://pydantic.dev/docs/monty/limitations/modules/#import-prelude):
+modules such as `json` are bound by `lazy import` and load on first use of their name.
+`inputs` and assignments rebind those names; while a prelude binding stands, `external_lookup` is not asked for that name.
+Pass `checkout(import_prelude=False)` to require explicit imports.
+A worker or remote server older than the option ignores it, so its sessions require explicit imports.
+
 ## Host decode budget
 
 `AsyncMontyRemote(max_decode_bytes=...)` can lower the default 1 GiB allocation budget for each decoded protocol frame.
@@ -105,6 +111,7 @@ first import, and a factory runs once, when a feed first needs it, and may be as
 An `ExternalModule` copies its `attrs` dict at construction and imports as a `module` object: callables become host
 functions, nested `ExternalModule` values become importable submodules, and other values are converted normally.
 Its `id` identifies the module when it crosses back out of the sandbox.
+With `pool.checkout(type_check=True)`, `feed_run(..., mount=...)` also [checks static file imports](https://pydantic.dev/docs/monty/type-checking/#imports-from-mounted-files), preferring neighbouring `.pyi` files.
 With `stream_async_calls` (on by default for `AsyncMontyRemote`, off for `AsyncMonty`), a `feed_run` call to a
 coroutine function (by `inspect.iscoroutinefunction`) in `external_lookup`
 or an `ExternalModule` that is not awaited at once starts without suspending the worker: the call returns an awaitable

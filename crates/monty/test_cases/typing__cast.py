@@ -78,6 +78,12 @@ except TypeError as e:
     assert str(e) == "assert_type() got some positional-only arguments passed as keyword arguments: 'val'"
 
 try:
+    assert_type(unknown=[], typ=int, val=1)
+    assert False, 'expected TypeError for positional-only arguments passed by keyword'
+except TypeError as e:
+    assert str(e) == "assert_type() got some positional-only arguments passed as keyword arguments: 'val, typ'"
+
+try:
     assert_never(arg=1)
     assert False, 'assert_never(arg=1) should fail'
 except TypeError as e:

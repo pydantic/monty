@@ -1,0 +1,203 @@
+Keep upstream runtime probes whose calls are intentionally invalid or rely on dynamic rebinding and attribute lookup.
+Suppress missing modules and type information in cases excluded from Monty execution.
+
+--- a/test/test_super.py
++++ b/test/test_super.py
+@@ -96,7 +96,7 @@
+         self.assertEqual(x.f(), 'A')
+         self.assertEqual(x.__class__, 413)
+         class X:
+-            x = __class__
++            x = __class__  # ty: ignore[unresolved-reference]
+             def f():
+                 __class__
+         self.assertIs(X.x, type(self))
+@@ -133,7 +133,7 @@
+             def __new__(cls, name, bases, namespace):
+                 nonlocal test_class
+                 self = super().__new__(cls, name, bases, namespace)
+-                test_class = self.f()
++                test_class = self.f()  # ty: ignore[missing-attribute]
+                 return self
+
+         class A(metaclass=Meta):
+@@ -160,7 +160,7 @@
+
+         self.assertIs(A, None)
+
+-        B = type("B", (), test_namespace)
++        B = type("B", (), test_namespace)  # ty: ignore[invalid-argument-type]
+         self.assertIs(B.f(), B)
+
+     def test___class___mro(self):
+@@ -203,13 +203,13 @@
+             def f(self):
+                 return __class__
+
+-        class_cell = namespace_snapshot["__classcell__"]
++        class_cell = namespace_snapshot["__classcell__"]  # ty: ignore[not-subscriptable]
+         method_closure = WithClassRef.f.__closure__
+-        self.assertEqual(len(method_closure), 1)
+-        self.assertIs(class_cell, method_closure[0])
++        self.assertEqual(len(method_closure), 1)  # ty: ignore[invalid-argument-type]
++        self.assertIs(class_cell, method_closure[0])  # ty: ignore[not-subscriptable]
+         # Ensure the cell reference *doesn't* get turned into an attribute
+         with self.assertRaises(AttributeError):
+-            WithClassRef.__classcell__
++            WithClassRef.__classcell__  # ty: ignore[missing-attribute]
+
+     def test___classcell___missing(self):
+         # See issue #23722
+@@ -264,13 +264,13 @@
+ 
+     def test_obscure_super_errors(self):
+         def f():
+-            super()
++            super()  # ty: ignore[unavailable-implicit-super-arguments]
+         with self.assertRaisesRegex(RuntimeError, r"no arguments"):
+             f()
+ 
+         class C:
+             def f():
+-                super()
++                super()  # ty: ignore[unavailable-implicit-super-arguments]
+         with self.assertRaisesRegex(RuntimeError, r"no arguments"):
+             C.f()
+ 
+@@ -280,6 +280,7 @@
+         with self.assertRaisesRegex(RuntimeError, r"arg\[0\] deleted"):
+             f(None)
+
++        __class__: type  # ty does not see the implicit class cell.
+         class X:
+             def f(x):
+                 nonlocal __class__
+@@ -312,11 +312,11 @@
+ 
+     def test_super_argcount(self):
+         with self.assertRaisesRegex(TypeError, "expected at most"):
+-            super(int, int, int)
++            super(int, int, int)  # ty: ignore[no-matching-overload]
+ 
+     def test_super_argtype(self):
+         with self.assertRaisesRegex(TypeError, "argument 1 must be a type"):
+-            super(1, int)
++            super(1, int)  # ty: ignore[invalid-super-argument]
+ 
+     def test_shadowed_global(self):
+         source = textwrap.dedent(
+@@ -349,7 +349,7 @@
+ 
+         class C:
+             def method(self):
+-                return super().msg
++                return super().msg  # ty: ignore[missing-attribute]
+ 
+         original = super
+         replace_super(MySuper)
+@@ -367,7 +367,7 @@
+ 
+         class C:
+             def method(self):
+-                return super(1, 2).msg
++                return super(1, 2).msg  # ty: ignore[invalid-super-argument]
+ 
+         original = super
+         replace_super(MySuper)
+@@ -380,7 +380,7 @@
+     def test_attribute_error(self):
+         class C:
+             def method(self):
+-                return super().msg
++                return super().msg  # ty: ignore[missing-attribute]
+ 
+         with self.assertRaisesRegex(AttributeError, "'super' object has no attribute 'msg'"):
+             C().method()
+@@ -388,7 +388,7 @@
+     def test_bad_first_arg(self):
+         class C:
+             def method(self):
+-                return super(1, self).method()
++                return super(1, self).method()  # ty: ignore[invalid-super-argument]
+ 
+         with self.assertRaisesRegex(TypeError, "argument 1 must be a type"):
+             C().method()
+@@ -446,7 +446,7 @@
+         def test(name):
+             mytype = MyType(name, (MyType,), {})
+             super(MyType, type(mytype)).__setattr__(mytype, "bar", 1)
+-            self.assertEqual(mytype.bar, 1)
++            self.assertEqual(mytype.bar, 1)  # ty: ignore[missing-attribute]
+ 
+         _testinternalcapi = import_helper.import_module("_testinternalcapi")
+         for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+@@ -461,7 +461,7 @@
+ 
+             def __init_subclass__(cls):
+                 if "__new__" not in cls.__dict__:
+-                    cls.__new__ = cls.__new__
++                    cls.__new__ = cls.__new__  # ty: ignore[invalid-assignment]
+ 
+         class B(A):
+             pass
+@@ -506,7 +506,7 @@
+         This should be the case anyways as our test suite sets
+         an audit hook.
+         """
+-        import threading
++        import threading  # ty: ignore[import-not-found]
+ 
+         class Foo:
+             pass
+@@ -546,10 +546,10 @@
+             self.assertNotHasAttr(s, '__deepcopy__')
+ 
+     def test_pickling(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         e = E()
+-        e.x = 1
++        e.x = 1  # ty: ignore[missing-attribute]
+         s = super(C, e)
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+             with self.subTest(proto=proto):
+@@ -580,18 +580,18 @@
+ 
+     def test_deep_copying(self):
+         e = E()
+-        e.x = [1]
++        e.x = [1]  # ty: ignore[missing-attribute]
+         s = super(C, e)
+         u = copy.deepcopy(s)
+         self.assertEqual(u.f(), s.f())
+         self.assertIs(type(u), type(s))
+         self.assertIsNot(u, s)
+-        self.assertIs(type(u.__self__), E)
+-        self.assertIsNot(u.__self__, e)
+-        self.assertIsNot(u.__self__.x, e.x)
+-        self.assertEqual(u.__self__.x, [1])
+-        self.assertIs(u.__thisclass__, C)
+-        self.assertIs(u.__self_class__, E)
++        self.assertIs(type(u.__self__), E)  # ty: ignore[missing-attribute]
++        self.assertIsNot(u.__self__, e)  # ty: ignore[missing-attribute]
++        self.assertIsNot(u.__self__.x, e.x)  # ty: ignore[missing-attribute]
++        self.assertEqual(u.__self__.x, [1])  # ty: ignore[missing-attribute]
++        self.assertIs(u.__thisclass__, C)  # ty: ignore[missing-attribute]
++        self.assertIs(u.__self_class__, E)  # ty: ignore[missing-attribute]
+ 
+         s = super(C, E)
+         u = copy.deepcopy(s)
+@@ -599,9 +599,9 @@
+         self.assertEqual(u.f, s.f)
+         self.assertIsNot(u, s)
+         self.assertIs(type(u), type(s))
+-        self.assertIs(u.__self__, E)
+-        self.assertIs(u.__thisclass__, C)
+-        self.assertIs(u.__self_class__, E)
++        self.assertIs(u.__self__, E)  # ty: ignore[missing-attribute]
++        self.assertIs(u.__thisclass__, C)  # ty: ignore[missing-attribute]
++        self.assertIs(u.__self_class__, E)  # ty: ignore[missing-attribute]
+ 
+ 
+ if sys.platform != 'monty':

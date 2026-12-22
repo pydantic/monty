@@ -67,6 +67,9 @@ an explicit set exposes exactly the names you list.
 Returning the object from sandbox code hands the host back the original object, not a copy.
 Sandbox code may set attributes, on its own copy only: the host object is never touched.
 
+For `obj.method(argument())`, Monty selects an eager attribute or a host method before evaluating `argument()`.
+A host method receives one request with the evaluated arguments, so the host checks its allowlist after they run.
+
 ## Lazy attributes
 
 === "Python"
@@ -299,6 +302,9 @@ The host never runs sandbox code for this, so a user-defined `__eq__` compares b
 A dataclass with a user-defined `__hash__` but the generated `__eq__` hashes the fields its `__eq__` compares.
 Nor does it run a host object's `__eq__` or `__hash__` on the sandbox's behalf: a dataclass proxy whose fields hold a host object compares and hashes by `id`.
 [classes.md](limitations/classes.md) lists where that differs from the sandbox's own `==`.
+
+A sandbox-defined class reaches a Python host as a [`MontyClassTypeProxy`][pydantic_monty.MontyClassTypeProxy].
+Passing the type proxy back into the same session resolves to the original class while it is still live.
 
 ## Snapshots
 

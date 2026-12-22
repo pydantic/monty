@@ -74,6 +74,23 @@ with Monty() as pool:
 
 When the `with` block on the session exits, the worker goes back to the pool and the session state is gone.
 
+## Import prelude
+
+A session starts with a lazy import of [common modules](../limitations/modules.md#import-prelude), so code that
+forgets `import json` still runs:
+
+```python
+from pydantic_monty import Monty
+
+with Monty() as pool:
+    with pool.checkout() as session:
+        print(session.feed_run("math.sqrt(json.loads('81'))"))
+        #> 9.0
+```
+
+Assignments and `inputs` rebind those names, but `external_lookup` is not asked for a name while its prelude binding stands.
+Pass `pool.checkout(import_prelude=False)` to require explicit imports.
+
 ## Getting values in
 
 There are two ways to give the sandbox values from the host.
@@ -220,7 +237,7 @@ with Monty() as pool:
 ```
 
 See [resource limits](../resource-limits.md), [type checking](../type-checking.md) and the [security
-model](../security.md#the-clock).
+model](../security/architecture.md#the-clock).
 
 ## Async
 
@@ -442,7 +459,7 @@ A loop of quick host calls resets it each turn; set [`max_feed_duration_secs`](.
 ## Where next
 
 - [`pydantic_monty` API reference](../api/python/pools.md) — every class, method and option.
-- [Host functions](../host-functions.md) — the only way code in the sandbox reaches anything outside it.
+- [Host functions](../host-functions.md).
 - [Host objects](../host-objects.md) — exposing objects and classes with per-attribute and per-method policies.
 - [Filesystem access](../filesystem.md) — mounts and the `os` callback.
 - [Snapshots](../snapshots.md) — `feed_start`, `dump()` and resuming later.

@@ -5,24 +5,16 @@ form, arithmetic with CPython 3.14's mixed-mode rules, `abs()`, `==` and `hash()
 `real`, `imag` and `conjugate()` members, `complex.from_number()`, and the format mini-language.
 A `complex` crosses the host boundary as a Python `complex` and as a `{ __monty_type__: 'Complex', real, imag }`
 marker in JavaScript.
-The divergences are the ones the rest of the numeric tower already has.
 
 ## Construction
 
 - **`complex(obj)` on a class instance** never calls `__complex__`, `__float__` or `__index__`;
     it raises `TypeError: complex() argument must be a string or a number, not X`, as `float()` and `int()` do
     (see [classes.md](classes.md)).
-- **Non-ASCII digits in the string form** are rejected: `complex('١j')` raises
-    `ValueError: complex() arg is a malformed string`, where CPython accepts any Unicode decimal digit.
-    This is the same restriction as `int()` and `float()` (see [builtins.md](builtins.md)).
 
 ## Members
 
-- **`z.conjugate` as a value** (without calling it) raises `AttributeError`; only the call `z.conjugate()` works.
-    Builtin methods are not first-class values in Monty (see [builtins.md](builtins.md)).
-- **`complex.real`, `complex.imag` and `complex.conjugate` on the type** raise `AttributeError`; CPython returns
-    descriptors.
-- **`real`, `imag` and `conjugate()` on `int` and `float`** raise `AttributeError`; only `complex` carries them.
+- `complex.real` and `complex.imag` return fresh descriptors, so `complex.real is complex.real` is `False`.
 - **Dunder methods** such as `z.__abs__()` or `z.__complex__()` raise `AttributeError`; use `abs(z)` and `complex(z)`.
 
 ## Operators

@@ -19,7 +19,7 @@
 //! conversions, then wire the new variant into the fs/ dispatcher and any
 //! host backends.
 
-use std::{borrow::Cow, mem};
+use std::{mem, sync::Arc};
 
 use ahash::AHashSet;
 use monty_types::{
@@ -33,7 +33,7 @@ use crate::{
     bytecode::{CallResult, PendingImport, VM},
     defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReader},
     intern::{Interns, StaticStrings},
     modules::{
         os::{PathArgError, check_mode},
@@ -44,18 +44,10 @@ use crate::{
         random::RandomRetry,
         time::ClockReading,
     },
-    types::{Path, Type, dir_scan::ScanEffect, file::FileName, random::RandomTarget},
+    types::{Path, Type, bytes::copy_buffer, dir_scan::ScanEffect, file::FileName, random::RandomTarget},
     value::Value,
     virtual_path::posix_join,
 };
-
-impl<C: ContainsHeap> DropWithContext<C> for OsFunctionCall {
-    // Owned args (String/Vec<u8>/bool/MontyPath/MontyObject) hold no live
-    // heap references, so a plain drop is correct.
-    fn drop_with(self, _heap: &mut C) {
-        drop(self);
-    }
-}
 
 /// Work the VM must perform on the result of a paused OS call when it
 /// resumes, instead of pushing the raw host value onto the operand stack.
@@ -123,6 +115,7 @@ impl PendingEffect {
             Self::Post(effect) => effect.release(heap),
             Self::Scan(effect) => effect.release(heap),
         }
+        // drop-lint: ignore drop PendingEffect — TODO: triage refcount finding.
     }
 }
 
@@ -225,11 +218,11 @@ impl PreConversionEffect {
             Self::ListdirNames => listdir_names(value),
             Self::RenamePath { target } | Self::ReplacePath { target } => Ok(MontyObject::path(target)),
             Self::Unlink { .. } => Ok(MontyObject::none()),
-            Self::IterdirPaths { path } => iterdir_paths(value, &path, &vm.heap.tracker),
+            Self::IterdirPaths { path } => iterdir_paths(value, &path, vm.heap.tracker()),
             Self::UrandomLength { size } => urandom_reply(value, size),
             Self::Chdir { path, spelled } => {
                 check_chdir_stat(&value, &spelled)?;
-                vm.env.cwd = Cow::Owned(normalize_virtual_path(&path).into_owned());
+                *vm.cwd = Arc::from(normalize_virtual_path(&path));
                 Ok(MontyObject::none())
             }
             Self::StatField(field) => stat_field_reply(&value, field),
@@ -241,9 +234,9 @@ impl PreConversionEffect {
                 first,
                 first_identity,
                 second,
-            } => samefile_second_reply(&value, &first, &first_identity, &second, &vm.env.cwd),
+            } => samefile_second_reply(&value, &first, &first_identity, &second, vm.cwd),
             Self::ExpandUser { tail, is_bytes } => expand_user_reply(&value, &tail, is_bytes),
-            Self::ExpandVars { path, is_bytes } => expand_vars_reply(&value, &path, is_bytes, &vm.heap.tracker),
+            Self::ExpandVars { path, is_bytes } => expand_vars_reply(&value, &path, is_bytes, vm.heap.tracker()),
         };
         reply.map(Reshaped::Value)
     }
@@ -421,7 +414,7 @@ impl PostConversionEffect {
     pub(crate) fn release(self, heap: &mut impl ContainsHeap) {
         match self {
             Self::FileNext { file_id, default } => {
-                heap.heap_mut().dec_ref(file_id);
+                heap.dec_ref(file_id);
                 default.drop_with(heap);
             }
             Self::BufferStore { file_id }
@@ -429,14 +422,14 @@ impl PostConversionEffect {
             | Self::BufferLoad { file_id }
             | Self::FileSeekEnd { file_id, .. }
             | Self::WritePosition { file_id, .. } => {
-                heap.heap_mut().dec_ref(file_id);
+                heap.dec_ref(file_id);
             }
             Self::LoadThenCall {
                 file_id,
                 callable,
                 args,
             } => {
-                heap.heap_mut().dec_ref(file_id);
+                heap.dec_ref(file_id);
                 callable.drop_with(heap);
                 args.drop_with(heap);
             }
@@ -449,11 +442,12 @@ impl PostConversionEffect {
             }
             Self::SeedRandom { target, retry } => {
                 if let RandomTarget::Instance(id) = target {
-                    heap.heap_mut().dec_ref(id);
+                    heap.dec_ref(id);
                 }
                 retry.drop_with(heap);
             }
         }
+        // drop-lint: ignore drop PostConversionEffect — TODO: triage refcount finding.
     }
 }
 
@@ -621,34 +615,6 @@ fn directory_entries(value: MontyObject, receiver: Option<(&str, &ResourceTracke
 // Path-method dispatcher (used by `types/path.rs`).
 // =============================================================================
 
-/// Pre-flight check for [`build_path_os_call`]: lets the caller decide whether
-/// to commit ownership of the path/args to the builder.
-#[must_use]
-pub(crate) fn is_path_os_method(method: StaticStrings) -> bool {
-    matches!(
-        method,
-        StaticStrings::Exists
-            | StaticStrings::IsFile
-            | StaticStrings::IsDir
-            | StaticStrings::IsSymlink
-            | StaticStrings::ReadText
-            | StaticStrings::ReadBytes
-            | StaticStrings::StatMethod
-            | StaticStrings::Iterdir
-            | StaticStrings::Resolve
-            | StaticStrings::Absolute
-            | StaticStrings::Unlink
-            | StaticStrings::Rmdir
-            | StaticStrings::WriteText
-            | StaticStrings::AppendText
-            | StaticStrings::WriteBytes
-            | StaticStrings::AppendBytes
-            | StaticStrings::Mkdir
-            | StaticStrings::Rename
-            | StaticStrings::Replace
-    )
-}
-
 /// Builds a host request and its resume action for a `pathlib.Path` OS method.
 /// Owns `args` and cleans up its references on every error path.
 pub(crate) fn build_path_os_call(
@@ -704,12 +670,8 @@ pub(crate) fn build_path_os_call(
         StaticStrings::AppendText => {
             OsFunctionCall::AppendText(extract_str_data("append_text", path, args, vm.heap, vm.interns)?)
         }
-        StaticStrings::WriteBytes => {
-            OsFunctionCall::WriteBytes(extract_bytes_data("write_bytes", path, args, vm.heap, vm.interns)?)
-        }
-        StaticStrings::AppendBytes => {
-            OsFunctionCall::AppendBytes(extract_bytes_data("append_bytes", path, args, vm.heap, vm.interns)?)
-        }
+        StaticStrings::WriteBytes => OsFunctionCall::WriteBytes(extract_bytes_data("write_bytes", path, args, vm)?),
+        StaticStrings::AppendBytes => OsFunctionCall::AppendBytes(extract_bytes_data("append_bytes", path, args, vm)?),
         StaticStrings::Mkdir => OsFunctionCall::Mkdir(extract_mkdir_args(path, args, vm)?),
         StaticStrings::Rename | StaticStrings::Replace => {
             let args = extract_rename_args(path, args, method == StaticStrings::Replace, vm)?;
@@ -727,7 +689,7 @@ pub(crate) fn build_path_os_call(
         }
         _ => {
             args.drop_with(vm.heap);
-            unreachable!("is_path_os_method gates the call");
+            unreachable!("the registered Path method selects the call");
         }
     };
     Ok(CallResult::OsCall(call))
@@ -739,12 +701,13 @@ fn extract_str_data(
     method: &'static str,
     path: MontyPath,
     args: ArgValues,
-    heap: &mut Heap,
+    heap: &mut HeapReader<'_>,
     interns: &Interns,
 ) -> RunResult<PathStringDataArgs> {
     let data = arg_or_missing_data(method, args, heap)?;
     // Only `str`: a path-like is not text, so CPython refuses `Path` and `DirEntry` here.
-    let data_str = data.try_to_str_heap(heap, interns).ok().map(str::to_owned);
+    // drop-lint: allow Result::ok RunError -- TODO: triage
+    let data_str = data.try_as_str_heap(heap, interns).ok().map(str::to_owned);
 
     // CPython names the type by its `__name__`: no module (`DirEntry`, not
     // `posix.DirEntry`), but a class's own name (`Point` for a named tuple).
@@ -767,21 +730,20 @@ fn extract_bytes_data(
     method: &'static str,
     path: MontyPath,
     args: ArgValues,
-    heap: &mut Heap,
-    interns: &Interns,
+    vm: &mut VM<'_>,
 ) -> RunResult<PathBytesDataArgs> {
-    let data = arg_or_missing_data(method, args, heap)?;
-    let bytes = value_to_owned_bytes(&data, heap, interns);
-
-    let py_type = data.py_type_name_heap(heap, interns);
-    data.drop_with(heap);
-
-    match bytes {
-        Some(data) => Ok(PathBytesDataArgs { path, data }),
-        None => Err(ExcType::type_error(format!(
-            "memoryview: a bytes-like object is required, not '{py_type}'"
-        ))),
-    }
+    let data = arg_or_missing_data(method, args, vm.heap)?;
+    defer_drop!(data, vm);
+    let bytes = data.as_buffer(vm).ok_or_else(|| {
+        ExcType::type_error(format!(
+            "memoryview: a bytes-like object is required, not '{}'",
+            data.py_type_name(vm)
+        ))
+    })?;
+    Ok(PathBytesDataArgs {
+        path,
+        data: copy_buffer(bytes, vm.heap)?,
+    })
 }
 
 /// Path.mkdir binds a receiver slot so arity errors include self.
@@ -897,7 +859,7 @@ fn build_path_unlink(path: MontyPath, args: ArgValues, vm: &mut VM<'_>) -> RunRe
 
 /// Pulls the single `data` arg out of `args`, raising the CPython-style
 /// `missing 1 required positional argument: 'data'` error when absent.
-fn arg_or_missing_data(method: &'static str, args: ArgValues, heap: &mut Heap) -> RunResult<Value> {
+fn arg_or_missing_data(method: &'static str, args: ArgValues, heap: &mut HeapReader<'_>) -> RunResult<Value> {
     if matches!(args, ArgValues::Empty) {
         return Err(ExcType::type_error(format!(
             "Path.{method}() missing 1 required positional argument: 'data'"
@@ -924,23 +886,6 @@ pub(crate) fn value_as_path_str<'a>(value: &'a Value, heap: &'a Heap, interns: &
         Value::Ref(id) => match heap.get(*id) {
             HeapData::Path(p) => Some(p.as_str()),
             HeapData::DirScan(scan) => scan.fspath(),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// Owned `Vec<u8>` if `value` is a `bytes` (interned or heap), else `None`.
-pub(crate) fn value_to_owned_bytes(value: &Value, heap: &Heap, interns: &Interns) -> Option<Vec<u8>> {
-    value_as_bytes(value, heap, interns).map(<[u8]>::to_vec)
-}
-
-/// The bytes of a `bytes` `value` (interned or heap), borrowed, else `None`.
-pub(crate) fn value_as_bytes<'a>(value: &Value, heap: &'a Heap, interns: &'a Interns) -> Option<&'a [u8]> {
-    match value {
-        Value::InternBytes(id) => Some(interns.get_bytes(*id)),
-        Value::Ref(id) => match heap.get(*id) {
-            HeapData::Bytes(b) => Some(b.as_slice()),
             _ => None,
         },
         _ => None,

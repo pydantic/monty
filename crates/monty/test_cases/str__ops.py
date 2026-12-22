@@ -1,3 +1,15 @@
+import sys
+
+
+def check_repetition_overflow(exc):
+    expected = "cannot fit 'int' into an index-sized integer"
+    if sys.platform == 'monty':
+        assert str(exc) == expected
+    else:
+        # CPython's specialized repetition can report C ssize_t overflow instead.
+        assert str(exc) in (expected, 'Python int too large to convert to C ssize_t')
+
+
 # === String concatenation (+) ===
 assert 'hello' + ' ' + 'world' == 'hello world'
 assert '' + 'test' == 'test'
@@ -45,12 +57,12 @@ for left in ['café', ''.join(['ca', 'fé'])]:
         left * 2**100
         assert False, 'expected an oversized repetition count to raise'
     except OverflowError as exc:
-        assert str(exc) == "cannot fit 'int' into an index-sized integer"
+        check_repetition_overflow(exc)
     try:
         2**100 * left
         assert False, 'expected an oversized reflected repetition count to raise'
     except OverflowError as exc:
-        assert str(exc) == "cannot fit 'int' into an index-sized integer"
+        check_repetition_overflow(exc)
     try:
         left[4]
         assert False, 'expected string index out of range'
@@ -104,6 +116,7 @@ assert 'x' * 0 == ''
 assert 'x' * -1 == ''
 assert '' * 5 == ''
 assert 'a' * 1 == 'a'
+assert 'aé' * 7 == 'aéaéaéaéaéaéaé'
 
 # Counts past `Py_ssize_t`, and results past it in bytes, raise rather than panic
 assert 'é' * 3 == 'ééé'

@@ -4,6 +4,7 @@ assert eval('x + 1') == 11
 assert eval('  \t 2 + 2') == 4
 assert eval('\n3 * 3') == 9
 assert eval(b'x * 2') == 20
+assert eval(bytearray(b'40 + 2')) == 42
 assert eval('[i * 2 for i in range(3)]') == [0, 2, 4]
 assert eval('eval("x")') == 10
 assert eval('x + 1', None, None) == 11
@@ -16,6 +17,9 @@ assert exec('pass', None, None, closure=None) is None
 assert exec('') is None
 exec(b'z = 1')
 assert z == 1
+scope = {}
+exec(bytearray(b'x = 42'), scope)
+assert scope['x'] == 42
 exec('a1 = 1\nb1 = a1 + 1')
 assert b1 == 2
 exec('exec("nested = 7")')
@@ -91,17 +95,17 @@ try:
     eval('x', [])
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'globals must be a real dict; try eval(expr, {}, mapping)'
+    assert str(e) == 'globals must be a real dict or a frozendict; try eval(expr, {}, mapping)'
 try:
     eval('x', 1)
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'globals must be a dict'
+    assert str(e) == 'globals must be a dict or a frozendict'
 try:
     exec('x', [])
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'exec() globals must be a dict, not list'
+    assert str(e) == 'exec() globals must be a dict or a frozendict, not list'
 try:
     eval('x', {}, 3)
     assert False, 'expected TypeError'
@@ -160,6 +164,11 @@ try:
 except SyntaxError as e:
     assert str(e) == "'await' outside async function (<string>, line 3)"
 try:
+    exec('def g():\n    x = await y\n    yield x')
+    assert False, 'expected SyntaxError'
+except SyntaxError as e:
+    assert str(e) == "'await' outside async function (<string>, line 2)"
+try:
     eval('await x')
     assert False, 'expected SyntaxError'
 except SyntaxError as e:
@@ -202,7 +211,15 @@ assert eval('\t\n1') == 1
 assert eval('  #c\n1') == 1
 assert eval(' \t \r\n2') == 2
 # a last line of only indentation, with no newline after it, is an unexpected indent
-for source, line in [('1\n  ', 2), ('1\n\t', 2), ('(1\n  )\n  ', 3), ('1\r\n  ', 2), ('1\n\x0c ', 2)]:
+for source, line in [
+    ('1\n  ', 2),
+    ('1\n\t', 2),
+    ('(1\n  )\n  ', 3),
+    ('1\r\n  ', 2),
+    ('1\n\x0c ', 2),
+    ('1 # comment\\\n ', 2),
+    ('1\\\n\n ', 3),
+]:
     try:
         eval(source)
         assert False, 'expected SyntaxError'
@@ -212,6 +229,19 @@ assert eval('1\n  \n') == 1
 assert eval('1\n  #c') == 1
 assert eval('1\n \x0c') == 1
 assert eval('1\\\n  ') == 1
+
+# Decimal digits are counted without separators. Hex literals can be longer.
+assert eval('9_' * 4299 + '9') == 10**4300 - 1
+assert eval('0x' + 'f' * 4301) == 16**4301 - 1
+try:
+    eval('9_' * 4300 + '9')
+    assert False, 'expected SyntaxError'
+except SyntaxError as e:
+    assert str(e).split(';', 1)[0] == (
+        'Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits'
+    )
+    assert str(e).endswith('(<string>, line 1)')
+
 # a byte-order mark is an invalid character in a snippet string
 for source in ['\ufeff1', '\ufeff\n1', ' \ufeff1']:
     try:

@@ -24,7 +24,7 @@ The caller must establish provenance and integrity before loading; Monty does no
 validate their contents.
 Invalid snapshots have no correctness or availability guarantees.
 Use trusted storage or verify a MAC/signature before restoring bytes received through an untrusted channel.
-See [snapshot security](security.md#deserializing-snapshots) for the trust boundary, including direct Rust deserialization.
+See [snapshot security](security/architecture.md#deserializing-snapshots) for the trust boundary, including direct Rust deserialization.
 
 ## Pausing at suspensions
 
@@ -347,6 +347,7 @@ Calling a loader after a feed or a previous load is rejected before restoration,
 
 - **The dump carries its own configuration.** `script_name` and type-check state come from the dump, not from the
     `checkout()` that restored it.
+    So do the [import prelude](limitations/modules.md#import-prelude)'s bindings, which are session globals.
     The worker caps each restored resource limit at the restoring `checkout()` limit; stricter dump limits remain in
     effect.
     The execution clock must match the snapshot; a mismatched load fails. Snapshots without a clock use wall time.
@@ -361,6 +362,10 @@ Calling a loader after a feed or a previous load is rejected before restoration,
     had already started keeps its state.
     A `checkout()` without `os_policy` restores under the default policy (system clock, UTC, OS entropy), so pass the
     dumped session's policy again to keep a fixed clock or seed.
+- **Generators keep their place.** A paused generator keeps its local variables, any partly evaluated expression and
+    the exceptions it is handling, and objects it shares with the rest of the session stay shared.
+    A dump taken while a host call inside a generator, or inside a `yield from` delegate, is suspended resumes that
+    generator with the host's answer.
 - **Host modules restore as module objects.** Their attributes, including functions named `tools.<attr>`, survive
     restoration, and a function call resolves through the restoring `checkout()`'s `external_modules`.
     An `import` after restoration asks the host again.
@@ -369,8 +374,6 @@ Calling a loader after a feed or a previous load is rejected before restoration,
     `{ __monty_type__: 'Type', ... }` marker in JavaScript), method calls on them
     raise `RuntimeError`, lazy attributes raise `AttributeError`, and [`ClassType`][pydantic_monty.ClassType] construction raises `RuntimeError`.
     See [host objects](host-objects.md#snapshots).
-- **The accumulated time budget travels with the dump**, so a restored session resumes where it left off rather than
-    getting a fresh budget.
 - **Only the suspension limit travels.** A restored session keeps `max_suspensions`, but the pool resets its count to
     zero, and a `max_suspensions` set on the restoring `checkout()` caps the dump's.
 - **Mounts do not travel.** Host paths are never part of a dump.
@@ -384,26 +387,31 @@ Calling a loader after a feed or a previous load is rejected before restoration,
     the snapshot and session available for manual resolution.
     Resolve them by hand with `resume({call_id: ...})` in Python or `resume([{callId, value}])` in JavaScript.
     The same applies to a JavaScript future created with `resumeFuture()` when no host promises were registered.
-- **A dump is your own session state, not untrusted input.** Loading checks the magic, the version, the size cap and the
-    structural invariants the interpreter relies on (function metadata, for one), but it is not a security boundary:
-    load only dumps this host produced.
 - **Dumps carry a format version.** The bytes start with `MONTY\0` and a dump version, followed by the state as CBOR.
     Published releases with the same dump version can read and resume each other's dumps.
     This guarantee does not extend to unreleased Git revisions.
     A release that breaks compatibility in either direction, including a patch release, uses a new dump version and
     notes the change in its release notes.
     Older releases reject the new dumps even if the new release can still read older dumps.
-    Version 18 adds bytecode support for relative imports: Monty 1.7.0 rejects version 18 dumps, but workers using
-    version 18 can still resume version 17 dumps.
+    Version 19 adds native descriptors such as `complex.real` and still reads version 18 dumps.
+    Version 18 adds bytecode for relative imports and suspendable truth tests.
+    Monty 1.7.0 rejects version 18 dumps, but version 18 workers can still resume version 17 dumps.
+    Code compiled before version 18 can call `__bool__` and `__len__` when testing truth, but those implicit tests cannot suspend; an attempted host call raises an error.
+    Recompile that code to let its truth tests suspend.
+    Version 19 adds bytecode that selects the target of `obj.method(args)` before evaluating the arguments.
+    Builds that write version 18 or earlier reject version 19 dumps, but version 19 workers can still resume theirs.
+    Code compiled before version 19 still looks up the method after its arguments have run, so an argument that
+    rebinds the attribute changes which method is called.
+    Recompile that code to get the new order.
     Where the old data still holds everything the new meaning needs, the newer build upgrades older dumps as it loads
     them: version 14 builds load version 13 dumps from 1.0 and 1.1, generating the methods their dataclasses lack, and
     version 15 builds rebase the source positions of `eval()` code in version 13 and 14 dumps.
     An older `eval()` whose source is also a valid module, because only blank or comment-only lines precede unindented
     code, cannot be told apart from an `exec()`, and keeps positions that can point a few lines early.
+    Version 16 builds also load version 13–15 dumps, restoring copied class and namedtuple names as Python strings.
     Otherwise it refuses them as too old, and the session has to be rebuilt by replaying its feeds.
     The same bytes load in-process, in a subprocess and over gRPC.
-- **Restoring a dump does not pin builtin behavior.** For example, `map` and `filter` calls executed after restore now return lazy iterators, even in previously compiled functions.
-    Lists those calls produced before the dump remain lists.
+- **Restoring a dump does not pin builtin behavior.**
 
 ## Async
 

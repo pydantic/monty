@@ -4,11 +4,11 @@ import { test } from 'vitest'
 
 test('MontyInstrumentation accepts SDK providers', () => {
   runTelemetryChild(`
-    import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
+    import { TracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace'
     import { Monty, MontyInstrumentation } from ${JSON.stringify(new URL('../dist/node.js', import.meta.url).href)}
 
     const exporter = new InMemorySpanExporter()
-    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] })
+    const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] })
     const instrumentation = new MontyInstrumentation({ logs: false, metrics: false })
     instrumentation.setTracerProvider(provider)
     const pool = await Monty.create()
@@ -30,12 +30,12 @@ test('snapshot calls use the active app span', () => {
   runTelemetryChild(`
     import { context, ROOT_CONTEXT, trace } from '@opentelemetry/api'
     import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
-    import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
+    import { TracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace'
     import { flushTelemetry, instrumentTelemetry, Monty } from ${JSON.stringify(new URL('../dist/node.js', import.meta.url).href)}
 
     context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())
     const exporter = new InMemorySpanExporter()
-    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] })
+    const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] })
     const tracer = provider.getTracer('test')
     instrumentTelemetry({ tracer })
     const withSpan = async (name, run) => {
@@ -85,11 +85,11 @@ test('a second MontyInstrumentation is rejected', () => {
 
 test('disable stops telemetry from an active session', () => {
   runTelemetryChild(`
-    import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
+    import { TracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace'
     import { Monty, MontyInstrumentation } from ${JSON.stringify(new URL('../dist/node.js', import.meta.url).href)}
 
     const exporter = new InMemorySpanExporter()
-    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] })
+    const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] })
     const instrumentation = new MontyInstrumentation({ logs: false, metrics: false })
     instrumentation.setTracerProvider(provider)
     const pool = await Monty.create()
@@ -109,11 +109,11 @@ test('disable stops telemetry from an active session', () => {
 
 test('concurrent checkouts deliver complete span trees', () => {
   runTelemetryChild(`
-    import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
+    import { TracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace'
     import { flushTelemetry, instrumentTelemetry, Monty } from ${JSON.stringify(new URL('../dist/node.js', import.meta.url).href)}
 
     const exporter = new InMemorySpanExporter()
-    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] })
+    const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] })
     instrumentTelemetry({ tracer: provider.getTracer('test') })
     const pool = await Monty.create({ minProcesses: 2, maxProcesses: 2 })
     await Promise.all([1, 2].map(async (value) => {
@@ -133,7 +133,7 @@ test('concurrent checkouts deliver complete span trees', () => {
 
 test('host sampling can reject one child without disabling its root', () => {
   runTelemetryChild(`
-    import { BasicTracerProvider, InMemorySpanExporter, SamplingDecision, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
+    import { TracerProvider, InMemorySpanExporter, SamplingDecision, SimpleSpanProcessor } from '@opentelemetry/sdk-trace'
     import { flushTelemetry, instrumentTelemetry, Monty } from ${JSON.stringify(new URL('../dist/node.js', import.meta.url).href)}
 
     let rejected = false
@@ -148,9 +148,9 @@ test('host sampling can reject one child without disabling its root', () => {
       toString() { return 'RejectFirstRun' },
     }
     const exporter = new InMemorySpanExporter()
-    const provider = new BasicTracerProvider({
+    const provider = new TracerProvider({
       sampler,
-      spanProcessors: [new SimpleSpanProcessor(exporter)],
+      spanProcessors: [new SimpleSpanProcessor({ exporter })],
     })
     instrumentTelemetry({ tracer: provider.getTracer('test') })
     const pool = await Monty.create()
@@ -170,11 +170,11 @@ test('host sampling can reject one child without disabling its root', () => {
 
 test('logging failure does not disable tracing', () => {
   runTelemetryChild(`
-    import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
+    import { TracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace'
     import { flushTelemetry, instrumentTelemetry, Monty } from ${JSON.stringify(new URL('../dist/node.js', import.meta.url).href)}
 
     const exporter = new InMemorySpanExporter()
-    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] })
+    const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] })
     instrumentTelemetry({
       tracer: provider.getTracer('test'),
       logger: { emit() { throw new Error('logging failed') }, enabled() { return true } },
@@ -195,11 +195,11 @@ test('logging failure does not disable tracing', () => {
 
 test('metric failure does not disable tracing', () => {
   runTelemetryChild(`
-    import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
+    import { TracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace'
     import { flushTelemetry, instrumentTelemetry, Monty } from ${JSON.stringify(new URL('../dist/node.js', import.meta.url).href)}
 
     const exporter = new InMemorySpanExporter()
-    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] })
+    const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] })
     const broken = { add() { throw new Error('metrics failed') }, record() { throw new Error('metrics failed') } }
     instrumentTelemetry({
       tracer: provider.getTracer('test'),

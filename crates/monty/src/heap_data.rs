@@ -17,12 +17,12 @@ use crate::{
     },
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcTypeExt, RunResult, SimpleException},
+    exception_private::{ExcTypeExt, ExceptionValue, RunResult},
     hash::HashValue,
     heap::{HeapId, HeapItem, HeapObjectRead},
     intern::FunctionId,
-    types::{LazyHeapSet, LongInt, PyTrait, Type, TypeRef},
-    value::{EitherStr, Value},
+    types::{LazyHeapSet, LongInt, PyTrait, Type, TypeRef, str::PyStr},
+    value::Value,
 };
 
 macro_rules! heap_storage_type {
@@ -45,6 +45,7 @@ macro_rules! heap_payloads {
             Str(inline $crate::types::HeapStr),
             #[serde(rename = "B")]
             Bytes(inline $crate::types::Bytes),
+            ByteArray(inline $crate::types::ByteArray),
             #[serde(rename = "L")]
             List(inline $crate::types::List),
             /// `collections.deque` — a double-ended queue with an optional `maxlen`.
@@ -78,7 +79,7 @@ macro_rules! heap_payloads {
             Slice(inline $crate::types::Slice),
             /// An exception instance such as `ValueError('message')`.
             #[serde(rename = "X")]
-            Exception(inline $crate::exception_private::SimpleException),
+            Exception(inline $crate::exception_private::ExceptionValue),
             /// A host-backed class instance (the heap form of the wire `ClassInstance`).
             HostClass(boxed $crate::types::HostClass),
             /// The lightweight type object `type(x)` materializes for a `HostClass`
@@ -91,6 +92,10 @@ macro_rules! heap_payloads {
             /// An instance of a user-defined class.
             #[serde(rename = "I")]
             Instance(boxed $crate::types::Instance),
+            /// An instance of the native `object` type.
+            Object(inline $crate::builtins::object::Object),
+            /// A builtin property, classmethod or staticmethod.
+            BuiltinDescriptor(boxed $crate::types::BuiltinDescriptor),
             /// A method bound to an instance.
             #[serde(rename = "M")]
             BoundMethod(inline $crate::types::BoundMethod),
@@ -121,10 +126,14 @@ macro_rules! heap_payloads {
             DictValueIterator(inline $crate::types::DictValueIterator),
             /// A `set_iterator` object.
             SetIterator(inline $crate::types::SetIterator),
+            /// Indexes a user sequence until exhaustion.
+            SequenceIterator(inline $crate::types::iter::SequenceIterator),
             /// A `callable_iterator` object from `iter(callable, sentinel)`.
             CallableIterator(inline $crate::types::callable_iterator::CallableIterator),
             /// A lazy `map` or `filter`, retaining its callback and source iterators.
             MapFilter(boxed $crate::types::map_filter::MapFilter),
+            /// A generator object, holding its paused frame between yields.
+            Generator(boxed $crate::bytecode::Generator),
             /// An arbitrary-precision integer used when a Python `int` does not fit in `i64`.
             #[serde(rename = "G")]
             LongInt(inline $crate::types::LongInt),
@@ -148,6 +157,10 @@ macro_rules! heap_payloads {
             Path(inline $crate::types::Path),
             /// A path-backed file object returned by `open()`.
             OpenFile(boxed $crate::types::OpenFile),
+            /// An `io.StringIO` in-memory text stream.
+            StringIo(boxed $crate::types::io::StringIo),
+            /// An `io.BytesIO` in-memory binary stream.
+            BytesIo(boxed $crate::types::io::BytesIo),
             /// A compiled regular-expression pattern.
             RePattern(boxed $crate::types::RePattern),
             /// A regular-expression match result.
@@ -176,6 +189,8 @@ macro_rules! heap_payloads {
             Union(inline $crate::types::Union),
             /// An `annotationlib.ForwardRef`, also the stringifier a `FORWARDREF` evaluation composes.
             ForwardRef(boxed $crate::types::ForwardRef),
+            /// A `pydantic.TypeAdapter` and its validator arena.
+            TypeAdapter(boxed $crate::types::TypeAdapter),
             /// A `random.Random` generator instance.
             Random(boxed $crate::types::Random),
             /// A `functools.lru_cache` / `functools.cache` wrapper.
@@ -194,6 +209,8 @@ macro_rules! heap_payloads {
             DecimalSignalDict(inline $crate::types::decimal::py_context::SignalDict),
             /// The manager `decimal.localcontext()` returns.
             DecimalContextManager(inline $crate::types::decimal::py_context::ContextManager),
+            /// A `super` proxy into a receiver's method resolution order.
+            Super(inline $crate::types::super_::Super),
         }
     };
 }
@@ -234,8 +251,8 @@ impl HeapData {
     /// Returns whether this heap data type can participate in reference cycles.
     ///
     /// Only container types that can hold references to other heap objects need to be
-    /// tracked for GC purposes. Leaf types like Str, Bytes, Range, and Exception cannot
-    /// form cycles and should not count toward the GC allocation threshold.
+    /// tracked for GC purposes. Leaf types like Str, Bytes, Range, and most exceptions
+    /// cannot form cycles and should not count toward the GC allocation threshold.
     ///
     /// This optimization allows programs that allocate many leaf objects (like strings)
     /// to avoid triggering unnecessary GC cycles.
@@ -244,6 +261,8 @@ impl HeapData {
     #[inline]
     pub(crate) fn is_gc_tracked(&self) -> bool {
         match self {
+            // Tracked only when it owns a `StopIteration` value; a chained exception that owns one is tracked itself.
+            Self::Exception(exception) => exception.value.is_some(),
             Self::Itertools(iter) => iter.is_gc_tracked(),
             Self::DirScan(scan) => scan.is_gc_tracked(),
             Self::List(_)
@@ -264,7 +283,9 @@ impl HeapData {
             | Self::HostClassType(_)
             | Self::Class(_)
             | Self::Instance(_)
+            | Self::BuiltinDescriptor(_)
             | Self::BoundMethod(_)
+            | Self::Super(_)
             | Self::DataclassField(_)
             | Self::DataclassMethod(_)
             | Self::ListIterator(_)
@@ -274,8 +295,10 @@ impl HeapData {
             | Self::DictItemIterator(_)
             | Self::DictValueIterator(_)
             | Self::SetIterator(_)
+            | Self::SequenceIterator(_)
             | Self::CallableIterator(_)
             | Self::MapFilter(_)
+            | Self::Generator(_)
             | Self::Module(_)
             | Self::Coroutine(_)
             | Self::GatherFuture(_)
@@ -286,15 +309,17 @@ impl HeapData {
             | Self::GenericAlias(_)
             | Self::Union(_)
             | Self::ForwardRef(_)
+            | Self::TypeAdapter(_)
             | Self::LruCache(_)
             | Self::Csv(_) => true,
             // Leaf types, plus iterators whose heap refs only point at leaves and so
             // cannot close a cycle. Move one up if it gains a container-valued field.
             Self::Str(_)
+            | Self::ByteArray(_)
             | Self::Bytes(_)
             | Self::Range(_)
             | Self::Slice(_)
-            | Self::Exception(_)
+            | Self::Object(_)
             | Self::DataclassParams(_)
             | Self::StringIterator(_)
             | Self::BytesIterator(_)
@@ -303,6 +328,8 @@ impl HeapData {
             | Self::Complex(_)
             | Self::Path(_)
             | Self::OpenFile(_)
+            | Self::StringIo(_)
+            | Self::BytesIo(_)
             | Self::RePattern(_)
             | Self::ReMatch(_)
             | Self::ExtFunction(_)
@@ -323,16 +350,19 @@ impl HeapData {
 
     /// Whether calling a `Ref` to this heap data would succeed at dispatch.
     ///
-    /// A conservative subset of the types overriding [`PyTrait::py_call`]: it
-    /// is what `partial()` and friends screen a callable argument with, and it
-    /// has never admitted `HostClassType` or `NamedTupleClass`, both of which
-    /// dispatch perfectly well. Widening it changes what those builtins accept,
-    /// so it is not simply the list of `py_call` overrides.
+    /// Matches heap types that override [`PyTrait::py_call`] to provide call
+    /// semantics: functions, closures, class objects (`Class`, `NamedTupleClass`,
+    /// `HostClassType`), bound methods, dataclass methods, partials, and generic aliases.
     #[must_use]
     pub(crate) fn is_callable(&self) -> bool {
+        if let Self::BuiltinDescriptor(d) = self {
+            return d.kind() == Type::StaticMethod;
+        }
         matches!(
             self,
             Self::Class(_)
+                | Self::NamedTupleClass(_)
+                | Self::HostClassType(_)
                 | Self::BoundMethod(_)
                 | Self::DataclassMethod(_)
                 | Self::Closure(_)
@@ -354,6 +384,7 @@ impl HeapData {
         TypeRef::Native(match self {
             Self::Str(_) => Type::Str,
             Self::Bytes(_) => Type::Bytes,
+            Self::ByteArray(_) => Type::ByteArray,
             Self::List(_) => Type::List,
             Self::Deque(_) => Type::Deque,
             Self::Tuple(_) | Self::NamedTuple(_) => Type::Tuple,
@@ -365,6 +396,7 @@ impl HeapData {
             Self::GenericAlias(_) => Type::GenericAlias,
             Self::Union(_) => Type::Union,
             Self::ForwardRef(_) => Type::ForwardRef,
+            Self::TypeAdapter(_) => Type::TypeAdapter,
             Self::LruCache(_) => Type::LruCacheWrapper,
             Self::DictKeysView(_) => Type::DictKeys,
             Self::DictItemsView(_) => Type::DictItems,
@@ -379,9 +411,12 @@ impl HeapData {
             // An instance's type is its class object.
             Self::HostClass(instance) => return TypeRef::Class(instance.class_id()),
             Self::Instance(instance) => return TypeRef::Class(instance.class()),
-            // A class object's type is `type`.
-            Self::HostClassType(_) | Self::Class(_) => Type::Type,
-            Self::BoundMethod(_) => Type::Function,
+            Self::Object(_) => Type::Object,
+            Self::Class(class) => return class.metaclass(),
+            Self::HostClassType(_) => Type::Type,
+            Self::BuiltinDescriptor(d) => d.kind(),
+            Self::BoundMethod(method) => method.kind(),
+            Self::Super(_) => Type::Super,
             Self::DataclassField(_) => Type::DataclassField,
             Self::DataclassMethod(_) => Type::Function,
             Self::DataclassParams(_) => Type::DataclassParams,
@@ -393,6 +428,8 @@ impl HeapData {
             Self::WaitFuture(_) => Type::Coroutine,
             Self::Path(_) => Type::Path,
             Self::OpenFile(file) => file.file_type(),
+            Self::StringIo(_) => Type::StringIo,
+            Self::BytesIo(_) => Type::BytesIo,
             Self::RePattern(_) => Type::RePattern,
             Self::ReMatch(_) => Type::ReMatch,
             Self::Date(_) => Type::Date,
@@ -404,14 +441,16 @@ impl HeapData {
             Self::DequeIterator(_) => Type::DequeIterator,
             Self::TupleIterator(_) => Type::TupleIterator,
             Self::StringIterator(iter) => iter.py_type(),
-            Self::BytesIterator(_) => Type::BytesIterator,
+            Self::BytesIterator(iterator) => iterator.py_type(),
             Self::RangeIterator(_) => Type::RangeIterator,
             Self::DictKeyIterator(_) => Type::DictKeyIterator,
             Self::DictItemIterator(_) => Type::DictItemIterator,
             Self::DictValueIterator(_) => Type::DictValueIterator,
             Self::SetIterator(_) => Type::SetIterator,
+            Self::SequenceIterator(_) => Type::SequenceIterator,
             Self::CallableIterator(_) => Type::CallableIterator,
             Self::MapFilter(iter) => iter.py_type(),
+            Self::Generator(_) => Type::WalkGenerator,
             Self::Itertools(i) => i.py_type(),
             Self::DirScan(scan) => scan.py_type(),
             Self::Csv(csv) => csv.py_type(),
@@ -530,13 +569,18 @@ fn call_def(
     vm.call_def_function(func_id, cells, defaults, globals, args)
 }
 
+/// Clones `defaults` only when `attr` is `"__defaults__"` or `"__kwdefaults__"`.
+fn clone_defaults_for_attr(defaults: &[Value], attr: &str, vm: &VM<'_>) -> Vec<Value> {
+    if matches!(attr, "__defaults__" | "__kwdefaults__") {
+        defaults.iter().map(|v| v.clone_with_heap(vm)).collect()
+    } else {
+        Vec::new()
+    }
+}
+
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Closure> {
     fn py_type(&self, _: &VM<'h>) -> TypeRef {
         Type::Function.into()
-    }
-
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
     }
 
     /// Two closures over the same `def` are equal only if they captured the
@@ -557,10 +601,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Closure> {
         Ok(Some(hash_func_id(self.get(vm.heap).func_id)))
     }
 
-    fn py_bool(&self, _: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
         let func_id = self.get(vm.heap).func_id;
         Ok(vm.interns.get_function(func_id).py_repr_fmt(f, vm.interns, 0)?)
@@ -573,27 +613,27 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Closure> {
         call_def(func_id, &cells, defaults, globals, args, vm)
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let closure = self.get(vm.heap);
         let (func_id, globals) = (closure.func_id, closure.globals);
-        annotations::function_getattr(func_id, globals, attr.as_str(vm.interns), vm).transpose()
+        let defaults = clone_defaults_for_attr(&closure.defaults, attr.as_str(vm), vm);
+        defer_drop!(defaults, vm);
+        annotations::function_getattr(func_id, globals, defaults, attr, vm).transpose()
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         let closure = self.get(vm.heap);
         let (func_id, globals) = (closure.func_id, closure.globals);
-        annotations::function_call_attr(func_id, globals, attr.as_str(vm.interns), args, vm)
-            .unwrap_or_else(|| Err(ExcType::attribute_error("function", attr.as_str(vm.interns))))
+        let defaults = clone_defaults_for_attr(&closure.defaults, attr.as_str(vm), vm);
+        defer_drop!(defaults, vm);
+        annotations::function_call_attr(func_id, globals, defaults, attr, args, vm)
+            .unwrap_or_else(|| Err(ExcType::attribute_error("function", attr.as_str(vm))))
     }
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, FunctionDefaults> {
     fn py_type(&self, _: &VM<'h>) -> TypeRef {
         Type::Function.into()
-    }
-
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
     }
 
     /// Equal when they decorate the same `def`: with no captured scope, the
@@ -609,10 +649,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FunctionDefaults> {
         Ok(Some(hash_func_id(self.get(vm.heap).func_id)))
     }
 
-    fn py_bool(&self, _: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
         let func_id = self.get(vm.heap).func_id;
         Ok(vm.interns.get_function(func_id).py_repr_fmt(f, vm.interns, 0)?)
@@ -625,17 +661,21 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FunctionDefaults> {
         call_def(func_id, &[], defaults, globals, args, vm)
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let function = self.get(vm.heap);
         let (func_id, globals) = (function.func_id, function.globals);
-        annotations::function_getattr(func_id, globals, attr.as_str(vm.interns), vm).transpose()
+        let defaults = clone_defaults_for_attr(&function.defaults, attr.as_str(vm), vm);
+        defer_drop!(defaults, vm);
+        annotations::function_getattr(func_id, globals, defaults, attr, vm).transpose()
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         let function = self.get(vm.heap);
         let (func_id, globals) = (function.func_id, function.globals);
-        annotations::function_call_attr(func_id, globals, attr.as_str(vm.interns), args, vm)
-            .unwrap_or_else(|| Err(ExcType::attribute_error("function", attr.as_str(vm.interns))))
+        let defaults = clone_defaults_for_attr(&function.defaults, attr.as_str(vm), vm);
+        defer_drop!(defaults, vm);
+        annotations::function_call_attr(func_id, globals, defaults, attr, args, vm)
+            .unwrap_or_else(|| Err(ExcType::attribute_error("function", attr.as_str(vm))))
     }
 }
 
@@ -646,11 +686,13 @@ fn hash_func_id(func_id: FunctionId) -> HashValue {
     HashValue::new(hasher.finish())
 }
 
-impl HeapItem for SimpleException {
+impl HeapItem for ExceptionValue {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
-        // Only the chain holds references; they are always exceptions, so an
-        // exception still cannot reach a container and stays a GC leaf.
+        // The chain only holds exceptions; a `StopIteration` value can be anything.
         stack.extend(self.owned_chain_ids());
+        if let Some(value) = &mut self.value {
+            value.py_dec_ref_ids(stack);
+        }
     }
 }
 

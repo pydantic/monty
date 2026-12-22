@@ -61,12 +61,16 @@ Off Linux a CPU-mode `ResourceTracker` charges elapsed time instead, so check it
 CPU-mode [`PoolConfig::subprocess`](../api/rust/monty-pool.md#poolconfig) pools independently measure child process CPU.
 They require a finite `PoolConfig::request_timeout` as a wall deadline.
 Remote deployments enable CPU enforcement in the server's local subprocess pool; remote clients adopt its clock.
-See [resource limits](../resource-limits.md#time) for platform support, sampling, fallback, and snapshot compatibility.
+See [the CPU execution clock](../resource-limits.md#cpu-execution-clock) for platform support, fallback and snapshot compatibility.
 
 A Monty process can never be made fully crash-proof against memory errors — a stack-overflow abort or an allocator abort
 takes the whole process down.
 That is the entire reason `monty-pool` exists: the crash kills a worker, the pool notices and replaces it, and your
 process is untouched.
+
+A pool session starts with an [import prelude](../limitations/modules.md#import-prelude) that loads common modules
+such as `json` on first use, unless `ReplConfig::import_prelude` is false.
+The in-process interpreter runs no prelude.
 
 ## Running untrusted code with `monty-pool`
 
@@ -159,7 +163,7 @@ A suspension the server named a span for carries it as `traceparent` on the `Tur
 
 [`Checkout::dump`](../api/rust/monty-pool.md#checkout) and [`Checkout::restore`](../api/rust/monty-pool.md#checkout) snapshot and restore a session, including onto a different worker or machine.
 Restore only unmodified snapshots whose provenance and integrity the caller has established;
-see [snapshot security](../security.md#deserializing-snapshots).
+see [snapshot security](../security/architecture.md#deserializing-snapshots).
 
 ### What the pool adds over in-process execution
 
@@ -220,7 +224,7 @@ finds none dials for itself.
 The pool calls `pre_warm_metadata` for each one it dials, and a checkout takes one only if it was dialed with that
 checkout's `CheckoutOptions::metadata`; otherwise it closes the ready sessions unused and dials for itself.
 Leave `pre_warm` at 0 when one pool's checkouts send different metadata, such as per-user credentials.
-See [the security model](../security.md#remote-workers) before using it.
+See [the security model](../security/architecture.md#remote-workers) before using it.
 
 ### Host decode budget
 
@@ -260,7 +264,16 @@ Errors come back as [`MontyException`](../api/rust/monty-types.md#montyexception
 [`PrintWriter`](../api/rust/monty-types.md#printwriter) controls where `print()` output goes: `Stdout`, `Disabled`, or collected — into a `String`, or into a
 `CollectedStreams` buffer whose `entries()` label each run `stdout` or `stderr`.
 
+The built-in `errno` module is available without an import handler and uses Linux error numbers on every host.
+`from errno import ENOENT, errorcode` provides the constant and its reverse name, `errorcode[ENOENT] == 'ENOENT'`.
+See [errno limitations](../limitations/errno.md) for differences from host CPython.
+
 ### Resource limits
+
+For in-process use, add `monty-alloc` as a dependency if you plan to set `max_memory`.
+Before running with a memory budget, follow the [`monty-alloc` setup example](https://docs.rs/monty-alloc/latest/monty_alloc/#monty-alloc) to install the global allocator and arm its hard ceiling.
+
+This example sets a feed time limit and leaves the other settings at their defaults:
 
 ```rust
 use std::time::Duration;
@@ -269,7 +282,6 @@ use monty::MontyRun;
 use monty_types::{CompileOptions, PrintWriter, ResourceLimits, ResourceTracker};
 
 let limits = ResourceLimits {
-    max_memory: Some(10 * 1024 * 1024),
     max_feed_duration: Some(Duration::from_millis(20)),
     ..ResourceLimits::default()
 };
@@ -333,7 +345,7 @@ let result = runner.run(vec![], ResourceTracker::default(), PrintWriter::Stdout)
 assert_eq!(result, MontyObject::tuple([MontyObject::int(2023), MontyObject::float(0.6394267984578837)]));
 ```
 
-Every pool session takes the same struct as `ReplConfig::os_policy` (see [the clock](../security.md#the-clock)).
+Every pool session takes the same struct as `ReplConfig::os_policy` (see [the clock](../security/architecture.md#the-clock)).
 A loaded dump keeps the policy it was taken under; call `MontyRepl::set_os_policy`, or `ReplProgress::set_os_policy`
 for a suspended dump, to apply your own, as pool workers do with the restoring checkout's policy.
 `os.urandom()` is the one call with no in-process answer: under `run` it raises `NotImplementedError`, under `start`
@@ -409,9 +421,12 @@ in-process, [`OsCall::resume`](../api/rust/monty.md#oscall) with
 A future answer raises `RuntimeError` at the `import`.
 Before type checking, `OsFunctionCall::ImportStubs` requests imported host modules the session has not asked about.
 Answer with a dict of [`ModuleStub`](../api/rust/monty-types.md#modulestub) names to `.pyi` sources,
-using `None` for missing stubs, or `NotHandled` for no stubs.
+using `None` for a host module without a stub, omitting unserved names, or returning `NotHandled` if none are served.
 The pool and worker enforce the [import-stub storage budget](../resource-limits.md#import-stubs).
 The session retains these stubs in its dumps.
+For a type-checked feed with mounts, `import_stubs` can instead ask for one module by name and search path (`OsFunctionCall::ImportTypeFile`).
+Read [`ImportArgs::candidates_with_stubs(true)`](../api/rust/monty-types.md#importargs) in order through [`Checkout::read_from_mounts`](../api/rust/monty-pool.md#checkout).
+Answer with the first `ModuleFile`, the first read `Error`, or `NotFound` if all candidates miss.
 
 [`FunctionCall`](../api/rust/monty.md#functioncall), [`OsCall`](../api/rust/monty.md#oscall), [`NameLookup`](../api/rust/monty.md#namelookup) and [`ResolveFutures`](../api/rust/monty.md#resolvefutures) expose `abort`, which raises a host-supplied
 [`MontyException`](../api/rust/monty-types.md#montyexception) uncatchably at the suspension point and unwinds the run with a traceback.
@@ -425,7 +440,7 @@ The free function `monty::dump` serializes a session — idle between feeds ([`S
 [`Dump::load`](../api/rust/monty.md#dump) restores it, in the same process or a different one.
 Both this method and direct serde deserialization require unmodified bytes from a trusted, compatible Monty producer.
 The caller must establish provenance and integrity; invalid snapshots have no correctness or availability guarantees.
-See [snapshot security](../security.md#deserializing-snapshots).
+See [snapshot security](../security/architecture.md#deserializing-snapshots).
 
 ```rust
 use monty::{Dump, MontyRepl, Session, SessionRef, dump};

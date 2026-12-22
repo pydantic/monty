@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     error::Error,
     fmt::{self, Display},
     str::FromStr,
@@ -7,6 +8,8 @@ use std::{
 pub use ruff_python_stdlib::identifiers::is_identifier;
 use serde::{Deserialize, Serialize};
 use strum::VariantNames;
+
+use crate::import::ModuleFile;
 
 /// How type-check diagnostics are rendered into text.
 ///
@@ -100,6 +103,15 @@ pub struct TypeCheckState {
     /// Modules already requested from the host, including modules without stubs, to avoid asking twice.
     #[serde(default)]
     pub asked_modules: Vec<String>,
+    /// Host modules named in stub replies, including those offered without stubs.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub offered_modules: BTreeSet<String>,
+    /// File sources used for the current check, to verify first loads during execution.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_module_files: BTreeMap<String, ModuleFile>,
+    /// Mounted stubs and source files retained for later inference.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cached_type_files: BTreeMap<String, ModuleFile>,
 }
 
 /// A host module's `.pyi`, written as a module or package tree for the type checker.
@@ -194,16 +206,50 @@ impl Display for ModuleStubError {
 
 impl Error for ModuleStubError {}
 
+/// Modules a session's import prelude binds with `lazy import`, so each loads on first use of its name.
+/// Every entry is in [`SANDBOX_MODULE_NAMES`], so a prelude import never reaches the host.
+pub const IMPORT_PRELUDE_MODULES: &[&str] = &[
+    "asyncio",
+    "base64",
+    "bisect",
+    "collections",
+    "copy",
+    "csv",
+    "dataclasses",
+    "datetime",
+    "decimal",
+    "functools",
+    "hashlib",
+    "heapq",
+    "io",
+    "itertools",
+    "json",
+    "math",
+    "os",
+    "random",
+    "re",
+    "statistics",
+    "textwrap",
+    "time",
+    "typing",
+];
+
 /// Module names reserved by the sandbox, excluding the dotted name `os.path`.
 /// Imports of these names never reach the host, even when the runtime does not provide the module.
 /// Keep in sync with the runtime's `StandardLib` and the vendored modules in `crates/monty/stdlib/vendor.toml`.
 pub const SANDBOX_MODULE_NAMES: &[&str] = &[
+    "_heapq",
+    "_io",
+    "_markupbase",
+    "_operator",
     "_stat",
     "annotationlib",
+    "ast",
     "asyncio",
     "base64",
     "binascii",
     "bisect",
+    "builtins",
     "collections",
     "colorsys",
     "copy",
@@ -211,25 +257,38 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "dataclasses",
     "datetime",
     "decimal",
+    "difflib",
+    "errno",
     "fnmatch",
     "functools",
     "gc",
     "hashlib",
+    "heapq",
+    "html",
+    "io",
     "itertools",
     "json",
     "keyword",
     "math",
+    "operator",
     "os",
     "pathlib",
     "posixpath",
+    "pydantic",
+    "quopri",
     "random",
     "re",
+    "shlex",
     "stat",
     "statistics",
+    "string",
     "sys",
     "textwrap",
+    "this",
     "time",
+    "token",
     "tomllib",
+    "types",
     "typing",
     "unicodedata",
 ];
@@ -241,14 +300,10 @@ pub const CHECKER_MODULE_NAMES: &[&str] = &[
     "__future__",
     "__main__",
     "_collections_abc",
-    "_io",
     "_typeshed",
     "abc",
-    "builtins",
     "enum",
     "genericpath",
-    "io",
     "ty_extensions",
-    "types",
     "typing_extensions",
 ];

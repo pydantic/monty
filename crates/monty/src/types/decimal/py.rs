@@ -9,11 +9,11 @@
 
 use std::{array, borrow::Cow, cmp::Ordering, fmt::Write, mem};
 
+use monty_macros::pyattrs;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{Pow, ToPrimitive, Zero};
-use smallvec::smallvec;
-use strum::{EnumString, IntoStaticStr};
+use strum::IntoStaticStr;
 
 use super::{
     Coeff, Ctx, Decimal, Special,
@@ -23,18 +23,17 @@ use super::{
 };
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::{CallResult, VM},
+    comparison::RichCompareOp,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    expressions::CmpOperator,
     hash::{HashValue, hash_f64, hash_python_long_int, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead},
     intern::StaticStrings,
+    py_attrs::PyAttrs,
     py_value::PyValue,
     types::{
-        CmpOrder, Complex, LazyHeapSet, LongInt, NamedTuple, PyTrait, Type, TypeRef, allocate_string,
-        sequence::SequenceItems, str::allocate_string_no_interning, tuple::allocate_tuple,
+        Complex, LazyHeapSet, LongInt, NamedTuple, PyTrait, Tuple, Type, TypeRef, sequence::SequenceItems, str::PyStr,
     },
     value::{EitherStr, Value},
 };
@@ -44,21 +43,10 @@ pub(crate) fn decimal_value(decimal: Decimal, vm: &VM<'_>) -> Value {
     Value::allocate(decimal, vm.heap)
 }
 
-/// The `Decimal` a value refers to, if it is one.
-pub(crate) fn as_decimal<'a>(value: &Value, vm: &'a VM<'_>) -> Option<&'a Decimal> {
-    match value {
-        Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::Decimal(decimal) => Some(decimal),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// Converts an operand as the arithmetic operators do: a `Decimal` as is, an `int`
 /// (or `bool`) exactly, anything else `None` for `NotImplemented`.
 fn implicit<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<Option<Cow<'a, Decimal>>> {
-    if let Some(decimal) = as_decimal(value, vm) {
+    if let Some(decimal) = value.get_as::<Decimal>(vm.heap) {
         return Ok(Some(Cow::Borrowed(decimal)));
     }
     Ok(match value.py_value(vm) {
@@ -90,8 +78,8 @@ fn context_arg(value: &Value, vm: &mut VM<'_>) -> RunResult<HeapId> {
 /// Parses a `ROUND_*` string argument.
 pub(crate) fn rounding_arg(value: &Value, vm: &VM<'_>) -> RunResult<Rounding> {
     value
-        .as_either_str(vm.heap)
-        .and_then(|name| Rounding::from_name(name.as_str(vm.interns)))
+        .as_str(vm)
+        .and_then(Rounding::from_name)
         .ok_or_else(ExcType::decimal_invalid_rounding)
 }
 
@@ -116,7 +104,7 @@ pub(crate) fn with_ctx<'h, T>(
     let settings = settings_of(vm, ctx_id);
     let (result, status) = {
         let shared: &VM<'h> = vm;
-        let mut ctx = Ctx::new(settings, &shared.heap.tracker);
+        let mut ctx = Ctx::new(settings, shared.heap.tracker());
         let result = op(&mut ctx, shared);
         (result, ctx.status)
     };
@@ -152,6 +140,14 @@ fn binary_operator(
     Ok(Some(decimal_value(result, vm)))
 }
 
+/// Borrow a native decimal without numeric coercion during validation.
+pub(crate) fn as_decimal<'a>(value: &Value, vm: &'a VM<'_>) -> Option<&'a Decimal> {
+    match vm.heap.get(value.ref_id()?) {
+        HeapData::Decimal(decimal) => Some(decimal),
+        _ => None,
+    }
+}
+
 /// The `Decimal` stored at `id`.
 fn decimal_at<'a>(vm: &'a VM<'_>, id: HeapId) -> &'a Decimal {
     match vm.heap.get(id) {
@@ -166,7 +162,7 @@ fn decimal_at<'a>(vm: &'a VM<'_>, id: HeapId) -> &'a Decimal {
 
 /// Arguments of `decimal.Decimal(value='0', context=None)`.
 #[derive(FromArgs)]
-#[from_args(name = "Decimal", style = c)]
+#[from_args(name = "Decimal", style = c_named)]
 struct DecimalArgs {
     /// `Undefined` stands for the omitted argument, `Decimal()` being `Decimal('0')`.
     #[from_args(default = Value::Undefined)]
@@ -191,7 +187,7 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     if matches!(value, Value::Undefined) {
         return Ok(decimal_value(Decimal::zero(false, 0), vm));
     }
-    if as_decimal(&value, vm).is_some() {
+    if value.get_as::<Decimal>(vm.heap).is_some() {
         return Ok(value);
     }
     defer_drop!(value, vm);
@@ -201,11 +197,11 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// Converts any value `Decimal()` accepts, raising conversion conditions on `ctx_id`.
 fn construct(value: &Value, ctx_id: HeapId, vm: &mut VM<'_>) -> RunResult<Decimal> {
-    if let Some(decimal) = as_decimal(value, vm) {
+    if let Some(decimal) = value.get_as::<Decimal>(vm.heap) {
         return Ok(decimal.clone());
     }
-    if let Some(text) = value.as_either_str(vm.heap) {
-        let parsed = parse::parse_str(text.as_str(vm.interns))?;
+    if let Some(text) = value.as_str(vm) {
+        let parsed = parse::parse_str(text)?;
         return match parsed {
             Ok(decimal) => Ok(decimal),
             Err(condition) => with_ctx(vm, ctx_id, |ctx, _| Ok(ctx.invalid(condition))),
@@ -252,8 +248,8 @@ fn from_tuple(value: &Value, ctx_id: HeapId, vm: &mut VM<'_>) -> RunResult<Decim
         }
     }
     parse::check_digit_count(coeff.len())?;
-    if let Some(text) = exponent.as_either_str(vm.heap) {
-        return match text.as_str(vm.interns) {
+    if let Some(text) = exponent.as_str(vm) {
+        return match text {
             "F" => Ok(Decimal::infinity(sign)),
             "n" => Ok(Decimal::special_nan(
                 sign,
@@ -286,29 +282,6 @@ fn from_tuple(value: &Value, ctx_id: HeapId, vm: &mut VM<'_>) -> RunResult<Decim
     }
 }
 
-/// `Decimal.from_number(...)` and `Decimal.from_float(...)`.
-pub(crate) fn class_method(
-    attr: &EitherStr,
-    args: ArgValues,
-    vm: &mut VM<'_>,
-) -> Result<RunResult<CallResult>, ArgValues> {
-    if attr.static_string(vm.interns) == Some(StaticStrings::FromNumber) {
-        Ok(class_from_number(vm, args).map(CallResult::Value))
-    } else if attr.as_str(vm.interns) == "from_float" {
-        Ok(class_from_float(vm, args).map(CallResult::Value))
-    } else {
-        Err(args)
-    }
-}
-
-/// `Decimal.from_float(f)`: exact; an `int` is accepted too.
-pub(crate) fn class_from_float(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args.get_one_arg("Decimal.from_float", vm.heap)?;
-    defer_drop!(value, vm);
-    let decimal = from_float_arg(value, vm)?;
-    Ok(decimal_value(decimal, vm))
-}
-
 /// The conversion behind `from_float` and `create_decimal_from_float`.
 fn from_float_arg(value: &Value, vm: &VM<'_>) -> RunResult<Decimal> {
     match value.py_value(vm) {
@@ -317,20 +290,6 @@ fn from_float_arg(value: &Value, vm: &VM<'_>) -> RunResult<Decimal> {
         PyValue::Int(int) => int.with_value(vm, |small| Ok(Decimal::from_i64(small)), parse::from_int),
         _ => Err(ExcType::type_error("argument must be int or float")),
     }
-}
-
-/// `Decimal.from_number(number)`: an `int`, `float` or `Decimal`, exactly.
-pub(crate) fn class_from_number(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args.get_one_arg("Decimal.from_number", vm.heap)?;
-    if as_decimal(&value, vm).is_some() {
-        return Ok(value);
-    }
-    defer_drop!(value, vm);
-    let decimal = match value.py_value(vm) {
-        PyValue::Float(_) | PyValue::Int(_) | PyValue::Bool(_) => from_float_arg(value, vm)?,
-        _ => return Err(ExcType::decimal_conversion(&value.py_type_name(vm))),
-    };
-    Ok(decimal_value(decimal, vm))
 }
 
 // ============================================================================
@@ -369,7 +328,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
         let (equal, float) = {
             let shared: &VM<'h> = vm;
             let settings = settings_of(shared, ctx_id);
-            let mut ctx = Ctx::new(settings, &shared.heap.tracker);
+            let mut ctx = Ctx::new(settings, shared.heap.tracker());
             let this = decimal_at(shared, id);
             let (other, float) = comparison_operand(other, true, shared)?.expect("checked above");
             let equal = if this.check_nans(Some(&other), &mut ctx).is_some() {
@@ -394,55 +353,26 @@ impl<'h> HeapObjectRead<'h, Decimal> {
 
     /// An ordering comparison: `None` for `NotImplemented`. Any NaN operand raises
     /// `InvalidOperation` (`False` when untrapped); a float operand raises `FloatOperation`.
-    fn ordering(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(match ordering_against(self.id(), other, false, vm)? {
-            Some(CmpOrder::Ordered(ord)) => Some(match op {
-                CmpOperator::Lt => ord.is_lt(),
-                CmpOperator::LtE => ord.is_le(),
-                CmpOperator::Gt => ord.is_gt(),
-                CmpOperator::GtE => ord.is_ge(),
-                _ => unreachable!("ordering called with a non-ordering operator"),
-            }),
-            Some(_) => Some(false),
-            None => None,
+    fn ordering(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if comparison_operand(other, false, vm)?.is_none() {
+            return Ok(Value::NotImplemented);
+        }
+        let ctx_id = current_context(vm);
+        let id = self.id();
+        with_ctx(vm, ctx_id, |ctx, vm| {
+            let this = decimal_at(vm, id);
+            let (other, float) = comparison_operand(other, false, vm)?.expect("checked above");
+            if float {
+                ctx.raise(Condition::FloatOperation);
+            }
+            let ordering = if this.compare_check_nans(&other, ctx).is_some() {
+                None
+            } else {
+                Some(this.cmp_numeric(&other))
+            };
+            Ok(op.apply(ordering))
         })
     }
-}
-
-/// Orders the `Decimal` at `id` against `other` as `<` does, signalling on the current
-/// context; `reflected` reverses the result for `other < decimal`. `None` when
-/// `other` is not a number a `Decimal` compares with.
-fn ordering_against(id: HeapId, other: &Value, reflected: bool, vm: &mut VM<'_>) -> RunResult<Option<CmpOrder>> {
-    if comparison_operand(other, false, vm)?.is_none() {
-        return Ok(None);
-    }
-    let ctx_id = current_context(vm);
-    with_ctx(vm, ctx_id, |ctx, vm| {
-        let this = decimal_at(vm, id);
-        let (other, float) = comparison_operand(other, false, vm)?.expect("checked above");
-        if float {
-            ctx.raise(Condition::FloatOperation);
-        }
-        Ok(Some(if this.compare_check_nans(&other, ctx).is_some() {
-            CmpOrder::Unordered
-        } else {
-            let ord = this.cmp_numeric(&other);
-            CmpOrder::Ordered(if reflected { ord.reverse() } else { ord })
-        }))
-    })
-}
-
-/// The ordering `Value::py_cmp` uses (sorting, `min`, `max`, sequence comparison)
-/// when either operand is a `Decimal`; `None` when neither is.
-pub(crate) fn cmp_order(lhs: &Value, rhs: &Value, vm: &mut VM<'_>) -> RunResult<Option<CmpOrder>> {
-    let (id, other, reflected) = match (lhs, rhs) {
-        (Value::Ref(id), _) if matches!(vm.heap.get(*id), HeapData::Decimal(_)) => (*id, rhs, false),
-        (_, Value::Ref(id)) if matches!(vm.heap.get(*id), HeapData::Decimal(_)) => (*id, lhs, true),
-        _ => return Ok(None),
-    };
-    Ok(Some(
-        ordering_against(id, other, reflected, vm)?.unwrap_or(CmpOrder::Incomparable),
-    ))
 }
 
 /// Stores new settings on the context at `id` without checking traps.
@@ -550,24 +480,24 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Decimal> {
         Type::Decimal.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         self.rich_eq(other, vm)
     }
 
-    fn py_cmp_op(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        self.ordering(other, op, vm)
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            Ok(op.equality_result(self.rich_eq(other, vm)?))
+        } else {
+            self.ordering(other, op, vm)
+        }
     }
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         hash_decimal(self.get(vm.heap), self.id()).map(Some)
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(self.get(vm.heap).is_truthy())
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(self.get(vm.heap).is_truthy())))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -581,7 +511,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Decimal> {
         let ctx_id = current_context(vm);
         let capitals = settings_of(vm, ctx_id).capitals;
         let text = self.get(vm.heap).to_sci_string(false, capitals);
-        Ok(allocate_string(text, vm.heap))
+        Ok(Value::from_str(text, vm.heap))
     }
 
     fn py_abs_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -684,8 +614,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Decimal> {
         self.get(vm.heap).to_f64().map(Some)
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let value = match attr.as_str(vm.interns) {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        let value = match attr.as_str(vm) {
             "real" => self.clone_value(vm.heap),
             "imag" => decimal_value(Decimal::zero(false, 0), vm),
             _ => return Ok(None),
@@ -693,21 +623,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Decimal> {
         Ok(Some(CallResult::Value(value)))
     }
 
-    fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         value.drop_with(vm);
-        let name = name.as_str(vm.interns);
+        let name = name.as_str(vm);
         Err(match name {
             "real" | "imag" => ExcType::attribute_error_not_writable(name, &self.py_type_name(vm)),
             _ => ExcType::attribute_error_no_setattr(&self.py_type_name(vm), name),
         })
-    }
-
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let name = attr.as_str(vm.interns);
-        match name.parse::<DecimalMethod>() {
-            Ok(method) => self.call_method(method, args, vm).map(CallResult::Value),
-            Err(_) => Err(ExcType::attribute_error_method(Type::Decimal, attr, args, vm)),
-        }
     }
 }
 
@@ -740,8 +662,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                 this.divmod(&other, ctx)
             }
         })?;
-        let pair = smallvec![decimal_value(q, vm), decimal_value(r, vm)];
-        Ok(Some(allocate_tuple(pair, vm.heap)))
+        Ok(Some(Tuple::two([decimal_value(q, vm), decimal_value(r, vm)], vm.heap)))
     }
 
     /// `self ** other [% modulus]`, or reflected `other ** self [% modulus]`.
@@ -794,21 +715,21 @@ impl<'h> HeapObjectRead<'h, Decimal> {
 
     /// `int(d)`, `math.floor(d)` and friends: an exact integer rounded with `rounding`.
     fn to_int_value(&self, rounding: Rounding, vm: &mut VM<'h>) -> RunResult<Value> {
-        let int = self.get(vm.heap).to_integer(rounding, &vm.heap.tracker)?;
+        let int = self.get(vm.heap).to_integer(rounding, vm.heap.tracker())?;
         Ok(LongInt::new(int).into_value(vm.heap))
     }
 
     /// Calls a `Decimal` method.
     fn call_method(&self, method: DecimalMethod, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let id = self.id();
-        let qualname = |method: DecimalMethod| format!("Decimal.{}", <&'static str>::from(method));
+        let name = <&'static str>::from(method);
         match method.shape() {
             MethodShape::NoArgs => {
-                args.check_zero_args(&qualname(method), vm.heap)?;
+                args.check_zero_args(&format!("Decimal.{name}"), vm.heap)?;
                 self.no_arg_method(method, vm)
             }
             MethodShape::Context => {
-                let ContextOnlyArgs { context } = ContextOnlyArgs::from_args(args, vm)?;
+                let ContextOnlyArgs { context } = ContextOnlyArgs::from_args(args, vm, name)?;
                 defer_drop!(context, vm);
                 let ctx_id = context_arg(context, vm)?;
                 let unary = method.unary().expect("context-only methods are unary ops");
@@ -816,7 +737,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                 Ok(result.into_value(vm))
             }
             MethodShape::Other => {
-                let OtherArgs { other, context } = OtherArgs::from_args(args, vm)?;
+                let OtherArgs { other, context } = OtherArgs::from_args(args, vm, name)?;
                 defer_drop!(other, vm);
                 defer_drop!(context, vm);
                 let ctx_id = context_arg(context, vm)?;
@@ -837,12 +758,14 @@ impl<'h> HeapObjectRead<'h, Decimal> {
         Ok(match method {
             DecimalMethod::Adjusted => Value::Int(d.adjusted()),
             DecimalMethod::AsIntegerRatio => {
-                let (n, den) = d.as_integer_ratio(&Ctx::new(DecContext::DEFAULT, &vm.heap.tracker))?;
-                let pair = smallvec![
-                    LongInt::new(n).into_value(vm.heap),
-                    LongInt::new(den).into_value(vm.heap)
-                ];
-                allocate_tuple(pair, vm.heap)
+                let (n, den) = d.as_integer_ratio(&Ctx::new(DecContext::DEFAULT, vm.heap.tracker()))?;
+                Tuple::two(
+                    [
+                        LongInt::new(n).into_value(vm.heap),
+                        LongInt::new(den).into_value(vm.heap),
+                    ],
+                    vm.heap,
+                )
             }
             DecimalMethod::AsTuple => as_tuple(d, vm),
             DecimalMethod::Canonical | DecimalMethod::Conjugate | DecimalMethod::DunderCopy => {
@@ -860,9 +783,9 @@ impl<'h> HeapObjectRead<'h, Decimal> {
             DecimalMethod::IsZero => Value::Bool(d.is_zero()),
             DecimalMethod::Radix => decimal_value(Decimal::from_i64(10), vm),
             DecimalMethod::DunderReduce => {
-                let text = allocate_string(d.to_sci_string(false, true), vm.heap);
-                let args = allocate_tuple(smallvec![text], vm.heap);
-                allocate_tuple(smallvec![Value::Builtin(Builtins::Type(Type::Decimal)), args], vm.heap)
+                let text = Value::from_str(d.to_sci_string(false, true), vm.heap);
+                let args = Tuple::one(text, vm.heap);
+                Tuple::two([Value::from(Type::Decimal), args], vm.heap)
             }
             DecimalMethod::DunderComplex => {
                 let real = d.to_f64()?;
@@ -907,7 +830,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                 Ok(decimal_value(result, vm))
             }
             DecimalMethod::ToIntegral | DecimalMethod::ToIntegralExact | DecimalMethod::ToIntegralValue => {
-                let RoundingArgs { rounding, context } = RoundingArgs::from_args(args, vm)?;
+                let RoundingArgs { rounding, context } = RoundingArgs::from_args(args, vm, method.into())?;
                 let fields = [rounding, context];
                 defer_drop!(fields, vm);
                 let [rounding, context] = fields;
@@ -935,15 +858,19 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                 {
                     return Err(ExcType::type_error("optional argument must be a dict"));
                 }
-                let Some(spec) = spec.as_either_str(vm.heap) else {
-                    return Err(ExcType::type_error("format arg must be str"));
+                let Some(spec) = spec.as_str(vm) else {
+                    return Err(ExcType::type_error(format!(
+                        "__format__() argument 1 must be str, not {}",
+                        spec.py_type_name(vm)
+                    )));
                 };
-                let spec = spec.as_str(vm.interns).to_owned();
+                let spec = spec.to_owned();
                 self.format(&spec, vm)
             }
             DecimalMethod::DunderRound => {
                 let n = args
                     .get_zero_one_arg("function", vm.heap)
+                    // drop-lint: ignore drop RunError -- TODO: triage
                     .map_err(|_| ExcType::type_error("function takes at most 1 argument (2 given)"))?;
                 defer_drop!(n, vm);
                 self.round(n.as_ref(), vm)
@@ -962,7 +889,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
         let id = self.id();
         let ctx_id = current_context(vm);
         let text = with_ctx(vm, ctx_id, |ctx, vm| decimal_at(vm, id).format_spec(spec, ctx))?;
-        Ok(allocate_string_no_interning(text, vm.heap))
+        Ok(Value::from_str(text, vm.heap))
     }
 }
 
@@ -986,17 +913,17 @@ fn format_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Option<Val
 
 /// `as_tuple()`: `DecimalTuple(sign, digits, exponent)`.
 fn as_tuple(d: &Decimal, vm: &VM<'_>) -> Value {
-    let digits: smallvec::SmallVec<[Value; 3]> = d
+    let digits = d
         .coeff_digits()
         .bytes()
         .map(|b| Value::Int(i64::from(b - b'0')))
         .collect();
-    let digits = allocate_tuple(digits.into_iter().collect(), vm.heap);
+    let digits = Tuple::allocate(digits, vm.heap);
     let exponent = match d.special() {
         Special::Finite => Value::Int(d.exponent()),
-        Special::Infinite => allocate_string("F", vm.heap),
-        Special::QuietNan => allocate_string("n", vm.heap),
-        Special::SignalingNan => allocate_string("N", vm.heap),
+        Special::Infinite => Value::from_str("F", vm.heap),
+        Special::QuietNan => Value::from_str("n", vm.heap),
+        Special::SignalingNan => Value::from_str("N", vm.heap),
     };
     let fields = vec![
         EitherStr::Interned(vm.interns.intern_static(StaticStrings::Sign)),
@@ -1010,7 +937,7 @@ fn as_tuple(d: &Decimal, vm: &VM<'_>) -> Value {
 
 /// Arguments of the methods taking only `context=None`.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = dynamic, style = c_named, at_most_total)]
 struct ContextOnlyArgs {
     #[from_args(default = Value::None)]
     context: Value,
@@ -1018,7 +945,7 @@ struct ContextOnlyArgs {
 
 /// Arguments of the binary methods, `(other, context=None)`.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = dynamic, style = c_named, at_most_total)]
 struct OtherArgs {
     other: Value,
     #[from_args(default = Value::None)]
@@ -1027,7 +954,7 @@ struct OtherArgs {
 
 /// Arguments of `quantize(exp, rounding=None, context=None)`.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = "quantize", style = c_named)]
 struct QuantizeArgs {
     exp: Value,
     #[from_args(default = Value::None)]
@@ -1038,7 +965,7 @@ struct QuantizeArgs {
 
 /// Arguments of `fma(other, third, context=None)`.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = "fma", style = c_named)]
 struct FmaArgs {
     other: Value,
     third: Value,
@@ -1048,7 +975,7 @@ struct FmaArgs {
 
 /// Arguments of the `to_integral*` methods, `(rounding=None, context=None)`.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = dynamic, style = c_named, at_most_total)]
 struct RoundingArgs {
     #[from_args(default = Value::None)]
     rounding: Value,
@@ -1074,14 +1001,14 @@ impl OpResult {
         match self {
             Self::Decimal(d) => decimal_value(d, vm),
             Self::Bool(b) => Value::Bool(b),
-            Self::Str(s) => allocate_string(s, vm.heap),
-            Self::Pair(a, b) => allocate_tuple(smallvec![decimal_value(a, vm), decimal_value(b, vm)], vm.heap),
+            Self::Str(s) => Value::from_str(s, vm.heap),
+            Self::Pair(a, b) => Tuple::two([decimal_value(a, vm), decimal_value(b, vm)], vm.heap),
         }
     }
 }
 
 /// One-operand operations, named as the `Context` methods are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum UnaryOp {
     Abs,
@@ -1158,7 +1085,7 @@ fn unary_op(op: UnaryOp, a: &Decimal, ctx: &mut Ctx<'_>) -> RunResult<OpResult> 
 }
 
 /// Two-operand operations, named as the `Context` methods are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum BinaryOp {
     Add,
@@ -1237,7 +1164,7 @@ enum MethodShape {
 }
 
 /// The methods of `decimal.Decimal`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 enum DecimalMethod {
     Adjusted,
@@ -1402,29 +1329,9 @@ pub(crate) enum ContextMethod {
     Radix,
 }
 
-impl ContextMethod {
-    /// Resolves a method name.
-    pub(crate) fn from_name(name: &str) -> Option<Self> {
-        if let Ok(op) = name.parse::<UnaryOp>() {
-            Some(Self::Unary(op))
-        } else if let Ok(op) = name.parse::<BinaryOp>() {
-            Some(Self::Binary(op))
-        } else {
-            match name {
-                "fma" => Some(Self::Fma),
-                "power" => Some(Self::Power),
-                "create_decimal" => Some(Self::CreateDecimal),
-                "create_decimal_from_float" => Some(Self::CreateDecimalFromFloat),
-                "radix" => Some(Self::Radix),
-                _ => None,
-            }
-        }
-    }
-}
-
 /// Arguments of `Context.power(a, b, modulo=None)`.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = "power", style = c_named)]
 struct PowerArgs {
     a: Value,
     b: Value,
@@ -1442,11 +1349,9 @@ pub(crate) fn call_context_method(
     match method {
         ContextMethod::Unary(op) => {
             let name: &'static str = op.into();
-            let qualname = format!("Context.{name}");
-            let args = args.reject_kwargs(&qualname, vm.heap)?;
-            let a = args.get_one_arg(&qualname, vm.heap)?;
+            let [a] = exact_args::<1>(args, name, vm)?;
             defer_drop!(a, vm);
-            if op == UnaryOp::Canonical && as_decimal(a, vm).is_none() {
+            if op == UnaryOp::Canonical && a.get_as::<Decimal>(vm.heap).is_none() {
                 return Err(ExcType::type_error("argument must be a Decimal"));
             }
             let result = with_ctx(vm, ctx_id, |ctx, vm| unary_op(op, &*convert(a, vm)?, ctx))?;
@@ -1488,10 +1393,13 @@ pub(crate) fn call_context_method(
             Ok(decimal_value(result, vm))
         }
         ContextMethod::CreateDecimal => {
-            let args = args.reject_kwargs("create_decimal", vm.heap)?;
-            let num = args
-                .get_zero_one_arg("create_decimal", vm.heap)
-                .map_err(|_| ExcType::type_error("function takes at most 1 argument (2 given)"))?;
+            let args = args.reject_kwargs("Context.create_decimal", vm.heap)?;
+            let count = args.count();
+            if count > 1 {
+                args.drop_with(vm);
+                return Err(ExcType::type_error_at_most("create_decimal", 1, count));
+            }
+            let num = args.get_zero_one_arg("create_decimal", vm.heap)?;
             defer_drop!(num, vm);
             let exact = match num {
                 Some(num) => {
@@ -1537,13 +1445,16 @@ fn create_fix(value: &Decimal, ctx: &mut Ctx<'_>) -> RunResult<Decimal> {
     }
 }
 
-/// Unpacks exactly `N` positional arguments with C `PyArg_ParseTuple`'s wording.
+/// Checks positional arity before rejecting unsupported keywords.
 fn exact_args<const N: usize>(args: ArgValues, name: &str, vm: &mut VM<'_>) -> RunResult<[Value; N]> {
-    let args = args.reject_kwargs(name, vm.heap)?;
     let count = args.count();
     if count != N {
         args.drop_with(vm);
-        return Err(ExcType::type_error_function_exact(N, count));
+        return Err(if N == 1 && count > 1 {
+            ExcType::type_error_method_at_most(name, N, count, false)
+        } else {
+            ExcType::type_error_named_positional(name, N, count, true)
+        });
     }
     let values: Vec<Value> = args.into_pos_only(name, vm.heap)?.collect();
     Ok(<[Value; N]>::try_from(values).unwrap_or_else(|_| unreachable!("count checked above")))
@@ -1566,5 +1477,362 @@ impl Decimal {
                 parse::to_integer(&integral, &ctx)
             }
         }
+    }
+}
+
+/// Python-visible Decimal operations and constructors.
+pub(crate) struct PyDecimalImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyDecimalImpl {
+    type Receiver = HeapObjectRead<'heap, Decimal>;
+
+    #[pymethod(Adjusted)]
+    fn adjusted<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Adjusted, args, vm)
+    }
+
+    #[pymethod(AsIntegerRatio)]
+    fn as_integer_ratio<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::AsIntegerRatio, args, vm)
+    }
+
+    #[pymethod(AsTuple)]
+    fn as_tuple<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::AsTuple, args, vm)
+    }
+
+    #[pymethod(Canonical)]
+    fn canonical<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Canonical, args, vm)
+    }
+
+    #[pymethod(Compare)]
+    fn compare<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Compare, args, vm)
+    }
+
+    #[pymethod(CompareSignal)]
+    fn compare_signal<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::CompareSignal, args, vm)
+    }
+
+    #[pymethod(CompareTotal)]
+    fn compare_total<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::CompareTotal, args, vm)
+    }
+
+    #[pymethod(CompareTotalMag)]
+    fn compare_total_mag<'h>(
+        value: &HeapObjectRead<'h, Decimal>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        value.call_method(DecimalMethod::CompareTotalMag, args, vm)
+    }
+
+    #[pymethod(Conjugate)]
+    fn conjugate<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Conjugate, args, vm)
+    }
+
+    #[pymethod(CopyAbs)]
+    fn copy_abs<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::CopyAbs, args, vm)
+    }
+
+    #[pymethod(CopyNegate)]
+    fn copy_negate<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::CopyNegate, args, vm)
+    }
+
+    #[pymethod(CopySign)]
+    fn copy_sign<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::CopySign, args, vm)
+    }
+
+    #[pymethod(Exp)]
+    fn exp<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Exp, args, vm)
+    }
+
+    #[pymethod(Fma)]
+    fn fma<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Fma, args, vm)
+    }
+
+    #[pymethod(IsCanonical)]
+    fn is_canonical<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::IsCanonical, args, vm)
+    }
+
+    #[pymethod(IsFinite)]
+    fn is_finite<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::IsFinite, args, vm)
+    }
+
+    #[pymethod(IsInfinite)]
+    fn is_infinite<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::IsInfinite, args, vm)
+    }
+
+    #[pymethod(IsNan)]
+    fn is_nan<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::IsNan, args, vm)
+    }
+
+    #[pymethod(IsNormal)]
+    fn is_normal<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::IsNormal, args, vm)
+    }
+
+    #[pymethod(IsQnan)]
+    fn is_qnan<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::IsQnan, args, vm)
+    }
+
+    #[pymethod(IsSigned)]
+    fn is_signed<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::IsSigned, args, vm)
+    }
+
+    #[pymethod(IsSnan)]
+    fn is_snan<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::IsSnan, args, vm)
+    }
+
+    #[pymethod(IsSubnormal)]
+    fn is_subnormal<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::IsSubnormal, args, vm)
+    }
+
+    #[pymethod(IsZero)]
+    fn is_zero<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::IsZero, args, vm)
+    }
+
+    #[pymethod(Ln)]
+    fn ln<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Ln, args, vm)
+    }
+
+    #[pymethod(Log10)]
+    fn log10<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Log10, args, vm)
+    }
+
+    #[pymethod(Logb)]
+    fn logb<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Logb, args, vm)
+    }
+
+    #[pymethod(LogicalAnd)]
+    fn logical_and<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::LogicalAnd, args, vm)
+    }
+
+    #[pymethod(LogicalInvert)]
+    fn logical_invert<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::LogicalInvert, args, vm)
+    }
+
+    #[pymethod(LogicalOr)]
+    fn logical_or<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::LogicalOr, args, vm)
+    }
+
+    #[pymethod(LogicalXor)]
+    fn logical_xor<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::LogicalXor, args, vm)
+    }
+
+    #[pymethod(Max)]
+    fn max<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Max, args, vm)
+    }
+
+    #[pymethod(MaxMag)]
+    fn max_mag<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::MaxMag, args, vm)
+    }
+
+    #[pymethod(Min)]
+    fn min<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Min, args, vm)
+    }
+
+    #[pymethod(MinMag)]
+    fn min_mag<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::MinMag, args, vm)
+    }
+
+    #[pymethod(NextMinus)]
+    fn next_minus<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::NextMinus, args, vm)
+    }
+
+    #[pymethod(NextPlus)]
+    fn next_plus<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::NextPlus, args, vm)
+    }
+
+    #[pymethod(NextToward)]
+    fn next_toward<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::NextToward, args, vm)
+    }
+
+    #[pymethod(Normalize)]
+    fn normalize<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Normalize, args, vm)
+    }
+
+    #[pymethod(NumberClass)]
+    fn number_class<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::NumberClass, args, vm)
+    }
+
+    #[pymethod(Quantize)]
+    fn quantize<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Quantize, args, vm)
+    }
+
+    #[pymethod(Radix)]
+    fn radix<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Radix, args, vm)
+    }
+
+    #[pymethod(RemainderNear)]
+    fn remainder_near<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::RemainderNear, args, vm)
+    }
+
+    #[pymethod(Rotate)]
+    fn rotate<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Rotate, args, vm)
+    }
+
+    #[pymethod(SameQuantum)]
+    fn same_quantum<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::SameQuantum, args, vm)
+    }
+
+    #[pymethod(Scaleb)]
+    fn scaleb<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Scaleb, args, vm)
+    }
+
+    #[pymethod(Shift)]
+    fn shift<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Shift, args, vm)
+    }
+
+    #[pymethod(Sqrt)]
+    fn sqrt<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::Sqrt, args, vm)
+    }
+
+    #[pymethod(ToEngString)]
+    fn to_eng_string<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::ToEngString, args, vm)
+    }
+
+    #[pymethod(ToIntegral)]
+    fn to_integral<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::ToIntegral, args, vm)
+    }
+
+    #[pymethod(ToIntegralExact)]
+    fn to_integral_exact<'h>(
+        value: &HeapObjectRead<'h, Decimal>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        value.call_method(DecimalMethod::ToIntegralExact, args, vm)
+    }
+
+    #[pymethod(ToIntegralValue)]
+    fn to_integral_value<'h>(
+        value: &HeapObjectRead<'h, Decimal>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        value.call_method(DecimalMethod::ToIntegralValue, args, vm)
+    }
+
+    #[pymethod(DunderCopy)]
+    fn __copy__<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::DunderCopy, args, vm)
+    }
+
+    #[pymethod(DunderDeepcopy)]
+    fn __deepcopy__<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::DunderDeepcopy, args, vm)
+    }
+
+    #[pymethod(DunderReduce)]
+    fn __reduce__<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::DunderReduce, args, vm)
+    }
+
+    #[pymethod(DunderFormat)]
+    fn __format__<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::DunderFormat, args, vm)
+    }
+
+    #[pymethod(DunderRound)]
+    fn __round__<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::DunderRound, args, vm)
+    }
+
+    #[pymethod(DunderComplex)]
+    fn __complex__<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::DunderComplex, args, vm)
+    }
+
+    #[pymethod(DunderFloat)]
+    fn __float__<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::DunderFloat, args, vm)
+    }
+
+    #[pymethod(DunderInt)]
+    fn __int__<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::DunderInt, args, vm)
+    }
+
+    #[pymethod(DunderTrunc)]
+    fn __trunc__<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::DunderTrunc, args, vm)
+    }
+
+    #[pymethod(DunderFloor)]
+    fn __floor__<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::DunderFloor, args, vm)
+    }
+
+    #[pymethod(DunderCeil)]
+    fn __ceil__<'h>(value: &HeapObjectRead<'h, Decimal>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        value.call_method(DecimalMethod::DunderCeil, args, vm)
+    }
+
+    #[pyclassmethod(FromFloat)]
+    fn from_float(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let value = args.get_one_arg("Decimal.from_float", vm.heap)?;
+        defer_drop!(value, vm);
+        let decimal = from_float_arg(value, vm)?;
+        Ok(CallResult::Value(decimal_value(decimal, vm)))
+    }
+
+    #[pyclassmethod(FromNumber)]
+    fn from_number(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let value = args.get_one_arg("Decimal.from_number", vm.heap)?;
+        if value.get_as::<Decimal>(vm.heap).is_some() {
+            return Ok(CallResult::Value(value));
+        }
+        defer_drop!(value, vm);
+        let decimal = match value.py_value(vm) {
+            PyValue::Float(_) | PyValue::Int(_) | PyValue::Bool(_) => from_float_arg(value, vm)?,
+            _ => return Err(ExcType::decimal_conversion(&value.py_type_name(vm))),
+        };
+        Ok(CallResult::Value(decimal_value(decimal, vm)))
     }
 }

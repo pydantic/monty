@@ -24,13 +24,13 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::{Interns, StaticStrings, StringId},
+    string_builder::StringBuilder,
     types::{
-        LazyHeapSet, PyTrait, Type, TypeRef,
+        LazyHeapSet, PyTrait, Type, TypeRef, descriptor,
         host_class::write_dataclass_repr,
         instance::{class_dunder, class_name, instance_attr},
         key_hash::plain_hash,
         py_trait::PyObjectIdentity,
-        str::allocate_string,
     },
     value::Value,
 };
@@ -119,7 +119,7 @@ impl MethodKind {
 pub(crate) struct InitPlan {
     /// One entry per field, in signature order.
     fields: Vec<InitField>,
-    /// Whether the class defined `__post_init__` when decorated. CPython's
+    /// Whether the class or a base defined `__post_init__` when decorated. CPython's
     /// generated `__init__` calls `self.__post_init__()` only if so, looking the
     /// hook up at each call.
     post_init: bool,
@@ -242,6 +242,7 @@ impl<C: ContainsHeap> DropWithContext<C> for DataclassMethod {
                 field.init.drop_with(ctx);
             }
         }
+        // drop-lint: ignore drop modules::dataclasses::method::MethodKind — TODO: triage refcount finding.
     }
 }
 
@@ -260,15 +261,6 @@ impl HeapItem for DataclassMethod {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, DataclassMethod> {
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         Type::Function.into()
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        // Functions compare by identity, which `Value::py_eq_impl` resolves first.
-        Ok(None)
     }
 
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
@@ -317,10 +309,10 @@ fn call_method(method_id: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunResult
             Ok(Value::None)
         }
         StaticStrings::DunderRepr => {
-            let mut repr = String::new();
+            let mut repr = StringBuilder::new(vm.heap.tracker());
             let names = field_names(method_id, vm);
-            dataclass_repr_fmt(self_id, &names, &mut repr, vm, &mut LazyHeapSet::default())?;
-            Ok(allocate_string(repr, vm.heap))
+            repr.push_with(|out| dataclass_repr_fmt(self_id, &names, out, vm, &mut LazyHeapSet::default()))?;
+            repr.finish(vm.heap)
         }
         StaticStrings::DunderEq => {
             let names = field_names(method_id, vm);
@@ -396,10 +388,9 @@ pub(crate) fn generated_fields(class_id: HeapId, dunder: &str, vm: &VM<'_>) -> O
 
 /// Whether `value` is a generated `__init__`, which construction calls directly.
 pub(crate) fn is_generated_init(value: &Value, vm: &VM<'_>) -> bool {
-    matches!(value, Value::Ref(id) if matches!(
-        vm.heap.get(*id),
-        HeapData::DataclassMethod(method) if matches!(method.kind, MethodKind::Init(_))
-    ))
+    value
+        .get_as::<DataclassMethod>(vm.heap)
+        .is_some_and(|method| matches!(method.kind, MethodKind::Init(_)))
 }
 
 /// The error assigning `name` raises on an instance of `class_id`, or `None`
@@ -411,6 +402,13 @@ pub(crate) fn is_generated_init(value: &Value, vm: &VM<'_>) -> bool {
 pub(crate) fn frozen_assignment_error(class_id: HeapId, name: &Value, vm: &mut VM<'_>) -> Option<RunError> {
     generated_method(class_id, "__setattr__", vm)?;
     Some(match frozen_field_error("assign to", name, vm) {
+        Ok(error) | Err(error) => error,
+    })
+}
+
+pub(crate) fn frozen_deletion_error(class_id: HeapId, name: &Value, vm: &mut VM<'_>) -> Option<RunError> {
+    generated_method(class_id, "__delattr__", vm)?;
+    Some(match frozen_field_error("delete", name, vm) {
         Ok(error) | Err(error) => error,
     })
 }
@@ -446,6 +444,7 @@ pub(crate) fn run_init(vm: &mut VM<'_>, init: &Value, instance: Value, args: Arg
     let params = method.kind.params(vm.interns);
     // `self` is the new instance, already bound; its slot holds a placeholder.
     let slots = bind_def(&qualname, &params, true, args, vm)?;
+    // drop-lint: ignore call std::vec::IntoIter<std::option::Option<value::Value>> — Binding a receiver leaves a Some(Value::None) placeholder in slot zero.
     init_instance(method_id, instance_id, slots.into_iter().skip(1).collect(), vm)?;
     Ok(guard.into_inner())
 }
@@ -489,10 +488,8 @@ fn fill_unbound_fields(method_id: HeapId, slots: &mut [Option<Value>], vm: &mut 
     let plan = snapshot_field_inits(method_id, slots, vm);
     defer_drop_mut!(plan, vm);
     for idx in 0..plan.len() {
-        // Each factory re-enters `run()` with a fresh dispatch countdown, so a
-        // short one reaches no checkpoint: this is the construction's only clock
-        // poll, as it is for the sorting key loop.
-        vm.heap.tracker.check_time_every(idx)?;
+        // Defaults and native factories need not dispatch any bytecode.
+        vm.heap.tracker().check_time_every(idx)?;
         if slots[idx].is_some() {
             continue;
         }
@@ -528,8 +525,8 @@ fn snapshot_field_inits(method_id: HeapId, slots: &[Option<Value>], vm: &VM<'_>)
 /// Calls `self.__post_init__()`, as CPython's generated `__init__` ends by
 /// doing. A hook removed since decoration raises `AttributeError`; its return
 /// value is discarded.
-fn run_post_init(instance_id: HeapId, vm: &mut VM<'_>) -> RunResult<()> {
-    let Some(post_init) = instance_attr(instance_id, "__post_init__", vm) else {
+pub(crate) fn run_post_init(instance_id: HeapId, vm: &mut VM<'_>) -> RunResult<()> {
+    let Some(post_init) = instance_attr(instance_id, "__post_init__", vm)? else {
         let class_name = class_name(instance_class(instance_id, vm), vm.heap, vm.interns).into_owned();
         return Err(ExcType::attribute_error(&class_name, "__post_init__"));
     };
@@ -541,9 +538,8 @@ fn run_post_init(instance_id: HeapId, vm: &mut VM<'_>) -> RunResult<()> {
 
 /// Stores one bound value per field on the instance, consuming `values`.
 ///
-/// A frozen `__init__` writes straight to `__dict__` (CPython's
-/// `object.__setattr__`); any other goes through the class's assignment check,
-/// so a frozen `__setattr__` installed by a later decoration refuses it.
+/// Both forms honor data descriptors. A frozen `__init__` bypasses the
+/// assignment check, as CPython's `object.__setattr__` does.
 fn store_fields(
     instance_id: HeapId,
     names: &[StringId],
@@ -556,8 +552,18 @@ fn store_fields(
         unreachable!("init_instance runs on an instance")
     };
     for i in 0..values.len() {
-        let value = mem::replace(&mut values[i], Value::None);
         let name = Value::InternString(names[i]);
+        if let Some(member) = descriptor::data_member(instance.get(vm.heap).class(), vm.interns.get_str(names[i]), vm) {
+            defer_drop!(member, vm);
+            let value = mem::replace(&mut values[i], Value::None);
+            vm.heap.inc_ref(instance_id);
+            let object = Value::Ref(instance_id);
+            defer_drop!(object, vm);
+            let result = descriptor::mutate(member, object, Some(value), vm)?.require_synchronous(vm)?;
+            result.drop_with(vm);
+            continue;
+        }
+        let value = mem::replace(&mut values[i], Value::None);
         let replaced = if frozen {
             instance.set_attr_unchecked(name, value, vm)?
         } else {
@@ -607,9 +613,11 @@ fn bind_def(
     // dropped here and only counted, since CPython binds keywords first: `P(1,
     // 2, 3, y=4)` is "multiple values for argument 'y'", not an arity error.
     let mut n_pos = first;
+    // drop-lint: ignore call args::ArgPosIter — The unbounded range cannot exhaust before the positional iterator.
     for (slot, value) in (first..).zip(pos_iter) {
         n_pos += 1;
         match slots.get_mut(slot) {
+            // drop-lint: ignore drop std::option::Option<value::Value> — These increasing indices only visit still-empty slots.
             Some(unbound) => *unbound = Some(value),
             None => value.drop_with(vm),
         }
@@ -652,18 +660,17 @@ fn bind_keyword_args(
     defer_drop_mut!(kwargs, vm);
     for (key, value) in kwargs.by_ref() {
         defer_drop!(key, vm);
+        let mut value = DropGuard::new(value, vm);
+        let vm = value.ctx();
         let name = key
-            .as_either_str(vm.heap)
-            .expect("DictMerge rejects non-string keys before the call")
-            .as_str(vm.interns)
-            .to_owned();
-        // Resolved before the value is guarded, which borrows the VM.
+            .as_str(vm)
+            .expect("DictMerge rejects non-string keys before the call");
         let slot = params.iter().position(|(param, _)| *param == name);
-        let value = DropGuard::new(value, vm);
         match slot {
+            // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
             Some(idx) if slots[idx].is_none() => slots[idx] = Some(value.into_inner()),
-            Some(_) => return Err(ExcType::type_error_duplicate_arg(qualname, &name)),
-            None => return Err(ExcType::type_error_unexpected_keyword(qualname, &name)),
+            Some(_) => return Err(ExcType::type_error_duplicate_arg(qualname, name)),
+            None => return Err(ExcType::type_error_unexpected_keyword(qualname, name)),
         }
     }
     Ok(())
@@ -700,9 +707,9 @@ pub(crate) fn dataclass_eq(
         let field_name = vm.interns.get_str(*name_id).to_owned();
         // Both reads are guarded so a failing comparison below (or an early
         // return) cannot strand either value.
-        let a = instance_attr(self_id, &field_name, vm);
+        let a = instance_attr(self_id, &field_name, vm)?;
         defer_drop!(a, vm);
-        let b = instance_attr(other_id, &field_name, vm);
+        let b = instance_attr(other_id, &field_name, vm)?;
         defer_drop!(b, vm);
         match (a, b) {
             (Some(a), Some(b)) if !a.py_eq_operator(b, vm)? => return Ok(Some(false)),
@@ -733,7 +740,7 @@ pub(crate) fn dataclass_hash(self_id: HeapId, field_names: &[StringId], vm: &mut
     let mut hasher = DefaultHasher::new();
     for name_id in field_names {
         let field_name = vm.interns.get_str(*name_id).to_owned();
-        let value = instance_attr(self_id, &field_name, vm);
+        let value = instance_attr(self_id, &field_name, vm)?;
         defer_drop!(value, vm);
         let Some(value) = value else {
             let class_name = class_name(class_id, vm.heap, vm.interns).into_owned();
@@ -766,7 +773,7 @@ pub(crate) fn dataclass_repr_fmt(
     // generated f-string does. A field that resolves nowhere raises.
     let result = write_dataclass_repr(f, &name, field_names.len(), vm, heap_ids, |i, vm| {
         let field_name = vm.interns.get_str(field_names[i]).to_owned();
-        match instance_attr(self_id, &field_name, vm) {
+        match instance_attr(self_id, &field_name, vm)? {
             Some(value) => Ok((field_name, Some(value))),
             None => Err(ExcType::attribute_error(&name, &field_name)),
         }

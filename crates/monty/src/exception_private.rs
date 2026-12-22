@@ -2,33 +2,45 @@ use std::{
     borrow::Cow,
     fmt::{self, Display, Write},
     mem,
+    ops::{Deref, DerefMut},
+    sync::Arc,
 };
 
-use monty_types::{ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject};
-use smallvec::smallvec;
+use monty_types::{
+    ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject, ValidationErrorData,
+};
 
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
     defer_drop,
     fstring::{FormatError, ascii_escape},
-    heap::{DropWithContext, HeapId, HeapRead},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapId, HeapRead},
     intern::{Interns, StaticStrings, StringId},
+    modules::pydantic,
     parse::CodeRange,
     py_value::PyValue,
     source_map::{SourceMap, StackFrameExt},
+    string_builder::StringBuilder,
     types::{
-        PyTrait, Type, TypeRef, allocate_tuple,
+        LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
         long_int::INT_MAX_STR_DIGITS,
-        str::{StringRepr, allocate_string, string_repr_fmt},
+        str::{PyStr, StringRepr, string_repr_fmt},
     },
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 /// Result type alias for operations that can produce a runtime error.
 pub type RunResult<T> = Result<T, RunError>;
 
 pub use monty_types::{ExcType, unicode_decode_error_msg};
+
+/// Charges diagnostic growth to the tracker and transfers the buffer to the exception.
+pub(crate) fn checked_type_error<T>(vm: &VM<'_>, args: fmt::Arguments<'_>) -> RunResult<T> {
+    let mut message = StringBuilder::new(vm.heap.tracker());
+    message.push_fmt(args)?;
+    Err(SimpleException::new(ExcType::TypeError, Some(message.finish_raw()?)).into())
+}
 
 /// Crate-internal error constructors on [`ExcType`].
 ///
@@ -37,6 +49,21 @@ pub use monty_types::{ExcType, unicode_decode_error_msg};
 /// stay in `monty` as a `pub(crate)` extension trait with default bodies.
 /// Import the trait to call them as `ExcType::type_error(...)`.
 pub(crate) trait ExcTypeExt: Sized {
+    /// Mutation-only descriptors report the missing protocol hook by name.
+    fn attribute_error_descriptor_hook(name: &str) -> RunError {
+        SimpleException::new_msg(ExcType::AttributeError, name).into()
+    }
+
+    /// CPython names the property, when available, and the actual receiver's class.
+    fn attribute_error_property(name_repr: Option<&str>, owner: &str, accessor: &str) -> RunError {
+        let name = name_repr.map_or_else(String::new, |name| format!(" {name}"));
+        SimpleException::new_msg(
+            ExcType::AttributeError,
+            format!("property{name} of '{owner}' object has no {accessor}"),
+        )
+        .into()
+    }
+
     /// Creates an exception instance from an exception type and arguments,
     /// handling constructor calls like `ValueError('message')`.
     fn call(self, vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>;
@@ -66,9 +93,14 @@ pub(crate) trait ExcTypeExt: Sized {
     /// a `py_call_attr` fall-through leaks a reference per call — something
     /// sandboxed code can repeat in a loop.
     #[must_use]
-    fn attribute_error_method(type_name: impl Display, attr: &EitherStr, args: ArgValues, vm: &mut VM<'_>) -> RunError {
+    fn attribute_error_method<'h>(
+        type_name: impl Display,
+        attr: &PyStr<'h>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunError {
         args.drop_with(vm);
-        Self::attribute_error(type_name, attr.as_str(vm.interns))
+        Self::attribute_error(type_name, attr.as_str(vm))
     }
 
     /// Creates an AttributeError for a missing attribute on a class object.
@@ -245,6 +277,11 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::TypeError, format!("'{type_}' object can't be awaited")).into()
     }
 
+    /// Creates the `RuntimeError` for a zero-argument `super()` with no usable frame context.
+    fn runtime_error_super(message: impl Display) -> RunError {
+        SimpleException::new_msg(ExcType::RuntimeError, format!("super(): {message}")).into()
+    }
+
     /// Creates the canonical `RuntimeError: cannot reuse already awaited coroutine`,
     /// raised on direct re-await and on cross-gather coroutine reuse.
     #[must_use]
@@ -303,6 +340,13 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
+    /// Creates the TypeError for `del obj[key]` on an unsupported type.
+    #[must_use]
+    fn type_error_not_sub_deletion(type_: &str, contracted: bool) -> RunError {
+        let negative = if contracted { "doesn't" } else { "does not" };
+        Self::type_error(format!("'{type_}' object {negative} support item deletion"))
+    }
+
     /// Creates a TypeError for unhashable types when calling `hash()`.
     ///
     /// This matches Python 3.14's error message: `TypeError: unhashable type: 'list'`
@@ -359,6 +403,7 @@ pub(crate) trait ExcTypeExt: Sized {
             }
             Err(err @ RunError::UncatchableExc(_)) => err,
             Err(_) => SimpleException::new_msg(ExcType::KeyError, format!("<{}>", key.py_type_name(vm))).into(),
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage RunError discard
         }
     }
 
@@ -678,14 +723,12 @@ pub(crate) trait ExcTypeExt: Sized {
         }
     }
 
-    /// Creates a TypeError for positional-only parameter passed as keyword.
-    ///
-    /// Matches CPython's format: `{name}() got some positional-only arguments passed as keyword arguments: '{param}'`
+    /// Reports positional-only parameters passed by keyword, with `params` comma-separated in declaration order.
     #[must_use]
-    fn type_error_positional_only(name: &str, param: &str) -> RunError {
+    fn type_error_positional_only(name: &str, params: &str) -> RunError {
         SimpleException::new_msg(
             ExcType::TypeError,
-            format!("{name}() got some positional-only arguments passed as keyword arguments: '{param}'"),
+            format!("{name}() got some positional-only arguments passed as keyword arguments: '{params}'"),
         )
         .into()
     }
@@ -947,6 +990,19 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
+    /// Creates CPython's `PurePath` segment TypeError:
+    /// `argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{type}'`.
+    #[must_use]
+    fn type_error_pathlike_str(type_name: &str) -> RunError {
+        SimpleException::new_msg(
+            ExcType::TypeError,
+            format!(
+                "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{type_name}'"
+            ),
+        )
+        .into()
+    }
+
     /// Creates the `dir_fd` converter TypeError:
     /// `argument should be integer or None, not {type}`
     #[must_use]
@@ -1064,22 +1120,16 @@ pub(crate) trait ExcTypeExt: Sized {
 
     /// Creates a TypeError for **kwargs argument that is not a mapping.
     ///
-    /// Matches CPython's format: `{name}() argument after ** must be a mapping, not {type_name}`
     #[must_use]
-    fn type_error_kwargs_not_mapping(name: &str, type_name: &str) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("{name}() argument after ** must be a mapping, not {type_name}"),
-        )
-        .into()
+    fn type_error_kwargs_not_mapping(type_name: &str) -> RunError {
+        Self::type_error(format!("Value after ** must be a mapping, not {type_name}"))
     }
 
     /// Creates a TypeError for `{**x}` dict-literal unpacking where `x` is not a mapping.
     ///
     /// Matches CPython's format: `'{type_name}' object is not a mapping`
     ///
-    /// Note: this differs from [`type_error_kwargs_not_mapping`] which is used for
-    /// function-call `**kwargs` and includes the function name in the message.
+    /// Unlike [`Self::type_error_kwargs_not_mapping`], this is for literals rather than calls.
     #[must_use]
     fn type_error_not_mapping(type_: &str) -> RunError {
         SimpleException::new_msg(ExcType::TypeError, format!("'{type_}' object is not a mapping")).into()
@@ -1112,6 +1162,12 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::TypeError, msg).into()
     }
 
+    /// The buffer protocol's type error for an unsupported argument.
+    #[must_use]
+    fn type_error_bytes_like(type_name: impl fmt::Display) -> RunError {
+        Self::type_error(format_args!("a bytes-like object is required, not '{type_name}'"))
+    }
+
     /// Creates the TypeError raised when a `with` statement's context expression
     /// does not implement the context-manager protocol.
     ///
@@ -1129,6 +1185,12 @@ pub(crate) trait ExcTypeExt: Sized {
             ),
         )
         .into()
+    }
+
+    /// Reports which constructor to use when `object.__new__` rejects a type.
+    #[must_use]
+    fn type_error_unsafe_object_new(name: &str, base: &str) -> RunError {
+        Self::type_error(format_args!("object.__new__({name}) is not safe, use {base}.__new__()"))
     }
 
     /// Creates a TypeError for `__init__` returning a value other than `None`.
@@ -1150,8 +1212,10 @@ pub(crate) trait ExcTypeExt: Sized {
         let repr = match key.py_repr(vm) {
             Ok(repr_value) => {
                 defer_drop!(repr_value, vm);
+                // drop-lint: ignore call std::result::Result<&str, exception_private::RunError> -- TODO: triage
                 repr_value
-                    .try_to_str(vm)
+                    .try_as_str(vm)
+                    // drop-lint: ignore drop RunError -- TODO: triage
                     .map_or_else(|_| format!("<{}>", key.py_type_name(vm)), str::to_owned)
             }
             Err(err) => return err,
@@ -1171,6 +1235,20 @@ pub(crate) trait ExcTypeExt: Sized {
     /// A datetime or time component outside Python's non-leap-second range.
     fn second_out_of_range(second: impl fmt::Display) -> RunError {
         Self::value_error(format_args!("second must be in 0..59, not {second}"))
+    }
+
+    /// A bytearray cannot change size while a caller holds its buffer.
+    fn buffer_error_resize() -> RunError {
+        SimpleException::new_msg(
+            ExcType::BufferError,
+            "Existing exports of data: object cannot be re-sized",
+        )
+        .into()
+    }
+
+    /// Reading or assigning a byte outside the buffer.
+    fn index_error_bytearray_out_of_range() -> RunError {
+        Self::index_error("bytearray index out of range")
     }
 
     /// Creates a generic `IndexError` with a custom message.
@@ -1326,7 +1404,7 @@ pub(crate) trait ExcTypeExt: Sized {
     /// Creates the ValueError `itertools.tee` raises for a negative `n`.
     #[must_use]
     fn tee_negative_n() -> RunError {
-        Self::value_error("n must be >= 0")
+        Self::value_error("n cannot be negative")
     }
 
     /// Creates the ValueError `itertools.product` raises for a negative `repeat`.
@@ -1428,15 +1506,13 @@ pub(crate) trait ExcTypeExt: Sized {
     }
 
     /// Creates a TypeError for a user `__iter__` returning a non-iterator.
-    ///
-    /// Matches CPython's format: `TypeError: iter() returned non-iterator of type '{type}'`
     #[must_use]
-    fn type_error_iter_returned_non_iterator(type_: &str) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("iter() returned non-iterator of type '{type_}'"),
-        )
-        .into()
+    fn type_error_iter_returned_non_iterator(iterable: Option<&str>, result: &str) -> RunError {
+        Self::type_error(if let Some(iterable) = iterable {
+            format!("{iterable}.__iter__() must return an iterator, not {result}")
+        } else {
+            format!("iter() returned non-iterator of type '{result}'")
+        })
     }
 
     /// Creates a TypeError for non-iterable type in PEP 448 `*value` literal unpack.
@@ -1474,8 +1550,13 @@ pub(crate) trait ExcTypeExt: Sized {
 
     /// Reports an invalid result from an integer conversion hook.
     #[must_use]
-    fn type_error_non_int_return(dunder: &str, type_: &str) -> RunError {
-        Self::type_error(format!("{dunder} returned non-int (type {type_})"))
+    fn type_error_bad_dunder_return(
+        owner: impl fmt::Display,
+        dunder: &str,
+        expected: &str,
+        got: impl fmt::Display,
+    ) -> RunError {
+        Self::type_error(format!("{owner}.{dunder}() must return {expected}, not {got}"))
     }
 
     /// Reports a non-numeric argument to a real-valued math function.
@@ -1561,18 +1642,6 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::ValueError, "slice step cannot be zero").into()
     }
 
-    /// Creates a TypeError for slice indices that are not integers or None.
-    ///
-    /// Matches CPython's format: `TypeError: slice indices must be integers or None or have an __index__ method`
-    #[must_use]
-    fn type_error_slice_indices() -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            "slice indices must be integers or None or have an __index__ method",
-        )
-        .into()
-    }
-
     /// Creates a RuntimeError for dict mutation during iteration.
     ///
     /// Matches CPython's format: `RuntimeError: dictionary changed size during iteration`
@@ -1606,6 +1675,15 @@ pub(crate) trait ExcTypeExt: Sized {
     #[must_use]
     fn runtime_error_set_changed_size() -> RunError {
         SimpleException::new_msg(ExcType::RuntimeError, "Set changed size during iteration").into()
+    }
+
+    /// Creates the RuntimeError a `StopIteration` escaping a generator or coroutine
+    /// becomes (PEP 479); `kind` is `generator` or `coroutine`.
+    ///
+    /// Matches CPython's format: `RuntimeError: generator raised StopIteration`
+    #[must_use]
+    fn runtime_error_raised_stop_iteration(kind: &str) -> RunError {
+        SimpleException::new_msg(ExcType::RuntimeError, format!("{kind} raised StopIteration")).into()
     }
 
     /// Creates a TypeError for functions that don't accept keyword arguments.
@@ -1699,13 +1777,6 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::ValueError, message).into()
     }
 
-    /// C's `PyArg_ParseTuple` arity error for a fixed-arity method: `function takes
-    /// exactly 2 arguments (1 given)`.
-    fn type_error_function_exact(expected: usize, actual: usize) -> RunError {
-        let plural = if expected == 1 { "argument" } else { "arguments" };
-        Self::type_error(format!("function takes exactly {expected} {plural} ({actual} given)"))
-    }
-
     /// Creates an IndexError for list index out of range (getitem).
     ///
     /// Matches CPython's format: `IndexError('list index out of range')`
@@ -1772,6 +1843,7 @@ pub(crate) trait ExcTypeExt: Sized {
         let message = match container {
             Type::Str => format!("string indices must be integers, not '{index_type}'"),
             Type::Bytes => format!("byte indices must be integers or slices, not {index_type}"),
+            Type::Deque => return Self::type_error_sequence_index(index_type),
             _ => format!("{container} indices must be integers or slices, not {index_type}"),
         };
         SimpleException::new_msg(ExcType::TypeError, message).into()
@@ -1855,6 +1927,16 @@ pub(crate) trait ExcTypeExt: Sized {
     #[must_use]
     fn zero_division() -> SimpleException {
         SimpleException::new_msg(ExcType::ZeroDivisionError, "division by zero")
+    }
+
+    /// A user `__len__` returned a negative integer, including one beyond i64.
+    fn value_error_negative_len() -> RunError {
+        Self::value_error("__len__() should return >= 0")
+    }
+
+    /// An explicit `__bool__ = None` opts out of truth testing.
+    fn type_error_not_boolean(type_name: &str) -> RunError {
+        Self::type_error(format!("'{type_name}' cannot be interpreted as a boolean"))
     }
 
     /// Creates an OverflowError for an int too large for an index-sized integer.
@@ -2005,13 +2087,16 @@ pub(crate) trait ExcTypeExt: Sized {
     /// Matches CPython 3.11+'s `sys.int_max_str_digits` error message.
     #[must_use]
     fn value_error_int_too_large_for_str() -> RunError {
-        SimpleException::new_msg(
-            ExcType::ValueError,
-            format!(
-                "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit"
-            ),
+        SimpleException::new_msg(ExcType::ValueError, Self::int_too_large_for_str_message()).into()
+    }
+
+    /// The message of [`value_error_int_too_large_for_str`](Self::value_error_int_too_large_for_str),
+    /// for errors that quote it.
+    #[must_use]
+    fn int_too_large_for_str_message() -> String {
+        format!(
+            "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit"
         )
-        .into()
     }
 
     /// Creates a ValueError when a decimal string has too many digits for `int()` conversion.
@@ -2122,6 +2207,11 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::OverflowError, msg).into()
     }
 
+    /// `OverflowError: Python int too large for C size_t`, from Argument Clinic.
+    fn overflow_c_size_t() -> RunError {
+        Self::overflow_error("Python int too large for C size_t")
+    }
+
     /// `OverflowError: Python int too large for C unsigned long`, from Argument
     /// Clinic's `unsigned_long` converter on an int beyond `u64`.
     #[must_use]
@@ -2198,18 +2288,6 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(
             ExcType::TypeError,
             format!("'{type_}' object cannot be interpreted as an integer"),
-        )
-        .into()
-    }
-
-    /// The `TypeError` CPython's `_PyTime_FromSecondsObject` raises for a
-    /// non-numeric length (`time.sleep`): `'{type}' object cannot be
-    /// interpreted as an integer or float`.
-    #[must_use]
-    fn type_error_not_integer_or_float(type_: &str) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("'{type_}' object cannot be interpreted as an integer or float"),
         )
         .into()
     }
@@ -2294,14 +2372,10 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::ValueError, "pow() 3rd argument cannot be 0").into()
     }
 
-    /// Creates a ValueError for a negative exponent passed to modular `pow`.
+    /// Creates a ValueError when modular `pow` needs an inverse that does not exist.
     #[must_use]
-    fn value_error_pow_negative_exponent() -> RunError {
-        SimpleException::new_msg(
-            ExcType::ValueError,
-            "pow() 2nd argument cannot be negative when 3rd argument specified",
-        )
-        .into()
+    fn value_error_pow_not_invertible() -> RunError {
+        SimpleException::new_msg(ExcType::ValueError, "base is not invertible for the given modulus").into()
     }
 
     /// Creates a TypeError for str.join() when an item is not a string.
@@ -2314,6 +2388,14 @@ pub(crate) trait ExcTypeExt: Sized {
             format!("sequence item {index}: expected str instance, {item_type} found"),
         )
         .into()
+    }
+
+    /// Creates a TypeError when a bytes join encounters an incompatible item.
+    #[must_use]
+    fn type_error_bytes_join_item(index: usize, item_type: &str) -> RunError {
+        Self::type_error(format!(
+            "sequence item {index}: expected a bytes-like object, {item_type} found"
+        ))
     }
 
     /// Creates a TypeError for `str.translate()` when a mapping returns something other than an int, `None` or str.
@@ -2442,6 +2524,18 @@ pub(crate) trait ExcTypeExt: Sized {
     #[must_use]
     fn value_error_not_in_tuple() -> RunError {
         SimpleException::new_msg(ExcType::ValueError, "tuple.index(x): x not in tuple").into()
+    }
+
+    /// Creates a ValueError for range.index() when an integer is not found.
+    #[must_use]
+    fn value_error_not_in_range() -> RunError {
+        SimpleException::new_msg(ExcType::ValueError, "range.index(x): x not in range").into()
+    }
+
+    /// Creates a ValueError for sequence.index() when generic equality finds no match.
+    #[must_use]
+    fn value_error_not_in_sequence() -> RunError {
+        SimpleException::new_msg(ExcType::ValueError, "sequence.index(x): x not in sequence").into()
     }
 
     /// Creates a ValueError for list.remove() when item is not found.
@@ -2659,6 +2753,23 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::RePatternError, msg).into()
     }
 
+    /// The error for a regex subject that is neither a string nor a bytes-like object.
+    #[must_use]
+    fn re_subject_type(type_name: impl fmt::Display) -> RunError {
+        Self::type_error(format_args!("expected string or bytes-like object, got '{type_name}'"))
+    }
+
+    /// Creates the mixed `str`/`bytes` error raised by regex matching.
+    #[must_use]
+    fn re_subject_mismatch(bytes_pattern: bool) -> RunError {
+        let msg = if bytes_pattern {
+            "cannot use a bytes pattern on a string-like object"
+        } else {
+            "cannot use a string pattern on a bytes-like object"
+        };
+        Self::type_error(msg)
+    }
+
     /// Creates a `json.JSONDecodeError` with CPython-compatible location suffix,
     /// formatted as `{message}: line {line} column {column} (char {index})`.
     ///
@@ -2797,14 +2908,9 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
-    /// Creates a TypeError for slice indices that are not integers, where `None`
-    /// is *not* accepted either.
-    ///
-    /// Used by `index()`-style bounds (`deque.index`), which — unlike real slicing —
-    /// treat an explicit `None` as a bad argument rather than "use the default".
-    /// Matches CPython's format: `TypeError: slice indices must be integers or have an __index__ method`
+    /// Creates a TypeError for an invalid slice index or sequence-search bound.
     #[must_use]
-    fn type_error_slice_indices_no_none() -> RunError {
+    fn type_error_slice_indices() -> RunError {
         SimpleException::new_msg(
             ExcType::TypeError,
             "slice indices must be integers or have an __index__ method",
@@ -2904,6 +3010,137 @@ pub(crate) trait ExcTypeExt: Sized {
         )
         .into()
     }
+
+    /// `ValueError: I/O operation on closed file.` — the wording of `IOBase`
+    /// methods and of `BytesIO`, `open()` files and text-mode reads.
+    #[must_use]
+    fn value_error_closed_file() -> RunError {
+        SimpleException::new_msg(ExcType::ValueError, "I/O operation on closed file.").into()
+    }
+
+    /// `ValueError: I/O operation on closed file` — no full stop, as
+    /// `StringIO`'s own methods word it.
+    #[must_use]
+    fn value_error_closed_string_io() -> RunError {
+        SimpleException::new_msg(ExcType::ValueError, "I/O operation on closed file").into()
+    }
+
+    /// `io.UnsupportedOperation: {message}`, e.g. `fileno` on an in-memory stream or
+    /// `read()` on a write-only `open()` file.
+    #[must_use]
+    fn unsupported_operation(message: &str) -> RunError {
+        SimpleException::new_msg(ExcType::UnsupportedOperation, message).into()
+    }
+
+    /// `TypeError: argument should be integer or None, not 'X'` — CPython's
+    /// `_Py_convert_optional_to_ssize_t`, behind the io `size` arguments.
+    #[must_use]
+    fn type_error_integer_or_none(type_: &str) -> RunError {
+        SimpleException::new_msg(
+            ExcType::TypeError,
+            format!("argument should be integer or None, not '{type_}'"),
+        )
+        .into()
+    }
+
+    /// `TypeError: 'X' object is not an instance of 'Y'`, PyO3's wording for a
+    /// failed downcast in pydantic-core; `None` reads `'None' is not an instance of 'Y'`.
+    #[must_use]
+    fn type_error_not_instance(type_: &str, expected: &str) -> RunError {
+        SimpleException::new_msg(ExcType::TypeError, not_instance_msg(type_, expected)).into()
+    }
+
+    /// `TypeError: integer argument expected, got 'X'` — `BytesIO.readlines(hint)`.
+    #[must_use]
+    fn type_error_integer_argument_expected(type_: &str) -> RunError {
+        SimpleException::new_msg(ExcType::TypeError, format!("integer argument expected, got '{type_}'")).into()
+    }
+
+    /// `TypeError: string argument expected, got 'X'` — `StringIO.write()`.
+    #[must_use]
+    fn type_error_string_argument_expected(type_: &str) -> RunError {
+        SimpleException::new_msg(ExcType::TypeError, format!("string argument expected, got '{type_}'")).into()
+    }
+
+    /// `TypeError: {arg} must be str or None, not X` — `StringIO()`'s
+    /// `initial_value` and `newline`.
+    #[must_use]
+    fn type_error_str_or_none(arg: &str, type_: &str) -> RunError {
+        SimpleException::new_msg(ExcType::TypeError, format!("{arg} must be str or None, not {type_}")).into()
+    }
+
+    /// `ValueError: illegal newline value: 'x'`.
+    #[must_use]
+    fn value_error_illegal_newline(value: &str) -> RunError {
+        SimpleException::new_msg(
+            ExcType::ValueError,
+            format!("illegal newline value: {}", StringRepr(value)),
+        )
+        .into()
+    }
+
+    /// `ValueError: Invalid whence (N, should be 0, 1 or 2)` (`StringIO`), or
+    /// the lower-case `invalid whence` `BytesIO` uses.
+    #[must_use]
+    fn value_error_invalid_whence(whence: i64, capitalised: bool) -> RunError {
+        let word = if capitalised { "Invalid" } else { "invalid" };
+        SimpleException::new_msg(
+            ExcType::ValueError,
+            format!("{word} whence ({whence}, should be 0, 1 or 2)"),
+        )
+        .into()
+    }
+
+    /// `OSError: Can't do nonzero cur-relative seeks` — a text stream's
+    /// `seek()` with a nonzero offset from the current position or the end.
+    #[must_use]
+    fn os_error_nonzero_relative_seek() -> RunError {
+        SimpleException::new_msg(ExcType::OSError, "Can't do nonzero cur-relative seeks").into()
+    }
+
+    /// `OverflowError: new position too large` — `BytesIO.seek()` or a `StringIO`
+    /// write past `ssize_t`.
+    #[must_use]
+    fn overflow_new_position_too_large() -> RunError {
+        SimpleException::new_msg(ExcType::OverflowError, "new position too large").into()
+    }
+
+    /// `OverflowError: new buffer size too large` — a `BytesIO` write ending past `ssize_t`.
+    #[must_use]
+    fn overflow_new_buffer_size_too_large() -> RunError {
+        SimpleException::new_msg(ExcType::OverflowError, "new buffer size too large").into()
+    }
+
+    /// `TypeError: {name}() takes no arguments`, without the count `type_error_no_args` adds.
+    #[must_use]
+    fn type_error_takes_no_arguments(name: &str) -> RunError {
+        SimpleException::new_msg(ExcType::TypeError, format!("{name}() takes no arguments")).into()
+    }
+
+    /// `OverflowError: can't convert negative int to unsigned`, for a negative unsigned argument.
+    #[must_use]
+    fn overflow_error_negative_unsigned() -> RunError {
+        SimpleException::new_msg(ExcType::OverflowError, "can't convert negative int to unsigned").into()
+    }
+
+    /// [`Self::type_error_not_instance`] for a named argument: `argument 'a': 'X' object is not ...`.
+    #[must_use]
+    fn type_error_arg_not_instance(arg: &str, type_: &str, expected: &str) -> RunError {
+        SimpleException::new_msg(
+            ExcType::TypeError,
+            format!("argument '{arg}': {}", not_instance_msg(type_, expected)),
+        )
+        .into()
+    }
+}
+
+/// The body of PyO3's downcast error, which names `None` without "object".
+fn not_instance_msg(type_: &str, expected: &str) -> String {
+    if type_ == "NoneType" {
+        format!("'None' is not an instance of '{expected}'")
+    } else {
+        format!("'{type_}' object is not an instance of '{expected}'")
+    }
 }
 
 /// The constructor of every native exception class, for the native type table.
@@ -2915,8 +3152,16 @@ pub(crate) fn exc_new(ty: Type, vm: &mut VM<'_>, args: ArgValues) -> RunResult<V
 
 impl ExcTypeExt for ExcType {
     /// Allocates an exception for constructors like `ValueError('message')`.
-    /// Currently supports zero or one string argument.
+    /// Supports zero or one string argument, plus pydantic's `PydanticUserError`
+    /// signatures.
     fn call(self, vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+        if self == Self::StopIteration {
+            return stop_iteration_call(vm, args);
+        }
+        if matches!(self, Self::PydanticUserError | Self::PydanticSchemaGenerationError) {
+            let exc = pydantic::errors::new_user_error(self, args, vm)?;
+            return Ok(ExceptionValue::allocate(exc, vm.heap));
+        }
         defer_drop!(args, vm);
         let exc = match args {
             ArgValues::Empty => Ok(SimpleException::new_none(self)),
@@ -2930,7 +3175,88 @@ impl ExcTypeExt for ExcType {
                 "exceptions can only be called with zero or one string argument",
             )),
         }?;
-        Ok(Value::allocate(exc, vm.heap))
+        Ok(ExceptionValue::allocate(exc, vm.heap))
+    }
+}
+
+/// `StopIteration(value)` keeps any one argument as its `value`, the way a
+/// generator's `return value` does; a string also becomes the message.
+fn stop_iteration_call(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    let value = match args {
+        ArgValues::Empty => None,
+        ArgValues::One(value) => Some(value),
+        args => {
+            args.drop_with(vm);
+            return Err(RunError::internal(
+                "StopIteration can only be called with zero or one argument",
+            ));
+        }
+    };
+    let message = match value.as_ref().map(|value| value.py_value(vm)) {
+        Some(PyValue::Str(string)) => Some(string.as_str(vm).to_owned()),
+        _ => None,
+    };
+    let exception = SimpleException::new(ExcType::StopIteration, message);
+    Ok(Value::allocate(
+        ExceptionValue {
+            exception,
+            value: value.map(Box::new),
+        },
+        vm.heap,
+    ))
+}
+
+/// A heap-resident exception: the exception itself, plus the arbitrary value a
+/// `StopIteration` carries, which a [`SimpleException`] cannot own.
+///
+/// The value keeps its identity, so `return obj` in a generator reaches
+/// `except StopIteration as e: e.value is obj`. Flattened so dumps written
+/// before the value existed still load.
+// drop-lint: ignore 2 drop std::option::Option<std::boxed::Box<value::Value>> — TODO: triage refcount finding.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ExceptionValue {
+    #[serde(flatten)]
+    pub(crate) exception: SimpleException,
+    /// Owned: the `StopIteration.value`, `None` when it was never given. Boxed
+    /// so the payload stays inside `HeapData`'s 64-bit size.
+    #[serde(rename = "V", default, skip_serializing_if = "Option::is_none")]
+    pub(crate) value: Option<Box<Value>>,
+}
+
+impl ExceptionValue {
+    /// Allocates the exception with its stored `value` field set to `None`.
+    pub(crate) fn allocate(exception: SimpleException, heap: &Heap) -> Value {
+        Value::allocate(Self::from(exception), heap)
+    }
+
+    /// A new reference to `StopIteration.value`: the stored value, else the message
+    /// of one built from text alone (raised by the host), else `None`.
+    pub(crate) fn stop_iteration_value(&self, vm: &VM<'_>) -> Value {
+        match (&self.value, &self.exception.arg) {
+            (Some(value), _) => value.clone_with_heap(vm.heap),
+            (None, Some(message)) => Value::from_str(message.as_str(), vm.heap),
+            (None, None) => Value::None,
+        }
+    }
+}
+
+impl From<SimpleException> for ExceptionValue {
+    fn from(exception: SimpleException) -> Self {
+        Self { exception, value: None }
+    }
+}
+
+impl Deref for ExceptionValue {
+    type Target = SimpleException;
+
+    fn deref(&self) -> &SimpleException {
+        &self.exception
+    }
+}
+
+impl DerefMut for ExceptionValue {
+    fn deref_mut(&mut self) -> &mut SimpleException {
+        &mut self.exception
     }
 }
 
@@ -2950,6 +3276,12 @@ pub(crate) struct SimpleException {
     /// because most exceptions have none and `HeapData` has a size ceiling.
     #[serde(default)]
     chain: Option<Box<ExceptionChain>>,
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for SimpleException {
+    fn drop_with(self, ctx: &mut C) {
+        self.chain.drop_with(ctx);
+    }
 }
 
 /// `Clone` rebuilds the copy without its [`ExceptionChain`]: a raw `HeapId` copied
@@ -2981,6 +3313,16 @@ pub(crate) struct ExceptionChain {
     context: Option<HeapId>,
     /// Set by `raise ... from`, hiding the context in a chained traceback.
     suppress_context: bool,
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for ExceptionChain {
+    fn drop_with(self, ctx: &mut C) {
+        let Self { cause, context, .. } = self;
+        for id in cause.into_iter().chain(context) {
+            ctx.dec_ref(id);
+        }
+        // drop-lint: ignore drop ExceptionChain -- Both owned IDs were released above.
+    }
 }
 
 impl fmt::Display for SimpleException {
@@ -3099,6 +3441,20 @@ impl SimpleException {
 
     /// Returns the exception formatted as Python would repr it.
     pub fn py_repr_fmt(&self, f: &mut impl Write) -> fmt::Result {
+        // pydantic's `ValidationError.__repr__` is its `__str__`: the error listing.
+        if self.exc_type == ExcType::ValidationError
+            && let Some(message) = &self.arg
+        {
+            return f.write_str(message);
+        }
+        // A `PydanticUserError` shows its class name and `message`, without the URL `str()` adds.
+        if let ExcData::PydanticUser(data) = &self.data {
+            let type_str: &'static str = self.exc_type.into();
+            let class_name = type_str.rsplit('.').next().unwrap_or(type_str);
+            write!(f, "{class_name}(")?;
+            string_repr_fmt(&data.message, f)?;
+            return f.write_char(')');
+        }
         let type_str: &'static str = self.exc_type.into();
         write!(f, "{type_str}(")?;
 
@@ -3122,37 +3478,100 @@ impl SimpleException {
     }
 }
 
-impl<'h> HeapRead<'h, SimpleException> {
+impl<'h> HeapRead<'h, ExceptionValue> {
     pub(crate) fn py_type(&self, vm: &VM<'h>) -> TypeRef {
         Type::from(self.get(vm.heap).exc_type).into()
     }
 
-    /// Gets an attribute from this exception: `args` (a tuple of the message, if
-    /// any), `__cause__`, `__context__` and `__suppress_context__`. Returns `None`
-    /// for all other attributes.
-    pub fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> Option<CallResult> {
-        // Interned names match by ID; only `args` can also arrive as a dynamic string.
-        let name = attr.static_string(vm.interns);
+    /// Gets `args`, exception chaining attributes and `StopIteration.value`.
+    /// Returns `None` for all other attributes.
+    pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<CallResult> {
+        let name = attr.static_string(vm);
         let exc = self.get(vm.heap);
         let value = match name {
             Some(StaticStrings::DunderCause) => chained_value(exc.cause(), vm),
             Some(StaticStrings::DunderContext) => chained_value(exc.context(), vm),
             Some(StaticStrings::DunderSuppressContext) => Value::Bool(exc.suppress_context()),
-            Some(StaticStrings::Args) => args_tuple(exc.arg.as_deref(), vm),
-            None if attr.as_str(vm.interns) == "args" => args_tuple(exc.arg.as_deref(), vm),
-            _ => return None,
+            Some(StaticStrings::Args) => match &exc.value {
+                Some(value) => Tuple::one(value.clone_with_heap(vm.heap), vm.heap),
+                None => args_tuple(
+                    match &exc.data {
+                        ExcData::Validation(_) => None,
+                        ExcData::PydanticUser(data) => Some(data.message.as_str()),
+                        _ => exc.arg.as_deref(),
+                    },
+                    vm,
+                ),
+            },
+            Some(StaticStrings::Value) if exc.exc_type == ExcType::StopIteration => exc.stop_iteration_value(vm),
+            _ => {
+                return match &exc.data {
+                    ExcData::Validation(data) => pydantic::errors::getattr(data, attr, vm),
+                    ExcData::PydanticUser(data) => pydantic::errors::user_error_getattr(data, attr, vm),
+                    _ => None,
+                }
+                .map(CallResult::Value);
+            }
         };
         Some(CallResult::Value(value))
+    }
+
+    /// Share the payload so validation methods can allocate while reading it.
+    /// Host exceptions without structured data must fail before argument binding.
+    pub(crate) fn validation_data(
+        &self,
+        method: &str,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<(Arc<ValidationErrorData>, ArgValues)> {
+        let exc = self.get(vm.heap);
+        if let ExcData::Validation(data) = &exc.data {
+            Ok((Arc::clone(data), args))
+        } else {
+            let type_name: &'static str = exc.exc_type.into();
+            args.drop_with(vm);
+            Err(ExcType::attribute_error(type_name, method))
+        }
+    }
+
+    /// `repr(exc)`, formatting a `StopIteration` value with its own `repr`.
+    pub(crate) fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
+        let Some(value) = self.stop_value(vm) else {
+            return Ok(self.get(vm.heap).exception.py_repr_fmt(f)?);
+        };
+        defer_drop!(value, vm);
+        // The value can hold the exception itself, or nest exceptions arbitrarily deep.
+        let mut guard = vm.recursion_guard()?;
+        f.write_str("StopIteration(")?;
+        value.py_repr_fmt(f, &mut guard, heap_ids)?;
+        Ok(f.write_char(')')?)
+    }
+
+    /// `str(exc)`: a `StopIteration` value's own `str`, else the message.
+    pub(crate) fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
+        let Some(value) = self.stop_value(vm) else {
+            return Ok(Value::from_str(self.get(vm.heap).exception.py_str(), vm.heap));
+        };
+        defer_drop!(value, vm);
+        let mut guard = vm.recursion_guard()?;
+        value.py_str(&mut guard)
+    }
+
+    /// A new reference to the `StopIteration` value, released before it is formatted.
+    fn stop_value(&self, vm: &VM<'h>) -> Option<Value> {
+        self.get(vm.heap)
+            .value
+            .as_ref()
+            .map(|value| value.clone_with_heap(vm.heap))
     }
 }
 
 /// `exc.args`: a tuple holding the message, or empty.
 fn args_tuple(arg: Option<&str>, vm: &VM<'_>) -> Value {
-    let elements = match arg {
-        Some(arg) => smallvec![allocate_string(arg, vm.heap)],
-        None => smallvec![],
-    };
-    allocate_tuple(elements, vm.heap)
+    match arg {
+        Some(arg) => Tuple::one(Value::from_str(arg, vm.heap), vm.heap),
+        None => Tuple::empty(vm.heap),
+    }
 }
 
 /// A new reference to a chained exception, or `None`.
@@ -3180,6 +3599,12 @@ pub struct ExceptionRaise {
     /// for attribute SET errors. This flag allows error creators to specify
     /// whether the caret should be hidden.
     pub hide_caret: bool,
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for ExceptionRaise {
+    fn drop_with(self, ctx: &mut C) {
+        self.exc.drop_with(ctx);
+    }
 }
 
 impl From<SimpleException> for ExceptionRaise {
@@ -3307,13 +3732,18 @@ impl ExceptionRaise {
         }
 
         MontyException::with_traceback(self.exc.exc_type, self.exc.arg, traceback).with_data(self.exc.data)
+        // drop-lint: ignore drop std::option::Option<std::boxed::Box<exception_private::ExceptionChain>> --
+        // TODO: triage
     }
 }
 
 /// Heap bytes a clone of `data` allocates for its boxed structured payload.
 fn exc_data_clone_size(data: &ExcData) -> usize {
     match data {
-        ExcData::None => 0,
+        ExcData::None | ExcData::Validation(_) => 0,
+        ExcData::PydanticUser(data) => mem::size_of_val(&**data)
+            .saturating_add(data.message.len())
+            .saturating_add(data.code.as_ref().map_or(0, String::len)),
         ExcData::Unicode(data) => mem::size_of::<UnicodeErrorData>()
             .saturating_add(data.encoding.len())
             .saturating_add(data.reason.len())
@@ -3394,6 +3824,15 @@ pub(crate) enum RunError {
     UncatchableExc(ExceptionRaise),
 }
 
+impl<C: ContainsHeap> DropWithContext<C> for RunError {
+    fn drop_with(self, heap: &mut C) {
+        match self {
+            Self::Exc(raise) | Self::UncatchableExc(raise) => raise.drop_with(heap),
+            Self::Internal(message) => drop(message),
+        }
+    }
+}
+
 impl From<ExceptionRaise> for RunError {
     fn from(exc: ExceptionRaise) -> Self {
         Self::Exc(exc)
@@ -3425,10 +3864,8 @@ impl From<FormatError> for RunError {
 impl From<fmt::Error> for RunError {
     /// Converts a `fmt::Error` into a `RunError`.
     ///
-    /// In practice, writing to a `String` buffer never fails, so `fmt::Error` only
-    /// arises from our explicit error returns (e.g. INT_MAX_STR_DIGITS checks in
-    /// `py_repr_fmt`). This impl exists so `write!()?` in `py_repr_fmt` auto-converts
-    /// when the method returns `RunResult<()>`.
+    /// A fallible writer can carry more specific information. In particular,
+    /// `StringBuilder::finish_raw` returns the original resource error.
     fn from(err: fmt::Error) -> Self {
         Self::internal(format!("unexpected formatting error: {err}"))
     }

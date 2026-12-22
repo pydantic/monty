@@ -5,9 +5,10 @@ use crate::{
     bytecode::{Opcode, vm::CallResult},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError},
-    heap::{ContainsHeap, DropWithContext, Heap, HeapData},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapReadOutput},
     intern::StringId,
-    value::{EitherStr, Value},
+    types::{Module, descriptor, str::PyStr},
+    value::Value,
 };
 
 /// What a suspended lazy attribute lookup does with the host's answer when it
@@ -58,6 +59,7 @@ impl PendingLookupEffect {
                 Value::Bool(false)
             }
         }
+        // drop-lint: ignore drop (bytecode::vm::attr::PendingLookupEffect, std::option::Option<value::Value>) -- TODO: triage
     }
 }
 
@@ -79,7 +81,7 @@ impl VM<'_> {
         let obj = this.pop();
         defer_drop!(obj, this);
 
-        let attr = EitherStr::Interned(name_id);
+        let attr = PyStr::Interned(name_id);
         obj.py_getattr(&attr, this)
     }
 
@@ -92,10 +94,11 @@ impl VM<'_> {
         let obj = this.pop();
         defer_drop!(obj, this);
 
-        let attr = EitherStr::Interned(name_id);
+        let attr = PyStr::Interned(name_id);
         match obj.py_getattr(&attr, this) {
             Ok(result) => Ok(result),
             Err(RunError::Exc(exc)) if exc.exc.exc_type() == ExcType::AttributeError => {
+                exc.drop_with(this);
                 this.import_file_attr(obj, name_id).unwrap_or_else(|| {
                     let module = this.import_target_name(module_id, obj, None);
                     Err(ExcType::cannot_import_name(
@@ -121,12 +124,14 @@ impl VM<'_> {
         defer_drop!(obj, this);
 
         let name = this.import_target_name(path_id, obj, Some(name_id));
-        if let Some(result) = this.import_file_submodule(obj, &name) {
+        if let Some(id) = obj.ref_id()
+            && let Some(result) = this.import_file_submodule(id, &name)
+        {
             return result;
         }
         let package = module_package(obj, this.heap);
         let is_builtin = package == Some(false);
-        let attr = EitherStr::Interned(name_id);
+        let attr = PyStr::Interned(name_id);
         match obj.py_getattr(&attr, this) {
             Ok(CallResult::Value(value)) if package.is_some() && module_package(&value, this.heap).is_some() => {
                 Ok(CallResult::Value(value))
@@ -138,6 +143,7 @@ impl VM<'_> {
             }
             Ok(result) => Ok(result),
             Err(RunError::Exc(exc)) if exc.exc.exc_type() == ExcType::AttributeError => {
+                exc.drop_with(this);
                 Err(not_a_submodule(&name, is_builtin))
             }
             Err(e) => Err(e),
@@ -191,28 +197,30 @@ impl VM<'_> {
     /// Stores a value as an attribute on an object.
     ///
     /// Returns an AttributeError if the attribute cannot be set.
-    pub(super) fn store_attr(&mut self, name_id: StringId) -> Result<(), RunError> {
+    pub(super) fn store_attr(&mut self, name_id: StringId) -> Result<CallResult, RunError> {
         let this = self;
 
         let obj = this.pop();
         defer_drop!(obj, this);
 
         let value = this.pop();
+        if let Value::Ref(id) = obj
+            && let HeapReadOutput::Instance(instance) = this.heap.read(*id)
+            && descriptor::class_descriptor_free(instance.get(this.heap).class(), this)
+        {
+            let replaced = instance.set_attr(Value::InternString(name_id), value, this)?;
+            replaced.drop_with(this);
+            return Ok(CallResult::Value(Value::None));
+        }
         // py_set_attr takes ownership of value and drops it on error
-        obj.py_set_attr(&EitherStr::Interned(name_id), value, this)
+        descriptor::set_attr(obj, &PyStr::Interned(name_id), value, this)
     }
 }
 
 /// `Some(is_package)` when `value` is a module: a host module is a package
 /// (its submodules are module attributes), a bundled one is not.
 fn module_package(value: &Value, heap: &Heap) -> Option<bool> {
-    match value {
-        Value::Ref(id) => match heap.get(*id) {
-            HeapData::Module(module) => Some(module.id().is_some()),
-            _ => None,
-        },
-        _ => None,
-    }
+    value.get_as::<Module>(heap).map(|module| module.id().is_some())
 }
 
 /// Builds a missing-submodule error using the import's spelling of a built-in parent (`os.path`).

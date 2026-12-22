@@ -36,12 +36,13 @@ under CPython's defining-module name, `asyncio.exceptions.InvalidStateError`.
 `InterruptedError`, `ProcessLookupError`, `ReferenceError`,
 `StopAsyncIteration`, `SystemError`, `TabError`, `IndentationError`,
 `UnicodeError` (parent), `UnicodeTranslateError`,
-`EncodingWarning`, `EnvironmentError` / `IOError` aliases,
+`EncodingWarning`,
 `ExceptionGroup` / `BaseExceptionGroup` (see [language.md](language.md)).
 
 ## Constructor signature
 
-All exception constructors accept **zero or one string argument** only.
+All exception constructors accept **zero or one string argument** only, except `StopIteration`, which accepts one
+argument of any type and keeps it as `.value`.
 Multi-argument forms used in CPython (e.g. `OSError(errno, strerror, filename)`,
 `UnicodeDecodeError(encoding, obj, start, end, reason)`) are
 not supported; passing more than one argument raises an internal error.
@@ -72,12 +73,13 @@ not supported; passing more than one argument raises an internal error.
     `asyncio.exceptions.InvalidStateError` — repr under their qualified name:
     `binascii.Error('bad')` where CPython gives `Error('bad')`.
     `type(exc).__name__` and `str(type(exc))` match CPython.
+    The `pydantic` exceptions are covered in [pydantic.md](pydantic.md).
 
 - `exc.__cause__`, `exc.__context__` and `exc.__suppress_context__` are read-only: `exc.__cause__ = other` raises
     `AttributeError`, where CPython accepts an exception or `None`.
 
 - An exception rebuilt from a copy loses its chain: one that escapes a nested synchronous call (a `sorted()` key,
-    `json.dumps(default=...)`, a `__repr__`) reaches the outer handler with `__cause__` reset to `None`,
+    `json.dumps(default=...)`, a `__repr__`, a generator driven by `sorted()`) reaches the outer handler with `__cause__` reset to `None`,
     `__suppress_context__` to `False`, and `__context__` set to the exception the *caller* was handling, if any,
     rather than the one the callee was handling.
 
@@ -134,6 +136,7 @@ Known caret divergences:
     binary expression.
 
 Monty never emits CPython's `Did you mean: '...'?` suggestions on
-`NameError`/`AttributeError`. This divergence is invisible to the test
-suite: `scripts/run_traceback.py` strips the suggestions from CPython's output
+`NameError`/`AttributeError`, nor the `Did you mean 'name'?` that CPython adds to an unexpected keyword argument
+error. The `NameError`/`AttributeError` divergence is invisible to the test
+suite: `scripts/run_traceback.py` strips those suggestions from CPython's output
 before comparison, so traceback tests cannot catch it.

@@ -13,14 +13,14 @@ function runChild(source: string): void {
     import { AsyncLocalStorage } from 'node:async_hooks'
     import { context, trace, propagation, createContextKey, diag } from '@opentelemetry/api'
     import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
-    import { AlwaysOffSampler, BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
+    import { AlwaysOffSampler, TracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace'
     import { Monty, MontyComplete, FunctionSnapshot, NameLookupSnapshot, FutureSnapshot, instrumentTelemetry, flushTelemetry } from ${JSON.stringify(new URL('../dist/node.js', import.meta.url).href)}
 
     const manager = new AsyncLocalStorageContextManager().enable()
     context.setGlobalContextManager(manager)
     const storage = new AsyncLocalStorage()
     const exporter = new InMemorySpanExporter()
-    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] })
+    const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] })
     const tracer = provider.getTracer('callbacks')
     ${source}
     await flushTelemetry()
@@ -101,7 +101,7 @@ test('concurrent host callbacks inherit their Monty span and caller async storag
 test.each(['disabled', 'broken-tracer', 'broken-context', 'sampled-out'])('callback context fallback: %s', (mode) => {
   runChild(`
     const mode = ${JSON.stringify(mode)}
-    const offProvider = new BasicTracerProvider({ sampler: new AlwaysOffSampler() })
+    const offProvider = new TracerProvider({ sampler: new AlwaysOffSampler() })
     const offTracer = offProvider.getTracer('not-recording')
     let runSpan
     if (mode !== 'disabled') instrumentTelemetry({ tracer: {
@@ -283,7 +283,7 @@ test('manual snapshot contexts stay isolated across concurrent async handlers', 
 test.each(['disabled', 'broken-tracer', 'broken-context', 'sampled-out'])('snapshot context fallback: %s', (mode) => {
   runChild(`
     const mode = ${JSON.stringify(mode)}
-    const offProvider = new BasicTracerProvider({ sampler: new AlwaysOffSampler() })
+    const offProvider = new TracerProvider({ sampler: new AlwaysOffSampler() })
     const offTracer = offProvider.getTracer('not-recording')
     const warnings = []
     diag.setLogger({

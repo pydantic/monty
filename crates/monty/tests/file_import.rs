@@ -168,6 +168,230 @@ fn a_module_runs_once_per_session() {
 }
 
 #[test]
+fn a_lazy_binding_survives_idle_and_suspended_dumps_and_retries() {
+    let mut imports = Vec::new();
+    let (repl, result) = feed_logged(repl(), "lazy from foo import f\n0", &[], &mut imports);
+    assert_eq!(result.unwrap(), MontyObject::int(0));
+    assert_eq!(imports, []);
+
+    let bytes = dump("main.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    drop(repl);
+    let Session::Idle(mut repl) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session");
+    };
+    repl.set_cwd("/elsewhere");
+    let (repl, missing) = feed_logged(*repl, "f()", &[], &mut imports);
+    insta::assert_snapshot!(missing.unwrap_err(), @"ModuleNotFoundError: No module named 'foo'");
+    assert_eq!(asked(&imports), [("foo", vec!["/elsewhere"])]);
+
+    imports.clear();
+    let (_, result) = feed_logged(repl, "(f(), f())", &[("/elsewhere/foo.py", FOO)], &mut imports);
+    assert_eq!(
+        result.unwrap(),
+        MontyObject::tuple([MontyObject::int(42), MontyObject::int(42)])
+    );
+    assert_eq!(asked(&imports), [("foo", vec!["/elsewhere"])]);
+}
+
+#[test]
+fn lazy_dotted_children_survive_dumps_and_resolve_separately() {
+    let files = &[
+        ("/proj/tree/__init__.py", ""),
+        ("/proj/tree/left.py", "from dependency import value\n"),
+        ("/proj/dependency.py", "value = 42\n"),
+        ("/proj/tree/right.py", "value = 43\n"),
+        ("/proj/tree/third.py", "value = 44\n"),
+    ];
+    let mut imports = Vec::new();
+    let (repl, declared) = feed_logged(
+        repl(),
+        "lazy import tree.left\nlazy import tree.right as right\nlazy from tree import third as third_binding",
+        files,
+        &mut imports,
+    );
+    assert_eq!(declared.unwrap(), MontyObject::none());
+    assert_eq!(imports, []);
+
+    let bytes = dump("main.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(repl) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session");
+    };
+    let (repl, left) = feed_logged(*repl, "tree.left.value", files, &mut imports);
+    assert_eq!(left.unwrap(), MontyObject::int(42));
+    assert_eq!(
+        asked(&imports),
+        [
+            ("tree", vec!["/proj"]),
+            ("tree.left", vec!["/proj/tree"]),
+            ("dependency", vec!["/proj"]),
+        ]
+    );
+
+    imports.clear();
+    let (repl, right) = feed_logged(
+        repl,
+        "assert tree.right is right\ntree.right.value",
+        files,
+        &mut imports,
+    );
+    assert_eq!(right.unwrap(), MontyObject::int(43));
+    assert_eq!(asked(&imports), [("tree.right", vec!["/proj/tree"])]);
+
+    imports.clear();
+    let (_, third) = feed_logged(
+        repl,
+        "import sys\nassert 'tree.third' in sys.lazy_modules\nresult = tree.third.value\nassert 'tree.third' not in sys.lazy_modules\nassert third_binding is tree.third\nresult",
+        files,
+        &mut imports,
+    );
+    assert_eq!(third.unwrap(), MontyObject::int(44));
+    assert_eq!(asked(&imports), [("tree.third", vec!["/proj/tree"])]);
+}
+
+#[test]
+fn a_host_answer_is_bound_on_the_parent_of_a_deferred_child() {
+    for declaration in [
+        "lazy import tree.child as deferred",
+        "lazy from tree import child as deferred",
+    ] {
+        let code = format!(
+            "{declaration}\nimport sys\nimport tree\nassert 'tree.child' in sys.lazy_modules\n\
+             child = tree.child\nassert 'tree.child' not in sys.lazy_modules\n\
+             assert 'tree.child' not in sys.modules\nchild is tree.child"
+        );
+        let parent = first_import(&code);
+        let ReplProgress::OsCall(child) = parent
+            .resume(module_file("/proj/tree/__init__.py", ""), PrintWriter::Stdout)
+            .unwrap()
+        else {
+            panic!("expected a child import");
+        };
+        assert!(matches!(&child.function_call, OsFunctionCall::Import(args) if args.module == "tree.child"));
+        let ReplProgress::OsCall(child) = round_trip(ReplProgress::OsCall(child)) else {
+            unreachable!("a dump restores the same suspension");
+        };
+        let value = MontyObject::module("tree.child", MontyUuid::from_u128(100), []);
+        let progress = child.resume(value, PrintWriter::Stdout).unwrap();
+        assert_eq!(
+            progress.into_complete().map(|(_, value)| value),
+            Some(MontyObject::bool(true))
+        );
+    }
+}
+
+#[test]
+fn sys_import_state_snapshots_do_not_mutate_the_session() {
+    let files = &[("/proj/foo.py", FOO)];
+    let (_, result) = feed(
+        repl(),
+        "
+import sys
+lazy import foo
+modules = sys.modules
+pending = sys.lazy_modules
+pending.clear()
+modules['foo'] = None
+assert 'foo' in sys.lazy_modules
+assert 'foo' not in sys.modules
+assert foo.x == 41
+assert 'foo' not in sys.lazy_modules
+assert sys.modules['foo'] is foo
+modules['foo'] is None
+",
+        files,
+    );
+    assert_eq!(result.unwrap(), MontyObject::bool(true));
+}
+
+#[test]
+fn a_lazy_import_replaces_the_marker_behind_an_equal_globals_key() {
+    let (_, result) = feed(
+        repl(),
+        "
+class Key:
+    def __hash__(self):
+        return hash('f')
+    def __eq__(self, other):
+        return other == 'f'
+
+key = Key()
+namespace = {key: None}
+exec('lazy from foo import f', namespace)
+value = eval('f', namespace)
+namespace[key] is value
+",
+        &[("/proj/foo.py", FOO)],
+    );
+    assert_eq!(result.unwrap(), MontyObject::bool(true));
+}
+
+#[test]
+fn a_lazy_import_replaces_the_marker_under_a_dynamic_attribute_name() {
+    let files = &[("/proj/reexport.py", ""), ("/proj/foo.py", FOO)];
+    let (_, result) = feed(
+        repl(),
+        "
+import reexport
+namespace = {}
+exec('lazy from foo import f', namespace)
+name = ''.join(['copied_', 'binding'])
+setattr(reexport, name, namespace['f'])
+value = getattr(reexport, name)
+import foo
+foo.f = None
+getattr(reexport, name) is value
+",
+        files,
+    );
+    assert_eq!(result.unwrap(), MontyObject::bool(true));
+}
+
+#[test]
+fn a_lazy_module_attribute_call_resolves_before_evaluating_its_arguments() {
+    let files = &[
+        ("/proj/reexport.py", "lazy from foo import add\n"),
+        ("/proj/foo.py", "def add(a, *, b):\n    return a + b\n"),
+    ];
+    let mut imports = Vec::new();
+    let (repl, result) = feed_logged(repl(), "import reexport", files, &mut imports);
+    assert_eq!(result.unwrap(), MontyObject::none());
+    assert_eq!(asked(&imports), [("reexport", vec!["/proj"])]);
+
+    imports.clear();
+    let (_, result) = feed_logged(
+        repl,
+        "import sys\ndef arg():\n    assert 'foo' in sys.modules\n    return 40\nreexport.add(arg(), b=2)",
+        files,
+        &mut imports,
+    );
+    assert_eq!(result.unwrap(), MontyObject::int(42));
+    assert_eq!(asked(&imports), [("foo", vec!["/proj"])]);
+}
+
+#[test]
+fn errors_point_to_the_lazy_imports_first_read() {
+    insta::assert_snapshot!(traceback("lazy import bad\nbad", &[("/proj/bad.py", "raise ValueError('broken')\n")]), @r#"
+    Traceback (most recent call last):
+      File "<python-input-0>", line 2, in <module>
+        bad
+        ~~~
+      File "/proj/bad.py", line 1, in <module>
+        raise ValueError('broken')
+    ValueError: broken
+    "#);
+}
+
+#[test]
+fn a_lazy_import_cycle_is_detected_at_the_reentrant_read() {
+    let files = &[
+        ("/proj/outer.py", "lazy from inner import x\n"),
+        ("/proj/inner.py", "import outer\nx = outer.x\n"),
+    ];
+    let (_, result) = feed(repl(), "import outer\nouter.x", files);
+    insta::assert_snapshot!(result.unwrap_err(), @"ImportError: cannot resolve circular lazy import 'x'");
+}
+
+#[test]
 fn the_cache_survives_an_idle_dump() {
     let files = &[("/proj/foo.py", FOO)];
     let (repl, result) = feed(repl(), "import foo\nfoo.x = 7", files);
@@ -180,6 +404,52 @@ fn the_cache_survives_an_idle_dump() {
     let (_, result) = feed_logged(*repl, "import foo\nfoo.f()", files, &mut imports);
     assert_eq!(result.unwrap(), MontyObject::int(8));
     assert_eq!(imports, []);
+}
+
+#[test]
+fn file_cache_queries_exclude_native_modules() {
+    let (repl, result) = feed(repl(), "import os", &[]);
+    result.unwrap();
+    assert!(!repl.has_cached_file_modules());
+    assert!(!repl.is_file_module_cached("os"));
+    assert!(!repl.is_file_module_cached("posixpath"));
+
+    let (repl, result) = feed(repl, "import fnmatch", &[]);
+    result.unwrap();
+    assert!(repl.has_cached_file_modules());
+    assert!(repl.is_file_module_cached("fnmatch"));
+    assert!(!repl.is_file_module_cached("os"));
+
+    let (repl, result) = feed(repl, "import foo", &[("/proj/foo.py", FOO)]);
+    result.unwrap();
+    assert!(repl.is_file_module_cached("foo"));
+}
+
+#[cfg(feature = "ref-count-return")]
+#[test]
+fn one_shot_leak_check_releases_cached_modules() {
+    let mut run = MontyRun::new(
+        "from fnmatch import fnmatch\nfnmatch('a.py', '*.py')".to_owned(),
+        "main.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let output = run.run_ref_counts(vec![]).unwrap();
+    assert_eq!(output.value, MontyObject::bool(true));
+    assert!(output.unreachable.is_empty(), "leaked {:?}", output.unreachable);
+}
+
+#[test]
+fn forward_ref_requires_a_prior_import_of_a_vendored_module() {
+    let (repl, result) = feed(
+        repl(),
+        "from annotationlib import ForwardRef\nref = ForwardRef('translate', module='fnmatch')\nref.evaluate()",
+        &[],
+    );
+    assert_eq!(result.unwrap_err(), "NameError: name 'translate' is not defined");
+    let (_, result) = feed(repl, "import fnmatch\nref.evaluate() is fnmatch.translate", &[]);
+    assert_eq!(result.unwrap(), MontyObject::bool(true));
 }
 
 #[test]
@@ -362,6 +632,11 @@ fn unusual_answers() {
         "OSError: [Errno 5] Input/output error"
     );
 
+    assert_eq!(
+        resume_err(first_import("import foo"), module_file("/proj/foo.pyi", "")),
+        "RuntimeError: import of 'foo' cannot execute a type stub"
+    );
+
     // a module file answers only an import
     let progress = repl()
         .feed_start(
@@ -485,8 +760,8 @@ fn an_abandoned_import_reads_the_file_again() {
     }
 }
 
-/// A star import reads `__all__` in a native loop whose `__getitem__` calls each
-/// restart the dispatch loop's checkpoint countdown, so the loop polls the clock.
+/// A star import reads `__all__` in a native loop that must time out if
+/// `__all__.__getitem__` never raises `IndexError`.
 #[test]
 fn a_star_import_of_an_endless_all_times_out() {
     let endless = "class Names:\n    def __getitem__(self, i):\n        return 'x'\n__all__ = Names()\nx = 1\n";

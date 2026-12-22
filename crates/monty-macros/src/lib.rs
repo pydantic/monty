@@ -3,9 +3,10 @@
 //! - `#[derive(FromArgs)]` — `ArgValues` → typed struct (positional/kwarg
 //!   dispatch, defaults, type coercion via `FromValue`, refcount cleanup).
 //! - `#[derive(ToArgs)]` — typed struct → host call arguments.
+//! - `#[pyattrs]` — register native methods, class values and instance accessors.
 //! - `#[explicit_discriminants(checksum = ...)]` — pin permanent numeric codes on enum variants.
 //!
-//! Argument-conversion code is internal to `monty` (`FromArgs`) and `monty-types` (`ToArgs`).
+//! Generated code is internal to `monty` (`FromArgs`, `pyattrs`) and `monty-types` (`ToArgs`).
 //! See the crate `README.md` for usage and the docstrings on `StructAttrs` /
 //! `FieldKind` in `from_args.rs` for the full attribute surface.
 
@@ -13,7 +14,20 @@ use proc_macro::TokenStream;
 
 mod explicit_discriminants;
 mod from_args;
+mod pyattrs;
 mod to_args;
+
+/// Collects Python attributes from an implementation of Monty's internal `PyAttrs` trait.
+/// `#[pyget(Prec, set = set_prec)]` registers a getter and names its optional setter.
+/// The getter selects how the class exposes it: a getset descriptor by default, a `member` descriptor,
+/// or no descriptor for `instance_only`.
+#[proc_macro_attribute]
+pub fn pyattrs(args: TokenStream, input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::ItemImpl);
+    pyattrs::expand(args.into(), input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
 
 /// Requires distinct explicit integer identity codes and a matching `checksum` argument.
 /// Place before derives to check every declared variant, regardless of `cfg` conditions.

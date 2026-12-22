@@ -1,3 +1,7 @@
+# /// monty
+# [bench]
+# limits = true
+# ///
 # Adapted from https://github.com/python/pyperformance/blob/ccc0aeb7/pyperformance/data-files/benchmarks/bm_json_dumps/run_benchmark.py
 #
 # The MIT License

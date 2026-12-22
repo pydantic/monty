@@ -27,6 +27,9 @@ ty_python_semantic = { workspace = true }
 ty_python_core = { workspace = true }
 ty_module_resolver = { workspace = true }
 salsa = { workspace = true }
+# Salsa uses caret requirements for these crates, so pin them for downstream builds too.
+salsa-macro-rules = "=0.28.5"
+salsa-macros = "=0.28.5"
 
 [dev-dependencies]
 insta = { workspace = true }

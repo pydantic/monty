@@ -4,7 +4,7 @@
 import { context } from '@opentelemetry/api'
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 import { LoggerProvider } from '@opentelemetry/sdk-logs'
-import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
+import { TracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace'
 import { afterAll, beforeAll, test } from 'vitest'
 import { t } from './assertions.js'
 import { serve, tracingRelay, type TestServer } from './remote_servers.js'
@@ -12,7 +12,7 @@ import { serve, tracingRelay, type TestServer } from './remote_servers.js'
 import { instrumentTelemetry, MontyRemote } from '@pydantic/monty/node'
 
 const exporter = new InMemorySpanExporter()
-const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] })
+const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] })
 const tracer = provider.getTracer('trace-context')
 const servers: TestServer[] = []
 

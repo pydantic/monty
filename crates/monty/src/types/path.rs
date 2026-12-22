@@ -9,27 +9,32 @@ use std::{
     collections::hash_map::DefaultHasher,
     fmt::Write,
     hash::{Hash, Hasher},
+    iter::repeat_n,
 };
 
-use monty_types::{MontyPath, scan::SegmentPattern};
+use monty_macros::pyattrs;
+use monty_types::{MontyPath, ResourceTracker, scan::SegmentPattern};
 use smallvec::SmallVec;
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     builtins::open::builtin_open,
     bytecode::{CallResult, VM},
+    comparison::RichCompareOp,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     hash::HashValue,
     heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead},
     intern::{Interns, StaticStrings},
-    os_dispatch::{build_path_os_call, is_path_os_method, value_as_path_str},
+    os_dispatch::{build_path_os_call, value_as_path_str},
+    py_attrs::PyAttrs,
+    string_builder::StringBuilder,
     types::{
-        LazyHeapSet, List, PyTrait, Type, TypeRef, allocate_tuple,
+        LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef,
         dir_scan::{glob_call, walk_call},
-        str::{StringRepr, allocate_string},
+        str::{PyStr, StringRepr},
     },
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 /// Python `pathlib.Path` object representing a filesystem path.
@@ -58,6 +63,11 @@ impl PartialEq for Path {
 }
 
 impl Path {
+    /// Normalizes the path string and allocates its Python value.
+    pub(crate) fn allocate(path: String, heap: &Heap) -> Value {
+        Value::allocate(Self::new(path), heap)
+    }
+
     /// Creates a new `Path` from a path string.
     ///
     /// The path is normalized:
@@ -190,13 +200,92 @@ impl Path {
         self.root()
     }
 
-    /// Checks if the path is reserved (Windows DOS device names).
-    ///
-    /// For POSIX paths, this always returns `false`.
+    /// Returns `true` if `self` equals `other` or has `other` among its logical parents.
     #[must_use]
-    #[expect(clippy::unused_self, reason = "mirrors Path method signature")]
-    pub fn is_reserved(&self) -> bool {
-        false
+    pub fn is_relative_to(&self, other: &Self) -> bool {
+        self.subpath_of(other).is_some()
+    }
+
+    /// Direct relative path slice when `self` is equal to or beneath `other`, else `None`.
+    fn subpath_of(&self, other: &Self) -> Option<&str> {
+        if self.is_absolute() != other.is_absolute() {
+            None
+        } else if self.path == other.path {
+            Some(".")
+        } else if other.path == "." {
+            Some(&self.path)
+        } else if other.path == "/" {
+            Some(&self.path[1..])
+        } else {
+            self.path
+                .strip_prefix(&other.path)
+                .and_then(|rest| rest.strip_prefix('/'))
+        }
+    }
+
+    /// Computes `self.relative_to(other, walk_up=...)` once the direct subpath case has missed.
+    fn relative_to_walk(&self, other: &Self, walk_up: bool, tracker: &ResourceTracker) -> RunResult<String> {
+        if !walk_up {
+            return Err(SimpleException::new_msg(
+                ExcType::ValueError,
+                format!(
+                    "{} is not in the subpath of {}",
+                    StringRepr(&self.path),
+                    StringRepr(&other.path)
+                ),
+            )
+            .into());
+        }
+
+        let same_anchor = self.is_absolute() == other.is_absolute();
+        let self_tail = if same_anchor { self.tail() } else { Vec::new() };
+        let other_tail = other.tail();
+        let common_len = if same_anchor {
+            self_tail.iter().zip(&other_tail).take_while(|(a, b)| a == b).count()
+        } else {
+            0
+        };
+        if other_tail[common_len..].contains(&"..") {
+            return Err(SimpleException::new_msg(
+                ExcType::ValueError,
+                format!("'..' segment in {} cannot be walked", StringRepr(&other.path)),
+            )
+            .into());
+        }
+        if !same_anchor {
+            return Err(SimpleException::new_msg(
+                ExcType::ValueError,
+                format!(
+                    "{} and {} have different anchors",
+                    StringRepr(&self.path),
+                    StringRepr(&other.path)
+                ),
+            )
+            .into());
+        }
+
+        let step = other_tail.len() - common_len;
+        let mut builder = StringBuilder::new(tracker);
+        for (i, part) in repeat_n("..", step)
+            .chain(self_tail[common_len..].iter().copied())
+            .enumerate()
+        {
+            if i > 0 {
+                builder.push('/')?;
+            }
+            builder.push_str(part)?;
+        }
+        builder.finish_raw()
+    }
+
+    /// Non-root components of this path (`_tail` in CPython's `PurePath`).
+    fn tail(&self) -> Vec<&str> {
+        if self.path.is_empty() || self.path == "." || self.path == "/" {
+            Vec::new()
+        } else {
+            let rest = self.path.strip_prefix('/').unwrap_or(&self.path);
+            rest.split('/').filter(|s| !s.is_empty()).collect()
+        }
     }
 
     /// Returns `true` if this path matches the given glob pattern.
@@ -345,19 +434,6 @@ impl Path {
     }
 }
 
-/// `Path.cwd()`.
-pub(crate) fn class_method(
-    attr: &EitherStr,
-    args: ArgValues,
-    vm: &mut VM<'_>,
-) -> Result<RunResult<CallResult>, ArgValues> {
-    if attr.static_string(vm.interns) == Some(StaticStrings::Cwd) {
-        Ok(class_cwd(vm, args).map(CallResult::Value))
-    } else {
-        Err(args)
-    }
-}
-
 /// Splits a final component into `(stem, suffix)` as `posixpath.splitext` does.
 ///
 /// The last `.` starts the suffix only if a non-dot character precedes it, so
@@ -369,30 +445,23 @@ fn split_suffix(name: &str) -> (&str, &str) {
     }
 }
 
-/// Classmethod `Path.cwd()`, also callable through instances: returns the VM's
-/// virtual working directory without a host round-trip.
-///
-/// A pure-Python classmethod in CPython, so its arity errors count `cls`:
-/// one stray positional is `takes 1 positional argument but 2 were given`.
-pub(crate) fn class_cwd(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    if !matches!(args, ArgValues::Empty) {
-        let (pos, kwargs) = args.into_parts();
-        let given = pos.len();
-        let first_kwarg = kwargs.first_key(vm.heap, vm.interns);
-        pos.drop_with(vm);
-        kwargs.drop_with(vm);
-        // CPython reports a stray keyword before the positional count.
-        return Err(match first_kwarg? {
-            Some(key) => ExcType::type_error_unexpected_keyword("Path.cwd", &key),
-            None => ExcType::type_error(format!(
-                "Path.cwd() takes 1 positional argument but {} were given",
-                given + 1
-            )),
-        });
-    }
-    let path = Path::new(vm.env.cwd.to_string());
-    Ok(Value::allocate(path, vm.heap))
+/// Declares `PurePath.with_name(name)`, `with_stem(stem)` and `with_suffix(suffix)`.
+macro_rules! path_with_args {
+    ($($args:ident = $name:tt { $field:ident: $string:tt }),* $(,)?) => {$(
+        #[derive(FromArgs)]
+        #[from_args(name = $name, style = def)]
+        struct $args {
+            #[from_args(static_string = $string)]
+            $field: Value,
+        }
+    )*};
 }
+
+path_with_args!(
+    PathWithNameArgs = "PurePath.with_name" { name: "Name" },
+    PathWithStemArgs = "PurePath.with_stem" { stem: "Stem" },
+    PathWithSuffixArgs = "PurePath.with_suffix" { suffix: "Suffix" },
+);
 
 /// `Path.glob(pattern, *, case_sensitive=None, recurse_symlinks=False)`.
 #[derive(FromArgs)]
@@ -426,6 +495,22 @@ struct PathMatchArgs {
     path_pattern: Value,
     #[from_args(kw_only, default = Value::None)]
     case_sensitive: Value,
+}
+
+/// `PurePath.relative_to(other, *, walk_up=False)`.
+#[derive(FromArgs)]
+#[from_args(name = "PurePath.relative_to", style = def)]
+struct PathRelativeToArgs {
+    other: Value,
+    #[from_args(kw_only, default = Value::Bool(false))]
+    walk_up: Value,
+}
+
+/// `PurePath.is_relative_to(other)`.
+#[derive(FromArgs)]
+#[from_args(name = "PurePath.is_relative_to", style = def)]
+struct PathIsRelativeToArgs {
+    other: Value,
 }
 
 /// `Path.walk(top_down=True, on_error=None, follow_symlinks=False)`.
@@ -470,7 +555,7 @@ fn path_glob(
     };
     let case_sensitive = match case_sensitive {
         Value::None => None,
-        value => Some(value.py_bool(vm)?),
+        value => Some(value.py_bool_sync(vm)?),
     };
     let pattern_text = if recursive && !pattern_text.starts_with('/') {
         format!("**/{pattern_text}")
@@ -486,6 +571,11 @@ fn extract_path_string<'a>(val: &'a Value, vm: &'a VM<'_>) -> RunResult<&'a str>
         .ok_or_else(|| ExcType::type_error(format!("expected str or Path, got {}", val.py_type_name(vm))))
 }
 
+/// Extracts a path-like string (`str`, `Path`, or `DirEntry`), raising CPython's `PurePath` `TypeError`.
+fn extract_pure_path_str<'a>(val: &'a Value, vm: &'a VM<'_>) -> RunResult<&'a str> {
+    value_as_path_str(val, vm.heap, vm.interns).ok_or_else(|| ExcType::type_error_pathlike_str(&val.py_type_name(vm)))
+}
+
 fn fold_joinpath(mut path: Path, parts: &[Value], vm: &VM<'_>) -> RunResult<Path> {
     for part in parts {
         path = Path::new(path.joinpath(extract_path_string(part, vm)?));
@@ -497,14 +587,14 @@ fn fold_joinpath(mut path: Path, parts: &[Value], vm: &VM<'_>) -> RunResult<Path
 fn path_div(path: &Path, other: &Value, heap: &Heap, interns: &Interns) -> Option<Value> {
     let other = value_as_path_str(other, heap, interns)?;
     let result = path.joinpath(other);
-    Some(Value::allocate(Path::new(result), heap))
+    Some(Path::allocate(result, heap))
 }
 
 /// Prepends a path-like left operand for `Path.__rtruediv__`.
 fn path_rdiv(path: &Path, other: &Value, heap: &Heap, interns: &Interns) -> Option<Value> {
     let base = value_as_path_str(other, heap, interns)?;
     let result = Path::new(base.to_owned()).joinpath(path.as_str());
-    Some(Value::allocate(Path::new(result), heap))
+    Some(Path::allocate(result, heap))
 }
 
 /// Normalizes a path string to POSIX format, matching CPython's `pathlib.PurePosixPath`.
@@ -566,7 +656,7 @@ impl Path {
     /// the interned fast path and the heap string slow path.
     pub(crate) fn getattr_by_static(&self, ss: StaticStrings, heap: &Heap) -> Option<Value> {
         let v = match ss {
-            StaticStrings::Name => allocate_string(self.name(), heap),
+            StaticStrings::Name => Value::from_str(self.name(), heap),
             StaticStrings::Parent => {
                 if let Some(parent) = self.parent() {
                     let parent_path = Self::new(parent.to_owned());
@@ -577,27 +667,27 @@ impl Path {
                     Value::allocate(same_path, heap)
                 }
             }
-            StaticStrings::Stem => allocate_string(self.stem(), heap),
-            StaticStrings::Suffix => allocate_string(self.suffix(), heap),
+            StaticStrings::Stem => Value::from_str(self.stem(), heap),
+            StaticStrings::Suffix => Value::from_str(self.suffix(), heap),
             StaticStrings::Suffixes => {
                 let suffixes = self.suffixes();
                 let mut items = Vec::with_capacity(suffixes.len());
                 for suffix in suffixes {
-                    items.push(allocate_string(suffix, heap));
+                    items.push(Value::from_str(suffix, heap));
                 }
-                Value::allocate(List::new(items), heap)
+                List::allocate(items, heap)
             }
             StaticStrings::Parts => {
                 let parts = self.parts();
                 let mut items = SmallVec::with_capacity(parts.len());
                 for part in parts {
-                    items.push(allocate_string(part, heap));
+                    items.push(Value::from_str(part, heap));
                 }
-                allocate_tuple(items, heap)
+                Tuple::allocate(items, heap)
             }
-            StaticStrings::Anchor => allocate_string(self.anchor(), heap),
-            StaticStrings::Drive => allocate_string(self.drive(), heap),
-            StaticStrings::Root => allocate_string(self.root(), heap),
+            StaticStrings::Anchor => Value::from_str(self.anchor(), heap),
+            StaticStrings::Drive => Value::from_str(self.drive(), heap),
+            StaticStrings::Root => Value::from_str(self.root(), heap),
             _ => return None,
         };
         Some(v)
@@ -609,16 +699,23 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
         Type::Path.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        // Paths don't have a length in Python
-        None
-    }
-
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         let Some(other) = other.read_as::<Path>(vm.heap) else {
             return Ok(None);
         };
         Ok(Some(self.get(vm.heap).path == other.get(vm.heap).path))
+    }
+
+    /// Orders by `/`-separated parts, as CPython does, so `/a/b` sorts before `/a-b`.
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            Ok(op.equality_result(self.py_eq_impl(other, vm)?))
+        } else if let Some(other) = other.get_as::<Path>(vm.heap) {
+            let (a, b) = (self.get(vm.heap).as_str(), other.as_str());
+            Ok(op.apply(Some(a.split('/').cmp(b.split('/')))))
+        } else {
+            Ok(Value::NotImplemented)
+        }
     }
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
@@ -633,11 +730,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
         Ok(Some(hash))
     }
 
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        // Paths are always truthy (even empty paths)
-        Ok(true)
-    }
-
     fn py_truediv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         Ok(path_div(self.get(vm.heap), other, vm.heap, vm.interns))
     }
@@ -647,181 +739,343 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
     }
 
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        Ok(allocate_string(self.get(vm.heap).as_str(), vm.heap))
+        Ok(Value::from_str(self.get(vm.heap).as_str(), vm.heap))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         Ok(f.write_str(&self.get(vm.heap).repr())?)
     }
 
-    /// Handles attribute calls on Path objects, including both pure methods (no I/O)
-    /// and OS methods that require host system access.
-    ///
-    /// OS methods yield calls to the host; `iterdir` retains the receiver's spelling
-    /// so the resume path can restore it on each returned entry.
-    /// Pure methods (is_absolute, joinpath, etc.) are handled directly.
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let Some(method) = attr.static_string(vm.interns) else {
-            args.drop_with(vm);
-            return Err(ExcType::attribute_error(Type::Path, attr.as_str(vm.interns)));
-        };
-
-        if is_path_os_method(method) {
-            let path = MontyPath::new(self.get(vm.heap).as_str().to_owned());
-            return build_path_os_call(method, path, args, vm);
-        }
-
-        // Pure methods (no I/O)
-        let value = match method {
-            StaticStrings::Cwd => class_cwd(vm, args),
-            StaticStrings::Glob => {
-                let PathGlobArgs {
-                    pattern,
-                    case_sensitive,
-                    recurse_symlinks,
-                } = PathGlobArgs::from_args(args, vm)?;
-                let base = self.get(vm.heap).as_str().to_owned();
-                return path_glob(&base, pattern, false, case_sensitive, recurse_symlinks, vm);
-            }
-            StaticStrings::Rglob => {
-                let PathRglobArgs {
-                    pattern,
-                    case_sensitive,
-                    recurse_symlinks,
-                } = PathRglobArgs::from_args(args, vm)?;
-                let base = self.get(vm.heap).as_str().to_owned();
-                return path_glob(&base, pattern, true, case_sensitive, recurse_symlinks, vm);
-            }
-            StaticStrings::Walk => {
-                let PathWalkArgs {
-                    top_down,
-                    on_error,
-                    follow_symlinks,
-                } = PathWalkArgs::from_args(args, vm)?;
-                let top = self.get(vm.heap).as_str().to_owned();
-                return walk_call(top, true, top_down.bool(), on_error, follow_symlinks.bool(), vm);
-            }
-            StaticStrings::IsAbsolute => {
-                args.check_zero_args("is_absolute", vm.heap)?;
-                Ok(Value::Bool(self.get(vm.heap).is_absolute()))
-            }
-            StaticStrings::IsReserved => {
-                args.check_zero_args("is_reserved", vm.heap)?;
-                Ok(Value::Bool(self.get(vm.heap).is_reserved()))
-            }
-            StaticStrings::Match => {
-                let PathMatchArgs {
-                    path_pattern,
-                    case_sensitive,
-                } = PathMatchArgs::from_args(args, vm)?;
-                defer_drop!(path_pattern, vm);
-                defer_drop!(case_sensitive, vm);
-                let case_sensitive = match case_sensitive {
-                    Value::None => true,
-                    value => value.py_bool(vm)?,
-                };
-                let Some(pattern_text) = value_as_path_str(path_pattern, vm.heap, vm.interns) else {
-                    return Err(ExcType::type_error(format!(
-                        "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",
-                        path_pattern.py_type_name(vm)
-                    )));
-                };
-                let matched = self.get(vm.heap).match_pattern(pattern_text, case_sensitive)?;
-                Ok(Value::Bool(matched))
-            }
-            StaticStrings::Joinpath => {
-                let pos_args = args.into_pos_only("joinpath", vm.heap)?;
-                defer_drop!(pos_args, vm);
-                let path = fold_joinpath(self.get(vm.heap).clone(), pos_args.as_slice(), vm)?;
-                Ok(Value::allocate(path, vm.heap))
-            }
-            StaticStrings::WithName => {
-                let name_val = args.get_one_arg("with_name", vm.heap)?;
-                defer_drop!(name_val, vm);
-                let name = name_val.try_to_str(vm)?.to_owned();
-                let result = self
-                    .get(vm.heap)
-                    .with_name(&name)
-                    .map_err(|e| SimpleException::new_msg(ExcType::ValueError, &e))?;
-                Ok(Value::allocate(Path::new(result), vm.heap))
-            }
-            StaticStrings::WithStem => {
-                let stem_val = args.get_one_arg("with_stem", vm.heap)?;
-                defer_drop!(stem_val, vm);
-                let stem = stem_val.try_to_str(vm)?.to_owned();
-                let result = self
-                    .get(vm.heap)
-                    .with_stem(&stem)
-                    .map_err(|e| SimpleException::new_msg(ExcType::ValueError, &e))?;
-                Ok(Value::allocate(Path::new(result), vm.heap))
-            }
-            StaticStrings::WithSuffix => {
-                let suffix_val = args.get_one_arg("with_suffix", vm.heap)?;
-                defer_drop!(suffix_val, vm);
-                let suffix = suffix_val.try_to_str(vm)?.to_owned();
-                let result = self
-                    .get(vm.heap)
-                    .with_suffix(&suffix)
-                    .map_err(|e| SimpleException::new_msg(ExcType::ValueError, &e))?;
-                Ok(Value::allocate(Path::new(result), vm.heap))
-            }
-            StaticStrings::AsPosix | StaticStrings::Fspath => {
-                args.check_zero_args(method.into(), vm.heap)?;
-                Ok(allocate_string(self.get(vm.heap).as_posix(), vm.heap))
-            }
-            StaticStrings::Open => {
-                // `Path.open(mode='r', ...)` is `open(self, mode, ...)` with
-                // `self` prepended as the implicit `file` argument. Reuses
-                // `builtin_open`'s mode/kwarg validation (including rejection
-                // of `+`/`x` modes and non-default `buffering`/`encoding`/
-                // `errors`/`newline`) so the two entry points stay in sync.
-                //
-                // The `inc_ref` is required because the prepended `Value::Ref`
-                // is dropped by `builtin_open` via `defer_drop!` once the path
-                // string has been extracted, balancing the refcount.
-                let args = args.prepend(self.clone_value(vm.heap));
-                return builtin_open(vm, args);
-            }
-            _ => {
-                args.drop_with(vm);
-                return Err(ExcType::attribute_error(Type::Path, attr.as_str(vm.interns)));
-            }
-        };
-        value.map(CallResult::Value)
-    }
-
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        // Fast path: interned strings can be matched by ID without string comparison
-        if let Some(ss) = attr.static_string(vm.interns) {
-            if let Some(v) = self.get(vm.heap).getattr_by_static(ss, vm.heap) {
-                return Ok(Some(CallResult::Value(v)));
-            }
-            return Err(ExcType::attribute_error(Type::Path, attr.as_str(vm.interns)));
-        }
-        // Slow path: heap-allocated strings need string comparison
-        let attr_str = attr.as_str(vm.interns);
-        let ss = match attr_str {
-            "anchor" => StaticStrings::Anchor,
-            "drive" => StaticStrings::Drive,
-            "name" => StaticStrings::Name,
-            "parent" => StaticStrings::Parent,
-            "parts" => StaticStrings::Parts,
-            "root" => StaticStrings::Root,
-            "stem" => StaticStrings::Stem,
-            "suffix" => StaticStrings::Suffix,
-            "suffixes" => StaticStrings::Suffixes,
-            _ => return Err(ExcType::attribute_error(Type::Path, attr_str)),
-        };
-        let v = self
-            .get(vm.heap)
-            .getattr_by_static(ss, vm.heap)
-            .expect("matched attribute must produce a value");
-        Ok(Some(CallResult::Value(v)))
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        Ok(attr
+            .static_string(vm)
+            .and_then(|name| self.get(vm.heap).getattr_by_static(name, vm.heap))
+            .map(CallResult::Value))
     }
 }
 
 impl HeapItem for Path {
     fn py_dec_ref_ids(&mut self, _stack: &mut Vec<HeapId>) {
         // Path doesn't contain heap references, nothing to do
+    }
+}
+
+pub(crate) struct PyPathImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyPathImpl {
+    type Receiver = HeapObjectRead<'heap, Path>;
+
+    #[pymethod(Glob)]
+    fn glob<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let PathGlobArgs {
+            pattern,
+            case_sensitive,
+            recurse_symlinks,
+        } = PathGlobArgs::from_args(args, vm)?;
+        let base = this.get(vm.heap).as_str().to_owned();
+        path_glob(&base, pattern, false, case_sensitive, recurse_symlinks, vm)
+    }
+
+    #[pymethod(Rglob)]
+    fn rglob<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let PathRglobArgs {
+            pattern,
+            case_sensitive,
+            recurse_symlinks,
+        } = PathRglobArgs::from_args(args, vm)?;
+        let base = this.get(vm.heap).as_str().to_owned();
+        path_glob(&base, pattern, true, case_sensitive, recurse_symlinks, vm)
+    }
+
+    #[pymethod(Walk)]
+    fn walk<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let PathWalkArgs {
+            top_down,
+            on_error,
+            follow_symlinks,
+        } = PathWalkArgs::from_args(args, vm)?;
+        let top = this.get(vm.heap).as_str().to_owned();
+        walk_call(top, true, top_down.bool(), on_error, follow_symlinks.bool(), vm)
+    }
+
+    #[pymethod(IsAbsolute)]
+    fn is_absolute<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        ({
+            args.check_zero_args("is_absolute", vm.heap)?;
+            Ok(Value::Bool(this.get(vm.heap).is_absolute()))
+        })
+        .map(CallResult::Value)
+    }
+
+    #[pymethod(Match)]
+    fn matches<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let PathMatchArgs {
+            path_pattern,
+            case_sensitive,
+        } = PathMatchArgs::from_args(args, vm)?;
+        defer_drop!(path_pattern, vm);
+        defer_drop!(case_sensitive, vm);
+        let case_sensitive = match case_sensitive {
+            Value::None => true,
+            value => value.py_bool_sync(vm)?,
+        };
+        let pattern_text = extract_pure_path_str(path_pattern, vm)?;
+        let matched = this.get(vm.heap).match_pattern(pattern_text, case_sensitive)?;
+        Ok(Value::Bool(matched))
+    }
+
+    #[pymethod(IsRelativeTo)]
+    fn is_relative_to<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let PathIsRelativeToArgs { other } = PathIsRelativeToArgs::from_args(args, vm)?;
+        defer_drop!(other, vm);
+        let other_path = Path::new(extract_pure_path_str(other, vm)?.to_owned());
+        Ok(Value::Bool(this.get(vm.heap).is_relative_to(&other_path)))
+    }
+
+    #[pymethod(RelativeTo)]
+    fn relative_to<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let PathRelativeToArgs { other, walk_up } = PathRelativeToArgs::from_args(args, vm)?;
+        defer_drop!(other, vm);
+        defer_drop!(walk_up, vm);
+        let other_path = Path::new(extract_pure_path_str(other, vm)?.to_owned());
+        let relative = if let Some(subpath) = this.get(vm.heap).subpath_of(&other_path) {
+            subpath.to_owned()
+        } else {
+            let allow_walk_up = walk_up.py_bool_sync(vm)?;
+            this.get(vm.heap)
+                .relative_to_walk(&other_path, allow_walk_up, vm.heap.tracker())?
+        };
+        Ok(Path::allocate(relative, vm.heap))
+    }
+
+    #[pymethod(Joinpath)]
+    fn joinpath<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        ({
+            let pos_args = args.into_pos_only("joinpath", vm.heap)?;
+            defer_drop!(pos_args, vm);
+            let path = fold_joinpath(this.get(vm.heap).clone(), pos_args.as_slice(), vm)?;
+            Ok(Value::allocate(path, vm.heap))
+        })
+        .map(CallResult::Value)
+    }
+
+    #[pymethod(WithName)]
+    fn with_name<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        ({
+            let PathWithNameArgs { name: name_val } = PathWithNameArgs::from_args(args, vm)?;
+            defer_drop!(name_val, vm);
+            let name = name_val.try_as_str(vm)?.to_owned();
+            let result = this
+                .get(vm.heap)
+                .with_name(&name)
+                .map_err(|e| SimpleException::new_msg(ExcType::ValueError, &e))?;
+            Ok(Path::allocate(result, vm.heap))
+        })
+        .map(CallResult::Value)
+    }
+
+    #[pymethod(WithStem)]
+    fn with_stem<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        ({
+            let PathWithStemArgs { stem: stem_val } = PathWithStemArgs::from_args(args, vm)?;
+            defer_drop!(stem_val, vm);
+            let stem = stem_val.try_as_str(vm)?.to_owned();
+            let result = this
+                .get(vm.heap)
+                .with_stem(&stem)
+                .map_err(|e| SimpleException::new_msg(ExcType::ValueError, &e))?;
+            Ok(Path::allocate(result, vm.heap))
+        })
+        .map(CallResult::Value)
+    }
+
+    #[pymethod(WithSuffix)]
+    fn with_suffix<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        ({
+            let PathWithSuffixArgs { suffix: suffix_val } = PathWithSuffixArgs::from_args(args, vm)?;
+            defer_drop!(suffix_val, vm);
+            let suffix = suffix_val.try_as_str(vm)?.to_owned();
+            let result = this
+                .get(vm.heap)
+                .with_suffix(&suffix)
+                .map_err(|e| SimpleException::new_msg(ExcType::ValueError, &e))?;
+            Ok(Path::allocate(result, vm.heap))
+        })
+        .map(CallResult::Value)
+    }
+
+    #[pymethod(AsPosix)]
+    fn as_posix<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let method = StaticStrings::AsPosix;
+        ({
+            args.check_zero_args(method.into(), vm.heap)?;
+            Ok(Value::from_str(this.get(vm.heap).as_posix(), vm.heap))
+        })
+        .map(CallResult::Value)
+    }
+
+    #[pymethod(Fspath)]
+    fn __fspath__<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let method = StaticStrings::Fspath;
+        ({
+            args.check_zero_args(method.into(), vm.heap)?;
+            Ok(Value::from_str(this.get(vm.heap).as_posix(), vm.heap))
+        })
+        .map(CallResult::Value)
+    }
+
+    #[pymethod(Open)]
+    fn open<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        // `Path.open(mode='r', ...)` is `open(self, mode, ...)` with
+        // `self` prepended as the implicit `file` argument. Reuses
+        // `builtin_open`'s mode/kwarg validation (including rejection
+        // of `+`/`x` modes and non-default `buffering`/`encoding`/
+        // `errors`/`newline`) so the two entry points stay in sync.
+        //
+        // The `inc_ref` is required because the prepended `Value::Ref`
+        // is dropped by `builtin_open` via `defer_drop!` once the path
+        // string has been extracted, balancing the refcount.
+        let args = args.prepend(this.clone_value(vm.heap));
+        builtin_open(vm, args)
+    }
+
+    #[pymethod(Exists)]
+    fn exists<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::Exists, path, args, vm)
+    }
+
+    #[pymethod(IsFile)]
+    fn is_file<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::IsFile, path, args, vm)
+    }
+
+    #[pymethod(IsDir)]
+    fn is_dir<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::IsDir, path, args, vm)
+    }
+
+    #[pymethod(IsSymlink)]
+    fn is_symlink<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::IsSymlink, path, args, vm)
+    }
+
+    #[pymethod(ReadText)]
+    fn read_text<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::ReadText, path, args, vm)
+    }
+
+    #[pymethod(ReadBytes)]
+    fn read_bytes<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::ReadBytes, path, args, vm)
+    }
+
+    #[pymethod(StatMethod)]
+    fn stat_method<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::StatMethod, path, args, vm)
+    }
+
+    #[pymethod(Iterdir)]
+    fn iterdir<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::Iterdir, path, args, vm)
+    }
+
+    #[pymethod(Resolve)]
+    fn resolve<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::Resolve, path, args, vm)
+    }
+
+    #[pymethod(Absolute)]
+    fn absolute<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::Absolute, path, args, vm)
+    }
+
+    #[pymethod(Unlink)]
+    fn unlink<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::Unlink, path, args, vm)
+    }
+
+    #[pymethod(Rmdir)]
+    fn rmdir<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::Rmdir, path, args, vm)
+    }
+
+    #[pymethod(WriteText)]
+    fn write_text<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::WriteText, path, args, vm)
+    }
+
+    #[pymethod(AppendText)]
+    fn append_text<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::AppendText, path, args, vm)
+    }
+
+    #[pymethod(WriteBytes)]
+    fn write_bytes<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::WriteBytes, path, args, vm)
+    }
+
+    #[pymethod(AppendBytes)]
+    fn append_bytes<'h>(
+        this: &mut HeapObjectRead<'h, Path>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::AppendBytes, path, args, vm)
+    }
+
+    #[pymethod(Mkdir)]
+    fn mkdir<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::Mkdir, path, args, vm)
+    }
+
+    #[pymethod(Rename)]
+    fn rename<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::Rename, path, args, vm)
+    }
+
+    #[pymethod(Replace)]
+    fn replace<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let path = MontyPath::new(this.get(vm.heap).as_str().to_owned());
+        build_path_os_call(StaticStrings::Replace, path, args, vm)
+    }
+
+    /// Returns the session's virtual working directory.
+    #[pyclassmethod(Cwd)]
+    fn cwd(_name: StaticStrings, _class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        if !matches!(args, ArgValues::Empty) {
+            let (pos, kwargs) = args.into_parts();
+            let given = pos.len();
+            let first_kwarg = kwargs.first_key(vm.heap, vm.interns);
+            pos.drop_with(vm);
+            kwargs.drop_with(vm);
+            // CPython reports a stray keyword first and counts the implicit cls in its arity error.
+            return Err(match first_kwarg? {
+                Some(key) => ExcType::type_error_unexpected_keyword("Path.cwd", &key),
+                None => ExcType::type_error(format!(
+                    "Path.cwd() takes 1 positional argument but {} were given",
+                    given + 1
+                )),
+            });
+        }
+        Ok(CallResult::Value(Path::allocate(vm.cwd.to_string(), vm.heap)))
     }
 }

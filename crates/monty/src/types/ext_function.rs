@@ -7,7 +7,6 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::HeapObjectRead,
     types::{LazyHeapSet, PyTrait, Type, TypeRef},
-    value::{EitherStr, Value},
 };
 
 /// A host-provided callable identified by its external lookup name.
@@ -51,8 +50,8 @@ impl ExtFunction {
     }
 
     /// Clones the function name for an external call suspension.
-    pub(crate) fn clone_name(&self) -> EitherStr {
-        self.name.to_string().into()
+    pub(crate) fn clone_name(&self) -> String {
+        self.name.to_string()
     }
 }
 
@@ -85,22 +84,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ExtFunction> {
         Type::Function.into()
     }
 
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
-    }
-
-    /// Identity only. Two lookups of the same name share one heap entry (the
-    /// weak external-function cache), so `is` already answers this.
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id())))
-    }
-
-    fn py_bool(&self, _: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {

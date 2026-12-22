@@ -201,6 +201,7 @@ impl PyMonty {
     #[pyo3(signature = (
         *,
         script_name = "main.py",
+        import_prelude = true,
         limits = None,
         type_check = false,
         type_check_stubs = None,
@@ -216,6 +217,7 @@ impl PyMonty {
         &self,
         py: Python<'_>,
         script_name: &str,
+        import_prelude: bool,
         limits: Option<&Bound<'_, PyDict>>,
         type_check: bool,
         type_check_stubs: Option<&Bound<'_, PyString>>,
@@ -231,6 +233,7 @@ impl PyMonty {
             repl_config: parse_repl_config(
                 py,
                 script_name,
+                import_prelude,
                 limits,
                 type_check,
                 type_check_stubs,
@@ -615,6 +618,7 @@ impl PyAsyncMonty {
     #[pyo3(signature = (
         *,
         script_name = "main.py",
+        import_prelude = true,
         limits = None,
         type_check = false,
         type_check_stubs = None,
@@ -630,6 +634,7 @@ impl PyAsyncMonty {
         &self,
         py: Python<'_>,
         script_name: &str,
+        import_prelude: bool,
         limits: Option<&Bound<'_, PyDict>>,
         type_check: bool,
         type_check_stubs: Option<&Bound<'_, PyString>>,
@@ -645,6 +650,7 @@ impl PyAsyncMonty {
             repl_config: parse_repl_config(
                 py,
                 script_name,
+                import_prelude,
                 limits,
                 type_check,
                 type_check_stubs,
@@ -824,6 +830,7 @@ impl PyAsyncMontyRemote {
     #[pyo3(signature = (
         *,
         script_name = "main.py",
+        import_prelude = true,
         limits = None,
         type_check = false,
         type_check_stubs = None,
@@ -841,6 +848,7 @@ impl PyAsyncMontyRemote {
         &self,
         py: Python<'_>,
         script_name: &str,
+        import_prelude: bool,
         limits: Option<&Bound<'_, PyDict>>,
         type_check: bool,
         type_check_stubs: Option<&Bound<'_, PyString>>,
@@ -858,6 +866,7 @@ impl PyAsyncMontyRemote {
             repl_config: parse_repl_config(
                 py,
                 script_name,
+                import_prelude,
                 limits,
                 type_check,
                 type_check_stubs,
@@ -1483,6 +1492,7 @@ impl GraceArgs {
 pub(crate) fn parse_repl_config(
     py: Python<'_>,
     script_name: &str,
+    import_prelude: bool,
     limits: Option<&Bound<'_, PyDict>>,
     type_check: bool,
     type_check_stubs: Option<&Bound<'_, PyString>>,
@@ -1495,6 +1505,7 @@ pub(crate) fn parse_repl_config(
 ) -> PyResult<ReplConfig> {
     Ok(ReplConfig {
         script_name: script_name.to_owned(),
+        import_prelude,
         limits: limits.map(extract_limits).transpose()?,
         type_check,
         type_check_stubs: extract_type_check_stubs(py, type_check_stubs)?,

@@ -27,11 +27,11 @@ for f in [bisect.bisect_left, bisect.bisect_right]:
     for kwargs, error, message in [
         ({'lo': Boom()}, ValueError, 'index failed'),
         ({'hi': Boom()}, ValueError, 'index failed'),
-        ({'lo': Bad()}, TypeError, '__index__ returned non-int (type str)'),
-        ({'hi': Bad()}, TypeError, '__index__ returned non-int (type str)'),
+        ({'lo': Bad()}, TypeError, 'Bad.__index__() must return an int, not str'),
+        ({'hi': Bad()}, TypeError, 'Bad.__index__() must return an int, not str'),
         ({'lo': Index(10**30)}, OverflowError, 'Python int too large to convert to C ssize_t'),
         ({'hi': Index(10**30)}, OverflowError, "cannot fit 'Index' into an index-sized integer"),
-        ({'lo': Index(-1)}, ValueError, 'lo must be non-negative'),
+        ({'lo': Index(-1)}, ValueError, 'lo cannot be negative'),
     ]:
         try:
             f([1, 2], 1, **kwargs)

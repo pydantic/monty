@@ -2,12 +2,12 @@ use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_types::MontyUuid;
 
-use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef};
+use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor, iter::SequenceIterator};
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
-    builtins::Builtins,
     bytecode::{CallResult, RunReentryGuard, VM},
+    comparison::{RichCompareOp, RichCompareResult},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
@@ -18,11 +18,11 @@ use crate::{
     },
     intern::Interns,
     modules::{
-        ModuleFunctions,
-        copy::{Memo, PyDeepCopy, deep_copy, deep_copy_attrs},
+        copy::{Memo, PyDeepCopy, deep_copy_attrs},
         dataclasses,
     },
-    value::{EitherStr, Value},
+    types::str::PyStr,
+    value::Value,
 };
 
 /// An instance of a user-defined class.
@@ -58,7 +58,7 @@ impl Instance {
 
     /// Boundary identity of the instance, generated and stored on first use
     /// so repeated crossings (and dump/restore) observe the same id. Only
-    /// `Heap::boundary_uuid` may call this: it also indexes the new id.
+    /// `HeapReader::boundary_uuid` may call this: it also indexes the new id.
     pub(crate) fn boundary_uuid(&mut self) -> MontyUuid {
         *self.uuid.get_or_insert_with(create_uuid)
     }
@@ -82,27 +82,30 @@ impl Instance {
     }
 }
 
-/// A method bound to an instance, produced by `obj.method` (without calling it).
-///
-/// Calling a `BoundMethod` prepends `instance` to the argument list and invokes
-/// `func`. The common `obj.method()` path skips this allocation by binding and
-/// calling directly in [`Instance::py_call_attr`].
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct BoundMethod {
-    /// The bound `self` (a `Value::Ref` to the instance).
-    pub instance: Value,
-    /// The underlying function (`DefFunction`/`Closure`/...).
-    pub func: Value,
-}
-
-impl BoundMethod {
-    /// Allocates `func` bound to `instance`, taking both references.
-    pub(crate) fn allocate(instance: Value, func: Value, heap: &Heap) -> Value {
-        Value::allocate(Self { instance, func }, heap)
-    }
-}
-
 impl<'h> HeapObjectRead<'h, Instance> {
+    /// Explicit `__ne__` is independent of `__eq__`. Only the default truth-tests and negates equality.
+    pub(crate) fn rich_ne(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<RichCompareResult>> {
+        match call_comparison_dunder(self.id(), "__ne__", other, vm)? {
+            Some(Value::NotImplemented) => Ok(None),
+            Some(result) => Ok(Some(RichCompareResult::Value(result))),
+            None => match self.py_richcompare_impl(other, RichCompareOp::Eq, vm)? {
+                Value::NotImplemented => Ok(None),
+                result => Ok(Some(RichCompareResult::Negate(result))),
+            },
+        }
+    }
+
+    /// Returns a synchronous containment hook's raw result so its truth test can suspend separately.
+    pub(crate) fn contains_result(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        let class_id = self.get(vm.heap).class();
+        if matches!(class_dunder(class_id, "__contains__", vm), Some(Value::None)) {
+            Err(ExcType::type_error_object_not_container(&self.py_type_name(vm)))
+        } else {
+            let item = item.clone_with_heap(vm.heap);
+            instance_call_dunder_sync(self.id(), "__contains__", Some(item), vm)
+        }
+    }
+
     /// Dispatches class-only `__iter__` for the frozen wrapper to validate after any suspension.
     pub(crate) fn call_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let class_id = self.get(vm.heap).class();
@@ -113,6 +116,10 @@ impl<'h> HeapObjectRead<'h, Instance> {
             } else {
                 call_member_bound(member, self.id(), ArgValues::Empty, vm)
             }
+        } else if class_defines(class_id, "__getitem__", vm) {
+            let iterator = SequenceIterator::new(self.id());
+            vm.heap.inc_ref(self.id());
+            Ok(CallResult::Value(Value::allocate(iterator, vm.heap)))
         } else {
             Err(ExcType::type_error_not_iterable(&self.py_type_name(vm)))
         }
@@ -177,10 +184,7 @@ impl<'h> HeapReadMut<'h, Instance> {
     /// Whatever `set_attr` grows must stay above this line (see
     /// `limitations/classes.md`).
     pub fn set_attr_unchecked(&self, name: Value, value: Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        if name
-            .as_either_str(vm.heap)
-            .is_some_and(|name| name.as_str(vm.interns) == "__class__")
-        {
+        if name.as_str(vm) == Some("__class__") {
             name.drop_with(vm);
             self.assign_class(value, vm).map(|()| None)
         } else {
@@ -188,11 +192,13 @@ impl<'h> HeapReadMut<'h, Instance> {
         }
     }
 
-    /// `obj.__class__ = cls`: every class shares the instance layout, so any
-    /// class is compatible; the instance takes `value`'s reference to it.
+    /// `obj.__class__ = cls` transfers the class reference when `cls` uses the ordinary instance layout.
+    /// A metaclass requires class-object storage, so assigning it raises a layout error.
     fn assign_class(&self, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         match value {
-            Value::Ref(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {
+            Value::Ref(id)
+                if matches!(vm.heap.get(id), HeapData::Class(_)) && !TypeRef::Class(id).is_metaclass(vm.heap) =>
+            {
                 // The instance takes over `value`'s reference to the new class.
                 let class_id = value.into_ref_id().expect("matched a reference");
                 let previous = mem::replace(&mut self.get_mut(vm.heap).class, class_id);
@@ -258,11 +264,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
             if let Value::Float(value) = result {
                 Ok(Some(*value))
             } else {
-                Err(ExcType::type_error(format!(
-                    "{}.__float__ returned non-float (type {})",
+                Err(ExcType::type_error_bad_dunder_return(
                     self.py_type_name(vm),
+                    "__float__",
+                    "a float",
                     result.py_type_name(vm),
-                )))
+                ))
             }
         } else {
             Ok(None)
@@ -342,6 +349,17 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         }
     }
 
+    fn py_delitem(&self, key: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        if let Some(result) = instance_call_dunder_sync(self.id(), "__delitem__", Some(key), vm)? {
+            result.drop_with(vm);
+            Ok(())
+        } else if class_defines(self.get(vm.heap).class(), "__setitem__", vm) {
+            Err(ExcType::attribute_error_descriptor_hook("__delitem__"))
+        } else {
+            Err(ExcType::type_error_not_sub_deletion(&self.py_type_name(vm), true))
+        }
+    }
+
     fn py_call(&mut self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         // A callable instance can itself be the class's __call__; bound native
         // dispatch must be guarded even when no Python frame is pushed.
@@ -365,25 +383,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     ///
     /// `None` leaves the caller to fall back to iteration. An explicit
     /// `__contains__ = None` instead reports that the object is not a container.
-    /// Results use `py_bool`, whose handling of user objects is documented in
-    /// `limitations/classes.md`.
+    /// Results use `py_bool_sync`, including a returned instance's truthiness hooks.
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let class_id = self.get(vm.heap).class();
-        if matches!(class_dunder(class_id, "__contains__", vm), Some(Value::None)) {
-            Err(ExcType::type_error_object_not_container(&class_name(
-                class_id, vm.heap, vm.interns,
-            )))
+        if let Some(result) = self.contains_result(item, vm)? {
+            defer_drop!(result, vm);
+            result.py_bool_sync(vm).map(Some)
         } else {
-            // The callee owns its argument, so the borrowed `item` is cloned;
-            // `instance_call_dunder_sync` drops it again if there is no `__contains__`.
-            let item = item.clone_with_heap(vm.heap);
-            match instance_call_dunder_sync(self.id(), "__contains__", Some(item), vm)? {
-                Some(result) => {
-                    defer_drop!(result, vm);
-                    Ok(Some(result.py_bool(vm)?))
-                }
-                None => Ok(None),
-            }
+            Ok(None)
         }
     }
 
@@ -393,34 +399,71 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     /// check and what stops a class whose `__index__` returns another such
     /// instance from recursing — the caller converts a real int without
     /// re-entering the protocol.
-    ///
-    /// Runs synchronously like the other dunders here, so an `__index__` that
-    /// calls an external/OS function raises rather than suspending.
-    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        call_int_dunder(self.id(), "__index__", vm)
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        if class_defines(self.get(vm.heap).class(), "__index__", vm) {
+            self.call_index(vm).map(Some)
+        } else {
+            Ok(None)
+        }
     }
 
     fn py_type(&self, vm: &VM<'h>) -> TypeRef {
         TypeRef::Class(self.get(vm.heap).class)
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        if class_defines(self.get(vm.heap).class(), "__len__", vm) {
+            self.call_len(vm).map(Some)
+        } else {
+            Ok(None)
+        }
     }
 
-    fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        self.call_bool(vm)
+    }
+
+    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        if let Some(member) = descriptor::data_member(self.get(vm.heap).class(), name.as_str(vm), vm) {
+            defer_drop!(member, vm);
+            vm.heap.inc_ref(self.id());
+            let object = Value::Ref(self.id());
+            defer_drop!(object, vm);
+            let result = descriptor::mutate(member, object, Some(value), vm)?.require_synchronous(vm)?;
+            result.drop_with(vm);
+            return Ok(());
+        }
         let mut value_guard = DropGuard::new(value, vm);
-        let name = name.as_value(value_guard.ctx().heap);
+        let name = name.clone_value(value_guard.ctx().heap);
         let (value, vm) = value_guard.into_parts();
         let old_value = self.set_attr(name, value, vm)?;
         old_value.drop_with(vm);
         Ok(())
     }
 
-    /// Returns `NotImplemented`; comparisons dispatch at the `Value` level because
-    /// user and synthesized dataclass equality require the instance's `HeapId`.
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op == RichCompareOp::Ne {
+            return match self.rich_ne(other, vm)? {
+                Some(result) => result.into_value(vm),
+                None => Ok(Value::NotImplemented),
+            };
+        }
+        let result = if op == RichCompareOp::Eq {
+            instance_user_eq(self.id(), other, vm)?
+        } else {
+            call_comparison_dunder(self.id(), op.dunder(), other, vm)?
+        };
+        if let Some(result) = result {
+            Ok(result)
+        } else if op == RichCompareOp::Eq {
+            if matches!(other, Value::Ref(id) if *id == self.id()) {
+                Ok(Value::Bool(true))
+            } else {
+                Ok(Value::NotImplemented)
+            }
+        } else {
+            Ok(Value::NotImplemented)
+        }
     }
 
     /// Hashes an instance, following CPython's precedence: the class's
@@ -461,61 +504,18 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         }
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let attr_str = attr.as_str(vm.interns);
-
-        // 1. An instance attribute shadows class methods; call it as-is (unbound).
-        if let Some(callable) = self
-            .get(vm.heap)
-            .attrs
-            .get_by_str(attr_str, vm.heap, vm.interns)
-            .map(|v| v.clone_with_heap(vm.heap))
-        {
-            defer_drop!(callable, vm);
-            return vm.call_function(callable, args);
-        }
-
-        // 2. A class member: bind the receiver for methods, call data attributes as-is.
-        let class_id = self.get(vm.heap).class;
-        if let Some(member) = class_member(class_id, attr_str, vm) {
-            defer_drop!(member, vm);
-            return match implicit_receiver(attr_str, self.id(), class_id) {
-                Some(receiver) => call_member_bound(member, receiver, args, vm),
-                None => vm.call_function(member, args),
-            };
-        }
-
-        // 3. `obj.__class__(...)` constructs a new instance — the callable form of
-        // the `obj.__class__` special attribute (see `instance_getattr` step 3).
-        // Checked after the dict/namespace lookups so a same-named member wins.
-        // The class value is a fresh owned ref (inc_ref) dropped by the guard once
-        // `call_function` has borrowed it; `instantiate_class` takes its own ref
-        // for the new instance.
-        if attr_str == "__class__" {
-            vm.heap.inc_ref(class_id);
-            let class_val = Value::Ref(class_id);
-            defer_drop!(class_val, vm);
-            return vm.call_function(class_val, args);
-        }
-
-        // 4. A member `object` provides, such as `__init__`.
-        if let Some(member) = object_member(self.id(), attr, vm) {
-            defer_drop!(member, vm);
-            return vm.call_function(member, args);
-        }
-
-        // 5. No such attribute.
-        args.drop_with(vm);
-        Err(ExcType::attribute_error(
-            class_name(class_id, vm.heap, vm.interns),
-            attr_str,
-        ))
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        instance_call_attr(self.id(), attr, args, vm)
     }
 
     fn py_is_iterable(&self, vm: &VM<'h>) -> bool {
-        // CPython also accepts a `__getitem__`-only class here; Monty has no
-        // such fallback, so it reports not-iterable (see limitations/classes.md).
-        class_defines_not_none(self.get(vm.heap).class, "__iter__", vm)
+        // Mirror `call_iter` without running user code. Only a missing `__iter__`
+        // allows the `__getitem__` fallback. An explicit `__iter__ = None` disables iteration.
+        let class = self.get(vm.heap).class;
+        match class_dunder(class, "__iter__", vm) {
+            Some(member) => !matches!(member, Value::None),
+            None => class_defines(class, "__getitem__", vm),
+        }
     }
 
     fn py_is_iterator(&self, vm: &VM<'h>) -> bool {
@@ -531,8 +531,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
             FrozenFunction::Iter,
             [
                 self.clone_value(vm.heap),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::GetIter)),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::ValidateIterator)),
+                Value::from(FrozenFunctions::GetIter),
+                Value::from(FrozenFunctions::ValidateIterator),
             ],
         )
     }
@@ -568,12 +568,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     fn py_exit(&mut self, vm: &mut VM<'h>, exc: Option<HeapId>) -> RunResult<CallResult> {
         let class_id = self.get(vm.heap).class;
         let Some(exit) = class_member(class_id, "__exit__", vm) else {
-            // Defensive tripwire — unreachable via `with`. `py_is_context_manager`
-            // gates on `__exit__` being present at entry, and Monty has no `del`,
-            // so the member cannot be removed mid-body. A reassignment (e.g. to a
-            // non-callable like `None`) keeps the member present, so this branch
-            // is not taken — that case fails later in `call_member_bound` as a
-            // `TypeError: 'NoneType' object is not callable`.
+            // The body may have deleted the class hook after the entry check.
             return Err(ExcType::attribute_error(
                 class_name(class_id, vm.heap, vm.interns),
                 "__exit__",
@@ -595,10 +590,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
                     unreachable!("Instance py_exit called with a non-exception heap id");
                 };
                 vm.heap.inc_ref(exc_id);
-                (
-                    Value::Builtin(Builtins::Type(Type::from(e.exc_type()))),
-                    Value::Ref(exc_id),
-                )
+                (Value::from(Type::from(e.exc_type())), Value::Ref(exc_id))
             }
             None => (Value::None, Value::None),
         };
@@ -617,157 +609,112 @@ impl HeapItem for Instance {
     }
 }
 
-impl<'h> HeapRead<'h, BoundMethod> {
-    /// Allocates a method binding this one's function to `instance`, whose
-    /// reference it takes ownership of.
-    ///
-    /// How `copy` rebuilds a method: a fresh binding over the same `__func__`,
-    /// never a copy of the function, which is shared as all functions are.
-    pub(crate) fn allocate_like(&self, instance: Value, vm: &mut VM<'h>) -> Value {
-        let func = self.get(vm.heap).func.clone_with_heap(vm.heap);
-        Value::allocate(BoundMethod { instance, func }, vm.heap)
-    }
-}
-
-impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
-    /// Re-dispatches to the underlying function with the captured receiver
-    /// pushed in front of the call's own arguments.
-    fn py_call(&mut self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        let bound = self.get(vm.heap);
-        let instance = bound.instance.clone_with_heap(vm);
-        let func = bound.func.clone_with_heap(vm);
-        defer_drop!(func, vm);
-        vm.call_function(func, args.prepend(instance))
-    }
-
-    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
-        // Monty has no dedicated `method` type; bound methods report `function`.
-        Type::Function.into()
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
-    fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        // Bound methods hash by identity, consistent with their identity-only
-        // equality (CPython hashes by `(instance, func)` — see limitations/classes.md).
-        Ok(Some(identity_hash(self.id())))
-    }
-
-    fn py_repr_fmt(&self, f: &mut impl Write, _vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        Ok(write!(f, "<bound method>")?)
-    }
-
-    /// `obj.method.__annotations__` and `__annotate__` are the function's, as
-    /// CPython's method type forwards them.
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        if !matches!(attr.as_str(vm.interns), "__annotations__" | "__annotate__") {
-            return Ok(None);
+/// Call the selected value, binding native methods without allocating a bound method.
+fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+    let name = attr.as_str(vm);
+    match descriptor::resolve_instance(id, name, vm) {
+        descriptor::AttributeResolution::Getter(member) => {
+            let member = member.clone_with_heap(vm.heap);
+            defer_drop!(member, vm);
+            descriptor::call_member(member, id, args, vm)
         }
-        let func = self.get(vm.heap).func.clone_with_heap(vm);
-        defer_drop!(func, vm);
-        func.py_getattr(attr, vm).map(Some)
-    }
-
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        if !matches!(attr.as_str(vm.interns), "__annotations__" | "__annotate__") {
-            args.drop_with(vm);
-            return Err(ExcType::attribute_error("function", attr.as_str(vm.interns)));
+        descriptor::AttributeResolution::Method(member, receiver) => {
+            let member = member.clone_with_heap(vm.heap);
+            defer_drop!(member, vm);
+            vm.heap.inc_ref(receiver);
+            vm.call_function(member, args.prepend(Value::Ref(receiver)))
         }
-        let func = self.get(vm.heap).func.clone_with_heap(vm);
-        defer_drop!(func, vm);
-        func.py_value(vm).py_call_attr(vm, attr, args)
-    }
-}
-
-impl HeapItem for BoundMethod {
-    fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
-        self.instance.py_dec_ref_ids(stack);
-        self.func.py_dec_ref_ids(stack);
-    }
-}
-
-/// Reads an instance attribute for `obj.attr` (the `LoadAttr` path).
-///
-/// Mirrors Python's lookup order: the instance `__dict__` first, then the class
-/// namespace, then the `__class__` special case. A class method becomes a
-/// [`BoundMethod`] (binding `self`); a class variable is returned as-is. A missing
-/// attribute raises `AttributeError` with the real class name. Takes `self_id`
-/// (available at the `Value` level) because binding a method needs the instance's
-/// `HeapId`.
-pub(crate) fn instance_getattr(self_id: HeapId, attr: &EitherStr, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let attr_str = attr.as_str(vm.interns);
-    if let Some(value) = instance_attr(self_id, attr_str, vm).or_else(|| object_member(self_id, attr, vm)) {
-        Ok(CallResult::Value(value))
-    } else {
-        let class_id = instance_class(self_id, vm);
-        Err(ExcType::attribute_error(
-            class_name(class_id, vm.heap, vm.interns),
-            attr_str,
-        ))
-    }
-}
-
-/// A member `object` provides (`obj.__init__`), bound as CPython's slot
-/// wrappers bind: `__new__` stays a plain function, `__init_subclass__`
-/// binds the class and the rest bind the instance.
-fn object_member(self_id: HeapId, attr: &EitherStr, vm: &mut VM<'_>) -> Option<Value> {
-    let member = Type::Object.class_constant(attr, vm)?;
-    Some(match attr.as_str(vm.interns) {
-        "__new__" => member,
-        "__init_subclass__" => {
-            let class_id = instance_class(self_id, vm);
-            vm.heap.inc_ref(class_id);
-            BoundMethod::allocate(Value::Ref(class_id), member, vm.heap)
-        }
-        _ => {
-            vm.heap.inc_ref(self_id);
-            BoundMethod::allocate(Value::Ref(self_id), member, vm.heap)
-        }
-    })
-}
-
-/// The lookup half of [`instance_getattr`]: the instance `__dict__`, then the
-/// class namespace, then the `__class__` special case; `None` when nothing binds
-/// `attr`, leaving the `AttributeError` to the caller.
-///
-/// Split out so the synthesized dataclass `__repr__`/`__eq__` read their fields
-/// exactly as `self.field` does, binding a function-valued class member as a
-/// [`BoundMethod`].
-pub(crate) fn instance_attr(self_id: HeapId, attr: &str, vm: &VM<'_>) -> Option<Value> {
-    if let HeapReadOutput::Instance(inst) = vm.heap.read(self_id)
-        && let Some(value) = inst
-            .get(vm.heap)
-            .attrs
-            .get_by_str(attr, vm.heap, vm.interns)
-            .map(|v| v.clone_with_heap(vm.heap))
-    {
-        return Some(value);
-    }
-    let class_id = instance_class(self_id, vm);
-    match class_member(class_id, attr, vm) {
-        // A class variable is returned as-is; a function binds its receiver.
-        Some(member) if is_method_value(&member, vm) => match implicit_receiver(attr, self_id, class_id) {
-            Some(receiver) => {
-                vm.heap.inc_ref(receiver);
-                Some(BoundMethod::allocate(Value::Ref(receiver), member, vm.heap))
+        resolution => {
+            if let Some(callable) = resolution.into_value(vm) {
+                defer_drop!(callable, vm);
+                vm.call_function(callable, args)
+            } else {
+                args.drop_with(vm);
+                Err(ExcType::attribute_error(
+                    class_name(instance_class(id, vm), vm.heap, vm.interns),
+                    attr.as_str(vm),
+                ))
             }
-            None => Some(member),
-        },
-        Some(member) => Some(member),
-        // `obj.__class__` returns the class object itself (`obj.__class__ is Foo`).
-        // Last, so an explicit member of the same name wins, mirroring the
-        // `__name__` handling on class objects.
-        None if attr == "__class__" => {
-            vm.heap.inc_ref(class_id);
-            Some(Value::Ref(class_id))
         }
-        None => None,
+    }
+}
+
+/// Read the shared resolver's selection; getters run through ordinary suspendable frames.
+pub(crate) fn instance_getattr<'h>(id: HeapId, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<CallResult> {
+    resolve_attribute(id, attr, false, vm).map(|(_, result)| result)
+}
+
+/// In call position, borrow the implicit argument from the instance instead of allocating a bound method.
+/// Only a method returns an ID, and selecting it never runs Python.
+#[expect(
+    clippy::inline_always,
+    reason = "specializing ordinary reads and calls separately speeds up Barnes-Hut"
+)]
+#[inline(always)]
+pub(crate) fn resolve_attribute<'h>(
+    id: HeapId,
+    attr: &PyStr<'h>,
+    for_call: bool,
+    vm: &mut VM<'h>,
+) -> RunResult<(Option<HeapId>, CallResult)> {
+    let result = match descriptor::resolve_instance(id, attr.as_str(vm), vm) {
+        descriptor::AttributeResolution::Method(member, receiver) if for_call => {
+            return Ok((Some(receiver), CallResult::Value(member.clone_with_heap(vm.heap))));
+        }
+        descriptor::AttributeResolution::Getter(member) => {
+            let member = member.clone_with_heap(vm.heap);
+            defer_drop!(member, vm);
+            descriptor::get(member, Some(id), instance_class(id, vm), vm)?
+        }
+        resolution => resolution.into_value(vm).map(CallResult::Value).ok_or_else(|| {
+            ExcType::attribute_error(class_name(instance_class(id, vm), vm.heap, vm.interns), attr.as_str(vm))
+        })?,
+    };
+    Ok((None, result))
+}
+
+/// Result of a read that runs no Python; getters and other object types require general dispatch.
+pub(crate) enum FastAttributeLookupResult {
+    /// Owns the selected value, including a bound native method.
+    Found(Value),
+    /// The instance and its class have no such member.
+    Missing,
+    /// Host objects return eager values or a lazy host request, never execute a sandbox getter.
+    HostLookup,
+    /// Install a continuation before general lookup: it may execute or forward to a getter.
+    Inconclusive,
+}
+
+/// Share read precedence with bytecode while leaving Python getters to the caller.
+pub(crate) fn lookup_attribute_fast<'h>(object: &Value, attr: &PyStr<'h>, vm: &VM<'h>) -> FastAttributeLookupResult {
+    let Value::Ref(id) = object else {
+        return FastAttributeLookupResult::Inconclusive;
+    };
+
+    match vm.heap.get(*id) {
+        HeapData::HostClass(_) | HeapData::HostClassType(_) => FastAttributeLookupResult::HostLookup,
+        HeapData::Instance(_) => match descriptor::resolve_instance(*id, attr.as_str(vm), vm) {
+            descriptor::AttributeResolution::Getter(_) => FastAttributeLookupResult::Inconclusive,
+            resolution => match resolution.into_value(vm) {
+                Some(value) => FastAttributeLookupResult::Found(value),
+                None => FastAttributeLookupResult::Missing,
+            },
+        },
+        _ => FastAttributeLookupResult::Inconclusive,
+    }
+}
+
+/// Native consumers use the same resolver, requiring getters to complete synchronously.
+pub(crate) fn instance_attr(id: HeapId, name: &str, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
+    match descriptor::resolve_instance(id, name, vm) {
+        descriptor::AttributeResolution::Getter(member) => {
+            let member = member.clone_with_heap(vm.heap);
+            defer_drop!(member, vm);
+            descriptor::get(member, Some(id), instance_class(id, vm), vm)?
+                .require_synchronous(vm)
+                .map(Some)
+        }
+        resolution => Ok(resolution.into_value(vm)),
     }
 }
 
@@ -808,12 +755,13 @@ fn instance_call_str_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'
     if result.is_str(vm.heap) {
         Ok(Some(result))
     } else {
-        let exc = ExcType::type_error(format!(
-            "{dunder} returned non-string (type {})",
-            result.py_type_name(vm)
-        ));
-        result.drop_with(vm);
-        Err(exc)
+        defer_drop!(result, vm);
+        Err(ExcType::type_error_bad_dunder_return(
+            class_name(instance_class(self_id, vm), vm.heap, vm.interns),
+            dunder,
+            "a str",
+            result.py_type_name(vm),
+        ))
     }
 }
 
@@ -833,19 +781,26 @@ pub(crate) fn instance_call_dunder_sync(
 
 /// Validates integer conversion results, normalizing the permitted bool subclass.
 fn call_int_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-    match instance_call_dunder_sync(self_id, dunder, None, vm)? {
-        None => Ok(None),
-        Some(Value::Bool(b)) => Ok(Some(Value::Int(i64::from(b)))),
-        Some(result) => {
-            if matches!(result, Value::Int(_) | Value::InternLongInt(_))
-                || matches!(&result, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::LongInt(_)))
-            {
-                Ok(Some(result))
-            } else {
-                defer_drop!(result, vm);
-                Err(ExcType::type_error_non_int_return(dunder, &result.py_type_name(vm)))
-            }
-        }
+    instance_call_dunder_sync(self_id, dunder, None, vm)?
+        .map(|result| {
+            let owner = class_name(instance_class(self_id, vm), vm.heap, vm.interns);
+            validate_int_result(result, dunder, &owner, vm)
+        })
+        .transpose()
+}
+
+/// Validates integer protocol results without invoking another conversion hook.
+pub(crate) fn validate_int_result(result: Value, dunder: &str, owner: &str, vm: &mut VM<'_>) -> RunResult<Value> {
+    if let Value::Bool(b) = result {
+        Ok(Value::Int(i64::from(b)))
+    } else if matches!(result, Value::Int(_) | Value::InternLongInt(_))
+        || matches!(&result, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::LongInt(_)))
+    {
+        Ok(result)
+    } else {
+        defer_drop!(result, vm);
+        let got = result.py_type_name(vm);
+        Err(ExcType::type_error_bad_dunder_return(owner, dunder, "an int", got))
     }
 }
 
@@ -921,16 +876,7 @@ pub(crate) fn instance_call_copy_hook(
 /// Invokes an already-looked-up dunder member, whose reference it takes.
 fn call_dunder_member(self_id: HeapId, func: Value, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     defer_drop!(func, vm);
-    // Only a plain function binds `self` as a descriptor (CPython's method
-    // lookup protocol, mirrored by `call_member_bound`); an already-bound
-    // method or other callable value is invoked without it.
-    let args = if is_method_value(func, vm) {
-        vm.heap.inc_ref(self_id);
-        args.prepend(Value::Ref(self_id))
-    } else {
-        args
-    };
-    vm.evaluate_function(func, args)
+    call_member_bound(func, self_id, args, vm)?.require_synchronous(vm)
 }
 
 /// Whether `self_id` is an instance whose class has an `__iter__` member —
@@ -1051,17 +997,32 @@ fn instance_class(self_id: HeapId, vm: &VM<'_>) -> HeapId {
 /// The user's value is preserved so direct equality can return it unchanged;
 /// callers interpret `NotImplemented` according to their comparison mode. A
 /// `@dataclass`-generated `__eq__` runs natively rather than through a call.
-pub(crate) fn instance_user_eq(self_id: HeapId, other: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-    if !matches!(vm.heap.get(self_id), HeapData::Instance(_)) {
-        return Ok(None);
-    }
+fn instance_user_eq(self_id: HeapId, other: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
     let class_id = instance_class(self_id, vm);
     if let Some(field_names) = dataclasses::generated_fields(class_id, "__eq__", vm) {
         let equal = dataclasses::dataclass_eq(self_id, &field_names, other, vm)?;
         Ok(Some(equal.map_or(Value::NotImplemented, Value::Bool)))
-    } else if class_defines(class_id, "__eq__", vm) {
-        let other = other.clone_with_heap(vm.heap);
-        instance_call_dunder_sync(self_id, "__eq__", Some(other), vm)
+    } else {
+        call_comparison_dunder(self_id, "__eq__", other, vm)
+    }
+}
+
+/// Calls a comparison slot under a stack guard even if its callable never pushes a frame.
+fn call_comparison_dunder(
+    self_id: HeapId,
+    dunder: &'static str,
+    other: &Value,
+    vm: &mut VM<'_>,
+) -> RunResult<Option<Value>> {
+    let class_id = instance_class(self_id, vm);
+    if let Some(member) = class_member(class_id, dunder, vm) {
+        defer_drop!(member, vm);
+        vm.heap.tracker().check_time()?;
+        vm.evaluate_call(|vm| {
+            let args = ArgValues::One(other.clone_with_heap(vm.heap));
+            call_member_bound(member, self_id, args, vm)
+        })
+        .map(Some)
     } else {
         Ok(None)
     }
@@ -1090,7 +1051,7 @@ fn instance_user_hash(self_id: HeapId, vm: &mut VM<'_>) -> RunResult<Option<Hash
 }
 
 /// Looks up a member through the class's MRO and clones it out, or `None` if absent.
-fn class_member(class_id: HeapId, name: &str, vm: &VM<'_>) -> Option<Value> {
+pub(crate) fn class_member(class_id: HeapId, name: &str, vm: &VM<'_>) -> Option<Value> {
     class_lookup(class_id, name, vm.heap, vm.interns).map(|v| v.clone_with_heap(vm.heap))
 }
 
@@ -1108,29 +1069,20 @@ fn class_member(class_id: HeapId, name: &str, vm: &VM<'_>) -> Option<Value> {
 /// programmer-error tripwire.
 pub(crate) fn class_name<'i>(class_id: HeapId, heap: &Heap, interns: &'i Interns) -> Cow<'i, str> {
     match heap.get(class_id) {
-        HeapData::Class(class) => class.name().to_cow(interns),
+        HeapData::Class(class) => class.name().to_cow(heap, interns),
         _ => unreachable!("class_name called with a non-class heap id"),
     }
 }
 
-/// Calls a class member with CPython's descriptor-binding semantics: a
-/// plain user-defined function binds `self` (prepended to `args`), while any
-/// other callable value is called as-is. Shared by `py_call_attr` and the
-/// context-manager and iterator hooks so special-method invocation and
-/// ordinary method calls dispatch identically.
+/// Binds a class member before invoking an ordinary or implicit special method.
 fn call_member_bound(member: &Value, self_id: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    if is_method_value(member, vm) {
-        vm.heap.inc_ref(self_id);
-        vm.call_function(member, args.prepend(Value::Ref(self_id)))
-    } else {
-        vm.call_function(member, args)
-    }
+    descriptor::call_member(member, self_id, args, vm)
 }
 
 /// What a function found on an instance's class binds to: the instance, except
 /// for the implicit staticmethod `__new__` (nothing) and the implicit
 /// classmethod `__init_subclass__` (the class).
-fn implicit_receiver(attr: &str, self_id: HeapId, class_id: HeapId) -> Option<HeapId> {
+pub(super) fn implicit_receiver(attr: &str, self_id: HeapId, class_id: HeapId) -> Option<HeapId> {
     match attr {
         "__new__" => None,
         "__init_subclass__" => Some(class_id),
@@ -1144,20 +1096,21 @@ fn implicit_receiver(attr: &str, self_id: HeapId, class_id: HeapId) -> Option<He
 pub(crate) fn is_method_value(value: &Value, vm: &VM<'_>) -> bool {
     match value {
         Value::DefFunction(_) => true,
-        Value::Ref(id) => matches!(
-            vm.heap.get(*id),
-            // `functools.partial` and the `lru_cache` wrapper are descriptors in
-            // CPython 3.14 too, and bind the instance the same way: after the
-            // arguments they already carry. A `@dataclass`-generated method is a
-            // function in CPython.
-            HeapData::Closure(_)
-                | HeapData::FunctionDefaults(_)
-                | HeapData::Partial(_)
-                | HeapData::LruCache(_)
-                | HeapData::DataclassMethod(_)
-        ),
+        Value::Ref(id) => is_heap_method(vm.heap.get(*id)),
         _ => false,
     }
+}
+
+fn is_heap_method(data: &HeapData) -> bool {
+    // Partial and cache wrappers bind the instance after arguments they already carry.
+    matches!(
+        data,
+        HeapData::Closure(_)
+            | HeapData::FunctionDefaults(_)
+            | HeapData::Partial(_)
+            | HeapData::LruCache(_)
+            | HeapData::DataclassMethod(_)
+    )
 }
 
 impl<'h> PyDeepCopy<'h> for HeapRead<'h, Instance> {
@@ -1176,22 +1129,6 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Instance> {
     }
 }
 
-impl<'h> PyDeepCopy<'h> for HeapRead<'h, BoundMethod> {
-    /// Copies a bound method by rebinding its function to a deep copy of its
-    /// receiver — CPython's `_deepcopy_method`.
-    ///
-    /// The receiver goes through the memo, so copying an object and one of its
-    /// methods together binds the copy to the copied object, and an instance
-    /// holding its own method terminates on the shell.
-    #[inline(never)]
-    fn py_deep_copy(&self, _source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
-        let instance = self.get(vm.heap).instance.clone_with_heap(vm.heap);
-        let copied = deep_copy(&instance, memo, vm);
-        instance.drop_with(vm);
-        Ok(self.allocate_like(copied?, vm))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::fmt;
@@ -1199,7 +1136,7 @@ mod tests {
     use monty_types::{CompileOptions, PrintWriter, ResourceTracker};
 
     use super::*;
-    use crate::{bytecode::FrameExit, heap::HeapReader, run::Executor};
+    use crate::{bytecode::FrameExit, heap::TrackedHeap, run::Executor};
 
     struct FailingWriter;
 
@@ -1210,20 +1147,23 @@ mod tests {
     }
 
     #[test]
-    fn user_repr_propagates_writer_errors() {
-        let mut executor = Executor::new(
-            "class Example:\n    def __repr__(self):\n        return 'result'\nExample()".to_owned(),
-            "test.py",
-            Vec::new(),
-            CompileOptions::default(),
-        )
-        .unwrap();
-        let mut heap = Heap::new(16, ResourceTracker::default());
-        let globals = executor.empty_globals();
+    fn repr_propagates_writer_errors() {
+        for source in [
+            "class Example:\n    def __repr__(self):\n        return 'result'\nExample()",
+            "[].append",
+        ] {
+            assert_repr_write_fails(source);
+        }
+    }
 
-        HeapReader::with(&mut heap, &mut executor, |reader, executor| {
+    fn assert_repr_write_fails(source: &str) {
+        let mut executor = Executor::new(source.to_owned(), "test.py", Vec::new(), CompileOptions::default()).unwrap();
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
+        let mut state = executor.execution_state();
+
+        heap.with(&mut (&mut executor, &mut state), |reader, (executor, state)| {
             let vm = &mut VM::new(
-                globals,
+                state,
                 &mut executor.tables,
                 &executor.program,
                 reader,
@@ -1239,5 +1179,6 @@ mod tests {
                     .is_err()
             );
         });
+        state.drop_with(&mut heap);
     }
 }
