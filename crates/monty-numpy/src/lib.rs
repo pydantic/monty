@@ -17,7 +17,7 @@ pub use crate::{
     assign::{assign, assign_where},
     create::{arange, filled, linspace},
     dtype::{DType, Scalar},
-    elementwise::{BinaryOp, CompareOp, Operand, UnaryOp, binary, compare, unary},
+    elementwise::{BinaryOp, CompareOp, Operand, UnaryOp, binary, binary_in_place, compare, unary},
     error::{Budget, NdError, NdResult},
     fmt::{FormatStyle, format_array},
     index::{IndexItem, filter},

@@ -158,6 +158,85 @@ pub fn binary(op: BinaryOp, lhs: Operand<'_>, rhs: Operand<'_>, budget: Budget<'
     Ok(Array::new(storage, Layout::contiguous(shape)))
 }
 
+/// Computes `target op= rhs` in the target's own elements, which `layout` addresses in `storage`.
+///
+/// Returns `false`, having changed nothing, when the result would not have the target's
+/// dtype and shape or the operator has no in-place loop: the caller then computes out of place.
+/// `rhs` must not borrow `storage`.
+pub fn binary_in_place(
+    op: BinaryOp,
+    storage: &mut Storage,
+    layout: &Layout,
+    rhs: Operand<'_>,
+    budget: Budget<'_>,
+) -> NdResult<bool> {
+    let fits = broadcast_shapes(layout.shape(), rhs.shape()).is_ok_and(|shape| shape.as_slice() == layout.shape());
+    match storage {
+        Storage::Float64(data) if fits => match op {
+            BinaryOp::Add => update(data, layout, rhs, budget, |a: f64, b| a + b),
+            BinaryOp::Sub => update(data, layout, rhs, budget, |a: f64, b| a - b),
+            BinaryOp::Mul => update(data, layout, rhs, budget, |a: f64, b| a * b),
+            BinaryOp::TrueDiv => update(data, layout, rhs, budget, |a: f64, b| a / b),
+            BinaryOp::FloorDiv => update(data, layout, rhs, budget, float_floor_div),
+            BinaryOp::Mod => update(data, layout, rhs, budget, float_mod),
+            BinaryOp::Minimum => update(data, layout, rhs, budget, float_minimum),
+            BinaryOp::Maximum => update(data, layout, rhs, budget, float_maximum),
+            _ => return Ok(false),
+        },
+        Storage::Int64(data) if fits && rhs.dtype() != DType::Float64 => match op {
+            BinaryOp::Add => update(data, layout, rhs, budget, i64::wrapping_add),
+            BinaryOp::Sub => update(data, layout, rhs, budget, i64::wrapping_sub),
+            BinaryOp::Mul => update(data, layout, rhs, budget, i64::wrapping_mul),
+            BinaryOp::FloorDiv => update(data, layout, rhs, budget, int_floor_div),
+            BinaryOp::Mod => update(data, layout, rhs, budget, int_mod),
+            BinaryOp::BitAnd => update(data, layout, rhs, budget, |a: i64, b| a & b),
+            BinaryOp::BitOr => update(data, layout, rhs, budget, |a: i64, b| a | b),
+            BinaryOp::BitXor => update(data, layout, rhs, budget, |a: i64, b| a ^ b),
+            BinaryOp::Minimum => update(data, layout, rhs, budget, i64::min),
+            BinaryOp::Maximum => update(data, layout, rhs, budget, i64::max),
+            _ => return Ok(false),
+        },
+        _ => return Ok(false),
+    }?;
+    Ok(true)
+}
+
+/// Replaces each element `layout` addresses with `f(element, rhs)`.
+fn update<T: Elem>(
+    elements: &mut [T],
+    layout: &Layout,
+    rhs: Operand<'_>,
+    budget: Budget<'_>,
+    f: impl Fn(T, T) -> T,
+) -> NdResult<()> {
+    let rhs = Side::<T>::load(rhs, layout.shape(), budget)?;
+    match (layout.contiguous_range(), &rhs) {
+        (Some(range), Side::One(b)) => {
+            for element in &mut elements[range] {
+                *element = f(*element, *b);
+            }
+        }
+        (Some(range), Side::Many(values)) => {
+            for (element, b) in elements[range].iter_mut().zip(values.iter()) {
+                *element = f(*element, *b);
+            }
+        }
+        _ => {
+            let mut next = 0;
+            layout.for_each_run(|start, stride, len| {
+                let mut position = start.cast_signed();
+                for index in next..next + len {
+                    let element = &mut elements[position.cast_unsigned()];
+                    *element = f(*element, rhs.get(index));
+                    position += stride;
+                }
+                next += len;
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Compares elementwise, producing a `bool` array.
 pub fn compare(op: CompareOp, lhs: Operand<'_>, rhs: Operand<'_>, budget: Budget<'_>) -> NdResult<Array> {
     let shape = broadcast_shapes(lhs.shape(), rhs.shape())?;
@@ -177,8 +256,13 @@ pub fn compare(op: CompareOp, lhs: Operand<'_>, rhs: Operand<'_>, budget: Budget
 
 /// Applies `op` to every element.
 pub fn unary(op: UnaryOp, view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Array> {
-    if let Some(function) = op.float_function() {
-        let storage = map(view, budget, function)?;
+    // `sqrt` is one instruction, so it is mapped directly and vectorises; the rest call into libm.
+    let float = match (op, op.float_function()) {
+        (UnaryOp::Sqrt, _) => Some(map(view, budget, f64::sqrt)?),
+        (_, Some(function)) => Some(map(view, budget, function)?),
+        (_, None) => None,
+    };
+    if let Some(storage) = float {
         return Ok(Array::new(storage, Layout::contiguous(view.shape().into())));
     }
     let storage = match (op, view.dtype()) {
@@ -248,6 +332,8 @@ pub(crate) enum Side<'a, T: Elem> {
     Many(Cow<'a, [T]>),
     /// The same value for every result element.
     One(T),
+    /// One value per result element, read from every `step`-th element of the slice.
+    Stepped(&'a [T], usize),
 }
 
 impl<'a, T: Elem> Side<'a, T> {
@@ -257,6 +343,7 @@ impl<'a, T: Elem> Side<'a, T> {
         match self {
             Self::Many(values) => values[index],
             Self::One(value) => *value,
+            Self::Stepped(values, step) => values[index * step],
         }
     }
 
@@ -265,13 +352,29 @@ impl<'a, T: Elem> Side<'a, T> {
             Operand::Scalar(scalar) => Ok(Self::One(T::from_scalar(scalar))),
             Operand::Array(view) => match view.first() {
                 Some(only) if view.size() == 1 => Ok(Self::One(T::from_scalar(only))),
-                _ if view.shape() == shape => view.load(budget).map(Self::Many),
+                _ if view.shape() == shape => match Self::stepped(view) {
+                    Some(stepped) => Ok(stepped),
+                    None => view.load(budget).map(Self::Many),
+                },
                 _ => {
                     let layout = view.layout().broadcast_to(shape)?;
                     view.load_as(&layout, budget).map(Self::Many)
                 }
             },
         }
+    }
+}
+
+impl<'a, T: Elem> Side<'a, T> {
+    /// A 1-D view with a forward step over elements already stored as `T`, read in place.
+    fn stepped(view: ArrayView<'a>) -> Option<Self> {
+        let layout = view.layout();
+        let step = usize::try_from(layout.stride(0)).ok().filter(|step| *step > 1)?;
+        let (data, len) = (T::slice(view.storage())?, view.size());
+        (layout.ndim() == 1 && len > 0).then(|| {
+            let start = layout.offset();
+            Self::Stepped(&data[start..=start + (len - 1) * step], step)
+        })
     }
 }
 
@@ -283,6 +386,21 @@ fn zip_sides<T: Elem, U: Elem>(lhs: &Side<'_, T>, rhs: &Side<'_, T>, size: usize
         (Side::Many(lhs), Side::One(b)) => lhs.iter().map(|a| f(*a, *b)).collect(),
         (Side::One(a), Side::Many(rhs)) => rhs.iter().map(|b| f(*a, *b)).collect(),
         (Side::One(a), Side::One(b)) => vec![f(*a, *b); size],
+        (Side::Stepped(lhs, step), Side::One(b)) => lhs.iter().step_by(*step).map(|a| f(*a, *b)).collect(),
+        (Side::One(a), Side::Stepped(rhs, step)) => rhs.iter().step_by(*step).map(|b| f(*a, *b)).collect(),
+        // Zipped, `step_by` is slow; a stepped slice ends on its last element, so each chunk starts with one.
+        (Side::Stepped(lhs, step), Side::Many(rhs)) => {
+            let lhs = lhs.chunks(*step);
+            lhs.zip(rhs.iter()).map(|(a, b)| f(a[0], *b)).collect()
+        }
+        (Side::Many(lhs), Side::Stepped(rhs, step)) => {
+            let rhs = rhs.chunks(*step);
+            lhs.iter().zip(rhs).map(|(a, b)| f(*a, b[0])).collect()
+        }
+        (Side::Stepped(lhs, lhs_step), Side::Stepped(rhs, rhs_step)) => {
+            let (lhs, rhs) = (lhs.chunks(*lhs_step), rhs.chunks(*rhs_step));
+            lhs.zip(rhs).map(|(a, b)| f(a[0], b[0])).collect()
+        }
     }
 }
 
@@ -371,6 +489,7 @@ fn int_pow(args: Args<'_>) -> NdResult<Storage> {
     let negative = match &exponent {
         Side::Many(values) => values.iter().any(|value| *value < 0),
         Side::One(value) => *value < 0,
+        Side::Stepped(values, step) => values.iter().step_by(*step).any(|value| *value < 0),
     };
     if negative {
         return Err(NdError::value("Integers to negative integer powers are not allowed."));

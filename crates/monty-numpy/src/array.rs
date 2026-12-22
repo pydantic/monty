@@ -10,9 +10,7 @@ use crate::{
 };
 
 /// An array: element storage plus the layout that addresses it.
-///
-/// Cloning shares the storage, so a clone with another layout is a read-only view.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Array {
     #[serde(rename = "S")]
     storage: Storage,
@@ -146,7 +144,7 @@ impl<'a> ArrayView<'a> {
         self.cast(self.dtype(), budget)
     }
 
-    /// The elements seen with `shape`: shared when contiguous, copied otherwise.
+    /// A copy of the elements in C order with `shape`, which must hold as many.
     pub fn reshape(self, shape: Dims, budget: Budget<'_>) -> NdResult<Array> {
         let size = Layout::checked_size(&shape)?;
         if size != self.size() {
@@ -156,12 +154,8 @@ impl<'a> ArrayView<'a> {
                 Layout::contiguous(shape).compact_shape()
             )));
         }
-        if let Some(layout) = self.layout.reshaped(shape.clone()) {
-            Ok(Array::new(self.storage.clone(), layout))
-        } else {
-            let copy = self.copy(budget)?;
-            Ok(Array::new(copy.storage, Layout::contiguous(shape)))
-        }
+        let copy = self.copy(budget)?;
+        Ok(Array::new(copy.storage, Layout::contiguous(shape)))
     }
 }
 
@@ -209,6 +203,9 @@ pub(crate) trait Elem: Copy + Default + PartialOrd + 'static {
     /// Wraps a vector of elements as storage.
     fn into_storage(values: Vec<Self>) -> Storage;
 
+    /// The stored elements, when `storage` holds this type.
+    fn slice(storage: &Storage) -> Option<&[Self]>;
+
     /// The elements `layout` addresses in `storage`, in C order, converted to this type.
     ///
     /// Borrows when the storage already holds this type contiguously; otherwise
@@ -222,7 +219,14 @@ impl Elem for u8 {
     }
 
     fn into_storage(values: Vec<Self>) -> Storage {
-        Storage::Bool(values.into())
+        Storage::Bool(values)
+    }
+
+    fn slice(storage: &Storage) -> Option<&[Self]> {
+        match storage {
+            Storage::Bool(data) => Some(data),
+            _ => None,
+        }
     }
 
     fn load<'a>(storage: &'a Storage, layout: &Layout, budget: Budget<'_>) -> NdResult<Cow<'a, [Self]>> {
@@ -241,6 +245,13 @@ impl Elem for i64 {
 
     fn into_storage(values: Vec<Self>) -> Storage {
         values.into()
+    }
+
+    fn slice(storage: &Storage) -> Option<&[Self]> {
+        match storage {
+            Storage::Int64(data) => Some(data),
+            _ => None,
+        }
     }
 
     #[expect(
@@ -263,6 +274,13 @@ impl Elem for f64 {
 
     fn into_storage(values: Vec<Self>) -> Storage {
         values.into()
+    }
+
+    fn slice(storage: &Storage) -> Option<&[Self]> {
+        match storage {
+            Storage::Float64(data) => Some(data),
+            _ => None,
+        }
     }
 
     fn load<'a>(storage: &'a Storage, layout: &Layout, budget: Budget<'_>) -> NdResult<Cow<'a, [Self]>> {

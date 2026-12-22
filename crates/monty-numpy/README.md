@@ -6,5 +6,5 @@ This crate knows nothing about the interpreter.
 It takes and returns its own types, reports [`NdError`], and asks the caller's [`Budget`] before every element allocation.
 The `monty` crate holds the Python-facing module and maps errors to Python exceptions.
 
-Element buffers are [`arrow-buffer`](https://docs.rs/arrow-buffer) buffers.
-The kernels are plain loops over typed slices: none of arrow's compute kernels are linked.
+Element buffers are one `Vec` per dtype, and the kernels are plain loops over typed slices.
+[`arrow-buffer`](https://docs.rs/arrow-buffer) provides the byte view a dump writes; none of arrow's compute kernels are linked.

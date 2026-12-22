@@ -90,6 +90,20 @@ impl Layout {
     }
 }
 
+impl Layout {
+    /// The buffer position of element `index` of a 1-D layout; `None` for any other number of axes.
+    pub fn element(&self, index: i64) -> NdResult<Option<usize>> {
+        let &[len] = self.shape() else {
+            return Ok(None);
+        };
+        let position = normalize_index(index, len)
+            .ok_or_else(|| NdError::index(format!("index {index} is out of bounds for axis 0 with size {len}")))?;
+        Ok(Some(
+            (self.offset().cast_signed() + position.cast_signed() * self.stride(0)).cast_unsigned(),
+        ))
+    }
+}
+
 /// Resolves a possibly negative index against an axis of `len`.
 fn normalize_index(index: i64, len: usize) -> Option<usize> {
     let len = i64::try_from(len).ok()?;
@@ -166,17 +180,38 @@ pub(crate) fn check_mask_shape(shape: &[usize], mask: &[usize]) -> NdResult<()> 
     Ok(())
 }
 
-/// Compacts the elements whose mask byte is set, without a branch per element.
+/// Compacts the elements whose mask byte is set.
+///
+/// Works eight at a time: a chunk the mask rejects or keeps whole is skipped or copied,
+/// and a mixed one is compacted without a branch per element.
 fn select<T: Elem>(view: ArrayView<'_>, mask: &[u8], count: usize, budget: Budget<'_>) -> NdResult<crate::Storage> {
+    const ALL: u64 = u64::from_ne_bytes([1; 8]);
     let values = view.load::<T>(budget)?;
-    budget.reserve::<T>(count + 1)?;
-    // One spare slot takes the writes of rejected elements after the last kept one.
-    let mut out = vec![T::default(); count + 1];
-    let mut kept = 0;
-    for (value, keep) in values.iter().zip(mask) {
-        out[kept] = *value;
-        kept += usize::from(*keep != 0);
+    budget.reserve::<T>(count)?;
+    let mut out = Vec::with_capacity(count);
+    let (value_chunks, value_rest) = values.as_chunks::<8>();
+    let (mask_chunks, mask_rest) = mask.as_chunks::<8>();
+    for (chunk, flags) in value_chunks.iter().zip(mask_chunks) {
+        match u64::from_ne_bytes(*flags) {
+            0 => {}
+            ALL => out.extend_from_slice(chunk),
+            _ => {
+                let mut kept = [T::default(); 8];
+                let mut len = 0;
+                for (value, keep) in chunk.iter().zip(flags) {
+                    kept[len] = *value;
+                    len += usize::from(*keep != 0);
+                }
+                out.extend_from_slice(&kept[..len]);
+            }
+        }
     }
-    out.truncate(count);
+    out.extend(
+        value_rest
+            .iter()
+            .zip(mask_rest)
+            .filter(|(_, keep)| **keep != 0)
+            .map(|(value, _)| *value),
+    );
     Ok(T::into_storage(out))
 }

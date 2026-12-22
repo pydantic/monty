@@ -12,8 +12,8 @@ use std::{
 use monty_macros::pyattrs;
 use monty_numpy::{
     Array, ArrayBuilder, ArrayView, BinaryOp, Budget, CompareOp, DType, Dims, FormatStyle, IndexItem, Layout, NdError,
-    Operand, Reduce, Scalar, Storage, UnaryOp, assign, assign_where, binary, compare, dot, filter, format_array, max,
-    mean, min, reduce_axis, sum, unary,
+    Operand, Reduce, Scalar, Storage, UnaryOp, assign, assign_where, binary, binary_in_place, compare, dot, filter,
+    format_array, max, mean, min, reduce_axis, sum, unary,
 };
 use smallvec::SmallVec;
 
@@ -647,6 +647,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NdArray> {
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
         let array = self.get(vm.heap);
+        if let Value::Int(index) = key
+            && let Some(position) = array.layout().element(*index).map_err(nd_error)?
+        {
+            return Ok(scalar_value(array.storage(vm.heap).get(position)));
+        }
         if let Some(mask) = mask_key(key, vm)? {
             budget!(vm, budget, raise);
             let selected = filter(array.view(vm.heap), mask.view(vm.heap), budget).map_err(&raise)?;
@@ -735,29 +740,53 @@ fn index_item(value: &Value, vm: &VM<'_>) -> RunResult<IndexItem> {
 /// `a[key] = value`: writes into the elements `a` shares with its base and its views.
 fn set_item<'h>(this: &HeapObjectRead<'h, NdArray>, key: &Value, value: &Value, vm: &mut VM<'h>) -> RunResult<()> {
     let owner = this.owner(vm);
-    let layout = this.get(vm.heap).layout().clone();
-    let mask = match mask_key(key, vm)? {
-        Some(_) => Some(Detached::new(key, owner, vm)?),
-        None => None,
-    };
-    let target = match mask {
-        Some(_) => None,
-        None => Some(layout.index(&basic_key(key, vm)?).map_err(nd_error)?),
-    };
-    let source = Detached::new(value, owner, vm)?;
-    write_elements(owner, vm, |storage, vm| {
-        budget!(vm, budget, raise);
-        let source = source.operand(value, vm);
-        match (&mask, &target) {
-            (Some(mask), _) => match mask.operand(key, vm) {
-                Operand::Array(mask) => assign_where(storage, &layout, mask, source, budget),
+    // One number into one element of a 1-D array is the body of a loop over indices.
+    if let (Value::Int(index), Value::Int(_) | Value::Float(_) | Value::Bool(_)) = (key, value)
+        && let Some(position) = this.get(vm.heap).layout().element(*index).map_err(nd_error)?
+        && let Some(scalar) = scalar_from_value(value, vm)?
+    {
+        store_element(owner, position, scalar, vm);
+        return Ok(());
+    }
+    if mask_key(key, vm)?.is_some() {
+        let layout = this.get(vm.heap).layout().clone();
+        let (mask, source) = (Detached::new(key, owner, vm)?, Detached::new(value, owner, vm)?);
+        write_elements(owner, vm, |storage, vm| {
+            budget!(vm, budget, raise);
+            match mask.operand(key, vm) {
+                Operand::Array(mask) => assign_where(storage, &layout, mask, source.operand(value, vm), budget),
                 Operand::Scalar(_) => unreachable!("a mask is an array"),
-            },
-            (None, Some(target)) => assign(storage, target, source, budget),
-            (None, None) => unreachable!("an index is a mask or basic"),
+            }
+            .map_err(&raise)
+        })
+    } else {
+        let target = this
+            .get(vm.heap)
+            .layout()
+            .index(&basic_key(key, vm)?)
+            .map_err(nd_error)?;
+        match scalar_from_value(value, vm)? {
+            Some(scalar) if target.ndim() == 0 => {
+                store_element(owner, target.offset(), scalar, vm);
+                Ok(())
+            }
+            _ => {
+                let source = Detached::new(value, owner, vm)?;
+                write_elements(owner, vm, |storage, vm| {
+                    budget!(vm, budget, raise);
+                    assign(storage, &target, source.operand(value, vm), budget).map_err(&raise)
+                })
+            }
         }
-        .map_err(&raise)
-    })
+    }
+}
+
+/// Stores `scalar` at buffer position `position` of the array `owner`, which owns its elements.
+fn store_element(owner: HeapId, position: usize, scalar: Scalar, vm: &mut VM<'_>) {
+    let Some(owner) = vm.heap.read_as::<NdArray>(owner) else {
+        unreachable!("a view's base is an array");
+    };
+    owner.get_mut(vm.heap).own_storage_mut().set(position, scalar);
 }
 
 /// An operand of an assignment, made safe to read while the target's elements are out of the heap.
@@ -771,22 +800,30 @@ enum Detached {
 
 impl Detached {
     fn new(value: &Value, owner: HeapId, vm: &VM<'_>) -> RunResult<Self> {
+        Self::try_new(value, owner, vm)?.ok_or_else(|| {
+            ExcType::type_error(format_args!(
+                "cannot assign a '{}' object to array elements",
+                value.py_type_name(vm)
+            ))
+        })
+    }
+
+    /// As [`Self::new`], with `None` for a value that is not a number, an array or a sequence.
+    fn try_new(value: &Value, owner: HeapId, vm: &VM<'_>) -> RunResult<Option<Self>> {
         if let Some(scalar) = scalar_from_value(value, vm)? {
-            Ok(Self::Scalar(scalar))
+            Ok(Some(Self::Scalar(scalar)))
         } else if let Some(array) = value.get_as::<NdArray>(vm.heap) {
             if value.ref_id() == Some(owner) || array.base_id() == Some(owner) {
                 budget!(vm, budget, raise);
-                array.view(vm.heap).copy(budget).map(Self::Copied).map_err(&raise)
+                let copy = array.view(vm.heap).copy(budget).map_err(&raise)?;
+                Ok(Some(Self::Copied(copy)))
             } else {
-                Ok(Self::InPlace)
+                Ok(Some(Self::InPlace))
             }
         } else if SequenceItems::from_value(value, vm.heap).is_some() {
-            array_from_value(value, None, vm).map(Self::Copied)
+            array_from_value(value, None, vm).map(|array| Some(Self::Copied(array)))
         } else {
-            Err(ExcType::type_error(format_args!(
-                "cannot assign a '{}' object to array elements",
-                value.py_type_name(vm)
-            )))
+            Ok(None)
         }
     }
 
@@ -847,6 +884,21 @@ fn inplace_op<'h>(
     op: BinaryOp,
     vm: &mut VM<'h>,
 ) -> RunResult<bool> {
+    // The usual case updates the elements where they are; the rest computes a result to check and store.
+    let owner = this.owner(vm);
+    let Some(rhs) = Detached::try_new(other, owner, vm)? else {
+        return Ok(false);
+    };
+    let layout = this.get(vm.heap).layout().clone();
+    let mut updated = false;
+    write_elements(owner, vm, |storage, vm| {
+        budget!(vm, budget, raise);
+        updated = binary_in_place(op, storage, &layout, rhs.operand(other, vm), budget).map_err(&raise)?;
+        Ok(())
+    })?;
+    if updated {
+        return Ok(true);
+    }
     let result = {
         let Some(other) = Coerced::new(other, vm)? else {
             return Ok(false);
@@ -1201,14 +1253,17 @@ fn reshape_to<'h>(this: &HeapObjectRead<'h, NdArray>, shape: &Value, vm: &VM<'h>
         dims[axis] = size / known;
     }
     budget!(vm, budget, raise);
-    let shares = array.layout().reshaped(dims.clone()).is_some();
-    let reshaped = array.view(vm.heap).reshape(dims, budget).map_err(&raise)?;
-    // Elements that are already in order are shared; otherwise `reshaped` is a copy.
-    Ok(if shares {
-        this.allocate_view(reshaped.into_parts().1, vm)
+    // Elements that are already in order are shared; otherwise the result is a copy.
+    let shared = match Layout::checked_size(&dims) {
+        Ok(requested) if requested == size => array.layout().reshaped(dims.clone()),
+        _ => None,
+    };
+    if let Some(layout) = shared {
+        Ok(this.allocate_view(layout, vm))
     } else {
-        NdArray::allocate(reshaped, vm.heap)
-    })
+        let reshaped = array.view(vm.heap).reshape(dims, budget).map_err(&raise)?;
+        Ok(NdArray::allocate(reshaped, vm.heap))
+    }
 }
 
 /// A `numpy.dtype` object, as `a.dtype` returns.

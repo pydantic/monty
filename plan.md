@@ -437,7 +437,7 @@ None is blocked by the design: dtypes are a closed enum with macro dispatch, lay
 ### 9.1 What exists
 
 - `crates/monty-numpy`: the engine, with no dependency on the interpreter.
-    It depends on `arrow-buffer`, `serde`, `serde_bytes` and `smallvec`.
+    It depends on `arrow-buffer` (for byte views only), `serde`, `serde_bytes` and `smallvec`.
 - `crates/monty/src/types/ndarray.rs` and `crates/monty/src/modules/numpy.rs`: the glue.
 - PR 0: `py_itruediv_impl`, `py_ifloordiv_impl`, `py_imod_impl` and `py_ipow_impl` on `PyTrait`, with no behaviour
     change for existing types.
@@ -450,7 +450,7 @@ None is blocked by the design: dtypes are a closed enum with macro dispatch, lay
 
 | Planned                                                  | Built                                                                         | Why                                                                                                                                      |
 | -------------------------------------------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `arrow-array` and `arrow-arith` typed kernels            | `arrow-buffer` only, with plain loops over `ScalarBuffer` slices              | The loops vectorise to the same speed, and matching NumPy bit for bit (pairwise `sum`, `floor_divide`) needs hand-written kernels anyway |
+| `arrow-array` and `arrow-arith` typed kernels            | Plain loops over `Vec` slices; `arrow-buffer` only for dump byte views        | The loops vectorise to the same speed, and matching NumPy bit for bit (pairwise `sum`, `floor_divide`) needs hand-written kernels anyway |
 | Bit-packed `bool`                                        | One byte per element                                                          | NumPy's layout: `itemsize` and `nbytes` match, and masks and comparisons are plain byte loops                                            |
 | In-place hooks for every operator                        | The four that had none (`/= //= %= **=`)                                      | `<<= >>= @=` wait until an array operation needs them                                                                                    |
 | `AttributeError` or `TypeError` for unsupported features | `NotImplementedError: numpy: ...` where NumPy would succeed                   | The message names the gap, and model-written code can react to it                                                                        |
@@ -510,22 +510,17 @@ heap.
 A source that shares the target's elements is copied first, which also makes overlapping assignment
 (`a[1:] = a[:-1]`) read the old values.
 
-Timings on one million elements, same setup as 9.3:
+Timings on one million elements, same setup as 9.3, after the tuning in 9.6:
 
 | Operation               | Monty (ms) | NumPy (ms) | Ratio |
 | ----------------------- | ---------- | ---------- | ----- |
-| `a[:] = b`              | 0.106      | 0.105      | 1.01  |
-| `a[::2] = 1.0`          | 0.132      | 0.133      | 0.99  |
-| `a += 1.0`              | 0.143      | 0.125      | 1.14  |
-| `a[mask] = 0.0`         | 0.662      | 0.229      | 2.9   |
-| `view += 1.0` (strided) | 0.521      | 0.163      | 3.2   |
-| `a[i:i+4]`, 100k ×      | 13.4       | 6.1        | 2.2   |
-| `a[i] = x`, 100k ×      | 10.7       | 3.0        | 3.5   |
-
-The last row is the one to fix first, since element-by-element loops are common in generated code.
-Each write converts the arrow buffer to a `Vec` and back, which allocates; holding a `Vec` in `Storage` and using
-`arrow-buffer` only for byte views would remove it.
-An in-place operator on a view computes into a temporary and then scatters; a kernel that writes in place would halve it.
+| `a[:] = b`              | 0.112      | 0.106      | 1.05  |
+| `a[::2] = 1.0`          | 0.134      | 0.132      | 1.02  |
+| `a += 1.0`              | 0.125      | 0.125      | 1.00  |
+| `a[mask] = 0.0`         | 0.245      | 0.229      | 1.07  |
+| `view += 1.0` (strided) | 0.259      | 0.163      | 1.6   |
+| `a[i:i+4]`, 100k ×      | 13.2       | 6.1        | 2.2   |
+| `a[i] = x`, 100k ×      | 3.9        | 3.0        | 1.3   |
 
 ### 9.5 Maths functions and reductions along an axis
 
@@ -538,7 +533,31 @@ NumPy runs its inner loop along the axis with the smallest stride: when that is 
 pairwise, otherwise the slices are added one after another.
 The cases in `numpy__reductions.py` pin both orders on contiguous, transposed, strided and reversed arrays.
 
-### 9.6 Decisions still open
+### 9.6 Tuning after the first measurements
+
+- **`Storage` holds a `Vec` per dtype.**
+    `arrow-buffer` now only provides the byte view a dump writes.
+    A per-element write no longer converts a buffer to a `Vec` and back, and one number into one element of a 1-D
+    array skips the assignment kernel: `a[i] = x` went from 3.5 to 1.3 times NumPy's time.
+- **In-place operators write in place** when the result keeps the array's dtype and shape (`binary_in_place`), and
+    fall back to computing a result otherwise, which also produces NumPy's casting and shape errors.
+    `view += 1.0` went from 3.2 to 1.6.
+- **A 1-D operand with a forward step is read where it is** instead of being gathered into a temporary:
+    `a[::2] + b[::2]` went from 4.2 to 1.5.
+- **Mask selection and masked assignment** work on contiguous elements directly, eight at a time for selection:
+    `a[mask]` went from 1.7 to 1.1 and `a[mask] = 0.0` from 2.9 to 1.1.
+
+Not done:
+
+- **Reusing a temporary's buffer** in `a * 2.0 + 1.0` or `np.exp(-fade * t)`.
+    It needs to know that an operand has one reference and is owned by the caller.
+    The heap's reference-count accessor is compiled only for tests, so a function argument cannot be checked without a
+    change under `heap/`.
+    An operator's operands may be borrowed from a container (`sum(list_of_arrays)`), so only the VM's binary opcode
+    knows they are dead, and a check there sits on the hot path of every type.
+- **Small-view creation** (`a[i:i+4]`) is unchanged at 2.2; it was not profiled.
+
+### 9.7 Decisions still open
 
 1. **Dump version.**
     The new `Type` variants and `HeapData` payloads are additive, and the fingerprint in `dump_format.rs` is updated.
@@ -546,5 +565,5 @@ The cases in `numpy__reductions.py` pin both orders on contiguous, transposed, s
     maintainer's call.
 1. **Host boundary.**
     An array reaches the host as its repr until milestone 5 adds a wire form.
-1. **`Storage` on `Vec`.**
-    See 9.4: it speeds up per-element writes and leaves arrow with a smaller role.
+1. **Temporary reuse.**
+    See 9.6: it needs either a reference-count accessor in `heap/` or a hook in the VM's binary opcodes.

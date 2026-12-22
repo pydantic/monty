@@ -127,6 +127,116 @@ assert kept.tolist() == [6, 8]
 kept[0] = 1
 assert kept.tolist() == [1, 8]
 
+# === in-place operators update the elements where they are ===
+p = np.arange(6) * 1.0
+alias = p
+p += 1
+p *= np.arange(6)
+p -= [1, 1, 1, 1, 1, 1]
+p /= 2
+assert alias.tolist() == [-0.5, 0.5, 2.5, 5.5, 9.5, 14.5]
+p //= 2
+p %= 3
+assert alias.tolist() == [2.0, 0.0, 1.0, 2.0, 1.0, 1.0]
+p += p[::-1]
+assert alias.tolist() == [3.0, 1.0, 3.0, 3.0, 1.0, 3.0]
+p[::2] += p[1::2]
+assert alias.tolist() == [4.0, 1.0, 6.0, 3.0, 4.0, 3.0]
+p **= 2
+assert alias.tolist() == [16.0, 1.0, 36.0, 9.0, 16.0, 9.0]
+q = np.arange(6)
+q += True
+q *= 3
+q -= np.arange(6)[::-1]
+q //= 2
+q %= 4
+q |= 8
+q &= 13
+q ^= np.arange(6)
+assert q.tolist() == [9, 8, 11, 10, 13, 12]
+assert q.dtype == np.int64
+grid2 = np.zeros((2, 3))
+grid2 += np.array([1.0, 2.0, 3.0])
+grid2 *= np.array([[2.0], [3.0]])
+grid2[:, ::2] -= 1
+grid2.T[1] += np.arange(2)
+assert grid2.tolist() == [[1.0, 4.0, 5.0], [2.0, 7.0, 8.0]]
+try:
+    q += 0.5
+    assert False, 'expected a casting error'
+except TypeError as exc:
+    assert str(exc) == (
+        "Cannot cast ufunc 'add' output from dtype('float64') to dtype('int64') with casting rule 'same_kind'"
+    )
+try:
+    q /= 2
+    assert False, 'expected a casting error'
+except TypeError as exc:
+    assert str(exc) == (
+        "Cannot cast ufunc 'divide' output from dtype('float64') to dtype('int64') with casting rule 'same_kind'"
+    )
+try:
+    p += np.zeros((2, 6))
+    assert False, 'expected a shape error'
+except ValueError as exc:
+    assert str(exc) == "non-broadcastable output operand with shape (6,) doesn't match the broadcast shape (2,6)"
+assert q.tolist() == [9, 8, 11, 10, 13, 12]
+assert alias.tolist() == [16.0, 1.0, 36.0, 9.0, 16.0, 9.0]
+
+# === masked assignment into contiguous and strided targets ===
+w = np.arange(20) * 1.0
+w[w % 3 == 0] = -1.0
+assert w.tolist() == [
+    -1.0,
+    1.0,
+    2.0,
+    -1.0,
+    4.0,
+    5.0,
+    -1.0,
+    7.0,
+    8.0,
+    -1.0,
+    10.0,
+    11.0,
+    -1.0,
+    13.0,
+    14.0,
+    -1.0,
+    16.0,
+    17.0,
+    -1.0,
+    19.0,
+]
+w[w < 0] = np.arange(7) * 100.0
+assert w[::3].tolist() == [0.0, 100.0, 200.0, 300.0, 400.0, 500.0, 600.0]
+evens = w[::2]
+evens[evens > 250] = 0.0
+assert w.tolist() == [
+    0.0,
+    1.0,
+    2.0,
+    100.0,
+    4.0,
+    5.0,
+    200.0,
+    7.0,
+    8.0,
+    300.0,
+    10.0,
+    11.0,
+    0.0,
+    13.0,
+    14.0,
+    500.0,
+    16.0,
+    17.0,
+    0.0,
+    19.0,
+]
+evens[evens == 0] = [9.0, 8.0, 7.0]
+assert w[::6].tolist() == [9.0, 200.0, 8.0, 7.0]
+
 # === errors ===
 e = np.arange(12).reshape(3, 4)
 try:

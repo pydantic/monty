@@ -2122,9 +2122,13 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("import numpy as np\na = np.zeros(80_000)\na += a", 1_329_620),
         ("import numpy as np\na = np.zeros(100_000)\na.tolist()", 2_449_601),
         ("import numpy as np\nx = [0.5] * 40_000\nnp.array(x)", 1_082_703),
-        // An overlapping assignment copies its source, and a view's in-place update builds a temporary.
+        // An overlapping assignment copies its source, and an in-place operator with no in-place loop
+        // builds a temporary.
         ("import numpy as np\na = np.zeros(100_000)\na[1:] = a[:-1]", 1_650_037),
-        ("import numpy as np\na = np.zeros(100_000)\nv = a[:]\nv += 1", 1_650_046),
+        (
+            "import numpy as np\na = np.zeros(100_000)\nv = a[:]\nv **= 3",
+            1_649_999,
+        ),
         (
             "import numpy as np\na = np.zeros(55_000)\na[:] = np.arange(55_000)[::-1]",
             1_370_308,

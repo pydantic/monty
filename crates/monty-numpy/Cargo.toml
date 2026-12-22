@@ -15,7 +15,7 @@ repository = { workspace = true }
 name = "monty_numpy"
 
 [dependencies]
-# Typed, reference-counted element buffers with safe byte views; no arrow kernels are linked.
+# Safe byte views of typed element slices, for dumps; no arrow kernels are linked.
 arrow-buffer = { version = "60.2", default-features = false }
 serde = { workspace = true }
 serde_bytes = { workspace = true }

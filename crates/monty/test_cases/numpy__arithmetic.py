@@ -266,3 +266,20 @@ except ValueError as exc:
     assert str(exc) == 'The truth value of an array with more than one element is ambiguous. Use a.any() or a.all()'
 assert bool(np.array([1])) is True
 assert bool(np.array([0.0])) is False
+
+# === stepped operands ===
+u = np.arange(10) * 1.0
+v = np.arange(10) * 10.0
+assert (u[::2] + v[::2]).tolist() == [0.0, 22.0, 44.0, 66.0, 88.0]
+assert (u[::2] + v[1::2]).tolist() == [10.0, 32.0, 54.0, 76.0, 98.0]
+assert (u[::3] * 2.0).tolist() == [0.0, 6.0, 12.0, 18.0]
+assert (1.0 - u[1::4]).tolist() == [0.0, -4.0, -8.0]
+assert (u[::2] - v[:5]).tolist() == [0.0, -8.0, -16.0, -24.0, -32.0]
+assert (v[5:] / u[1::2]).tolist() == [50.0, 20.0, 14.0, 80.0 / 7.0, 10.0]
+assert (u[::2] + v[::3][:4].sum()).tolist() == [180.0, 182.0, 184.0, 186.0, 188.0]
+assert (u[::-2] + v[::2]).tolist() == [9.0, 27.0, 45.0, 63.0, 81.0]
+assert (u[::2] > v[::5][0]).tolist() == [False, True, True, True, True]
+ints = np.arange(10)
+assert (ints[::3] ** ints[:4]).tolist() == [1, 3, 36, 729]
+assert (ints[::2] + u[::2]).tolist() == [0.0, 4.0, 8.0, 12.0, 16.0]
+assert (ints[9:10] + ints[::5]).tolist() == [9, 14]

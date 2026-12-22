@@ -169,3 +169,16 @@ try:
     assert False, 'expected a conversion error'
 except TypeError as exc:
     assert str(exc) == 'only 0-dimensional arrays can be converted to Python scalars'
+
+# === masks that keep whole runs, none of a run, or a mix ===
+s = np.arange(37)
+assert s[s < 0].tolist() == []
+assert s[s >= 0].tolist() == s.tolist()
+assert s[s % 2 == 0].tolist() == list(range(0, 37, 2))
+assert s[(s < 9) | (s > 30)].tolist() == [0, 1, 2, 3, 4, 5, 6, 7, 8, 31, 32, 33, 34, 35, 36]
+assert s[s % 7 == 3].tolist() == [3, 10, 17, 24, 31]
+assert s[::-1][s % 5 == 0].tolist() == [36, 31, 26, 21, 16, 11, 6, 1]
+sf = s * 0.5
+assert sf[s > 33].tolist() == [17.0, 17.5, 18.0]
+sb = s % 3 == 0
+assert sb[s < 5].tolist() == [True, False, False, True, False]
