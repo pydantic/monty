@@ -359,15 +359,6 @@ impl<'h> HeapReadMut<'h, Class> {
     /// Existing instances observe the change immediately: instance attribute reads
     /// fall through to this namespace.
     pub fn set_attr(&self, name: Value, value: Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        // Clear hints before publishing a candidate, including instances whose types have no hooks yet.
-        // Re-enabling after replacement/deletion would require rescanning all remaining candidates.
-        if descriptor::may_be_descriptor(&value, vm.heap) {
-            self.get_mut(vm.heap).descriptor_free = false;
-        }
-        if descriptor::may_be_data_descriptor(&value, vm.heap) {
-            self.get_mut(vm.heap).data_descriptor_free = false;
-        }
-        self.get(vm.heap).narrow_hints(&value, vm.heap);
         match name.as_str(vm) {
             Some("__bases__" | "__class__") => {
                 [name, value].drop_with(vm);
@@ -386,6 +377,16 @@ impl<'h> HeapReadMut<'h, Class> {
                 )))
             }
             _ => {
+                // Clear hints before publishing a candidate, including instances whose types have no
+                // hooks yet. Only writes that reach the namespace narrow them; rejected ones store nothing.
+                // Re-enabling after replacement/deletion would require rescanning all remaining candidates.
+                if descriptor::may_be_descriptor(&value, vm.heap) {
+                    self.get_mut(vm.heap).descriptor_free = false;
+                }
+                if descriptor::may_be_data_descriptor(&value, vm.heap) {
+                    self.get_mut(vm.heap).data_descriptor_free = false;
+                }
+                self.get(vm.heap).narrow_hints(&value, vm.heap);
                 let result = self.namespace_mut().set(name, value, vm);
                 bump_namespace_epoch();
                 result
