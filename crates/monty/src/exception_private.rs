@@ -4294,13 +4294,13 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 Ok(old) => old,
                 Err(err) => {
                     let exc = self.get_mut(vm.heap);
-                    mem::replace(&mut exc.attrs, Some(attrs)).drop_with(vm);
+                    exc.attrs.replace(attrs).drop_with(vm);
                     return Err(err);
                 }
             };
             {
                 let exc = self.get_mut(vm.heap);
-                mem::replace(&mut exc.attrs, Some(attrs)).drop_with(vm);
+                exc.attrs.replace(attrs).drop_with(vm);
             }
             if let Some(old) = old_val {
                 old.drop_with(vm);
@@ -4455,7 +4455,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, PyException> {
                 let HeapReadOutput::Exception(copy_exc) = vm.heap.read(copy_id) else {
                     unreachable!("allocated an exception");
                 };
-                mem::replace(&mut copy_exc.get_mut(vm.heap).attrs, Some(Dict::new())).drop_with(vm);
+                copy_exc.get_mut(vm.heap).attrs.replace(Dict::new()).drop_with(vm);
             }
             if expected_len > 0 {
                 let mut cursor = TableCursor::new(expected_len);
@@ -4485,7 +4485,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, PyException> {
                         let HeapReadOutput::Exception(copy_exc) = vm.heap.read(copy_id) else {
                             unreachable!("allocated an exception");
                         };
-                        mem::replace(&mut copy_exc.get_mut(vm.heap).attrs, Some(attrs)).drop_with(vm);
+                        copy_exc.get_mut(vm.heap).attrs.replace(attrs).drop_with(vm);
                     }
                     if let Some(replaced) = set_res? {
                         replaced.drop_with(vm);

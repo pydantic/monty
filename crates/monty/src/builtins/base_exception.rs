@@ -177,7 +177,7 @@ pub(crate) fn init_exception_instance(
         let set_result = dict.set(key, val, vm);
         match vm.heap.read(heap_id) {
             HeapReadOutput::Exception(exc) => {
-                let prev = std::mem::replace(&mut exc.get_mut(vm.heap).attrs, Some(dict));
+                let prev = exc.get_mut(vm.heap).attrs.replace(dict);
                 prev.drop_with(vm);
             }
             _ => unreachable!(),
