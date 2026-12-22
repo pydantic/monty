@@ -131,10 +131,23 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
 /// Dispatches a call to a `numpy` function.
 pub(super) fn call(vm: &mut VM<'_>, function: NumpyFunctions, args: ArgValues) -> RunResult<Value> {
     match function {
-        NumpyFunctions::Array | NumpyFunctions::Asarray => array(vm, args),
+        NumpyFunctions::Array => {
+            let ArrayArgs { object, dtype } = ArrayArgs::from_args(args, vm)?;
+            array(vm, object, dtype)
+        }
+        NumpyFunctions::Asarray => {
+            let AsarrayArgs { a, dtype } = AsarrayArgs::from_args(args, vm)?;
+            array(vm, a, dtype)
+        }
         NumpyFunctions::Arange => call_arange(vm, args),
-        NumpyFunctions::Zeros => zeros_or_ones(vm, args, Scalar::Float(0.0)),
-        NumpyFunctions::Ones => zeros_or_ones(vm, args, Scalar::Float(1.0)),
+        NumpyFunctions::Zeros => {
+            let ZerosArgs { shape, dtype } = ZerosArgs::from_args(args, vm)?;
+            filled_with(vm, shape, dtype, Scalar::Float(0.0))
+        }
+        NumpyFunctions::Ones => {
+            let OnesArgs { shape, dtype } = OnesArgs::from_args(args, vm)?;
+            filled_with(vm, shape, dtype, Scalar::Float(1.0))
+        }
         NumpyFunctions::Full => full(vm, args),
         NumpyFunctions::Linspace => call_linspace(vm, args),
         NumpyFunctions::Sqrt => elementwise(vm, args, "sqrt", UnaryOp::Sqrt),
@@ -175,9 +188,16 @@ struct ArrayArgs {
     dtype: Value,
 }
 
-/// `np.array(object, dtype=None)`: always a new array.
-fn array(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let ArrayArgs { object, dtype } = ArrayArgs::from_args(args, vm)?;
+#[derive(FromArgs)]
+#[from_args(name = "asarray", style = c_named)]
+struct AsarrayArgs {
+    a: Value,
+    #[from_args(default = Value::None)]
+    dtype: Value,
+}
+
+/// `np.array(object, dtype=None)` and `np.asarray(a, dtype=None)`: always a new array.
+fn array(vm: &mut VM<'_>, object: Value, dtype: Value) -> RunResult<Value> {
     defer_drop!(object, vm);
     defer_drop!(dtype, vm);
     let dtype = dtype_from_value(dtype, vm)?;
@@ -227,24 +247,28 @@ fn call_arange(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     };
     let dtype = dtype_from_value(dtype, vm)?;
     budget!(vm, budget, raise);
-    let mut result = arange(start, stop, step, budget).map_err(&raise)?;
-    if let Some(dtype) = dtype.filter(|dtype| *dtype != result.view().dtype()) {
-        result = result.view().cast(dtype, budget).map_err(&raise)?;
-    }
+    let result = arange(start, stop, step, dtype, budget).map_err(&raise)?;
     Ok(NdArray::allocate(result, vm.heap))
 }
 
 #[derive(FromArgs)]
 #[from_args(name = "zeros", style = c_named)]
-struct ShapeArgs {
+struct ZerosArgs {
+    shape: Value,
+    #[from_args(default = Value::None)]
+    dtype: Value,
+}
+
+#[derive(FromArgs)]
+#[from_args(name = "ones", style = def)]
+struct OnesArgs {
     shape: Value,
     #[from_args(default = Value::None)]
     dtype: Value,
 }
 
 /// `np.zeros(shape, dtype=float)` and `np.ones(shape, dtype=None)`.
-fn zeros_or_ones(vm: &mut VM<'_>, args: ArgValues, value: Scalar) -> RunResult<Value> {
-    let ShapeArgs { shape, dtype } = ShapeArgs::from_args(args, vm)?;
+fn filled_with(vm: &mut VM<'_>, shape: Value, dtype: Value, value: Scalar) -> RunResult<Value> {
     defer_drop!(shape, vm);
     defer_drop!(dtype, vm);
     let shape = shape_from_value(shape, vm)?;

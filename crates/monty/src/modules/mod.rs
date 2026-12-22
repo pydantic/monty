@@ -249,7 +249,6 @@ impl StandardLib {
             | Self::Bisect
             | Self::Decimal
             | Self::Errno
-            | Self::Numpy
             | Self::UnderIo => None,
             #[cfg(feature = "test-hooks")]
             Self::Gc => None,
@@ -272,6 +271,7 @@ impl StandardLib {
             | Self::Tomllib
             | Self::Annotationlib
             | Self::Statistics
+            | Self::Numpy
             | Self::Pydantic => Some(&[]),
         }
     }

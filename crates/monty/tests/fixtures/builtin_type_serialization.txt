@@ -112,3 +112,8 @@ MemberDescriptor 179
 GetSetDescriptor 180
 ByteArray 182
 ByteArrayIterator 183
+NdArray 185
+NdDType 186
+NpFloat64 187
+NpInt64 188
+NpBool 189

@@ -69,8 +69,11 @@ fn fold_axis<T: Elem>(
 ) -> NdResult<Vec<T>> {
     let layout = view.layout();
     let len = layout.shape()[axis];
+    let size = Layout::checked_size(layout.pick(axis, 0).shape())?;
+    if size == 0 {
+        return Ok(Vec::new());
+    }
     let mut totals = if len == 0 {
-        let size = Layout::checked_size(layout.pick(axis, 0).shape())?;
         budget.reserve::<T>(size)?;
         vec![T::default(); size]
     } else {

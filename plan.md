@@ -292,7 +292,7 @@ Each of these raises a clear error naming the unsupported feature (or fails type
 
 ```python
 # dtypes outside the fixed-width numeric set
-np.array(["a", "b"])                      # TypeError: string arrays are not supported
+np.array(["a", "b"])                      # NotImplementedError: numpy: string arrays are not supported
 np.array([1, "a", None], dtype=object)    # no object arrays
 np.array([1 + 2j])                        # complex: a later dtype, not in this plan's milestones
 np.datetime64("2024-01-01")               # no datetime64/timedelta64
@@ -304,7 +304,7 @@ type(a[0]) is np.int64                    # False: it is int
 a.sum().item()                            # AttributeError: int has no .item()
 a.max().dtype                             # AttributeError
 repr(a[0])                                # '1', where NumPy 2 prints 'np.int64(1)'
-np.int8(127) + np.int8(1)                 # 128, no wraparound: np.int8(x) returns a Python int
+np.int64(2**62) * 4                       # a Python int, no wraparound: np.int64(x) returns a Python int
 
 # I/O: the module never touches files
 np.loadtxt("f.csv"); np.genfromtxt(...); np.save("a.npy", a); np.load(...); a.tofile(...)

@@ -179,3 +179,44 @@ shallow = copy.copy(grid)
 assert shallow is not grid
 assert repr(shallow) == repr(grid)
 assert repr(copy.deepcopy(grid)) == repr(grid)
+
+# === arange edge cases ===
+assert np.arange(0.0, 1.0, float('inf')).tolist() == [0.0]
+assert np.arange(0.0, 1.0, float('-inf')).tolist() == []
+assert np.arange(1e308, 1.1e308, 1e308).tolist() == [1e308]
+assert np.arange(0.1, 1.0, 0.3).tolist() == [0.1, 0.4, 0.7000000000000001]
+# with a dtype the step is taken between the first two converted elements
+assert np.arange(0, 5, 0.5, dtype=int).tolist() == [0] * 10
+assert np.arange(0.5, 5, 1.5, dtype=int).tolist() == [0, 2, 4]
+assert np.arange(-2.5, 3, 1.25, dtype=int).tolist() == [-2, -1, 0, 1, 2]
+assert repr(np.arange(1, 4, dtype=float)) == 'array([1., 2., 3.])'
+assert np.arange(5, None).tolist() == [0, 1, 2, 3, 4]
+
+# === at most 64 dimensions ===
+assert np.zeros((1,) * 64).ndim == 64
+for build in (
+    lambda: np.zeros((1,) * 65),
+    lambda: np.full((1,) * 65, 1),
+    lambda: np.zeros(1).reshape((1,) * 65),
+):
+    try:
+        build()
+        assert False, 'expected a dimension error'
+    except ValueError as exc:
+        assert str(exc) == 'maximum supported dimension for an ndarray is currently 64, found 65'
+deep = np.zeros((1,) * 64)
+try:
+    deep[None]
+    assert False, 'expected a dimension error'
+except IndexError as exc:
+    assert str(exc) == 'number of dimensions must be within [0, 64], indexing result would have 65'
+assert repr(np.zeros((1,) * 30)) == 'array(' + '[' * 30 + '0.' + ']' * 30 + ')'
+assert str(np.arange(3).reshape((1,) * 39 + (3,))) == '[' * 40 + '0\n' + ' ' * 40 + '1\n' + ' ' * 40 + '2' + ']' * 40
+
+# === module attributes and argument errors ===
+assert 'array' in np.__all__
+try:
+    np.ones()
+    assert False, 'expected a TypeError'
+except TypeError as exc:
+    assert str(exc) == "ones() missing 1 required positional argument: 'shape'"

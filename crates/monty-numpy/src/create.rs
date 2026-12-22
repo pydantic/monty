@@ -3,6 +3,7 @@ use crate::{
     dtype::{DType, Scalar},
     error::{Budget, NdError, NdResult, too_big},
     layout::{Dims, Layout},
+    storage::Storage,
 };
 
 /// An array of `shape` with every element set to `value` (`zeros`, `ones`, `full`).
@@ -17,16 +18,31 @@ pub fn filled(shape: Dims, value: Scalar, budget: Budget<'_>) -> NdResult<Array>
     Ok(Array::contiguous(storage, shape))
 }
 
-/// `numpy.arange`: `int64` when every argument is an integer, `float64` otherwise.
-pub fn arange(start: Scalar, stop: Scalar, step: Scalar, budget: Budget<'_>) -> NdResult<Array> {
-    let dtype = start.dtype().promote(stop.dtype()).promote(step.dtype());
-    let storage = if dtype == DType::Float64 {
+/// `numpy.arange`: `int64` when every argument is an integer, `float64` otherwise, then cast to `dtype`.
+///
+/// NumPy fills the first two elements in the result dtype and extrapolates from their difference.
+pub fn arange(start: Scalar, stop: Scalar, step: Scalar, dtype: Option<DType>, budget: Budget<'_>) -> NdResult<Array> {
+    let native = start.dtype().promote(stop.dtype()).promote(step.dtype());
+    let storage = if native == DType::Float64 {
         let (start, stop, step) = (start.as_f64(), stop.as_f64(), step.as_f64());
         let len = float_arange_len(start, stop, step)?;
-        budget.reserve::<f64>(len)?;
-        // NumPy fills the first two elements and extrapolates from their difference.
-        let delta = (start + step) - start;
-        f64::into_storage((0..len).map(|i| start + i as f64 * delta).collect())
+        if dtype == Some(DType::Int64) {
+            budget.reserve::<i64>(len)?;
+            let first = Scalar::Float(start).as_i64();
+            let delta = Scalar::Float(start + step).as_i64().wrapping_sub(first);
+            int_sequence(first, delta, len)
+        } else {
+            budget.reserve::<f64>(len)?;
+            let delta = (start + step) - start;
+            let mut values: Vec<f64> = (0..len).map(|i| start + i as f64 * delta).collect();
+            if let Some(first) = values.first_mut() {
+                *first = start;
+            }
+            if let Some(second) = values.get_mut(1) {
+                *second = start + step;
+            }
+            f64::into_storage(values)
+        }
     } else {
         let (start, stop, step) = (start.as_i64(), stop.as_i64(), step.as_i64());
         if step == 0 {
@@ -41,19 +57,28 @@ pub fn arange(start: Scalar, stop: Scalar, step: Scalar, budget: Budget<'_>) -> 
         };
         let len = usize::try_from(len).map_err(|_| too_big())?;
         budget.reserve::<i64>(len)?;
-        let mut value = start;
-        i64::into_storage(
-            (0..len)
-                .map(|_| {
-                    let current = value;
-                    value = value.wrapping_add(step);
-                    current
-                })
-                .collect(),
-        )
+        int_sequence(start, step, len)
     };
     let len = storage.len();
-    Ok(Array::new(storage, Layout::vector(len)))
+    let array = Array::new(storage, Layout::vector(len));
+    match dtype.filter(|dtype| *dtype != array.view().dtype()) {
+        Some(dtype) => array.view().cast(dtype, budget),
+        None => Ok(array),
+    }
+}
+
+/// `len` integers from `start`, `step` apart, wrapping on overflow.
+fn int_sequence(start: i64, step: i64, len: usize) -> Storage {
+    let mut value = start;
+    i64::into_storage(
+        (0..len)
+            .map(|_| {
+                let current = value;
+                value = value.wrapping_add(step);
+                current
+            })
+            .collect(),
+    )
 }
 
 /// The length of a float `arange`: `ceil((stop - start) / step)`, at least 0.
@@ -66,7 +91,13 @@ fn float_arange_len(start: f64, stop: f64, step: f64) -> NdResult<usize> {
     if step == 0.0 {
         return Err(NdError::ZeroDivision("division by zero".into()));
     }
-    let len = ((stop - start) / step).ceil();
+    let quotient = (stop - start) / step;
+    // A quotient that underflows to zero still has the start in range, unless the step points away.
+    let len = if quotient == 0.0 && stop - start != 0.0 {
+        if quotient.is_sign_negative() { 0.0 } else { 1.0 }
+    } else {
+        quotient.ceil()
+    };
     if len.is_nan() {
         Err(NdError::value("arange: cannot compute length"))
     } else if len <= 0.0 {

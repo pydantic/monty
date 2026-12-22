@@ -147,6 +147,7 @@ const SANDBOX_MODULES = new Set([
   'json',
   'keyword',
   'math',
+  'numpy',
   'operator',
   'os',
   'pathlib',

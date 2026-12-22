@@ -51,9 +51,11 @@ impl DType {
             "float" | "float64" | "f8" | "double" | "<f8" | "=f8" | "d" => Ok(Self::Float64),
             "int8" | "int16" | "int32" | "uint8" | "uint16" | "uint32" | "uint64" | "uint" | "float16" | "float32"
             | "longdouble" | "complex" | "complex64" | "complex128" | "str" | "object" | "bytes" | "i1" | "i2"
-            | "i4" | "u1" | "u2" | "u4" | "u8" | "f2" | "f4" | "c8" | "c16" | "O" | "U" | "S" => {
-                Err(NdError::unsupported(format!("dtype '{name}' is not supported")))
-            }
+            | "i4" | "u1" | "u2" | "u4" | "u8" | "f2" | "f4" | "c8" | "c16" | "O" | "U" | "S" | "b" | "h" | "i"
+            | "B" | "H" | "I" | "L" | "Q" | "P" | "e" | "f" | "g" | "F" | "D" | "G" | "M" | "m" | "V" | "half"
+            | "single" | "short" | "intc" | "byte" | "ubyte" | "ushort" | "uintc" | "uintp" | "ulong" | "longlong"
+            | "ulonglong" | "csingle" | "cdouble" | "clongdouble" | "datetime64" | "timedelta64" | "str_"
+            | "bytes_" | "object_" | "void" => Err(NdError::unsupported(format!("dtype '{name}' is not supported"))),
             _ => Err(NdError::type_(format!("data type '{name}' not understood"))),
         }
     }

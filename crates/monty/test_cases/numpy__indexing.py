@@ -182,3 +182,14 @@ sf = s * 0.5
 assert sf[s > 33].tolist() == [17.0, 17.5, 18.0]
 sb = s % 3 == 0
 assert sb[s < 5].tolist() == [True, False, False, True, False]
+
+# === a step too large to multiply into a stride ===
+big = 9223372036854775807
+assert repr(np.arange(2)[1::big]) == 'array([1])'
+assert repr(np.arange(8)[::2][1::big]) == 'array([2])'
+assert repr(np.arange(8)[::2][::-big]) == 'array([6])'
+assert np.arange(8)[::2][5::big].tolist() == []
+
+# === an all-false mask ===
+assert s[s > 99].tolist() == []
+assert s[s > 99].dtype == s.dtype

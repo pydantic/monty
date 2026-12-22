@@ -21,7 +21,7 @@ pub use crate::{
     error::{Budget, NdError, NdResult},
     fmt::{FormatStyle, format_array},
     index::{IndexItem, filter},
-    layout::{Dims, Layout, broadcast_shapes},
+    layout::{Dims, Layout, MAX_DIMS, broadcast_shapes},
     reduce::{Reduce, dot, max, mean, min, reduce_axis, sum},
     storage::Storage,
 };

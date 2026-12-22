@@ -4,7 +4,7 @@ use crate::{
     array::{Array, ArrayView, Elem},
     dtype::DType,
     error::{Budget, NdError, NdResult},
-    layout::{Dims, Layout},
+    layout::{Dims, Layout, MAX_DIMS},
 };
 
 /// One item of a basic index expression such as `a[1, ::2, ..., None]`.
@@ -74,13 +74,23 @@ impl Layout {
                         offset += start * self.strides()[axis];
                     }
                     shape.push(count);
-                    strides.push(self.strides()[axis] * step);
+                    // With at most one element the stride is never used, and the product could overflow.
+                    strides.push(if count > 1 { self.strides()[axis] * step } else { 0 });
                     axis += 1;
                 }
             }
         }
         let rest = self.ndim() - axis;
         keep(&mut shape, &mut strides, &mut axis, rest);
+        if shape.len() > MAX_DIMS {
+            return Err(NdError::Index(
+                format!(
+                    "number of dimensions must be within [0, {MAX_DIMS}], indexing result would have {}",
+                    shape.len()
+                )
+                .into(),
+            ));
+        }
         let empty = shape.contains(&0);
         Ok(Self::from_parts(
             shape,
@@ -186,6 +196,9 @@ pub(crate) fn check_mask_shape(shape: &[usize], mask: &[usize]) -> NdResult<()> 
 /// and a mixed one is compacted without a branch per element.
 fn select<T: Elem>(view: ArrayView<'_>, mask: &[u8], count: usize, budget: Budget<'_>) -> NdResult<crate::Storage> {
     const ALL: u64 = u64::from_ne_bytes([1; 8]);
+    if count == 0 {
+        return Ok(T::into_storage(Vec::new()));
+    }
     let values = view.load::<T>(budget)?;
     budget.reserve::<T>(count)?;
     let mut out = Vec::with_capacity(count);

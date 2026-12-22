@@ -4,11 +4,16 @@
 //! When a feature lands, move its case to `test_cases/numpy__*.py` instead of
 //! updating the snapshot.
 
-use std::fmt::Write;
+use std::{
+    fmt::Write,
+    time::{Duration, Instant},
+};
 
 use insta::assert_snapshot;
 use monty::{Dump, MontyRun, RunProgress, Session, SessionRef, dump};
-use monty_types::{CompileOptions, MontyObject, NameLookupResult, PrintWriter, ResourceTracker};
+use monty_types::{
+    CompileOptions, ExcType, MontyObject, NameLookupResult, PrintWriter, ResourceLimits, ResourceTracker,
+};
 
 /// Runs `code`, returning its last expression's value or the exception it raised.
 fn run(code: &str) -> Result<MontyObject, String> {
@@ -40,6 +45,8 @@ fn unsupported_features_name_themselves() {
         "a[[0, 1]] = 0",
         "np.array([1], dtype='int32')",
         "np.array([1], dtype='complex128')",
+        "np.zeros(1, dtype='i')",
+        "np.zeros(1, dtype='f')",
         "np.zeros(2, dtype=str)",
         "np.array(['a', 'b'])",
         "np.array([None])",
@@ -68,6 +75,8 @@ fn unsupported_features_name_themselves() {
     a[[0, 1]] = 0 -> NotImplementedError: numpy: indexing with a list is not supported
     np.array([1], dtype='int32') -> NotImplementedError: numpy: dtype 'int32' is not supported
     np.array([1], dtype='complex128') -> NotImplementedError: numpy: dtype 'complex128' is not supported
+    np.zeros(1, dtype='i') -> NotImplementedError: numpy: dtype 'i' is not supported
+    np.zeros(1, dtype='f') -> NotImplementedError: numpy: dtype 'f' is not supported
     np.zeros(2, dtype=str) -> NotImplementedError: numpy: dtype 'str' is not supported
     np.array(['a', 'b']) -> NotImplementedError: numpy: string arrays are not supported
     np.array([None]) -> NotImplementedError: numpy: arrays of 'NoneType' objects are not supported
@@ -176,4 +185,19 @@ i[0] = 0
     let from_loaded = finish(*loaded);
     assert_eq!(from_loaded, finish(progress));
     assert_snapshot!(from_loaded, @r#"['array([[0.  ,  nan,  nan],\n       [0.25,  nan, -inf],\n       [0.5 ,  nan, -inf],\n       [0.75,  nan, -inf],\n       [1.  ,  nan, -inf]])', 'array([[ 0,  0,  0,  0],\n       [ 5,  6,  7,  8],\n       [ 9, -7, 11, 12]])', 'array([[ True, False, False,  True],\n       [False, False,  True, False],\n       [False,  True, False, False]])', 'array([[-7, 12],\n       [ 6,  8],\n       [ 0,  0]])', 'array([], shape=(0, 2), dtype=float64)', "dtype('float64')", 'bool', (3, 2)]"#);
+}
+
+/// Shared sublists make the walk over a nested list exponential, and their empty leaves
+/// allocate nothing, so only the clock stops it.
+#[test]
+fn nested_list_conversion_respects_the_time_limit() {
+    let code = "import numpy as np\nx = []\nfor _ in range(40):\n    x = [x] * 10\nnp.array(x)";
+    let mut runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let limits = ResourceLimits::default().max_feed_duration(Duration::from_millis(50));
+    let start = Instant::now();
+    let exc = runner
+        .run(vec![], ResourceTracker::new(limits), PrintWriter::Stdout)
+        .unwrap_err();
+    assert_eq!(exc.exc_type(), ExcType::TimeoutError);
+    assert!(start.elapsed() < Duration::from_secs(2), "took {:?}", start.elapsed());
 }

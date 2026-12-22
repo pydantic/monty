@@ -3,7 +3,7 @@
 Monty bundles a native subset of [NumPy](https://numpy.org/), following NumPy 2 semantics: NEP 50 promotion,
 NumPy 2 reprs and error messages.
 Arrays hold `bool`, `int64` or `float64` elements in any number of dimensions.
-The array kernels run in Rust and their memory counts towards `max_memory`.
+Array memory counts towards `max_memory`.
 
 ## Names defined
 
@@ -69,6 +69,8 @@ That includes `numpy.random`, `numpy.linalg`, `numpy.fft`, the manipulation func
     last bit**, because NumPy uses its own vectorised routines and BLAS.
     `sum` and `mean` add in NumPy's order and match it exactly, with or without `axis`, as do `+ - * /`, `sqrt`,
     `floor`, `ceil`, `trunc`, `minimum` and `maximum`.
+- **A missing argument to `array`, `asarray`, `arange`, `zeros` or `full` is reported as `(pos 1)`**, counting from one;
+    NumPy counts from zero.
 - **An `axis` out of range raises `ValueError`** with NumPy's message; NumPy raises `numpy.exceptions.AxisError`, a
     subclass of both `ValueError` and `IndexError`.
 - **Casting `nan`, `inf` or an out-of-range float to `int64`** gives 0 or the nearest representable integer; NumPy's

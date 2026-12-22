@@ -194,7 +194,9 @@ impl<'a, W: Write, I: Iterator<Item = &'a Scalar>> Printer<'a, W, I> {
         let cut = self.summarize && len > 2 * EDGE_ITEMS;
         let items = if cut { 2 * EDGE_ITEMS + 1 } else { len };
         let hanging_indent = self.indent + axis;
-        let elem_width = self.line_width - axis - self.separator.trim_end().len().max(1);
+        let elem_width = self
+            .line_width
+            .saturating_sub(axis + self.separator.trim_end().len().max(1));
         // The first line continues after the bracket, which stands where the indent would.
         let mut line_len = hanging_indent;
         self.out.write_char('[')?;
@@ -275,35 +277,44 @@ struct FloatFormat {
 
 impl FloatFormat {
     fn new(shown: &[Scalar]) -> Self {
-        let finite: Vec<f64> = shown
-            .iter()
-            .map(|scalar| scalar.as_f64())
-            .filter(|value| value.is_finite())
-            .collect();
-        let magnitudes = || finite.iter().map(|value| value.abs()).filter(|value| *value != 0.0);
+        let finite = || {
+            shown
+                .iter()
+                .map(|scalar| scalar.as_f64())
+                .filter(|value| value.is_finite())
+        };
+        let magnitudes = || finite().map(f64::abs).filter(|value| *value != 0.0);
         let largest = magnitudes().fold(0.0, f64::max);
         let smallest = magnitudes().fold(f64::INFINITY, f64::min);
         let exponential = largest != 0.0 && (largest >= 1e8 || smallest < 1e-4 || largest / smallest > 1000.0);
         let mut format = if exponential {
-            let parts: Vec<Scientific> = finite.iter().map(|value| Scientific::new(*value)).collect();
-            let precision = parts.iter().map(|part| part.fraction.len()).max().unwrap_or(0);
-            let exp_digits = parts.iter().map(Scientific::exponent_digits).max().unwrap_or(2);
+            let (mut pad_left, mut precision, mut exp_digits) = (0, 0, 2);
+            for (index, part) in finite().map(Scientific::new).enumerate() {
+                pad_left = pad_left.max(part.integer.len());
+                precision = precision.max(part.fraction.len());
+                let digits = part.exponent_digits();
+                exp_digits = if index == 0 { digits } else { exp_digits.max(digits) };
+            }
             Self {
                 exp_digits: Some(exp_digits),
-                pad_left: parts.iter().map(|part| part.integer.len()).max().unwrap_or(0),
+                pad_left,
                 pad_right: exp_digits + 2 + precision,
                 precision,
             }
         } else {
-            let parts: Vec<(String, String)> = finite.iter().map(|value| positional(*value)).collect();
+            let (mut pad_left, mut pad_right) = (0, 0);
+            for (integer, fraction) in finite().map(positional) {
+                pad_left = pad_left.max(integer.len());
+                pad_right = pad_right.max(fraction.len());
+            }
             Self {
                 exp_digits: None,
-                pad_left: parts.iter().map(|(integer, _)| integer.len()).max().unwrap_or(0),
-                pad_right: parts.iter().map(|(_, fraction)| fraction.len()).max().unwrap_or(0),
+                pad_left,
+                pad_right,
                 precision: 0,
             }
         };
-        if finite.len() != shown.len() {
+        if finite().count() != shown.len() {
             // `nan` and `inf` are right-aligned over the whole element width.
             let negative_inf = shown.iter().any(|scalar| scalar.as_f64() == f64::NEG_INFINITY);
             let special = 3 + usize::from(negative_inf);

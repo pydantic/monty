@@ -11,9 +11,9 @@ use std::{
 
 use monty_macros::pyattrs;
 use monty_numpy::{
-    Array, ArrayBuilder, ArrayView, BinaryOp, Budget, CompareOp, DType, Dims, FormatStyle, IndexItem, Layout, NdError,
-    Operand, Reduce, Scalar, Storage, UnaryOp, assign, assign_where, binary, binary_in_place, compare, dot, filter,
-    format_array, max, mean, min, reduce_axis, sum, unary,
+    Array, ArrayBuilder, ArrayView, BinaryOp, Budget, CompareOp, DType, Dims, FormatStyle, IndexItem, Layout, MAX_DIMS,
+    NdError, Operand, Reduce, Scalar, Storage, UnaryOp, assign, assign_where, binary, binary_in_place, compare, dot,
+    filter, format_array, max, mean, min, reduce_axis, sum, unary,
 };
 use smallvec::SmallVec;
 
@@ -35,9 +35,6 @@ use crate::{
     },
     value::{VALUE_SIZE, Value},
 };
-
-/// Nesting deeper than this is rejected when building an array, as NumPy does.
-const MAX_DIMS: usize = 64;
 
 /// Binds `$budget` to an engine [`Budget`] backed by the VM's resource tracker, and
 /// `$raise` to the conversion of an engine error into the Python exception to raise.
@@ -277,7 +274,7 @@ pub(crate) fn array_from_value(value: &Value, dtype: Option<DType>, vm: &VM<'_>)
     let mut shape = Dims::new();
     discover_shape(value, &mut shape, vm)?;
     let mut builder = ArrayBuilder::default();
-    collect_elements(value, &shape, &mut builder, budget, &raise, vm)?;
+    collect_elements(value, &shape, &mut builder, &mut 0, budget, &raise, vm)?;
     builder.finish(shape, dtype, budget).map_err(&raise)
 }
 
@@ -301,11 +298,12 @@ fn discover_shape(value: &Value, shape: &mut Dims, vm: &VM<'_>) -> RunResult<()>
     }
 }
 
-/// Appends the elements under `value`, which must match the remaining `shape`.
+/// Appends the elements under `value`, which must match the remaining `shape`; `visited` counts sequences.
 fn collect_elements(
     value: &Value,
     shape: &[usize],
     builder: &mut ArrayBuilder,
+    visited: &mut usize,
     budget: Budget<'_>,
     raise: &impl Fn(NdError) -> RunError,
     vm: &VM<'_>,
@@ -328,8 +326,13 @@ fn collect_elements(
         if items.len() != *len {
             return Err(inhomogeneous());
         }
+        // Shared sublists make the walk exponential in the input, and empty ones never reach the budget.
+        *visited += 1;
+        vm.heap.tracker().check_time_every(*visited)?;
         (0..items.len()).try_for_each(|index| {
-            items.map_item(index, |item| collect_elements(item, rest, builder, budget, raise, vm))
+            items.map_item(index, |item| {
+                collect_elements(item, rest, builder, visited, budget, raise, vm)
+            })
         })
     } else if !shape.is_empty() {
         Err(inhomogeneous())
@@ -911,12 +914,9 @@ fn inplace_op<'h>(
         return Ok(true);
     }
     let result = {
-        let Some(other) = Coerced::new(other, vm)? else {
-            return Ok(false);
-        };
         budget!(vm, budget, raise);
         let current = this.get(vm.heap).view(vm.heap);
-        let result = binary(op, Operand::Array(current), other.operand(), budget).map_err(&raise)?;
+        let result = binary(op, Operand::Array(current), rhs.operand(other, vm), budget).map_err(&raise)?;
         if result.view().dtype() != current.dtype() {
             return Err(ExcType::type_error(format_args!(
                 "Cannot cast ufunc '{}' output from dtype('{}') to dtype('{}') with casting rule 'same_kind'",
@@ -1260,11 +1260,7 @@ fn reshape_to<'h>(this: &HeapObjectRead<'h, NdArray>, shape: &Value, vm: &VM<'h>
     }
     budget!(vm, budget, raise);
     // Elements that are already in order are shared; otherwise the result is a copy.
-    let shared = match Layout::checked_size(&dims) {
-        Ok(requested) if requested == size => array.layout().reshaped(dims.clone()),
-        _ => None,
-    };
-    if let Some(layout) = shared {
+    if let Some(layout) = array.layout().reshaped(dims.clone()) {
         Ok(this.allocate_view(layout, vm))
     } else {
         let reshaped = array.view(vm.heap).reshape(dims, budget).map_err(&raise)?;

@@ -8,6 +8,9 @@ use crate::error::{NdError, NdResult, too_big};
 /// A shape, or one index per axis.
 pub type Dims = SmallVec<[usize; 4]>;
 
+/// The most axes an array may have, as in NumPy.
+pub const MAX_DIMS: usize = 64;
+
 /// How an array's elements are laid out over a 1-D buffer.
 ///
 /// Strides are in elements, not bytes. Every position a layout can reach lies
@@ -47,8 +50,14 @@ impl Layout {
         Self::contiguous(smallvec![len])
     }
 
-    /// The number of elements `shape` holds, rejecting a product that overflows.
+    /// The number of elements `shape` holds, rejecting too many axes and a product that overflows.
     pub fn checked_size(shape: &[usize]) -> NdResult<usize> {
+        if shape.len() > MAX_DIMS {
+            return Err(NdError::value(format!(
+                "maximum supported dimension for an ndarray is currently {MAX_DIMS}, found {}",
+                shape.len()
+            )));
+        }
         shape
             .iter()
             .try_fold(1_usize, |size, dim| size.checked_mul(*dim))
@@ -195,9 +204,12 @@ impl Layout {
         }
     }
 
-    /// The same elements seen with `shape`, when that needs no copy.
+    /// The same elements seen with `shape`, when it holds as many and that needs no copy.
     #[must_use]
     pub fn reshaped(&self, shape: Dims) -> Option<Self> {
+        if Self::checked_size(&shape).ok()? != self.size() {
+            return None;
+        }
         let range = self.contiguous_range()?;
         let mut layout = Self::contiguous(shape);
         layout.offset = range.start;

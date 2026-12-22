@@ -4,7 +4,7 @@ import numpy as np
 def close(actual, expected):
     """Whether every element is within a few ulps: NumPy's SIMD loops differ from libm in the last bit."""
     actual, expected = np.asarray(actual), np.asarray(expected)
-    return actual.shape == expected.shape and bool((np.abs(actual - expected) <= 1e-12 * (1 + np.abs(expected))).min())
+    return actual.shape == expected.shape and bool((np.abs(actual - expected) <= 1e-15 * (1 + np.abs(expected))).min())
 
 
 # === trigonometric functions ===

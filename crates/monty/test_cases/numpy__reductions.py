@@ -156,7 +156,7 @@ assert long.mean(axis=1).tolist() == [2.9994, 3.0003, 2.9998]
 
 # nan and negative zero
 f2 = np.array([[1.0, np.nan, -0.0], [np.inf, 2.0, -0.0]])
-assert f2.min(axis=1)[1] == -0.0
+assert str(f2.min(axis=1)[1]) == '-0.0'
 assert f2.max(axis=0)[0] == np.inf
 assert f2.min(axis=0)[1] != f2.min(axis=0)[1], 'min along an axis propagates nan'
 assert f2.max(axis=1)[0] != f2.max(axis=1)[0], 'max along an axis propagates nan'
@@ -183,3 +183,17 @@ try:
     assert False, 'expected an axis error'
 except ValueError as exc:
     assert str(exc) == 'axis -4 is out of bounds for array of dimension 3'
+
+# === arrays with no elements and one enormous axis ===
+wide = np.zeros((10**15, 0))
+assert wide.sum(axis=0).tolist() == []
+assert wide.min(axis=0).tolist() == []
+assert wide.T.max(axis=1).tolist() == []
+assert wide.sum() == 0.0
+assert repr(wide) == 'array([], shape=(1000000000000000, 0), dtype=float64)'
+assert np.zeros((5, 0)).sum(axis=1).tolist() == [0.0] * 5
+try:
+    np.zeros((0, 0)).min(axis=0)
+    assert False, 'expected an identity error'
+except ValueError as exc:
+    assert str(exc) == 'zero-size array to reduction operation minimum which has no identity'
