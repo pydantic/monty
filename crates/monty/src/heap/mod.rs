@@ -1385,6 +1385,7 @@ fn restore_entries(entries: &mut StableHeap<HeapEntry>) -> Result<WeakIndexes, &
                 HeapData::Class(class) => &mut class.namespace,
                 _ => unreachable!("namespace owner"),
             };
+            // drop-lint: ignore drop types::class::Namespace — The dictionary moved into the heap above, leaving an empty box.
             *slot = Namespace::Shared(dict_id);
         }
     }

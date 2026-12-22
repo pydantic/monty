@@ -193,9 +193,7 @@ impl<'h> HeapReadMut<'h, Instance> {
                 && matches!(vm.heap.get(id), HeapData::Dict(_))
             {
                 let id = value.into_ref_id().expect("matched a dictionary reference");
-                let old = self.get(vm.heap).attrs.id();
-                self.get_mut(vm.heap).attrs = Namespace::Shared(id);
-                return Ok(Some(Value::Ref(old)));
+                return Ok(Some(self.get_mut(vm.heap).attrs.replace(id)));
             }
             let error = ExcType::type_error(format!(
                 "__dict__ must be set to a dictionary, not a '{}'",

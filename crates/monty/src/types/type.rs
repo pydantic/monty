@@ -246,13 +246,12 @@ impl Type {
                     BoundMethod::allocate(Value::from(self), mro, vm.heap)
                 }
             }
-            // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
-            "__init_subclass__" => bind_init_subclass(
-                Value::from(self),
-                self.class_constant(attr, vm)
-                    .ok_or_else(|| self.attribute_error(attr, vm))?,
-                vm.heap,
-            ),
+            "__init_subclass__" => {
+                let hook = self
+                    .class_constant(attr, vm)
+                    .ok_or_else(|| self.attribute_error(attr, vm))?;
+                bind_init_subclass(Value::from(self), hook, vm.heap)
+            }
             // `type`'s own methods bind to the class; `type` defines no accessors that could fail.
             _ => {
                 if let Some(value) = py_attrs::read_class_member(self, attr, vm) {

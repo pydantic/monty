@@ -630,6 +630,7 @@ impl HeapItem for Class {
 }
 
 /// Older snapshots embed the dict in its owner. Heap restoration moves it to its own slot.
+// drop-lint: ignore 2 drop std::result::Result<types::class::Namespace, <__D as heap::_::_serde::Deserializer<'_>>::Error> — Serde tries each variant before the restored heap owns any references.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub(crate) enum Namespace {
@@ -643,6 +644,14 @@ impl Namespace {
             Self::Shared(id) => *id,
             Self::Inline(_) => unreachable!("heap restore promotes inline namespaces"),
         }
+    }
+
+    /// Transfer the old dictionary reference to the caller.
+    pub(crate) fn replace(&mut self, new: HeapId) -> Value {
+        let Self::Shared(id) = self else {
+            unreachable!("heap restore promotes inline namespaces")
+        };
+        Value::Ref(std::mem::replace(id, new))
     }
 
     pub(crate) fn dict<'a>(&self, heap: &'a Heap) -> &'a Dict {
