@@ -212,7 +212,10 @@ pub(crate) fn check(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
         }
         ready_to_open(&parent, vm)?.then(|| open_group(&parent, vm))
     };
-    Ok(item.map_or(Value::None, |item| Tuple::one(item, vm.heap)))
+    Ok(match item {
+        Some(item) => Tuple::one(item, vm.heap),
+        None => Value::None,
+    })
 }
 
 #[derive(FromArgs)]

@@ -39,45 +39,45 @@ impl Adaptor {
     }
 
     pub(super) fn next(type_: Type, state: Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        let next = builtin(BuiltinsFunctions::Next);
-        let stop = type_value(Type::StopIteration);
-        let exception = type_value(Type::BaseException);
-        let tuple = type_value(Type::Tuple);
-        let len = builtin(BuiltinsFunctions::Len);
-        let truth = type_value(Type::Bool);
+        const NEXT: Value = builtin(BuiltinsFunctions::Next);
+        const STOP: Value = type_value(Type::StopIteration);
+        const EXCEPTION: Value = type_value(Type::BaseException);
+        const TUPLE: Value = type_value(Type::Tuple);
+        const LEN: Value = builtin(BuiltinsFunctions::Len);
+        const TRUTH: Value = type_value(Type::Bool);
         match type_ {
             Type::ItertoolsPairwise => {
-                vm.call_frozen_exact(FrozenFunction::ItertoolsPairwise, [state, next, stop, exception])
+                vm.call_frozen_exact(FrozenFunction::ItertoolsPairwise, [state, NEXT, STOP, EXCEPTION])
             }
-            Type::ItertoolsCompress => vm.call_frozen_exact(FrozenFunction::ItertoolsCompress, [state, next, truth]),
+            Type::ItertoolsCompress => vm.call_frozen_exact(FrozenFunction::ItertoolsCompress, [state, NEXT, TRUTH]),
             Type::ItertoolsIslice => {
-                vm.call_frozen_exact(FrozenFunction::ItertoolsIslice, [state, next, stop, exception])
+                vm.call_frozen_exact(FrozenFunction::ItertoolsIslice, [state, NEXT, STOP, EXCEPTION])
             }
             Type::ItertoolsChain => vm.call_frozen_exact(
                 FrozenFunction::ItertoolsChain,
-                [state, next, stop, exception, type_value(Type::Iterator)],
+                [state, NEXT, STOP, EXCEPTION, type_value(Type::Iterator)],
             ),
-            Type::ItertoolsCycle => vm.call_frozen_exact(FrozenFunction::ItertoolsCycle, [state, next, stop, len]),
+            Type::ItertoolsCycle => vm.call_frozen_exact(FrozenFunction::ItertoolsCycle, [state, NEXT, STOP, LEN]),
             Type::ItertoolsTakeWhile | Type::ItertoolsDropWhile | Type::ItertoolsFilterFalse => {
-                vm.call_frozen_exact(FrozenFunction::ItertoolsPredicate, [state, next, stop, truth])
+                vm.call_frozen_exact(FrozenFunction::ItertoolsPredicate, [state, NEXT, STOP, TRUTH])
             }
-            Type::ItertoolsStarMap => vm.call_frozen_exact(FrozenFunction::ItertoolsStarMap, [state, next, tuple]),
-            Type::ItertoolsAccumulate => vm.call_frozen_exact(FrozenFunction::ItertoolsAccumulate, [state, next]),
+            Type::ItertoolsStarMap => vm.call_frozen_exact(FrozenFunction::ItertoolsStarMap, [state, NEXT, TUPLE]),
+            Type::ItertoolsAccumulate => vm.call_frozen_exact(FrozenFunction::ItertoolsAccumulate, [state, NEXT]),
             Type::ItertoolsBatched => vm.call_frozen_exact(
                 FrozenFunction::ItertoolsBatched,
                 [
                     state,
-                    next,
-                    stop,
-                    exception,
-                    tuple,
-                    len,
+                    NEXT,
+                    STOP,
+                    EXCEPTION,
+                    TUPLE,
+                    LEN,
                     helper(FrozenFunctions::ItertoolsIncompleteBatch),
                 ],
             ),
             Type::ItertoolsZipLongest => vm.call_frozen_exact(
                 FrozenFunction::ItertoolsZipLongest,
-                [state, next, stop, exception, tuple, len, type_value(Type::Range)],
+                [state, NEXT, STOP, EXCEPTION, TUPLE, LEN, type_value(Type::Range)],
             ),
             _ => unreachable!("adaptor has no frozen step"),
         }

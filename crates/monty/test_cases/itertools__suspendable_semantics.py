@@ -90,3 +90,16 @@ for call, message in (
         assert False
     except TypeError as exc:
         assert str(exc) == message
+
+
+class BadIndex:
+    def __index__(self):
+        raise RuntimeError('bad index')
+
+
+# Replacing the conversion error also releases the original exception.
+try:
+    itertools.islice([], BadIndex())
+    assert False, 'expected invalid stop'
+except ValueError as exc:
+    assert str(exc) == 'Stop argument for islice() must be None or an integer: 0 <= x <= sys.maxsize.'

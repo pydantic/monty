@@ -598,11 +598,13 @@ fn islice_index(value: &Value, vm: &mut VM<'_>) -> RunResult<IsliceBound> {
     let index = match value {
         Value::None => return Ok(IsliceBound::Unbounded),
         Value::Bool(b) => i64::from(*b),
-        // A raising `__index__` propagates; only a type mismatch is `Invalid`,
-        // which the caller words per parameter.
+        // islice replaces a catchable conversion error with a bound-specific ValueError.
         other => match other.as_int(vm) {
             Ok(index) => index,
-            Err(RunError::Exc(_)) => return Ok(IsliceBound::Invalid),
+            Err(error @ RunError::Exc(_)) => {
+                error.drop_with(vm);
+                return Ok(IsliceBound::Invalid);
+            }
             Err(e) => return Err(e),
         },
     };
