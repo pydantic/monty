@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bytecode::VM,
+    defer_drop,
     exception_private::RunResult,
-    guard,
     heap::{ContainsHeap, DropWithContext, HeapId, HeapReadMut},
     types::itertools::{ItertoolsIter, step::next_source},
     value::Value,
@@ -189,7 +189,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
             working
         };
 
-        guard!(current, vm);
+        defer_drop!(current, vm);
         if let Some(item) = next_source(current, vm)? {
             return Ok(Some(item));
         }
@@ -214,7 +214,7 @@ fn next_raw_source<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
     match outer {
         None => Ok(chain_mut(iter, vm).sources.take_next_arg()),
         Some(outer) => {
-            guard!(outer, vm);
+            defer_drop!(outer, vm);
             match next_source(outer, vm) {
                 Ok(item) => Ok(item),
                 Err(err) => {

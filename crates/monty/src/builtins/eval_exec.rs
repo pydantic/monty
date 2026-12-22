@@ -11,10 +11,10 @@ use ruff_text_size::TextSize;
 use crate::{
     args::{ArgValues, FromArgs, Signature},
     bytecode::{CallResult, Compiler, FrameGlobals, FrameNamespace, MissingNames, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     expressions::{Identifier, Node},
     function::Function,
-    guard,
     heap::{DropGuard, HeapData, HeapId},
     intern::{CompileInterns, FunctionId, StaticStrings},
     name_map::NameMap,
@@ -58,7 +58,7 @@ struct ExecArgs {
 /// Parses `source` as one expression and runs it in the given (or the
 /// caller's) namespace; the expression's value is the call's result.
 pub fn builtin_eval(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let args = EvalArgs::from_args(args, vm)?, vm);
+    defer_drop!(let args = EvalArgs::from_args(args, vm)?, vm);
 
     let text = snippet_source("eval", &args.source, vm)?;
     let globals = globals_dict(&args.globals, Builtin::Eval, vm)?;
@@ -71,7 +71,7 @@ pub fn builtin_eval(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// Compiles `source` as a module and runs it in the given (or the caller's)
 /// namespace; the call's result is `None`.
 pub fn builtin_exec(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let args = ExecArgs::from_args(args, vm)?, vm);
+    defer_drop!(let args = ExecArgs::from_args(args, vm)?, vm);
 
     if !matches!(args.closure, Value::None) {
         return Err(ExcType::type_error(

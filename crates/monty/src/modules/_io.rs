@@ -12,8 +12,8 @@ use crate::{
     args::{ArgValues, FromArgs, StrArg},
     builtins::{BuiltinsFunctions, open::builtin_open},
     bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    guard,
     heap::DropGuard,
     intern::StaticStrings,
     modules::ModuleFunctions,
@@ -77,7 +77,7 @@ struct OpenCodeArgs {
 /// `_io.open_code(path)`: `open(path, 'rb')` for a `str` path, as CPython's
 /// default hook does.
 fn open_code(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let OpenCodeArgs { path } = OpenCodeArgs::from_args(args, vm)?, vm);
+    defer_drop!(let OpenCodeArgs { path } = OpenCodeArgs::from_args(args, vm)?, vm);
     let path = Value::from_str(path.as_str(vm), vm.heap);
     builtin_open(vm, ArgValues::Two(path, Value::from_str("rb", vm.heap)))
 }
@@ -91,7 +91,7 @@ fn text_encoding(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let mut encoding_guard = DropGuard::new(encoding, vm);
     if let Some(stacklevel) = stacklevel {
         let (_, vm) = encoding_guard.as_parts_mut();
-        guard!(stacklevel, vm);
+        defer_drop!(stacklevel, vm);
         // `stacklevel` is a C `int`, so an `int` past `i64` and one past `i32` raise alike.
         let stacklevel = stacklevel.as_int_with_overflow(vm, ExcType::overflow_c_int)?;
         i32::try_from(stacklevel).map_err(|_| ExcType::overflow_c_int())?;

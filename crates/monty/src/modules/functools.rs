@@ -9,9 +9,9 @@ use crate::{
     args::{ArgValues, FromArgs},
     builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::RunResult,
     frozen::FrozenFunction,
-    guard,
     intern::StaticStrings,
     modules::ModuleFunctions,
     types::{Module, PyTrait, Type, lru_cache},
@@ -155,7 +155,7 @@ struct LruCacheArgs {
 
 /// Returns a configured decorator, or wraps a callable passed as the first argument.
 fn call_lru_cache_factory(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let LruCacheArgs { maxsize, typed } = LruCacheArgs::from_args(args, vm)?, vm);
+    defer_drop!(let LruCacheArgs { maxsize, typed } = LruCacheArgs::from_args(args, vm)?, vm);
     let size = match maxsize {
         Value::Int(size) => Some(u64::try_from(*size).unwrap_or(0)),
         Value::Bool(flag) => Some(u64::from(*flag)),

@@ -10,8 +10,9 @@ use crate::{
     args::{ArgValues, FromArgs},
     builtins::type_of_ref,
     bytecode::{CallResult, RunReentryGuard, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    function, guard,
+    function,
     hash::{HashValue, identity_hash},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::{FunctionId, StringId},
@@ -185,9 +186,9 @@ pub(crate) fn get(id: HeapId, instance: Option<HeapId>, owner: HeapId, vm: &mut 
         vm.heap.inc_ref(id);
         Value::Ref(id)
     });
-    guard!(instance, vm);
+    defer_drop!(instance, vm);
     vm.heap.inc_ref(owner);
-    guard!(let owner = Value::Ref(owner), vm);
+    defer_drop!(let owner = Value::Ref(owner), vm);
     protocol_get(id, instance, Some(owner), vm)
 }
 
@@ -218,7 +219,7 @@ fn protocol_get(id: HeapId, instance: &Value, owner: Option<&Value>, vm: &mut VM
             (accessor.get)(&mut instance.py_value(vm), vm).map(CallResult::Value)
         }
         BuiltinDescriptor::Property { fget, .. } => {
-            guard!(let function = fget.clone_with_heap(vm), vm);
+            defer_drop!(let function = fget.clone_with_heap(vm), vm);
             if matches!(function, Value::None) {
                 Err(missing_accessor(id, instance, "getter", vm)?)
             } else {
@@ -253,7 +254,7 @@ pub(crate) fn mutate(id: HeapId, object: &Value, value: Option<Value>, vm: &mut 
     } else {
         (fdel, "deleter")
     };
-    guard!(let function = function.clone_with_heap(vm.heap), vm);
+    defer_drop!(let function = function.clone_with_heap(vm.heap), vm);
     if matches!(function, Value::None) {
         Err(missing_accessor(id, object, accessor, vm)?)
     } else {
@@ -273,11 +274,11 @@ fn missing_accessor(id: HeapId, object: &Value, accessor: &str, vm: &mut VM<'_>)
         },
         _ => None,
     };
-    guard!(name, vm);
+    defer_drop!(name, vm);
     let name = name
         .as_ref()
         .map(|name| {
-            guard!(let repr = name.py_repr(vm)?, vm);
+            defer_drop!(let repr = name.py_repr(vm)?, vm);
             Ok::<_, RunError>(repr.as_str(vm).expect("repr is a string").to_owned())
         })
         .transpose()?;
@@ -329,7 +330,7 @@ impl DescriptorMethod {
                 return Err(ExcType::type_error_arg_count(&method, 1, given));
             }
             let (args, vm) = guard.into_parts();
-            guard!(let AccessorArgs { receiver, function } = AccessorArgs::from_args(args, vm)?, vm);
+            defer_drop!(let AccessorArgs { receiver, function } = AccessorArgs::from_args(args, vm)?, vm);
             if let Value::Ref(id) = receiver
                 && let HeapData::BuiltinDescriptor(descriptor) = vm.heap.get(*id)
                 && let BuiltinDescriptor::Property {
@@ -361,7 +362,7 @@ impl DescriptorMethod {
         } else {
             "descriptor"
         };
-        guard!(let args = args.into_pos_only(keyword_name, vm.heap)?, vm);
+        defer_drop!(let args = args.into_pos_only(keyword_name, vm.heap)?, vm);
         let Some(Value::Ref(id)) = args.as_slice().first() else {
             return Err(ExcType::type_error("invalid descriptor receiver"));
         };
@@ -621,7 +622,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
             // drop-lint: ignore drop bytecode::vm::call::CallResult — The getter only returns None or a Value result.
         };
         let (args, vm) = guard.into_parts();
-        guard!(callable, vm);
+        defer_drop!(callable, vm);
         vm.call_function(callable, args)
     }
 
@@ -634,7 +635,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
             let ((function, args), vm) = guard.into_parts();
             let mut reentry = RunReentryGuard::new(vm);
             let vm = &mut *reentry;
-            guard!(function, vm);
+            defer_drop!(function, vm);
             vm.call_function(function, args)
         } else {
             args.drop_with(vm);

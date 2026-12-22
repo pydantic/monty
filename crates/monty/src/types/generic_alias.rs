@@ -24,8 +24,8 @@ use crate::{
     args::{ArgValues, FromArgs},
     builtins::Builtins,
     bytecode::{CallResult, VM},
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException, unhashable_type_message},
-    guard, guard_mut,
     hash::HashValue,
     heap::{
         ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput,
@@ -97,7 +97,7 @@ impl GenericAlias {
                 ));
             }
             StaticStrings::ClassVar | StaticStrings::FinalType if count != 1 => {
-                guard!(let repr = key.py_repr(vm)?, vm);
+                defer_drop!(let repr = key.py_repr(vm)?, vm);
                 return Err(ExcType::type_error(format!(
                     "typing.{} accepts only single type. Got {}.",
                     <&str>::from(form.0),
@@ -250,7 +250,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
             };
             return Err(ExcType::type_error(message));
         }
-        guard!(let origin = this.origin_value(vm.heap), vm);
+        defer_drop!(let origin = this.origin_value(vm.heap), vm);
         vm.call_function(origin, args)
     }
 
@@ -271,9 +271,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
         let mut guard = vm.recursion_guard()?;
         let vm = &mut *guard;
         let (origin, args) = self.parts(vm);
-        guard!(args, vm);
+        defer_drop!(args, vm);
         let (other_origin, other_args) = other.parts(vm);
-        guard!(other_args, vm);
+        defer_drop!(other_args, vm);
         if origin != other_origin {
             Ok(Some(false))
         } else if origin == LITERAL {
@@ -289,7 +289,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
     /// `Literal` hashes its values in any order, matching its equality.
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         let (origin, args) = self.parts(vm);
-        guard!(args, vm);
+        defer_drop!(args, vm);
         let args_hash = if origin == LITERAL {
             literal_hash(args, vm)?
         } else {
@@ -319,7 +319,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
         };
         let vm = &mut *guard;
         let (origin, args) = self.parts(vm);
-        guard!(args, vm);
+        defer_drop!(args, vm);
         let Some(args) = args.read_as::<Tuple>(vm.heap) else {
             unreachable!("GenericAlias::args is always a tuple")
         };
@@ -337,7 +337,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
         }
         // `Callable` stores `(params..., result)` and prints the parameter list.
         let (list_end, list_only) = if origin == CALLABLE && count > 0 {
-            guard!(let first = args.clone_item(0, vm), vm);
+            defer_drop!(let first = args.clone_item(0, vm), vm);
             if count == 2 && matches!(first, Value::Ellipsis) {
                 (0, false)
             } else {
@@ -358,7 +358,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
                 }
                 f.write_str(if index == list_end { "], " } else { ", " })?;
             }
-            guard!(let item = args.clone_item(index, vm), vm);
+            defer_drop!(let item = args.clone_item(index, vm), vm);
             if !repr_list_arg(item, f, vm, heap_ids)? {
                 repr_type_arg(item, f, vm, heap_ids)?;
             }
@@ -378,7 +378,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
             Some(StaticStrings::DunderParameters) => Ok(Some(CallResult::Value(Tuple::empty(vm.heap)))),
             Some(StaticStrings::DunderMetadata) if self.get(vm.heap).is_annotated() => {
                 let (_, args) = self.parts(vm);
-                guard!(args, vm);
+                defer_drop!(args, vm);
                 let Some(args) = args.read_as::<Tuple>(vm.heap) else {
                     unreachable!("GenericAlias::args is always a tuple")
                 };
@@ -400,7 +400,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
                     if is_dunder(name) {
                         Err(SimpleException::new_msg(ExcType::AttributeError, name).into())
                     } else {
-                        guard!(let origin = self.get(vm.heap).origin_value(vm.heap), vm);
+                        defer_drop!(let origin = self.get(vm.heap).origin_value(vm.heap), vm);
                         let name = attr.as_str(vm);
                         match origin {
                             // The forms standing in for a `collections.abc` class
@@ -435,7 +435,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
                     | StaticStrings::DunderMetadata
             )
         );
-        guard!(let origin = self.get(vm.heap).origin_value(vm.heap), vm);
+        defer_drop!(let origin = self.get(vm.heap).origin_value(vm.heap), vm);
         match self.get(vm.heap).origin {
             AliasOrigin::Builtin(origin) if !own_attribute => origin.call_on_class(attr, args, vm),
             // A `typing` form's origin answers the call itself: a host class's
@@ -455,7 +455,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
                     // drop-lint: ignore drop bytecode::vm::call::CallResult — TODO: triage refcount finding.
                 };
                 let (args, vm) = args_guard.into_parts();
-                guard!(value, vm);
+                defer_drop!(value, vm);
                 vm.call_function(value, args)
             }
         }
@@ -516,17 +516,17 @@ fn none_to_none_type(key: Value, limit: usize, vm: &mut VM<'_>) -> RunResult<Val
 /// flattens, innermost first, as CPython's `Annotated.__class_getitem__` does.
 /// Takes and returns ownership of the args tuple.
 fn flatten_annotated(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    guard!(key, vm);
+    defer_drop!(key, vm);
     // The readers on `key` must be released before it can be dropped.
     let flattened = {
         let Some(items) = key.read_as::<Tuple>(vm.heap) else {
             unreachable!("Annotated takes at least two arguments")
         };
-        guard!(let first = items.clone_item(0, vm), vm);
+        defer_drop!(let first = items.clone_item(0, vm), vm);
         match first.read_as::<GenericAlias>(vm.heap) {
             Some(inner) if inner.get(vm.heap).is_annotated() => {
                 let (_, inner_args) = inner.parts(vm);
-                guard!(inner_args, vm);
+                defer_drop!(inner_args, vm);
                 let Some(inner_items) = inner_args.read_as::<Tuple>(vm.heap) else {
                     unreachable!("GenericAlias::args is always a tuple")
                 };
@@ -559,7 +559,7 @@ fn flatten_annotated(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
 /// flattened into its values and duplicates are dropped, where `1` and `True`
 /// are distinct values. Takes ownership of `key` and returns the args tuple.
 fn literal_params(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    guard!(key, vm);
+    defer_drop!(key, vm);
     let written = if matches!(key.read_heap(vm), Some(HeapReadOutput::Tuple(_))) {
         tuple_items(key, vm)?
     } else {
@@ -569,7 +569,7 @@ fn literal_params(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     // built. The flattened buffer and the deduplicated one it feeds are
     // preflighted together; values are taken out of `written` one at a time and
     // `flattened` is guarded from the start, so a refused copy leaks nothing.
-    guard_mut!(written, vm);
+    defer_drop_mut!(written, vm);
     let mut total = 0usize;
     for value in written.iter() {
         total = total.saturating_add(nested_literal_len(value, vm).unwrap_or(1));
@@ -588,7 +588,7 @@ fn literal_params(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
         };
         match nested {
             Some(args) => {
-                guard!(args, vm);
+                defer_drop!(args, vm);
                 value.drop_with(vm);
                 flattened.extend(tuple_items(args, vm)?);
             }
@@ -599,7 +599,7 @@ fn literal_params(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     // Values are taken out one at a time, so the guard still releases the rest
     // when a comparison fails. Hashable values are bucketed by type and hash,
     // keeping deduplication linear; unhashable ones are compared one by one.
-    guard_mut!(flattened, vm);
+    defer_drop_mut!(flattened, vm);
     let mut params_guard = DropGuard::new(TupleVec::new(), vm);
     let (params, vm) = params_guard.as_parts_mut();
     let mut buckets: AHashMap<(TypeRef, u64), SmallVec<[usize; 1]>> = AHashMap::new();
@@ -659,8 +659,8 @@ fn same_literal_value(a: &Value, b: &Value, vm: &mut VM<'_>) -> RunResult<bool> 
 /// deduplicated. An unhashable value raises the `TypeError` CPython's set
 /// comparison does.
 fn literal_eq(args: &Value, other_args: &Value, vm: &mut VM<'_>) -> RunResult<bool> {
-    guard!(let items = tuple_items(args, vm)?, vm);
-    guard!(let others = tuple_items(other_args, vm)?, vm);
+    defer_drop!(let items = tuple_items(args, vm)?, vm);
+    defer_drop!(let others = tuple_items(other_args, vm)?, vm);
     // Bucket the other side by type and hash, so the comparison is linear.
     let mut buckets: AHashMap<(TypeRef, u64), SmallVec<[usize; 1]>> = AHashMap::new();
     for (index, item) in items.iter().chain(others.iter()).enumerate() {
@@ -709,7 +709,7 @@ fn literal_eq(args: &Value, other_args: &Value, vm: &mut VM<'_>) -> RunResult<bo
 /// `Literal`'s argument hash: each value's hash paired with its type, as the
 /// equality pairs them, combined in any order; `None` when a value is unhashable.
 fn literal_hash(args: &Value, vm: &mut VM<'_>) -> RunResult<Option<HashValue>> {
-    guard!(let items = tuple_items(args, vm)?, vm);
+    defer_drop!(let items = tuple_items(args, vm)?, vm);
     let mut combined: u64 = 0;
     for (index, item) in items.iter().enumerate() {
         vm.heap.tracker().check_time_every(index)?;
@@ -729,11 +729,11 @@ fn literal_hash(args: &Value, vm: &mut VM<'_>) -> RunResult<Option<HashValue>> {
 /// stand alone. Takes ownership of the `(params, result)` pair; the copy of
 /// the list is preflighted like any container copy.
 fn callable_params(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    guard!(key, vm);
+    defer_drop!(key, vm);
     let Some(pair) = key.read_as::<Tuple>(vm.heap) else {
         unreachable!("Callable takes a parameter list and a result")
     };
-    guard!(let params = pair.clone_item(0, vm), vm);
+    defer_drop!(let params = pair.clone_item(0, vm), vm);
     let mut flattened = if let Some(list) = params.read_as::<List>(vm.heap) {
         let items = list.get(vm.heap).items();
         vm.heap
@@ -786,12 +786,12 @@ fn abstract_class_error(name: &str, methods: &str) -> String {
 /// rebuilds `alias` around the resolved `args` tuple (the alias itself when they
 /// are unchanged), and strips `Annotated[T, ...]` to `T` unless `include_extras`.
 pub(crate) fn call_alias_with(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    guard!(let AliasWithArgs { alias, resolved, include_extras } = AliasWithArgs::from_args(args, vm)?, vm);
+    defer_drop!(let AliasWithArgs { alias, resolved, include_extras } = AliasWithArgs::from_args(args, vm)?, vm);
     let Some(generic) = alias.read_as::<GenericAlias>(vm.heap) else {
         unreachable!("frozen code passes a generic alias")
     };
     let (origin, args) = generic.parts(vm);
-    guard!(args, vm);
+    defer_drop!(args, vm);
     if generic.get(vm.heap).is_annotated() {
         let Some(resolved_items) = resolved.read_as::<Tuple>(vm.heap) else {
             unreachable!("frozen code passes the resolved args as a tuple")
@@ -803,7 +803,7 @@ pub(crate) fn call_alias_with(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Val
         let Some(stored) = args.read_as::<Tuple>(vm.heap) else {
             unreachable!("GenericAlias::args is always a tuple")
         };
-        guard!(inner, vm);
+        defer_drop!(inner, vm);
         let count = stored.get(vm.heap).as_slice().len();
         vm.heap.tracker().check_allocation(count.saturating_mul(VALUE_SIZE))?;
         let mut items = smallvec![inner.clone_with_heap(vm)];
@@ -874,7 +874,7 @@ fn repr_list_arg(item: &Value, f: &mut impl Write, vm: &mut VM<'_>, heap_ids: &m
             }
             f.write_str(", ")?;
         }
-        guard!(let element = list.clone_item(index, vm), vm);
+        defer_drop!(let element = list.clone_item(index, vm), vm);
         repr_type_arg(element, f, vm, heap_ids)?;
     }
     f.write_char(']')?;

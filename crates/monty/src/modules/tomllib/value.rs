@@ -16,8 +16,8 @@ use indexmap::map;
 use super::parser::{TomlDate, TomlInt, TomlTable, TomlTime, TomlValue};
 use crate::{
     bytecode::VM,
+    defer_drop_mut,
     exception_private::RunResult,
-    guard_mut,
     heap::{ContainsHeap, DropWithContext},
     types::{Dict, List, LongInt, TimeZone, date, datetime, time},
     value::{VALUE_SIZE, Value},
@@ -26,7 +26,7 @@ use crate::{
 /// Converts the document's root table into the dict `tomllib.loads()` returns.
 pub(super) fn table_into_value(table: TomlTable, vm: &mut VM<'_>) -> RunResult<Value> {
     let stack: Vec<Frame> = Vec::new();
-    guard_mut!(stack, vm);
+    defer_drop_mut!(stack, vm);
     let mut next = Step::Convert(TomlValue::Table(table));
     loop {
         let value = match next {

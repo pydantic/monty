@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bytecode::VM,
+    defer_drop,
     exception_private::RunResult,
-    guard,
     heap::{DropGuard, HeapId, HeapReadMut},
     types::{
         PyTrait,
@@ -68,8 +68,8 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         let data = compress.data.clone_with_heap(vm.heap);
         let selectors = compress.selectors.clone_with_heap(vm.heap);
         // Guarded because a source that raises unwinds past both clones.
-        guard!(data, vm);
-        guard!(selectors, vm);
+        defer_drop!(data, vm);
+        defer_drop!(selectors, vm);
 
         let Some(datum) = step(iter, data, vm)? else {
             return Ok(None);
@@ -82,7 +82,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
             return Ok(None);
         };
         let keep = {
-            guard!(selector, vm);
+            defer_drop!(selector, vm);
             selector.py_bool_sync(vm)?
         };
         if keep {

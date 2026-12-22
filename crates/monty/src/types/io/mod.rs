@@ -17,8 +17,8 @@ pub(crate) use string_io::{PyStringIoImpl, StringIo};
 use crate::{
     args::ArgValues,
     bytecode::VM,
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    guard,
     heap::{DropWithContext, Heap, HeapData},
     types::PyTrait,
     value::Value,
@@ -45,13 +45,13 @@ pub(crate) fn optional_size(arg: Option<Value>, vm: &mut VM<'_>) -> RunResult<Op
     let Some(arg) = arg else {
         return Ok(None);
     };
-    guard!(arg, vm);
+    defer_drop!(arg, vm);
     let size = match arg {
         Value::None => return Ok(None),
         Value::Int(n) => *n,
         _ => match arg.py_index_impl_sync(vm)? {
             Some(index) => {
-                guard!(index, vm);
+                defer_drop!(index, vm);
                 index.as_int_with_overflow(vm, overflow_index_sized)?
             }
             None => return Err(ExcType::type_error_integer_or_none(&arg.py_type_name(vm))),
@@ -76,7 +76,7 @@ fn overflow_index_sized() -> RunError {
 ///
 /// Keywords are refused with `{kw_name}() takes no keyword arguments`.
 pub(crate) fn seek_args(args: ArgValues, kw_name: &str, vm: &mut VM<'_>) -> RunResult<(i64, i64)> {
-    guard!(let (pos, whence) = args.reject_kwargs(kw_name, vm.heap)?.get_one_two_args("seek", vm.heap)?, vm);
+    defer_drop!(let (pos, whence) = args.reject_kwargs(kw_name, vm.heap)?.get_one_two_args("seek", vm.heap)?, vm);
     let pos = pos.as_int(vm)?;
     isize::try_from(pos).map_err(|_| ExcType::overflow_c_ssize_t())?;
     let whence = match whence {

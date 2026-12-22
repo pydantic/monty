@@ -24,8 +24,8 @@ use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
     codecs::Codec,
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    guard,
     intern::StaticStrings,
     os_dispatch::PostConversionEffect,
     types::{Module, OpenFile, Type},
@@ -94,7 +94,7 @@ struct TomlLoadsArgs {
 /// Only `str` input is accepted; anything else raises CPython's
 /// `Expected str object, not '{type}'` `TypeError`.
 fn call_loads(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let TomlLoadsArgs { s } = TomlLoadsArgs::from_args(args, vm)?, vm);
+    defer_drop!(let TomlLoadsArgs { s } = TomlLoadsArgs::from_args(args, vm)?, vm);
     let source = s
         .as_str(vm)
         .ok_or_else(|| ExcType::toml_loads_type_error(&s.py_type_name(vm)))?;
@@ -118,7 +118,7 @@ struct TomlLoadArgs {
 /// then finds the buffer in place. Anything that is not a file object raises
 /// the `AttributeError` CPython's `fp.read()` would.
 fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let TomlLoadArgs { fp } = TomlLoadArgs::from_args(args, vm)?, vm);
+    defer_drop!(let TomlLoadArgs { fp } = TomlLoadArgs::from_args(args, vm)?, vm);
     let Some(mut file) = fp.read_as::<OpenFile>(vm.heap) else {
         return Err(ExcType::attribute_error(fp.py_type_name(vm), "read"));
     };
@@ -142,7 +142,7 @@ fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// Decodes the `bytes` a binary `read()` produced as UTF-8 (CPython's
 /// `b.decode()`) and parses the text.
 fn parse_file_content(content: Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    guard!(content, vm);
+    defer_drop!(content, vm);
     let bytes = content.as_bytes(vm).ok_or_else(|| {
         RunError::internal(format!(
             "tomllib.load: binary read returned {}",

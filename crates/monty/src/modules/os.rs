@@ -25,8 +25,8 @@ use num_traits::Signed;
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     bytecode::{CallResult, VM},
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    guard, guard_mut,
     intern::{StaticStrings, StringId},
     modules::ModuleFunctions,
     object_bridge::MontyObjectExt,
@@ -173,7 +173,7 @@ struct ScandirArgs {
 /// Implementation of `os.scandir(path=None)`: one depth-one host scan,
 /// answered with a `ScandirIterator` whose entries need no further host calls.
 fn scandir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let ScandirArgs { path } = ScandirArgs::from_args(args, vm)?, vm);
+    defer_drop!(let ScandirArgs { path } = ScandirArgs::from_args(args, vm)?, vm);
     let path = if matches!(path, Value::None) {
         MontyPath::from(".")
     } else {
@@ -204,7 +204,7 @@ struct WalkArgs {
 /// does. `top` is converted eagerly, so a bad type raises here rather than at
 /// the first `next()`.
 fn walk(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard_mut!(let args = WalkArgs::from_args(args, vm)?, vm);
+    defer_drop_mut!(let args = WalkArgs::from_args(args, vm)?, vm);
     let top = extract_path(&args.top, vm, ExcType::type_error_fspath)?;
     walk_call(
         top.into_string(),
@@ -231,7 +231,7 @@ struct UrandomFnArgs {
 /// still cap it themselves). The reply must be exactly `size` bytes,
 /// enforced by [`PreConversionEffect::UrandomLength`] before it is converted.
 fn urandom(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let UrandomFnArgs { size } = UrandomFnArgs::from_args(args, vm)?, vm);
+    defer_drop!(let UrandomFnArgs { size } = UrandomFnArgs::from_args(args, vm)?, vm);
     let size = size.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)?;
     if size < 0 {
         return Err(ExcType::value_error("size cannot be negative"));
@@ -276,7 +276,7 @@ struct ChdirArgs {
 /// `FileNotFoundError` therefore comes from the host, `NotADirectoryError`
 /// from the resume side.
 fn chdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let ChdirArgs { path } = ChdirArgs::from_args(args, vm)?, vm);
+    defer_drop!(let ChdirArgs { path } = ChdirArgs::from_args(args, vm)?, vm);
     let spelled = extract_os_path(path, "chdir", "path", PathAccepts::Fd, vm)?;
     if spelled.is_empty() {
         // CPython's `chdir("")` fails with ENOENT; the host would otherwise stat the root.
@@ -342,7 +342,7 @@ struct ListdirArgs {
 /// resume reduces them to bare entry names. `None` maps to `'.'` like
 /// CPython, which the VM resolves to the working directory on its way out.
 fn listdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let ListdirArgs { path } = ListdirArgs::from_args(args, vm)?, vm);
+    defer_drop!(let ListdirArgs { path } = ListdirArgs::from_args(args, vm)?, vm);
     let path = if matches!(path, Value::None) {
         MontyPath::from(".")
     } else {
@@ -370,7 +370,7 @@ struct StatArgs {
 /// Implementation of `os.stat(path)` — yields the same `Stat` OS call as
 /// `Path.stat()`. `follow_symlinks=False` (lstat) is not supported.
 fn stat(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let StatArgs { path, dir_fd, follow_symlinks } = StatArgs::from_args(args, vm)?, vm);
+    defer_drop!(let StatArgs { path, dir_fd, follow_symlinks } = StatArgs::from_args(args, vm)?, vm);
     let path = extract_os_path(path, "stat", "path", PathAccepts::Fd, vm)?;
     check_dir_fd(dir_fd, vm)?;
     if follow_symlinks.bool() {
@@ -395,7 +395,7 @@ struct MkdirArgs {
 /// exist-tolerance. `mode` is validated but ignored: Monty's filesystem
 /// backends do not model POSIX permission bits.
 fn mkdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let MkdirArgs { path, mode, dir_fd } = MkdirArgs::from_args(args, vm)?, vm);
+    defer_drop!(let MkdirArgs { path, mode, dir_fd } = MkdirArgs::from_args(args, vm)?, vm);
     let path = extract_os_path(path, "mkdir", "path", PathAccepts::NoFd, vm)?;
     check_mode(mode, vm)?;
     check_dir_fd(dir_fd, vm)?;
@@ -422,7 +422,7 @@ struct MakedirsArgs {
 /// Implementation of `os.makedirs(name, mode=0o777, exist_ok=False)` —
 /// recursive `mkdir` via the `parents=True` flag on the `Mkdir` OS call.
 fn makedirs(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let MakedirsArgs { name, mode, exist_ok } = MakedirsArgs::from_args(args, vm)?, vm);
+    defer_drop!(let MakedirsArgs { name, mode, exist_ok } = MakedirsArgs::from_args(args, vm)?, vm);
     // CPython's `makedirs` body starts with `path.split(name)`, whose
     // `fspath` call produces this wording (not the `mkdir` converter's).
     let path = extract_path(name, vm, ExcType::type_error_fspath)?;
@@ -475,8 +475,8 @@ fn single_path_call(
     make_call: impl FnOnce(MontyPath) -> OsFunctionCall,
     vm: &mut VM<'_>,
 ) -> RunResult<CallResult> {
-    guard!(path, vm);
-    guard!(dir_fd, vm);
+    defer_drop!(path, vm);
+    defer_drop!(dir_fd, vm);
     let path = extract_os_path(path, func, "path", PathAccepts::NoFd, vm)?;
     check_dir_fd(dir_fd, vm)?;
     Ok(CallResult::OsCall(make_call(path)))
@@ -524,7 +524,7 @@ fn replace(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// fd keywords (type errors per-fd first, then the combined
 /// `NotImplementedError`, matching CPython's `internal_rename` ordering).
 fn rename_like(vm: &mut VM<'_>, args: ArgValues, func: &'static str) -> RunResult<CallResult> {
-    guard!(let args = RenameArgs::from_args(args, vm, func)?, vm);
+    defer_drop!(let args = RenameArgs::from_args(args, vm, func)?, vm);
     let src = extract_os_path(&args.src, func, "src", PathAccepts::NoFd, vm)?;
     let dst = extract_os_path(&args.dst, func, "dst", PathAccepts::NoFd, vm)?;
     // Non-short-circuiting `|`: both fds are type-checked before either is
@@ -742,7 +742,7 @@ pub(crate) fn check_mode(value: &Value, vm: &mut VM<'_>) -> RunResult<()> {
             TypeRef::Native(Type::Int) => Err(ExcType::overflow_c_int()),
             other => {
                 if let Some(index) = value.py_index_impl_sync(vm)? {
-                    guard!(index, vm);
+                    defer_drop!(index, vm);
                     check_mode(index, vm)
                 } else {
                     Err(ExcType::type_error_not_integer(&other.name(vm.heap, vm.interns)))

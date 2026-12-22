@@ -3,8 +3,8 @@
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    guard,
     heap::{DropGuard, DropWithContext},
     types::{PyTrait, map_filter::MapFilter},
     value::Value,
@@ -24,7 +24,7 @@ pub fn builtin_map(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let mut sources = DropGuard::new(args, vm);
     let strict = {
         let vm = sources.ctx();
-        guard!(strict, vm);
+        defer_drop!(strict, vm);
         strict.py_bool_sync(vm)?
     };
     // CPython validates keywords and truth-tests strict before its bespoke positional arity check.

@@ -10,8 +10,8 @@ use monty_types::{ResourceError, ResourceTracker};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    guard,
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapId, HeapItem, HeapObjectRead},
     py_attrs::PyAttrs,
@@ -36,7 +36,7 @@ def __monty_iter(object, get_iter, validate):
 
 /// Invokes the user protocol without re-entering the instance's validation frame.
 pub(crate) fn call_get_iter(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    guard!(let object = args.get_one_arg("get_iter", vm.heap)?, vm);
+    defer_drop!(let object = args.get_one_arg("get_iter", vm.heap)?, vm);
     let Some(instance) = object.read_as::<Instance>(vm.heap) else {
         unreachable!("only instances need frozen iterator validation")
     };
@@ -47,7 +47,7 @@ pub(crate) fn call_get_iter(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallR
 pub(crate) fn call_validate_iterator(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     // Older dumps can retain the one-argument call in their frozen helper.
     let (iterator, iterable) = args.get_one_two_args("validate_iterator", vm.heap)?;
-    guard!(iterable, vm);
+    defer_drop!(iterable, vm);
     if iterator.py_is_iterator(vm) {
         Ok(iterator)
     } else {
@@ -136,7 +136,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SequenceIterator> {
         // Keep the source alive across `__getitem__`. A recursive `next()` can
         // exhaust this iterator and release its reference before the call returns.
         vm.heap.inc_ref(id);
-        guard!(let source = Value::Ref(id), vm);
+        defer_drop!(let source = Value::Ref(id), vm);
         match source.py_getitem(&Value::Int(index), vm) {
             Ok(item) => {
                 // Advance from the original index, even if a recursive `next()` advanced it too.
@@ -259,7 +259,7 @@ pub(crate) fn collect_python_iterator<'h, T>(iterator: Value, vm: &mut VM<'h>) -
 where
     T: Default + Extend<Value> + DropWithContext<VM<'h>>,
 {
-    guard!(iterator, vm);
+    defer_drop!(iterator, vm);
     let mut iterator = iterator.read(vm);
     let preallocation_hint = checked_preallocation_hint(iterator.iter_size_hint(vm), VALUE_SIZE, vm.heap.tracker())?;
     let mut values_guard = DropGuard::new(T::default(), vm);
@@ -281,7 +281,7 @@ where
 
 /// Pulls at most `limit` items from an iterable, stopping early.
 pub fn collect_iterable_bounded(value: &Value, limit: usize, vm: &mut VM<'_>) -> RunResult<Vec<Value>> {
-    guard!(let iterator = value.py_iter(vm)?.require_synchronous(vm)?, vm);
+    defer_drop!(let iterator = value.py_iter(vm)?.require_synchronous(vm)?, vm);
     let mut iterator = iterator.read(vm);
     let mut items_guard = DropGuard::new(Vec::new(), vm);
     let (items, vm) = items_guard.as_parts_mut();

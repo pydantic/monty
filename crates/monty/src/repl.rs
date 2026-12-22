@@ -25,8 +25,8 @@ use ruff_python_parser::{InterpolatedStringErrorType, LexicalErrorType, Mode, Pa
 use crate::{
     args::{ArgValues, KwargsValues},
     bytecode::{ExecutionState, FrameExit, VM, VMSnapshot},
+    defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult},
-    guard,
     heap::{DropWithContext, Heap, HeapData, TrackedHeap},
     intern::{Interns, StringId},
     name_map::NameMap,
@@ -1347,7 +1347,7 @@ fn inject_inputs_into_vm(
     let values = input_values
         .to_values(vm)
         .map_err(|e| MontyException::runtime_error(format!("invalid input type: {e}")))?;
-    guard!(values, vm);
+    defer_drop!(values, vm);
     for (&slot, id) in program.input_slots.iter().zip(input_ids) {
         let value = values[id.index()].clone_with_heap(vm.heap);
         let old = mem::replace(&mut vm.globals[slot.index()], value);
@@ -1452,7 +1452,7 @@ fn convert_args(args: CallArgs, vm: &mut VM<'_>) -> Result<ArgValues, MontyExcep
     let values = graph
         .to_values(vm)
         .map_err(|e| MontyException::runtime_error(format!("invalid argument type: {e}")))?;
-    guard!(values, vm);
+    defer_drop!(values, vm);
     let mut positional: Vec<Value> = arg_ids
         .iter()
         .map(|id| values[id.index()].clone_with_heap(vm.heap))

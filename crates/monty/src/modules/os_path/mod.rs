@@ -23,8 +23,8 @@ use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     builtins::{BuiltinsFunctions, candidate_wins},
     bytecode::{CallResult, VM},
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    guard, guard_mut,
     heap::Heap,
     intern::{StaticStrings, StringId},
     modules::{
@@ -205,7 +205,7 @@ struct JoinArgs {
 /// (`a` after `os.fspath`, `*p` as passed), so the error names the first
 /// non-path argument before complaining about mixed kinds.
 fn join(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let JoinArgs { a, p } = JoinArgs::from_args(args, vm)?, vm);
+    defer_drop!(let JoinArgs { a, p } = JoinArgs::from_args(args, vm)?, vm);
     let (first, is_bytes) = path_component(a, vm).ok_or_else(|| ExcType::type_error_fspath(&a.py_type_name(vm)))?;
     let tracker = vm.heap.tracker();
     let count = p.len() + 1;
@@ -245,7 +245,7 @@ struct PathSplitArgs {
 
 /// Implementation of `os.path.split(p)`.
 fn split(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let PathSplitArgs { p } = PathSplitArgs::from_args(args, vm)?, vm);
+    defer_drop!(let PathSplitArgs { p } = PathSplitArgs::from_args(args, vm)?, vm);
     let text = PathText::fspath(p, vm)?;
     let (head, tail) = posix::split(&text.bytes);
     Ok(text.allocate_pair(head, tail, vm.heap))
@@ -261,7 +261,7 @@ struct SplitextArgs {
 
 /// Implementation of `os.path.splitext(p)`.
 fn splitext(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let SplitextArgs { p } = SplitextArgs::from_args(args, vm)?, vm);
+    defer_drop!(let SplitextArgs { p } = SplitextArgs::from_args(args, vm)?, vm);
     let text = PathText::fspath(p, vm)?;
     let (root, ext) = posix::splitext(&text.bytes);
     Ok(text.allocate_pair(root, ext, vm.heap))
@@ -277,7 +277,7 @@ struct SplitdriveArgs {
 
 /// Implementation of `os.path.splitdrive(p)`: POSIX paths have no drive.
 fn splitdrive(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let SplitdriveArgs { p } = SplitdriveArgs::from_args(args, vm)?, vm);
+    defer_drop!(let SplitdriveArgs { p } = SplitdriveArgs::from_args(args, vm)?, vm);
     let text = PathText::fspath(p, vm)?;
     Ok(text.allocate_pair(b"", &text.bytes, vm.heap))
 }
@@ -286,7 +286,7 @@ fn splitdrive(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// always-empty drive.
 fn splitroot(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let name = "posix._path_splitroot_ex";
-    guard!(let p = args.reject_kwargs(name, vm.heap)?.get_one_arg(name, vm.heap)?, vm);
+    defer_drop!(let p = args.reject_kwargs(name, vm.heap)?.get_one_arg(name, vm.heap)?, vm);
     let text = PathText::extract(p, vm, |type_name| {
         ExcType::type_error_os_path("_path_splitroot_ex", "path", C_PATH_ACCEPTS, type_name)
     })?;
@@ -311,7 +311,7 @@ struct BasenameArgs {
 
 /// Implementation of `os.path.basename(p)`.
 fn basename(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let BasenameArgs { p } = BasenameArgs::from_args(args, vm)?, vm);
+    defer_drop!(let BasenameArgs { p } = BasenameArgs::from_args(args, vm)?, vm);
     let text = PathText::fspath(p, vm)?;
     Ok(text.allocate(posix::basename(&text.bytes).to_vec(), vm.heap))
 }
@@ -326,7 +326,7 @@ struct DirnameArgs {
 
 /// Implementation of `os.path.dirname(p)`.
 fn dirname(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let DirnameArgs { p } = DirnameArgs::from_args(args, vm)?, vm);
+    defer_drop!(let DirnameArgs { p } = DirnameArgs::from_args(args, vm)?, vm);
     let text = PathText::fspath(p, vm)?;
     Ok(text.allocate(posix::dirname(&text.bytes).to_vec(), vm.heap))
 }
@@ -341,7 +341,7 @@ struct IsabsArgs {
 
 /// Implementation of `os.path.isabs(s)`.
 fn isabs(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let IsabsArgs { s } = IsabsArgs::from_args(args, vm)?, vm);
+    defer_drop!(let IsabsArgs { s } = IsabsArgs::from_args(args, vm)?, vm);
     let text = PathText::fspath(s, vm)?;
     Ok(Value::Bool(posix::isabs(&text.bytes)))
 }
@@ -355,7 +355,7 @@ struct NormcaseArgs {
 
 /// Implementation of `os.path.normcase(s)`: the identity on POSIX, after `os.fspath`.
 fn normcase(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let NormcaseArgs { s } = NormcaseArgs::from_args(args, vm)?, vm);
+    defer_drop!(let NormcaseArgs { s } = NormcaseArgs::from_args(args, vm)?, vm);
     let text = PathText::fspath(s, vm)?;
     Ok(text.into_value(vm.heap))
 }
@@ -370,7 +370,7 @@ struct NormpathArgs {
 
 /// Implementation of `os.path.normpath(path)`.
 fn normpath(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let NormpathArgs { path } = NormpathArgs::from_args(args, vm)?, vm);
+    defer_drop!(let NormpathArgs { path } = NormpathArgs::from_args(args, vm)?, vm);
     let text = PathText::extract(path, vm, |type_name| {
         ExcType::type_error_os_path("_path_normpath", "path", C_PATH_ACCEPTS, type_name)
     })?;
@@ -391,7 +391,7 @@ struct AbspathArgs {
 /// Implementation of `os.path.abspath(path)`: pure, against the sandbox's
 /// virtual working directory.
 fn abspath(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let AbspathArgs { path } = AbspathArgs::from_args(args, vm)?, vm);
+    defer_drop!(let AbspathArgs { path } = AbspathArgs::from_args(args, vm)?, vm);
     let text = PathText::fspath(path, vm)?;
     Ok(text.allocate(posix::abspath(vm.cwd.as_bytes(), &text.bytes), vm.heap))
 }
@@ -408,7 +408,7 @@ struct RelpathArgs {
 /// Implementation of `os.path.relpath(path, start=None)`: pure, against the
 /// sandbox's virtual working directory. `start=None` means `os.curdir`.
 fn relpath(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let RelpathArgs { path, start } = RelpathArgs::from_args(args, vm)?, vm);
+    defer_drop!(let RelpathArgs { path, start } = RelpathArgs::from_args(args, vm)?, vm);
     let path_text = PathText::fspath(path, vm)?;
     if path_text.bytes.is_empty() {
         return Err(ExcType::value_error("no path specified"));
@@ -440,8 +440,8 @@ struct CommonpathArgs {
 /// sequence first, so a non-path element fails before an empty sequence or
 /// mixed kinds do.
 fn commonpath(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let CommonpathArgs { paths } = CommonpathArgs::from_args(args, vm)?, vm);
-    guard!(let items = collect_iterable(paths, vm)?, vm);
+    defer_drop!(let CommonpathArgs { paths } = CommonpathArgs::from_args(args, vm)?, vm);
+    defer_drop!(let items = collect_iterable(paths, vm)?, vm);
     let texts = items
         .iter()
         .map(|item| PathText::fspath(item, vm))
@@ -470,16 +470,16 @@ struct CommonprefixArgs {
 /// `os.fspath` unless `m[0]` is a list or tuple, in which case the elements
 /// are compared as sequences and the prefix is a slice of the smallest one.
 fn commonprefix(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let CommonprefixArgs { m } = CommonprefixArgs::from_args(args, vm)?, vm);
+    defer_drop!(let CommonprefixArgs { m } = CommonprefixArgs::from_args(args, vm)?, vm);
     if !m.py_bool_sync(vm)? {
         return Ok(Value::from_str("", vm.heap));
     }
-    guard!(let first = m.py_getitem(&Value::Int(0), vm)?, vm);
+    defer_drop!(let first = m.py_getitem(&Value::Int(0), vm)?, vm);
     let nested = matches!(first.py_type_heap(vm.heap).native(), Some(Type::List | Type::Tuple));
-    guard!(let raw_items = collect_iterable(m, vm)?, vm);
+    defer_drop!(let raw_items = collect_iterable(m, vm)?, vm);
     // Guarded before conversion so a later `os.fspath` failure releases the
     // values already converted.
-    guard_mut!(let items = Vec::with_capacity(raw_items.len()), vm);
+    defer_drop_mut!(let items = Vec::with_capacity(raw_items.len()), vm);
     for item in raw_items {
         items.push(if nested {
             item.clone_with_heap(vm)
@@ -529,11 +529,11 @@ fn common_leading_slice(s1: &Value, s2: &Value, vm: &mut VM<'_>) -> RunResult<Va
             })
         }
         _ => {
-            guard!(let elements = collect_iterable(s1, vm)?, vm);
+            defer_drop!(let elements = collect_iterable(s1, vm)?, vm);
             let mut mismatch = None;
             for (i, element) in elements.iter().enumerate() {
                 let other = s2.py_getitem(&Value::Int(i64::try_from(i).expect("sequence index fits i64")), vm)?;
-                guard!(other, vm);
+                defer_drop!(other, vm);
                 if !element.py_eq_operator(other, vm)? {
                     mismatch = Some(i);
                     break;
@@ -542,7 +542,7 @@ fn common_leading_slice(s1: &Value, s2: &Value, vm: &mut VM<'_>) -> RunResult<Va
             match mismatch {
                 Some(end) => {
                     let stop = i64::try_from(end).expect("sequence index fits i64");
-                    guard!(let slice = Value::allocate(Slice::new(None, Some(stop), None), vm.heap), vm);
+                    defer_drop!(let slice = Value::allocate(Slice::new(None, Some(stop), None), vm.heap), vm);
                     s1.py_getitem(slice, vm)
                 }
                 None => Ok(s1.clone_with_heap(vm)),
@@ -561,7 +561,7 @@ struct IsjunctionArgs {
 /// Implementation of `os.path.isjunction(path)`: junctions are a Windows
 /// concept, so this is `False` once `os.fspath` accepts the argument.
 fn isjunction(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let IsjunctionArgs { path } = IsjunctionArgs::from_args(args, vm)?, vm);
+    defer_drop!(let IsjunctionArgs { path } = IsjunctionArgs::from_args(args, vm)?, vm);
     PathText::fspath(path, vm)?;
     Ok(Value::Bool(false))
 }
@@ -576,7 +576,7 @@ struct IsdevdriveArgs {
 /// Implementation of `os.path.isdevdrive(path)`: Dev Drives are a Windows
 /// concept, so this is `False` once `os.fspath` accepts the argument.
 fn isdevdrive(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let IsdevdriveArgs { path } = IsdevdriveArgs::from_args(args, vm)?, vm);
+    defer_drop!(let IsdevdriveArgs { path } = IsdevdriveArgs::from_args(args, vm)?, vm);
     PathText::fspath(path, vm)?;
     Ok(Value::Bool(false))
 }
@@ -595,7 +595,7 @@ struct SamestatArgs {
 /// `s1.st_ino == s2.st_ino and s1.st_dev == s2.st_dev`, evaluated in that
 /// order so a missing attribute is reported as CPython reports it.
 fn samestat(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let SamestatArgs { s1, s2 } = SamestatArgs::from_args(args, vm)?, vm);
+    defer_drop!(let SamestatArgs { s1, s2 } = SamestatArgs::from_args(args, vm)?, vm);
     let same =
         attributes_equal(s1, s2, StaticStrings::StIno, vm)? && attributes_equal(s1, s2, StaticStrings::StDev, vm)?;
     Ok(Value::Bool(same))
@@ -603,8 +603,8 @@ fn samestat(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `a.attr == b.attr` for a plain data attribute.
 fn attributes_equal(a: &Value, b: &Value, attr: StaticStrings, vm: &mut VM<'_>) -> RunResult<bool> {
-    guard!(let x = data_attribute(a, attr, vm)?, vm);
-    guard!(let y = data_attribute(b, attr, vm)?, vm);
+    defer_drop!(let x = data_attribute(a, attr, vm)?, vm);
+    defer_drop!(let y = data_attribute(b, attr, vm)?, vm);
     x.py_eq_operator(y, vm)
 }
 
@@ -630,7 +630,7 @@ struct ExistsArgs {
 
 /// Implementation of `os.path.exists(path)` — the `Path.exists` host call.
 fn exists(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let ExistsArgs { path } = ExistsArgs::from_args(args, vm)?, vm);
+    defer_drop!(let ExistsArgs { path } = ExistsArgs::from_args(args, vm)?, vm);
     predicate(path, "stat", PathAccepts::Fd, OsFunctionCall::Exists, vm)
 }
 
@@ -643,7 +643,7 @@ struct IsfileArgs {
 
 /// Implementation of `os.path.isfile(path)` — the `Path.is_file` host call.
 fn isfile(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let IsfileArgs { path } = IsfileArgs::from_args(args, vm)?, vm);
+    defer_drop!(let IsfileArgs { path } = IsfileArgs::from_args(args, vm)?, vm);
     predicate(path, "stat", PathAccepts::Fd, OsFunctionCall::IsFile, vm)
 }
 
@@ -656,7 +656,7 @@ struct IsdirArgs {
 
 /// Implementation of `os.path.isdir(s)` — the `Path.is_dir` host call.
 fn isdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let IsdirArgs { s } = IsdirArgs::from_args(args, vm)?, vm);
+    defer_drop!(let IsdirArgs { s } = IsdirArgs::from_args(args, vm)?, vm);
     predicate(s, "stat", PathAccepts::Fd, OsFunctionCall::IsDir, vm)
 }
 
@@ -670,7 +670,7 @@ struct IslinkArgs {
 /// Implementation of `os.path.islink(path)` — the `Path.is_symlink` host
 /// call. CPython reaches it through `os.lstat`, whose converter takes no fd.
 fn islink(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let IslinkArgs { path } = IslinkArgs::from_args(args, vm)?, vm);
+    defer_drop!(let IslinkArgs { path } = IslinkArgs::from_args(args, vm)?, vm);
     predicate(path, "lstat", PathAccepts::NoFd, OsFunctionCall::IsSymlink, vm)
 }
 
@@ -686,7 +686,7 @@ struct IsmountArgs {
 /// see where the host's mounts begin, and answering `True` is what keeps the
 /// usual "walk up until a mount point" loops terminating.
 fn ismount(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let IsmountArgs { path } = IsmountArgs::from_args(args, vm)?, vm);
+    defer_drop!(let IsmountArgs { path } = IsmountArgs::from_args(args, vm)?, vm);
     predicate(path, "lstat", PathAccepts::NoFd, OsFunctionCall::Exists, vm)
 }
 
@@ -701,7 +701,7 @@ struct LexistsArgs {
 /// `False`, `Path.is_symlink` (a dangling symlink exists without a target);
 /// see [`PreConversionEffect::Lexists`].
 fn lexists(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let LexistsArgs { path } = LexistsArgs::from_args(args, vm)?, vm);
+    defer_drop!(let LexistsArgs { path } = LexistsArgs::from_args(args, vm)?, vm);
     let path = extract_os_path(path, "lstat", "path", PathAccepts::NoFd, vm)?;
     // answered locally: a call made from a builtin such as `map()` cannot suspend
     if path.is_empty() {
@@ -746,7 +746,7 @@ struct SamefileArgs {
 /// `f2` is extracted now but its errors are deferred to after the first
 /// stat, which is when CPython's `os.stat(f2)` would raise them.
 fn samefile(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let SamefileArgs { f1, f2 } = SamefileArgs::from_args(args, vm)?, vm);
+    defer_drop!(let SamefileArgs { f1, f2 } = SamefileArgs::from_args(args, vm)?, vm);
     let first = extract_os_path(f1, "stat", "path", PathAccepts::Fd, vm)?;
     // raised locally, as a call from a builtin such as `map()` cannot suspend;
     // `prepare_os_call` rejects an empty second path
@@ -851,7 +851,7 @@ struct GetsizeArgs {
 
 /// Implementation of `os.path.getsize(filename)`: `os.stat(filename).st_size`.
 fn getsize(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let GetsizeArgs { filename } = GetsizeArgs::from_args(args, vm)?, vm);
+    defer_drop!(let GetsizeArgs { filename } = GetsizeArgs::from_args(args, vm)?, vm);
     stat_field(filename, StatField::Size, vm)
 }
 
@@ -865,7 +865,7 @@ struct GetmtimeArgs {
 
 /// Implementation of `os.path.getmtime(filename)`: `os.stat(filename).st_mtime`.
 fn getmtime(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let GetmtimeArgs { filename } = GetmtimeArgs::from_args(args, vm)?, vm);
+    defer_drop!(let GetmtimeArgs { filename } = GetmtimeArgs::from_args(args, vm)?, vm);
     stat_field(filename, StatField::Mtime, vm)
 }
 
@@ -879,7 +879,7 @@ struct GetatimeArgs {
 
 /// Implementation of `os.path.getatime(filename)`: `os.stat(filename).st_atime`.
 fn getatime(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let GetatimeArgs { filename } = GetatimeArgs::from_args(args, vm)?, vm);
+    defer_drop!(let GetatimeArgs { filename } = GetatimeArgs::from_args(args, vm)?, vm);
     stat_field(filename, StatField::Atime, vm)
 }
 
@@ -893,7 +893,7 @@ struct GetctimeArgs {
 
 /// Implementation of `os.path.getctime(filename)`: `os.stat(filename).st_ctime`.
 fn getctime(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let GetctimeArgs { filename } = GetctimeArgs::from_args(args, vm)?, vm);
+    defer_drop!(let GetctimeArgs { filename } = GetctimeArgs::from_args(args, vm)?, vm);
     stat_field(filename, StatField::Ctime, vm)
 }
 
@@ -978,7 +978,7 @@ struct RealpathArgs {
 /// empty path is `os.getcwd()` without a call, as in CPython; the sandbox's
 /// working directory is session state, so there is nothing to check.
 fn realpath(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let RealpathArgs { filename, strict } = RealpathArgs::from_args(args, vm)?, vm);
+    defer_drop!(let RealpathArgs { filename, strict } = RealpathArgs::from_args(args, vm)?, vm);
     let text = PathText::fspath(filename, vm)?;
     if text.is_bytes {
         // The host boundary takes `str` paths only, like every `os` function.
@@ -1045,7 +1045,7 @@ struct ExpanduserArgs {
 /// needs the password database, which the sandbox has no access to, so it is
 /// returned unchanged as CPython does for an unknown user.
 fn expanduser(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let ExpanduserArgs { path } = ExpanduserArgs::from_args(args, vm)?, vm);
+    defer_drop!(let ExpanduserArgs { path } = ExpanduserArgs::from_args(args, vm)?, vm);
     let text = PathText::fspath(path, vm)?;
     if posix::tilde_end(&text.bytes) == Some(1) {
         Ok(CallResult::OsCallWithEffect {
@@ -1087,7 +1087,7 @@ struct ExpandvarsArgs {
 /// returned as is; otherwise the host's `os.environ` is fetched and a
 /// [`PreConversionEffect::ExpandVars`] performs the substitution on resume.
 fn expandvars(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let ExpandvarsArgs { path } = ExpandvarsArgs::from_args(args, vm)?, vm);
+    defer_drop!(let ExpandvarsArgs { path } = ExpandvarsArgs::from_args(args, vm)?, vm);
     let text = PathText::fspath(path, vm)?;
     if text.bytes.contains(&b'$') {
         Ok(CallResult::OsCallWithEffect {

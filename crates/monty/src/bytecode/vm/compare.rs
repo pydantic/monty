@@ -4,9 +4,9 @@ use std::cmp::Ordering;
 
 use super::{CallResult, VM};
 use crate::{
+    defer_drop,
     exception_private::{RunError, RunResult},
     expressions::CmpOperator,
-    guard,
     heap::HeapReadOutput,
     truthiness::call_not,
     types::{PyTrait, long_int::i64_cmp_f64},
@@ -59,16 +59,16 @@ impl VM<'_> {
             return Ok(CallResult::Value(self.pop()));
         }
         let this = self;
-        guard!(let rhs = this.pop(), this);
-        guard!(let lhs = this.pop(), this);
+        defer_drop!(let rhs = this.pop(), this);
+        defer_drop!(let lhs = this.pop(), this);
         lhs.py_rich_ne_call(rhs, this)
     }
 
     /// Truth-tests `__contains__` after dispatch, so its result's truth hook can suspend.
     pub(super) fn compare_membership(&mut self, invert: bool) -> RunResult<CallResult> {
         let this = self;
-        guard!(let container = this.pop(), this);
-        guard!(let item = this.pop(), this);
+        defer_drop!(let container = this.pop(), this);
+        defer_drop!(let item = this.pop(), this);
         let raw = if let Some(HeapReadOutput::Instance(instance)) = container.read_heap(this) {
             instance.contains_result(item, this)?
         } else {
@@ -81,7 +81,7 @@ impl VM<'_> {
         if invert {
             call_not(result, this)
         } else {
-            guard!(result, this);
+            defer_drop!(result, this);
             result.py_bool(this)
         }
     }
@@ -104,8 +104,8 @@ impl VM<'_> {
         }
 
         let this = self;
-        guard!(let rhs = this.pop(), this);
-        guard!(let lhs = this.pop(), this);
+        defer_drop!(let rhs = this.pop(), this);
+        defer_drop!(let lhs = this.pop(), this);
 
         let result = match op {
             CmpOperator::Eq => lhs.py_rich_eq(rhs, this)?,

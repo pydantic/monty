@@ -8,8 +8,8 @@
 use super::VM;
 use crate::{
     bytecode::{CallResult, IMPORT_STAR_LOAD, IMPORT_STAR_NAMES, vm::FrameGlobals},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    guard,
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     name_map::namespace_overflow_message,
     namespace::NamespaceId,
@@ -41,7 +41,7 @@ impl VM<'_> {
             Some(all) => {
                 let all = all.clone_with_heap(self.heap);
                 let this = self;
-                guard!(all, this);
+                defer_drop!(all, this);
                 return this.import_star_all_names(all);
             }
             None => attrs
@@ -118,7 +118,7 @@ impl VM<'_> {
         };
         let module = self.stack[len - 3].clone_with_heap(self.heap);
         let this = self;
-        guard!(module, this);
+        defer_drop!(module, this);
         module.py_getattr(&attr, this)
     }
 
@@ -128,7 +128,7 @@ impl VM<'_> {
         let value = self.pop();
         let name = self.pop();
         let this = self;
-        guard!(name, this);
+        defer_drop!(name, this);
         match this.frame_namespace() {
             (_, Some(dict)) | (FrameGlobals::Dict(dict), None) => {
                 let key = name.clone_with_heap(this.heap);

@@ -2,8 +2,8 @@
 
 use super::VM;
 use crate::{
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    guard,
     heap::DropGuard,
     types::{PyTrait, long_int::wide_i128_into_value},
     value::{Value, floor_divmod, py_float_divmod, py_float_mod},
@@ -194,7 +194,7 @@ impl VM<'_> {
     ) -> Result<(), RunError> {
         let this = self;
 
-        guard!(let value = this.pop(), this);
+        defer_drop!(let value = this.pop(), this);
 
         if let Some(result) = operation(value, this)? {
             this.push(result);
@@ -270,8 +270,8 @@ impl VM<'_> {
     ) -> Result<(), RunError> {
         let this = self;
 
-        guard!(let rhs = this.pop(), this);
-        guard!(let lhs = this.pop(), this);
+        defer_drop!(let rhs = this.pop(), this);
+        defer_drop!(let lhs = this.pop(), this);
 
         let result = operation(lhs, rhs, this)?;
         this.push(result);
@@ -291,8 +291,8 @@ impl VM<'_> {
     ) -> Result<(), RunError> {
         let this = self;
 
-        guard!(let rhs = this.pop(), this);
-        // A `DropGuard` rather than `guard!`: a successful in-place operation
+        defer_drop!(let rhs = this.pop(), this);
+        // A `DropGuard` rather than `defer_drop!`: a successful in-place operation
         // reclaims the left operand to push it back onto the stack.
         let mut lhs_guard = DropGuard::new(this.pop(), this);
         let (lhs, this) = lhs_guard.as_parts_mut();

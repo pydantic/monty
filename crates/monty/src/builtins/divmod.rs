@@ -1,6 +1,6 @@
 //! Implementation of the divmod() builtin function.
 
-use crate::{args::ArgValues, bytecode::VM, exception_private::RunResult, guard, value::Value};
+use crate::{args::ArgValues, bytecode::VM, defer_drop, exception_private::RunResult, value::Value};
 
 /// Implementation of the divmod() builtin function.
 ///
@@ -8,6 +8,6 @@ use crate::{args::ArgValues, bytecode::VM, exception_private::RunResult, guard, 
 /// The per-type arithmetic lives with the types themselves, reached through
 /// `__divmod__` / `__rdivmod__` like every other numeric operation.
 pub fn builtin_divmod(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let (a, b) = args.get_two_args("divmod", vm.heap)?, vm);
+    defer_drop!(let (a, b) = args.get_two_args("divmod", vm.heap)?, vm);
     a.py_divmod(b, vm)
 }

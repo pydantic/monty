@@ -20,8 +20,8 @@ use timsort::{SortAborted, SortContext, sort_short, timsort};
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     bytecode::VM,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    guard, guard_mut,
     heap::DropWithContext,
     types::long_int::i64_cmp_f64,
     value::Value,
@@ -56,7 +56,7 @@ pub fn parse_and_sort(items: &mut [Value], args: ArgValues, vm: &mut VM<'_>) -> 
         }
         other => other,
     };
-    guard!(key_fn, vm);
+    defer_drop!(key_fn, vm);
     sort_values(items, key_fn.as_ref(), reverse.bool(), vm)
 }
 
@@ -66,7 +66,7 @@ pub fn parse_and_sort(items: &mut [Value], args: ArgValues, vm: &mut VM<'_>) -> 
 pub fn sort_values(values: &mut [Value], key_fn: Option<&Value>, reverse: bool, vm: &mut VM<'_>) -> RunResult<()> {
     if let Some(f) = key_fn {
         let keys: Vec<Value> = Vec::with_capacity(values.len());
-        guard_mut!(keys, vm);
+        defer_drop_mut!(keys, vm);
 
         // Native key functions need not dispatch any bytecode.
         for (i, item) in values.iter().enumerate() {

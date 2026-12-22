@@ -17,10 +17,10 @@ use crate::{
     asyncio::Coroutine,
     builtins::{Builtins, BuiltinsFunctions, BuiltinsFunctionsExt, object::takes_no_arguments},
     bytecode::FrameExit,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::FrozenFunction,
     function::{ExactPositionalCall, Function},
-    guard, guard_mut,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReader},
     heap_data::CellValue,
     intern::{FunctionId, StaticStrings, StringId},
@@ -221,7 +221,7 @@ impl<'h> VM<'h> {
             let args = self.pop_n_args(arg_count);
             let callable = self.pop();
             let this = self;
-            guard!(callable, this);
+            defer_drop!(callable, this);
             this.call_function(callable, args)
         }
     }
@@ -273,7 +273,7 @@ impl<'h> VM<'h> {
         // Pop the callable
         let callable = self.pop();
         let this = self;
-        guard!(callable, this);
+        defer_drop!(callable, this);
 
         // Build kwargs directly as Vec<(StringId, Value)>
         let mut kwargs_inline = Vec::with_capacity(kw_count);
@@ -448,7 +448,7 @@ impl<'h> VM<'h> {
             None => self.call_attr(receiver, name, args),
             Some(Value::PreparedMethod(PreparedMethod { call, .. })) => {
                 let vm = self;
-                guard!(receiver, vm);
+                defer_drop!(receiver, vm);
                 call(&mut receiver.py_value(vm), args, vm)
             }
             Some(Value::Undefined) => {
@@ -471,7 +471,7 @@ impl<'h> VM<'h> {
                     implicit => args.prepend(implicit),
                 };
                 let vm = self;
-                guard!(target, vm);
+                defer_drop!(target, vm);
                 vm.call_function(target, args)
             }
         }
@@ -614,12 +614,12 @@ impl<'h> VM<'h> {
         if let Value::Ref(heap_id) = obj
             && let Some(result) = dispatch_dunder(name_id, heap_id, this, &mut args_slot)
         {
-            guard!(obj, this);
+            defer_drop!(obj, this);
             return result;
         }
         let args = args_slot.expect("dispatch_dunder returned None without taking args");
 
-        guard!(obj, this);
+        defer_drop!(obj, this);
         obj.py_value(this).py_call_attr(this, &attr, args)
         // drop-lint: ignore drop std::option::Option<args::ArgValues> — TODO: triage refcount finding.
     }
@@ -790,12 +790,12 @@ impl<'h> VM<'h> {
         kwargs: Option<Value>,
     ) -> Result<CallResult, RunError> {
         let this = self;
-        guard!(args_tuple, this);
-        guard!(callable, this);
+        defer_drop!(args_tuple, this);
+        defer_drop!(callable, this);
         // Building the argument pack is fallible (a refused `*args` clone) and the
         // kwargs are handed on only once it succeeds, so the guard releases them on
         // the error paths in between.
-        guard_mut!(kwargs, this);
+        defer_drop_mut!(kwargs, this);
 
         // Extract positional args from tuple
         let copied_args = this.extract_args_tuple(args_tuple)?;
@@ -823,7 +823,7 @@ impl<'h> VM<'h> {
         target: Option<Value>,
     ) -> Result<CallResult, RunError> {
         let this = self;
-        guard!(args_tuple, this);
+        defer_drop!(args_tuple, this);
         // Building the argument pack is fallible (a refused `*args` clone, a kwargs
         // dict that cannot grow) and the receiver and kwargs are handed on only once
         // it succeeds, so the guard releases them on the error paths in between.
@@ -865,7 +865,7 @@ impl<'h> VM<'h> {
     /// the compiler always emits `BuildDict` before `CallFunctionExtended` with kwargs.
     fn build_args_with_kwargs(&mut self, copied_args: Vec<Value>, kwargs_ref: Value) -> Result<ArgValues, RunError> {
         let this = self;
-        guard!(kwargs_ref, this);
+        defer_drop!(kwargs_ref, this);
 
         // Extract kwargs dict items
         let Some(dict) = kwargs_ref.get_as::<Dict>(this.heap) else {
@@ -931,7 +931,7 @@ impl<'h> VM<'h> {
         kwargs_ref: Value,
     ) -> Result<ArgValues, RunError> {
         let this = self;
-        guard!(kwargs_ref, this);
+        defer_drop!(kwargs_ref, this);
 
         // Extract kwargs dict items
         let Some(dict) = kwargs_ref.get_as::<Dict>(this.heap) else {
@@ -1124,11 +1124,11 @@ impl<'h> VM<'h> {
         };
         let func = this.interns.get_function(func_id);
         if func.is_async || func.is_generator {
-            guard!(defaults, this);
+            defer_drop!(defaults, this);
             return this.call_def_function(func_id, &cells, defaults, globals, args);
         }
         let (missing, this) = missing_guard.into_parts();
-        guard!(defaults, this);
+        defer_drop!(defaults, this);
         let globals = match globals {
             Some(dict) => {
                 this.heap.inc_ref(dict);
@@ -1376,7 +1376,7 @@ impl<'h> VM<'h> {
     /// other results directly.
     fn instantiate_with_new(&mut self, class_id: HeapId, new_func: Value, args: ArgValues) -> RunResult<CallResult> {
         let this = self;
-        guard!(new_func, this);
+        defer_drop!(new_func, this);
         let init_args = args.clone_with_heap(this.heap);
         let mut init_args = DropGuard::new(init_args, this);
         let this = init_args.ctx();
@@ -1424,12 +1424,12 @@ impl<'h> VM<'h> {
             // alive while factories run.
             Some(init_func) if dataclasses::is_generated_init(&init_func, self) => {
                 let this = self;
-                guard!(init_func, this);
+                defer_drop!(init_func, this);
                 dataclasses::run_init(this, init_func, Value::Ref(instance_id), args).map(CallResult::Value)
             }
             Some(init_func) => {
                 let this = self;
-                guard!(init_func, this);
+                defer_drop!(init_func, this);
                 if descriptor::has_get(init_func, this) {
                     this.push(Value::Ref(instance_id));
                     match descriptor::call_member(init_func, instance_id, args, this)? {
@@ -1650,7 +1650,7 @@ fn host_method_id(receiver: &Value, vm: &VM<'_>) -> Option<MontyUuid> {
 /// type from `val` and Monty has no traceback objects (see
 /// `limitations/with.md`).
 fn dispatch_exit(heap_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> Result<CallResult, RunError> {
-    guard!(let positional = args.into_pos_only("__exit__", vm.heap)?, vm);
+    defer_drop!(let positional = args.into_pos_only("__exit__", vm.heap)?, vm);
     let [typ, val, tb] = positional.as_slice() else {
         return Err(ExcType::type_error_arg_count("__exit__", 3, positional.len()));
     };

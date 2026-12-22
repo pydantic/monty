@@ -28,8 +28,8 @@ use smallvec::SmallVec;
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
-    guard,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapObjectRead},
     intern::StaticStrings,
     modules::pydantic::{
@@ -215,7 +215,7 @@ fn build(
     hide_input: bool,
     vm: &mut VM<'_>,
 ) -> RunResult<SimpleException> {
-    guard!(lines, vm);
+    defer_drop!(lines, vm);
     let mut snapshotter = Snapshotter::new();
     vm.heap
         .tracker()
@@ -495,7 +495,7 @@ impl<'heap> PyAttrs<'heap> for PyValidationErrorImpl {
             include_input,
         } = JsonArgs::from_args(args, vm)?;
         let indent = {
-            guard!(indent, vm);
+            defer_drop!(indent, vm);
             json_indent(indent, vm)
         };
         let includes = includes(include_url, include_context, include_input, vm);
@@ -527,9 +527,9 @@ pub(crate) fn json_indent(indent: &Value, vm: &VM<'_>) -> RunResult<Option<usize
 
 /// Checks the three `include_*` flags are bools, as PyO3 does, releasing them.
 fn includes(url: Value, context: Value, input: Value, vm: &mut VM<'_>) -> RunResult<Includes> {
-    guard!(url, vm);
-    guard!(context, vm);
-    guard!(input, vm);
+    defer_drop!(url, vm);
+    defer_drop!(context, vm);
+    defer_drop!(input, vm);
     Ok(Includes {
         url: bool_arg(url, vm)?,
         context: bool_arg(context, vm)?,
@@ -683,7 +683,7 @@ struct FromExceptionDataArgs {
 /// the `input_type` value. pydantic panics on a non-`str` title, where this
 /// raises a `TypeError` once the other arguments pass.
 fn from_exception_data(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    guard!(let args = FromExceptionDataArgs::from_args(args, vm)?, vm);
+    defer_drop!(let args = FromExceptionDataArgs::from_args(args, vm)?, vm);
     let FromExceptionDataArgs {
         title,
         line_errors,
@@ -692,7 +692,7 @@ fn from_exception_data(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult
     } = args;
     let entries = list_items(line_errors, vm)
         .ok_or_else(|| ExcType::type_error_not_instance(&line_errors.py_type_name(vm), "list"))?;
-    guard!(entries, vm);
+    defer_drop!(entries, vm);
     let mode = match input_type {
         None => None,
         Some(value) => Some(
@@ -748,24 +748,24 @@ fn line_from_dict(entry: &Value, loc_text_since_check: &mut usize, vm: &mut VM<'
             .get_by_str(name, vm.heap, vm.interns)
             .map(|value| value.clone_with_heap(vm.heap))
     };
-    guard!(let type_value = get("type", vm).ok_or_else(|| SimpleException::new_msg(ExcType::KeyError, "type"))?, vm);
+    defer_drop!(let type_value = get("type", vm).ok_or_else(|| SimpleException::new_msg(ExcType::KeyError, "type"))?, vm);
     let type_name = type_value
         .as_str(vm)
         .map(str::to_owned)
         .ok_or_else(|| ExcType::type_error("`type` should be a `str` or `PydanticCustomError`"))?;
-    guard!(let ctx = get("ctx", vm), vm);
+    defer_drop!(let ctx = get("ctx", vm), vm);
     let ctx_pairs = match ctx {
         None => Vec::new(),
         Some(ctx) => {
             dict_pairs(ctx, vm).ok_or_else(|| ExcType::type_error_not_instance(&ctx.py_type_name(vm), "dict"))?
         }
     };
-    guard!(ctx_pairs, vm);
+    defer_drop!(ctx_pairs, vm);
     let error_type = ErrorType::from_name(&type_name, ctx_pairs, vm)?;
     let loc = match get("loc", vm) {
         None => Vec::new(),
         Some(loc) => {
-            guard!(loc, vm);
+            defer_drop!(loc, vm);
             loc_items(loc, loc_text_since_check, vm)?
         }
     };
@@ -778,7 +778,7 @@ fn line_from_dict(entry: &Value, loc_text_since_check: &mut usize, vm: &mut VM<'
 
 /// A `loc` list or tuple as innermost-first steps, batching text checks across lines.
 fn loc_items(loc: &Value, text_since_check: &mut usize, vm: &mut VM<'_>) -> RunResult<Vec<PendingLoc>> {
-    guard!(let items = snapshot_loc_items(loc, vm)?, vm);
+    defer_drop!(let items = snapshot_loc_items(loc, vm)?, vm);
     let mut steps = Vec::with_capacity(items.len());
     for item in items.iter().rev() {
         let step = loc_item(item, vm)?;
@@ -882,10 +882,10 @@ struct SchemaGenerationErrorArgs {
 /// Calls the `PydanticUserError` or `PydanticSchemaGenerationError` class.
 pub(crate) fn new_user_error(exc_type: ExcType, args: ArgValues, vm: &mut VM<'_>) -> RunResult<SimpleException> {
     let (message, code) = if exc_type == ExcType::PydanticSchemaGenerationError {
-        guard!(let SchemaGenerationErrorArgs { message } = SchemaGenerationErrorArgs::from_args(args, vm)?, vm);
+        defer_drop!(let SchemaGenerationErrorArgs { message } = SchemaGenerationErrorArgs::from_args(args, vm)?, vm);
         (str_string(message, vm)?, Some(SCHEMA_GENERATION_CODE.to_owned()))
     } else {
-        guard!(let UserErrorArgs { message, code } = UserErrorArgs::from_args(args, vm)?, vm);
+        defer_drop!(let UserErrorArgs { message, code } = UserErrorArgs::from_args(args, vm)?, vm);
         let code = match code {
             None => {
                 return Err(ExcType::type_error_missing_kwonly_with_names(

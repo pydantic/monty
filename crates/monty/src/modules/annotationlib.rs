@@ -9,8 +9,8 @@
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    guard,
     intern::StaticStrings,
     modules::{
         ModuleFunctions,
@@ -95,7 +95,7 @@ struct GetAnnotationsArgs {
 /// `annotationlib.get_annotations()`: `obj`'s annotations evaluated where they were
 /// written (or as stored, in `STRING` format), without resolving forward references.
 fn get_annotations(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let args = GetAnnotationsArgs::from_args(args, vm)?, vm);
+    defer_drop!(let args = GetAnnotationsArgs::from_args(args, vm)?, vm);
     let GetAnnotationsArgs {
         obj,
         globals,

@@ -16,8 +16,8 @@ use monty_types::ResourceTracker;
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    guard,
     intern::StaticStrings,
     modules::{
         ModuleFunctions,
@@ -118,8 +118,8 @@ pub(super) fn call(vm: &mut VM<'_>, function: BinasciiFunctions, args: ArgValues
 /// `binascii.hexlify(data, sep, bytes_per_sep=1)` and its `b2a_hex` alias,
 /// which differ only in the name their signature errors carry.
 fn call_hexlify(vm: &mut VM<'_>, args: ArgValues, name: &'static str) -> RunResult<Value> {
-    guard!(let HexlifyArgs { data, sep, bytes_per_sep } = HexlifyArgs::from_args(args, vm, name)?, vm);
-    guard!(let export = data.export_buffer(vm)?, vm);
+    defer_drop!(let HexlifyArgs { data, sep, bytes_per_sep } = HexlifyArgs::from_args(args, vm, name)?, vm);
+    defer_drop!(let export = data.export_buffer(vm)?, vm);
     let bytes_per_sep = bytes_per_sep.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)?;
     let separator = hex_separator(sep.as_ref(), vm)?;
     let encoded = hex_encode(data.try_as_buffer(vm)?, separator, bytes_per_sep, vm.heap.tracker())?;
@@ -128,7 +128,7 @@ fn call_hexlify(vm: &mut VM<'_>, args: ArgValues, name: &'static str) -> RunResu
 
 /// Decodes hex digits for `unhexlify` and its `a2b_hex` alias.
 fn call_unhexlify(vm: &mut VM<'_>, args: ArgValues, name: &'static str) -> RunResult<Value> {
-    guard!(let UnhexlifyArgs { hexstr, ignorechars } = UnhexlifyArgs::from_args(args, vm, name)?, vm);
+    defer_drop!(let UnhexlifyArgs { hexstr, ignorechars } = UnhexlifyArgs::from_args(args, vm, name)?, vm);
     if ignorechars.is_some() {
         return Err(ExcType::kwargs_not_implemented(name));
     }
@@ -139,10 +139,9 @@ fn call_unhexlify(vm: &mut VM<'_>, args: ArgValues, name: &'static str) -> RunRe
 /// `binascii.b2a_base64(data, *, newline=True)` — base64 with the trailing
 /// newline `encodebytes` relies on.
 fn call_b2a_base64(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let B2aBase64Args { data, newline } = B2aBase64Args::from_args(args, vm)?, vm);
+    defer_drop!(let B2aBase64Args { data, newline } = B2aBase64Args::from_args(args, vm)?, vm);
 
-    let export = data.export_buffer(vm)?;
-    guard!(export, vm);
+    defer_drop!(let export = data.export_buffer(vm)?, vm);
     let newline = newline.py_bool_sync(vm)?;
     let mut encoded = b64_encode_reserving(data.try_as_buffer(vm)?, usize::from(newline), vm.heap.tracker())?;
     if newline {
@@ -154,11 +153,10 @@ fn call_b2a_base64(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `binascii.a2b_base64(data, *, strict_mode=False)` — the decoder every
 /// `base64` decode path funnels into.
 fn call_a2b_base64(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let A2bBase64Args { data, strict_mode } = A2bBase64Args::from_args(args, vm)?, vm);
+    defer_drop!(let A2bBase64Args { data, strict_mode } = A2bBase64Args::from_args(args, vm)?, vm);
 
     let input = DecoderInput::new_described(data, vm, "bytes, buffer or ASCII string")?;
-    let export = input.export(vm);
-    guard!(export, vm);
+    defer_drop!(let export = input.export(vm), vm);
     let strict = strict_mode.py_bool_sync(vm)?;
     let decoded = b64_decode(input.as_slice(vm), strict, None)?;
     Ok(Bytes::allocate(decoded, vm.heap))
@@ -167,9 +165,8 @@ fn call_a2b_base64(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `binascii.crc32(data, crc=0)` — CRC-32 as used by zip and png, resumable
 /// by feeding the previous result back in as `crc`.
 fn call_crc32(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let Crc32Args { data, crc } = Crc32Args::from_args(args, vm)?, vm);
-    let export = data.export_buffer(vm)?;
-    guard!(export, vm);
+    defer_drop!(let Crc32Args { data, crc } = Crc32Args::from_args(args, vm)?, vm);
+    defer_drop!(let export = data.export_buffer(vm)?, vm);
 
     // CPython converts `crc` with the `I` format, which takes any int modulo
     // 2**32 rather than rejecting one out of range.
@@ -184,9 +181,8 @@ fn call_crc32(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `binascii.crc_hqx(data, crc)` — the CRC-16 the classic BinHex format used,
 /// resumable through `crc` exactly as `crc32` is.
 fn call_crc_hqx(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let CrcHqxArgs { data, crc } = CrcHqxArgs::from_args(args, vm)?, vm);
-    let export = data.export_buffer(vm)?;
-    guard!(export, vm);
+    defer_drop!(let CrcHqxArgs { data, crc } = CrcHqxArgs::from_args(args, vm)?, vm);
+    defer_drop!(let export = data.export_buffer(vm)?, vm);
 
     // The `I` format takes the seed modulo 2**32, then the body narrows it to
     // the 16 bits the register holds — so `-1` and `0xffff` seed alike.
@@ -198,10 +194,9 @@ fn call_crc_hqx(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `binascii.b2a_uu(data, *, backtick=False)` — one uuencoded line, newline
 /// included, for at most the 45 bytes the line-length byte can describe.
 fn call_b2a_uu(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let B2aUuArgs { data, backtick } = B2aUuArgs::from_args(args, vm)?, vm);
+    defer_drop!(let B2aUuArgs { data, backtick } = B2aUuArgs::from_args(args, vm)?, vm);
 
-    let export = data.export_buffer(vm)?;
-    guard!(export, vm);
+    defer_drop!(let export = data.export_buffer(vm)?, vm);
     let backtick = backtick.py_bool_sync(vm)?;
     let encoded = uu_encode(data.try_as_buffer(vm)?, backtick)?;
     Ok(Bytes::allocate(encoded, vm.heap))
@@ -210,7 +205,7 @@ fn call_b2a_uu(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `binascii.a2b_uu(data)` — the inverse, tolerant of either padding
 /// convention and of a line truncated before its length byte promised.
 fn call_a2b_uu(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let data = args.reject_kwargs("binascii.a2b_uu", vm.heap)?.get_one_arg("binascii.a2b_uu", vm.heap)?, vm);
+    defer_drop!(let data = args.reject_kwargs("binascii.a2b_uu", vm.heap)?.get_one_arg("binascii.a2b_uu", vm.heap)?, vm);
 
     let decoded = uu_decode(decode_input_described(data, vm, "bytes, buffer or ASCII string")?)?;
     Ok(Bytes::allocate(decoded, vm.heap))
@@ -219,10 +214,9 @@ fn call_a2b_uu(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `binascii.b2a_qp(data, quotetabs=False, istext=True, header=False)` —
 /// quoted-printable encoding, soft-wrapped to 76 columns.
 fn call_b2a_qp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let B2aQpArgs { data, quotetabs, istext, header } = B2aQpArgs::from_args(args, vm)?, vm);
+    defer_drop!(let B2aQpArgs { data, quotetabs, istext, header } = B2aQpArgs::from_args(args, vm)?, vm);
 
-    let export = data.export_buffer(vm)?;
-    guard!(export, vm);
+    defer_drop!(let export = data.export_buffer(vm)?, vm);
     let options = QpOptions {
         quotetabs: quotetabs.py_bool_sync(vm)?,
         istext: istext.py_bool_sync(vm)?,
@@ -235,11 +229,10 @@ fn call_b2a_qp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `binascii.a2b_qp(data, header=False)` — quoted-printable decoding, which
 /// never fails: anything malformed is copied through verbatim.
 fn call_a2b_qp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let A2bQpArgs { data, header } = A2bQpArgs::from_args(args, vm)?, vm);
+    defer_drop!(let A2bQpArgs { data, header } = A2bQpArgs::from_args(args, vm)?, vm);
 
     let input = DecoderInput::new_described(data, vm, "bytes, buffer or ASCII string")?;
-    let export = input.export(vm);
-    guard!(export, vm);
+    defer_drop!(let export = input.export(vm), vm);
     let header = header.py_bool_sync(vm)?;
     let decoded = qp_decode(input.as_slice(vm), header);
     Ok(Bytes::allocate(decoded, vm.heap))
@@ -351,7 +344,7 @@ struct A2bQpArgs {
 /// wraps modulo 2**32 rather than rejecting a value out of range — so a
 /// negative or huge `crc` seed is accepted, as CPython accepts it.
 fn wrapping_u32(value: &Value, vm: &mut VM<'_>) -> RunResult<u32> {
-    guard!(let index = value.py_index_sync(vm)?, vm);
+    defer_drop!(let index = value.py_index_sync(vm)?, vm);
     Ok(match index.py_value(vm) {
         PyValue::Int(integer) => integer.wrapping_u32(vm),
         PyValue::Bool(value) => u32::from(value),

@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    guard, guard_mut,
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
@@ -76,7 +76,7 @@ impl TypeAdapter {
     /// `TypeAdapter(type)`: builds the arena, raising
     /// `PydanticSchemaGenerationError` for a hint with no validator.
     pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        guard_mut!(let args = TypeAdapterArgs::from_args(args.prepend(Value::None), vm)?, vm);
+        defer_drop_mut!(let args = TypeAdapterArgs::from_args(args.prepend(Value::None), vm)?, vm);
         debug_assert!(matches!(args.this, Value::None), "the placeholder `self` is `None`");
         if !matches!(args.config, Value::None) {
             return Err(unsupported_argument("TypeAdapter.__init__", "config"));
@@ -402,8 +402,8 @@ impl<'heap> PyAttrs<'heap> for PyTypeAdapterImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
-        guard_mut!(let args = ValidatePythonArgs::from_args(args, vm)?, vm);
-        guard_mut!(let input = PyInput::new(args.object.take()), vm);
+        defer_drop_mut!(let args = ValidatePythonArgs::from_args(args, vm)?, vm);
+        defer_drop_mut!(let input = PyInput::new(args.object.take()), vm);
         let unsupported = [
             ("extra", &args.extra),
             ("from_attributes", &args.from_attributes),
@@ -432,7 +432,7 @@ impl<'heap> PyAttrs<'heap> for PyTypeAdapterImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
-        guard!(let args = ValidateJsonArgs::from_args(args, vm)?, vm);
+        defer_drop!(let args = ValidateJsonArgs::from_args(args, vm)?, vm);
         let ValidateJsonArgs {
             data,
             strict,
@@ -483,7 +483,7 @@ impl<'heap> PyAttrs<'heap> for PyTypeAdapterImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
-        guard!(let args = DumpPythonArgs::from_args(args, vm)?, vm);
+        defer_drop!(let args = DumpPythonArgs::from_args(args, vm)?, vm);
         let common = DumpCommon {
             include: &args.include,
             exclude: &args.exclude,
@@ -507,7 +507,7 @@ impl<'heap> PyAttrs<'heap> for PyTypeAdapterImpl {
 
     #[pymethod(DumpJson)]
     fn dump_json<'h>(adapter: &HeapObjectRead<'h, TypeAdapter>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        guard!(let args = DumpJsonArgs::from_args(args, vm)?, vm);
+        defer_drop!(let args = DumpJsonArgs::from_args(args, vm)?, vm);
         let common = DumpCommon {
             include: &args.include,
             exclude: &args.exclude,
@@ -593,7 +593,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TypeAdapter> {
 
     /// `TypeAdapter(list[int])`, as pydantic's `__repr__` shows the type.
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        guard!(let hint = self.get(vm.heap).hint.clone_with_heap(vm.heap), vm);
+        defer_drop!(let hint = self.get(vm.heap).hint.clone_with_heap(vm.heap), vm);
         f.write_str("TypeAdapter(")?;
         build::display_as_type(hint, f, vm, heap_ids)?;
         Ok(f.write_char(')')?)

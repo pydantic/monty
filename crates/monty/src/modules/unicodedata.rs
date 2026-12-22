@@ -30,8 +30,8 @@ use unicode_normalization::{UnicodeNormalization, char::canonical_combining_clas
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
     bytecode::VM,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
-    guard,
     heap::HeapReader,
     intern::StaticStrings,
     modules::ModuleFunctions,
@@ -101,7 +101,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: UnicodedataFunctions, args: ArgVal
 /// Returns e.g. `"Lu"` (uppercase letter), `"Nd"` (decimal digit), or `"Cn"`
 /// for unassigned code points.
 fn uni_category(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let value = args.get_one_arg("category", vm.heap)?, vm);
+    defer_drop!(let value = args.get_one_arg("category", vm.heap)?, vm);
     let c = single_char(value, "category", None, vm)?;
     Ok(Value::from_str(category_abbrev(get_general_category(c)), vm.heap))
 }
@@ -111,7 +111,7 @@ fn uni_category(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Raises `ValueError("no such name")` when the character has no name and no
 /// `default` is supplied; otherwise returns `default`.
 fn uni_name(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    crate::guard_mut!(let args = NameArgs::from_args(args, vm)?, vm);
+    defer_drop_mut!(let args = NameArgs::from_args(args, vm)?, vm);
     let c = single_char(&args.chr, "name", Some(1), vm)?;
     match unicode_names2::name(c) {
         Some(name) => Ok(Value::from_str(name.to_string(), vm.heap)),
@@ -127,7 +127,7 @@ fn uni_name(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Raises `KeyError("undefined character name '<name>'")` when no character has
 /// that name. Unlike CPython, named sequences are not resolved.
 fn uni_lookup(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let value = args.get_one_arg("lookup", vm.heap)?, vm);
+    defer_drop!(let value = args.get_one_arg("lookup", vm.heap)?, vm);
     let name = value.try_as_str(vm)?;
     match unicode_names2::character(name) {
         Some(c) => Ok(Value::from_str(c.to_string(), vm.heap)),
@@ -139,21 +139,21 @@ fn uni_lookup(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 ///
 /// Returns `0` for characters with no combining class (the common case).
 fn uni_combining(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let value = args.get_one_arg("combining", vm.heap)?, vm);
+    defer_drop!(let value = args.get_one_arg("combining", vm.heap)?, vm);
     let c = single_char(value, "combining", None, vm)?;
     Ok(Value::Int(i64::from(canonical_combining_class(c))))
 }
 
 /// `unicodedata.normalize(form, unistr)` — normalize a string to NFC/NFD/NFKC/NFKD.
 fn uni_normalize(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    crate::guard!(let args = NormalizeArgs::from_args(args, vm)?, vm);
+    defer_drop!(let args = NormalizeArgs::from_args(args, vm)?, vm);
     let form = NormForm::parse(args.form.as_str(vm))?;
     normalize_with(form, args.unistr.as_str(vm), vm.heap)
 }
 
 /// `unicodedata.is_normalized(form, unistr)` — whether a string is already normalized.
 fn uni_is_normalized(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    crate::guard!(let args = IsNormalizedArgs::from_args(args, vm)?, vm);
+    defer_drop!(let args = IsNormalizedArgs::from_args(args, vm)?, vm);
     let form = NormForm::parse(args.form.as_str(vm))?;
     let text = args.unistr.as_str(vm);
     let normalized = match form {

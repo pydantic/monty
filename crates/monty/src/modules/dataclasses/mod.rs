@@ -29,8 +29,8 @@ use self::{
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    guard,
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapRead, HeapReadMut, HeapReadOutput, HeapReader},
     intern::{Interns, StaticStrings, StringId},
     modules::{
@@ -266,7 +266,7 @@ fn apply_dataclass(vm: &mut VM<'_>, cls: Value, options: DataclassOptions) -> Ru
 /// alive by the caller.
 fn decorate_class(cls: &Value, class_id: HeapId, options: DataclassOptions, vm: &mut VM<'_>) -> RunResult<()> {
     // Evaluated before the class is read: an annotation may refer to the class.
-    guard!(let annotations = dataclass_annotations(cls, vm)?, vm);
+    defer_drop!(let annotations = dataclass_annotations(cls, vm)?, vm);
     // Read once and pass the handle down: everything below then works from a
     // value already known to be a class.
     let HeapReadOutput::Class(class) = vm.heap.read(class_id) else {
@@ -745,8 +745,8 @@ fn validate_fields(vm: &mut VM<'_>, fields: &[Value]) -> RunResult<()> {
         let Some((name, annotation, default)) = read_field(field_value, vm) else {
             continue;
         };
-        guard!(annotation, vm);
-        guard!(default, vm);
+        defer_drop!(annotation, vm);
+        defer_drop!(default, vm);
         let name = vm.interns.get_str(name).to_owned();
         if annotation.as_ref().is_some_and(|annotation| is_initvar(annotation, vm)) {
             return Err(ExcType::not_implemented(format!(

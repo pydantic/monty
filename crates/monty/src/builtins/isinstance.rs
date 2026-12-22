@@ -3,8 +3,8 @@
 use crate::{
     args::ArgValues,
     bytecode::VM,
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    guard,
     heap::{HeapData, HeapRead, HeapReadOutput},
     types::{Tuple, TypeRef},
     value::Value,
@@ -14,7 +14,7 @@ use crate::{
 ///
 /// Checks if an object is an instance of a class or a tuple of classes.
 pub fn builtin_isinstance(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let (obj, classinfo) = args.get_two_args("isinstance", vm.heap)?, vm);
+    defer_drop!(let (obj, classinfo) = args.get_two_args("isinstance", vm.heap)?, vm);
 
     isinstance_check(obj, classinfo, vm).map(Value::Bool)
 }
@@ -36,7 +36,7 @@ pub(crate) fn isinstance_check(obj: &Value, classinfo: &Value, vm: &mut VM<'_>) 
         }
         // `int | None`: true when any member matches, tested in order.
         Value::Ref(id) if let HeapData::Union(union) = vm.heap.get(*id) => {
-            guard!(let args = union.args(vm.heap), vm);
+            defer_drop!(let args = union.args(vm.heap), vm);
             let Some(members) = args.read_as::<Tuple>(vm.heap) else {
                 unreachable!("Union::args is always a tuple")
             };
@@ -79,7 +79,7 @@ fn isinstance_check_tuple<'h>(obj: &Value, tuple: &HeapRead<'h, Tuple>, vm: &mut
                 return Err(ExcType::isinstance_parameterized_generic());
             }
             Value::Ref(id) if let HeapData::Union(union) = vm.heap.get(*id) => {
-                guard!(let args = union.args(vm.heap), vm);
+                defer_drop!(let args = union.args(vm.heap), vm);
                 let Some(members) = args.read_as::<Tuple>(vm.heap) else {
                     unreachable!("Union::args is always a tuple")
                 };

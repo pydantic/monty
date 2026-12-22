@@ -10,8 +10,8 @@ use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    guard,
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead},
     py_attrs::PyAttrs,
@@ -106,7 +106,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Object> {
 
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         if let Some(value) = self.get_attr(attr, vm) {
-            guard!(value, vm);
+            defer_drop!(value, vm);
             vm.call_function(value, args)
         } else {
             args.drop_with(vm);
@@ -155,7 +155,7 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
     let Some(cls) = cls else {
         return Err(ExcType::type_error("object.__new__(): not enough arguments"));
     };
-    guard!(cls, vm);
+    defer_drop!(cls, vm);
 
     let class_id = match TypeRef::from_value(cls, vm.heap) {
         Some(TypeRef::Native(Type::Object)) => return new_object(excess, vm),
@@ -227,7 +227,7 @@ pub(crate) fn builtin_object_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult
             "descriptor '__init__' of 'object' object needs an argument",
         ));
     };
-    guard!(instance, vm);
+    defer_drop!(instance, vm);
     if !excess {
         return Ok(Value::None);
     }
@@ -294,7 +294,7 @@ pub(crate) fn builtin_object_init_subclass(vm: &mut VM<'_>, args: ArgValues) -> 
     kwargs.drop_with(vm);
     let name = match cls {
         Some(cls) => {
-            guard!(cls, vm);
+            defer_drop!(cls, vm);
             match TypeRef::from_value(cls, vm.heap) {
                 Some(ty) => ty.dunder_name(vm.heap, vm.interns).into_owned(),
                 None => "object".to_owned(),

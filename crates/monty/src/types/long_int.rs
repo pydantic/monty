@@ -29,8 +29,8 @@ use crate::{
     args::{ArgValues, FromArgs, FromValue, FromValueFail, LaxBool, StrArg},
     bytecode::{CallResult, VM},
     comparison::{Number, RichCompareOp},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    guard,
     hash::{HashValue, hash_python_long_int},
     heap::{Heap, HeapObjectRead, HeapReader},
     heap_data::HeapData,
@@ -243,7 +243,7 @@ impl<'h> PyInt<'h> {
 
     /// Implements `int.to_bytes(length=1, byteorder='big', *, signed=False)`.
     fn to_bytes(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        guard!(let args = IntToBytesArgs::from_args(args, vm)?, vm);
+        defer_drop!(let args = IntToBytesArgs::from_args(args, vm)?, vm);
         let length = args.length.0;
         let signed = args.signed.bool();
         let order = parse_byteorder(args.byteorder.as_ref(), vm)?;
@@ -777,7 +777,7 @@ struct IntFromBytesArgs {
 
 /// Implements `int.from_bytes(bytes, byteorder='big', *, signed=False)` and `bool.from_bytes(...)`.
 fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) -> RunResult<Value> {
-    guard!(let IntFromBytesArgs { bytes, byteorder, signed } = IntFromBytesArgs::from_args(args, vm)?, vm);
+    defer_drop!(let IntFromBytesArgs { bytes, byteorder, signed } = IntFromBytesArgs::from_args(args, vm)?, vm);
     let signed = signed.bool();
 
     // CPython validates `byteorder` BEFORE inspecting/converting `bytes`.

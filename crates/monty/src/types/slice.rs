@@ -16,8 +16,8 @@ use super::LazyHeapSet;
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    guard, guard_mut,
     hash::HashValue,
     heap::{HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
@@ -60,7 +60,7 @@ impl Slice {
     ///
     /// Each argument can be None to indicate "use default".
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        guard!(let pos_args = args.into_pos_only("slice", vm.heap)?, vm);
+        defer_drop!(let pos_args = args.into_pos_only("slice", vm.heap)?, vm);
 
         let slice = match pos_args.as_slice() {
             [] => return Err(ExcType::type_error_at_least("slice", 1, 0)),
@@ -176,7 +176,7 @@ struct SequenceIndexArgs {
 
 /// Returns the search value and coerced bounds before the caller reads the sequence length.
 pub(crate) fn sequence_index_args(args: ArgValues, name: &str, vm: &mut VM<'_>) -> RunResult<(Value, i64, i64)> {
-    guard_mut!(let args = SequenceIndexArgs::from_args(args.reject_kwargs(name, vm.heap)?, vm)?, vm);
+    defer_drop_mut!(let args = SequenceIndexArgs::from_args(args.reject_kwargs(name, vm.heap)?, vm)?, vm);
     let start = value_to_i64_bound(&args.start, vm)?;
     let stop = value_to_i64_bound(&args.stop, vm)?;
     Ok((args.value.take(), start, stop))
@@ -246,7 +246,7 @@ fn saturating_slice_index(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<i6
             // Recurses exactly once: `py_index_impl` validates an int result, so
             // the arms above take it on the way back in.
             Some(index) => {
-                guard!(index, vm);
+                defer_drop!(index, vm);
                 saturating_slice_index(index, vm)
             }
             None => Ok(None),
@@ -311,7 +311,7 @@ impl<'heap> PyAttrs<'heap> for PySliceImpl {
 
     #[pymethod(Indices)]
     fn indices<'h>(slice: &HeapObjectRead<'h, Slice>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        guard!(let len_val = args.get_one_arg("slice.indices", vm.heap)?, vm);
+        defer_drop!(let len_val = args.get_one_arg("slice.indices", vm.heap)?, vm);
         let index = len_val.saturating_index(vm)?;
         if index < 0 {
             return Err(ExcType::value_error("length should not be negative"));

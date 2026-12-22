@@ -9,8 +9,8 @@ use monty_types::ResourceError;
 
 use crate::{
     bytecode::VM,
+    defer_drop,
     exception_private::RunResult,
-    guard,
     heap::HeapReader,
     string_builder::StringBuilder,
     types::{LazyHeapSet, PyTrait},
@@ -64,7 +64,7 @@ pub(crate) fn repr_sequence_fmt<'h>(
     // reprs that keep growing the sequence from inside a user `__repr__`.
     for i in 0.. {
         let Some(item) = get_item(vm.heap, i) else { break };
-        guard!(item, vm);
+        defer_drop!(item, vm);
         if i > 0 {
             if repr_should_truncate(i, vm)? {
                 f.write_str(", ...[timeout]")?;

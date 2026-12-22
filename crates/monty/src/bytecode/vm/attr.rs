@@ -3,8 +3,8 @@
 use super::VM;
 use crate::{
     bytecode::{Opcode, vm::CallResult},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError},
-    guard,
     heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapReadOutput},
     intern::StringId,
     types::{Module, descriptor, str::PyStr},
@@ -78,7 +78,7 @@ impl VM<'_> {
     pub(super) fn load_attr(&mut self, name_id: StringId) -> Result<CallResult, RunError> {
         let this = self;
 
-        guard!(let obj = this.pop(), this);
+        defer_drop!(let obj = this.pop(), this);
 
         let attr = PyStr::Interned(name_id);
         obj.py_getattr(&attr, this)
@@ -90,7 +90,7 @@ impl VM<'_> {
     pub(super) fn load_attr_import(&mut self, name_id: StringId, module_id: StringId) -> Result<CallResult, RunError> {
         let this = self;
 
-        guard!(let obj = this.pop(), this);
+        defer_drop!(let obj = this.pop(), this);
 
         let attr = PyStr::Interned(name_id);
         match obj.py_getattr(&attr, this) {
@@ -118,7 +118,7 @@ impl VM<'_> {
     pub(super) fn load_submodule(&mut self, name_id: StringId, path_id: StringId) -> Result<CallResult, RunError> {
         let this = self;
 
-        guard!(let obj = this.pop(), this);
+        defer_drop!(let obj = this.pop(), this);
 
         let name = this.import_target_name(path_id, obj, Some(name_id));
         if let Some(id) = obj.ref_id()
@@ -197,7 +197,7 @@ impl VM<'_> {
     pub(super) fn store_attr(&mut self, name_id: StringId) -> Result<CallResult, RunError> {
         let this = self;
 
-        guard!(let obj = this.pop(), this);
+        defer_drop!(let obj = this.pop(), this);
 
         let value = this.pop();
         if let Value::Ref(id) = obj

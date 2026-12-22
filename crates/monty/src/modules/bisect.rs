@@ -3,9 +3,9 @@
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     expressions::CmpOperator,
-    guard,
     intern::StaticStrings,
     modules::ModuleFunctions,
     types::{Module, PyTrait, Type, str::PyStr},
@@ -86,7 +86,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: BisectFunctions, args: ArgValues) 
         BisectFunctions::InsortLeft => "insort_left",
         BisectFunctions::InsortRight => "insort_right",
     };
-    guard!(let BisectArgs { a, x, lo, hi, key } = BisectArgs::from_args(args, vm, name)?, vm);
+    defer_drop!(let BisectArgs { a, x, lo, hi, key } = BisectArgs::from_args(args, vm, name)?, vm);
     let lo = lo.as_int(vm)?;
     if lo < 0 {
         return Err(ExcType::value_error("lo cannot be negative"));
@@ -100,7 +100,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: BisectFunctions, args: ArgValues) 
     } else {
         x.clone_with_heap(vm)
     };
-    guard!(search_x, vm);
+    defer_drop!(search_x, vm);
     let index = search(vm, a, search_x, (lo, hi), key, left)?;
     if insert {
         let Value::Ref(_) = a else {
@@ -143,7 +143,7 @@ fn search(vm: &mut VM<'_>, a: &Value, x: &Value, bounds: (i64, i64), key: &Value
         } else {
             vm.evaluate_function(key, ArgValues::One(item))?
         };
-        guard!(item, vm);
+        defer_drop!(item, vm);
         let less = if left {
             less_than(vm, item, x)?
         } else {
@@ -185,8 +185,8 @@ fn less_than(vm: &mut VM<'_>, a: &Value, b: &Value) -> RunResult<bool> {
         let step = i.cast_unsigned() as usize;
         vm.heap.tracker().check_time_every(step)?;
         let index = Value::Int(i);
-        guard!(let av = a.py_getitem(&index, vm)?, vm);
-        guard!(let bv = b.py_getitem(&index, vm)?, vm);
+        defer_drop!(let av = a.py_getitem(&index, vm)?, vm);
+        defer_drop!(let bv = b.py_getitem(&index, vm)?, vm);
         if !av.py_eq(bv, vm)? {
             return less_than(vm, av, bv);
         }

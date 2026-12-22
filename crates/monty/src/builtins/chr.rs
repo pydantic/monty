@@ -3,14 +3,14 @@
 use crate::{
     args::ArgValues,
     bytecode::VM,
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    guard,
     value::Value,
 };
 
 /// Returns the character at an `__index__`-compatible Unicode code point.
 pub fn builtin_chr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let value = args.get_one_arg("chr", vm.heap)?, vm);
+    defer_drop!(let value = args.get_one_arg("chr", vm.heap)?, vm);
     let index = value.saturating_index(vm)?;
     if let Some(character) = u32::try_from(index).ok().and_then(char::from_u32) {
         Ok(Value::from_char(character, vm.heap))

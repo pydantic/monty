@@ -5,8 +5,8 @@ use monty_types::{ResourceError, ResourceTracker};
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    guard,
     heap::DropGuard,
     os_dispatch::value_as_path_str,
     types::List,
@@ -28,14 +28,14 @@ pub(crate) enum FnmatchFunctions {
 pub(super) fn call(vm: &mut VM<'_>, function: FnmatchFunctions, args: ArgValues) -> RunResult<Value> {
     match function {
         FnmatchFunctions::Fnmatch => {
-            guard!(let FnmatchArgs { name, pat } = FnmatchArgs::from_args(args, vm)?, vm);
+            defer_drop!(let FnmatchArgs { name, pat } = FnmatchArgs::from_args(args, vm)?, vm);
             // `normcase` runs `os.fspath` on both, so a `Path` is accepted and a bad type gets its wording.
             let name = Text::from_path_like(name, vm)?;
             let pat = Text::from_path_like(pat, vm)?;
             Ok(Value::Bool(fnmatchcase(&name, &pat, vm.heap.tracker())?))
         }
         FnmatchFunctions::Fnmatchcase => {
-            guard!(let FnmatchcaseArgs { name, pat } = FnmatchcaseArgs::from_args(args, vm)?, vm);
+            defer_drop!(let FnmatchcaseArgs { name, pat } = FnmatchcaseArgs::from_args(args, vm)?, vm);
             // The pattern compiles first, then the subject gets `re`'s wording.
             let pat = Text::from_pattern(pat, vm)?;
             let name = Text::from_subject(name, vm)?;
@@ -46,7 +46,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: FnmatchFunctions, args: ArgValues)
             filter(names, pat, vm)
         }
         FnmatchFunctions::Translate => {
-            guard!(let TranslateArgs { pat } = TranslateArgs::from_args(args, vm)?, vm);
+            defer_drop!(let TranslateArgs { pat } = TranslateArgs::from_args(args, vm)?, vm);
             let pat = Text::from_pattern_str(pat, vm)?;
             Ok(Value::from_str(translate(&compile(&pat)), vm.heap))
         }
@@ -90,12 +90,12 @@ fn filter(names: Value, pat: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     let mut names_guard = DropGuard::new(names, vm);
     let (_, vm) = names_guard.as_parts_mut();
     let pat = {
-        guard!(pat, vm);
+        defer_drop!(pat, vm);
         Text::from_path_like(pat, vm)?
     };
     let (names, vm) = names_guard.into_parts();
     let tokens = compile(&pat.chars);
-    guard!(let iter = names.into_py_iter(vm)?.require_synchronous(vm)?, vm);
+    defer_drop!(let iter = names.into_py_iter(vm)?.require_synchronous(vm)?, vm);
     let mut iter = iter.read(vm);
 
     let mut out_guard = DropGuard::new(Vec::new(), vm);

@@ -453,25 +453,27 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
 
 All types that implement `DropWithContext<C>` hold heap (and possibly VM-side) references and **must** be cleaned up correctly on every code path — not just the happy path, but also early returns via `?`, `continue`, conditional branches, etc. A missed `drop_with` on any branch leaks reference counts.
 
-`DropWithContext<C>` is generic over the *cleanup context* `C` — whatever borrow the caller has on hand: a `TrackedHeap`, a `HeapReader`, the `VM`, or the json `Encoder`. The bound on each impl states the capability the value needs: heap-only values bound `C` by `ContainsHeap` (one impl then covers all four contexts), while values holding a `RecursionToken` (the container iterators) bound `C` by `ContainsVM` — satisfied only by `VM`/`Encoder`, since the recursion counter is unreachable through a bare heap. The same `drop_with` / `DropGuard` / `guard!` machinery serves both. There are three mechanisms for ensuring cleanup, listed in order of preference:
+`DropWithContext<C>` is generic over the *cleanup context* `C` — whatever borrow the caller has on hand: a `TrackedHeap`, a `HeapReader`, the `VM`, or the json `Encoder`. The bound on each impl states the capability the value needs: heap-only values bound `C` by `ContainsHeap` (one impl then covers all four contexts), while values holding a `RecursionToken` (the container iterators) bound `C` by `ContainsVM` — satisfied only by `VM`/`Encoder`, since the recursion counter is unreachable through a bare heap. The same `drop_with` / `DropGuard` / `defer_drop!` machinery serves both. There are three mechanisms for ensuring cleanup, listed in order of preference:
 
-#### 1. `guard!` macro (preferred)
+#### 1. `defer_drop!` macro (preferred)
 
-The simplest and safest approach. Use `guard!` (or `guard_mut!` when mutable access to the value is needed) to bind a value into a guard that automatically drops it when scope exits — whether that's normal completion, early return via `?`, `continue`, or any other branch. The macro rebinds the value and heap variables as borrows from the guard, so you keep using them by name as before:
+Import `defer_drop` and `defer_drop_mut` as needed at module scope and call them by name. Keep crate-qualified paths in macro expansions for hygiene.
+
+The simplest and safest approach. Use `defer_drop!` (or `defer_drop_mut!` when mutable access to the value is needed) to bind a value into a guard that automatically drops it when scope exits — whether that's normal completion, early return via `?`, `continue`, or any other branch. The macro rebinds the value and heap variables as borrows from the guard, so you keep using them by name as before:
 
 ```rust
 let value = self.pop();
-guard!(value, heap);          // value is now &Value, heap is now &mut Heap
+defer_drop!(value, heap);          // value is now &Value, heap is now &mut Heap
 let result = value.py_repr(heap)?; // guard handles cleanup on all paths
 ```
 
-Use `guard!(let (key, value) = pair, vm);` to bind a pattern directly. Both forms evaluate the value once before borrowing the context.
+Use `defer_drop!(let (key, value) = pair, vm);` to bind a pattern directly. Both forms evaluate the value once before borrowing the context.
 
-`guard!` gives you an immutable reference to the value. Use `guard_mut!` when you need a mutable reference (e.g. iterators, values you may swap):
+`defer_drop!` gives you an immutable reference to the value. Use `defer_drop_mut!` when you need a mutable reference (e.g. iterators, values you may swap):
 
 ```rust
 let iter = vm.heap.get_iter(iter_ref);
-guard_mut!(iter, vm);
+defer_drop_mut!(iter, vm);
 while let Some(item) = iter.for_next(vm)? { ... }
 ```
 
@@ -479,9 +481,9 @@ while let Some(item) = iter.for_next(vm)? { ... }
 
 #### 2. `DropGuard` (when you need control over the value's fate)
 
-Use `DropGuard` directly when `guard!` is too restrictive — specifically when you need to conditionally extract the value instead of dropping it. `DropGuard` provides `into_inner()` and `into_parts()` to reclaim ownership, while its `Drop` impl still guarantees cleanup on all other paths.
+Use `DropGuard` directly when `defer_drop!` is too restrictive — specifically when you need to conditionally extract the value instead of dropping it. `DropGuard` provides `into_inner()` and `into_parts()` to reclaim ownership, while its `Drop` impl still guarantees cleanup on all other paths.
 
-Do not use `DropGuard` when the value is never moved back out of it. A guard used only through `as_parts()` or `as_parts_mut()` must be replaced with `guard!` or `guard_mut!`; explicit guards are reserved for code that later calls `into_inner()` or `into_parts()`. This keeps the ownership intent visible and avoids unnecessary guard bookkeeping:
+Do not use `DropGuard` when the value is never moved back out of it. A guard used only through `as_parts()` or `as_parts_mut()` must be replaced with `defer_drop!` or `defer_drop_mut!`; explicit guards are reserved for code that later calls `into_inner()` or `into_parts()`. This keeps the ownership intent visible and avoids unnecessary guard bookkeeping:
 
 ```rust
 // DropGuard needed here because on success we push lhs back onto the stack
@@ -499,20 +501,20 @@ if lhs.py_iadd(rhs, this.heap)? {
 
 #### 3. Manual `drop_with` (for trivially simple cases)
 
-For very simple cases with a single linear code path and no branching between acquiring and releasing the value, a direct `drop_with` call is acceptable as long as it produces more concise code than `guard!`:
+For very simple cases with a single linear code path and no branching between acquiring and releasing the value, a direct `drop_with` call is acceptable as long as it produces more concise code than `defer_drop!`:
 
 ```rust
 let iter = self.pop();
 iter.drop_with(self); // single path, no branching
 ```
 
-`drop_with` should be used **only** when it is genuinely simpler than `guard!` or `DropGuard`. The latter two are safer and more maintainable, especially in complex control flow. Multiple manual cleanup calls for the same owned value are a poor substitute for a guard.
+`drop_with` should be used **only** when it is genuinely simpler than `defer_drop!` or `DropGuard`. The latter two are safer and more maintainable, especially in complex control flow. Multiple manual cleanup calls for the same owned value are a poor substitute for a guard.
 
 **Do not use `drop_with` if any of the following are true:**
 
-- The same value has `drop_with` called in multiple places (e.g. a loop with `continue` or `?` in the middle). This implies `guard!` or `DropGuard` will be easier to read.
-- The explicit call to `drop_with` produces more lines of code than `guard!` or `DropGuard` would. The latter often avoid rightward drift and make the cleanup logic easier.
-- The value is part of a container (e.g. `Vec<Value>`). Ideally the container itself implements `DropWithContext` and so `guard!` or `DropGuard` can be used on the whole container. Consider if a `DropWithContext` implementation for the container might be missing.
+- The same value has `drop_with` called in multiple places (e.g. a loop with `continue` or `?` in the middle). This implies `defer_drop!` or `DropGuard` will be easier to read.
+- The explicit call to `drop_with` produces more lines of code than `defer_drop!` or `DropGuard` would. The latter often avoid rightward drift and make the cleanup logic easier.
+- The value is part of a container (e.g. `Vec<Value>`). Ideally the container itself implements `DropWithContext` and so `defer_drop!` or `DropGuard` can be used on the whole container. Consider if a `DropWithContext` implementation for the container might be missing.
 
 ### `#[strum(use_phf)]` only on large `EnumString` enums
 
@@ -1030,7 +1032,7 @@ Container types (`List`, `Tuple`, `Dict`) also have `clone_with_heap()` methods.
 
 ### Raw `HeapId` ownership
 
-`HeapId` does not encode whether a reference is owned or borrowed. Locally owned IDs should typically be wrapped in `Value::Ref` immediately so `guard!` and `DropGuard` can manage cleanup; a local raw `HeapId` should otherwise be presumed borrowed.
+`HeapId` does not encode whether a reference is owned or borrowed. Locally owned IDs should typically be wrapped in `Value::Ref` immediately so `defer_drop!` and `DropGuard` can manage cleanup; a local raw `HeapId` should otherwise be presumed borrowed.
 
 Owned `HeapId` fields remain the preferred representation where a structure needs the raw ID, such as `ListIterator::list`. Such fields must be documented as owned and cleaned up exactly once:
 

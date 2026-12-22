@@ -6,8 +6,8 @@ use num_bigint::BigInt;
 
 use crate::{
     bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    guard,
     heap::{HeapData, HeapReadOutput},
     truthiness::call_not,
     types::{
@@ -100,7 +100,7 @@ impl RichCompareResult {
         match self {
             Self::Value(value) => Ok(value),
             Self::Negate(value) => {
-                guard!(value, vm);
+                defer_drop!(value, vm);
                 Ok(Value::Bool(!value.py_bool_sync(vm)?))
             }
         }
@@ -182,7 +182,7 @@ impl Value {
 
     /// Truth-tests a rich comparison without an identity shortcut, releasing its owned result.
     pub(crate) fn py_richcompare_bool(&self, other: &Self, op: RichCompareOp, vm: &mut VM<'_>) -> RunResult<bool> {
-        guard!(let result = self.py_richcompare(other, op, vm)?, vm);
+        defer_drop!(let result = self.py_richcompare(other, op, vm)?, vm);
         result.py_bool_sync(vm)
     }
 

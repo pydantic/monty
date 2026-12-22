@@ -237,7 +237,7 @@ fn trait_adapter(adapter: &syn::Ident) -> syn::Result<(syn::Ident, TokenStream)>
     };
     let (pattern, guard) = match arity {
         0 => (quote!(Empty), quote!()),
-        1 => (quote!(One(other)), quote!(crate::guard!(other, vm);)),
+        1 => (quote!(One(other)), quote!(crate::defer_drop!(other, vm);)),
         2 => (quote!(Two(key, value)), quote!()),
         _ => unreachable!(),
     };

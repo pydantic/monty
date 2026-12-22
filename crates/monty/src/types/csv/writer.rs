@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     fstring::FormatFloat,
-    guard,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapRead},
     intern::StaticStrings,
     os_dispatch::{PendingEffect, PostConversionEffect},
@@ -103,8 +103,8 @@ pub(crate) fn write_method(target: &Value, vm: &mut VM<'_>) -> RunResult<Option<
 
 /// `writer.writerow(row)`: formats `row` and returns whatever the target's `write()` returns.
 pub(super) fn writerow<'h>(obj: &HeapRead<'h, CsvObject>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-    guard!(let row = args.get_one_arg("writer.writerow", vm.heap)?, vm);
-    guard!(let items = row_items(row, vm)?, vm);
+    defer_drop!(let row = args.get_one_arg("writer.writerow", vm.heap)?, vm);
+    defer_drop!(let items = row_items(row, vm)?, vm);
     write_fields(obj, items, vm)
 }
 
@@ -116,8 +116,8 @@ pub(super) fn write_fields<'h>(
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
     let (target, write, dialect) = parts(obj, vm);
-    guard!(target, vm);
-    guard!(write, vm);
+    defer_drop!(target, vm);
+    defer_drop!(write, vm);
     let terminator_chars = terminator_chars(&dialect.lineterminator);
     let mut line = StringBuilder::new(vm.heap.tracker());
     format_row(&dialect, &terminator_chars, items, &mut line, vm)?;
@@ -130,17 +130,17 @@ pub(super) fn write_fields<'h>(
 /// A file target receives all the lines in one host write, since a Rust loop cannot suspend
 /// once per row; any other target's `write()` is called synchronously as each row arrives.
 pub(super) fn writerows<'h>(obj: &HeapRead<'h, CsvObject>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-    guard!(let rows = args.get_one_arg("writer.writerows", vm.heap)?, vm);
+    defer_drop!(let rows = args.get_one_arg("writer.writerows", vm.heap)?, vm);
     let (target, write, dialect) = parts(obj, vm);
-    guard!(target, vm);
-    guard!(write, vm);
+    defer_drop!(target, vm);
+    defer_drop!(write, vm);
     let terminator_chars = terminator_chars(&dialect.lineterminator);
     if is_file(target, vm) {
         let rows: Vec<Value> = collect_owned_iterable(rows.clone_with_heap(vm.heap), vm)?;
-        guard!(rows, vm);
+        defer_drop!(rows, vm);
         let mut lines = StringBuilder::new(vm.heap.tracker());
         for row in rows {
-            guard!(let items = row_items(row, vm)?, vm);
+            defer_drop!(let items = row_items(row, vm)?, vm);
             format_row(&dialect, &terminator_chars, items, &mut lines, vm)?;
         }
         if rows.is_empty() {
@@ -150,14 +150,14 @@ pub(super) fn writerows<'h>(obj: &HeapRead<'h, CsvObject>, args: ArgValues, vm: 
             write_line(target, write, lines, vm).map(discard_write_result)
         }
     } else {
-        guard!(let iterator = rows.py_iter(vm)?.require_synchronous(vm)?, vm);
+        defer_drop!(let iterator = rows.py_iter(vm)?.require_synchronous(vm)?, vm);
         // One line buffer serves every row, so each costs a single exact-size allocation.
         let mut line = StringBuilder::new(vm.heap.tracker());
         // One view across the loop: its step count is what polls the time limit.
         let mut rows = iterator.read(vm);
         while let Some(row) = rows.py_next(vm)? {
-            guard!(row, vm);
-            guard!(let items = row_items(row, vm)?, vm);
+            defer_drop!(row, vm);
+            defer_drop!(let items = row_items(row, vm)?, vm);
             writerow_now(target, write, &dialect, &terminator_chars, items, &mut line, vm)?;
         }
         Ok(CallResult::Value(Value::None))
@@ -245,7 +245,7 @@ fn format_row(
                 )?;
             }
             _ => {
-                guard!(let text = item.py_str(vm)?, vm);
+                defer_drop!(let text = item.py_str(vm)?, vm);
                 append_field_data(
                     dialect,
                     terminator_chars,

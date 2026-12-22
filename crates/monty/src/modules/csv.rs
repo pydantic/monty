@@ -15,8 +15,8 @@ use std::mem;
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     bytecode::{CallResult, VM},
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    guard,
     heap::{DropGuard, DropWithContext},
     intern::StaticStrings,
     modules::ModuleFunctions,
@@ -210,8 +210,8 @@ impl FmtParamArgs {
 fn reader_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let args = check_positional_shape("reader", args, vm)?;
     let (csvfile, dialect, params) = FmtParamArgs::from_args(args, vm)?.into_parts();
-    guard!(csvfile, vm);
-    guard!(dialect, vm);
+    defer_drop!(csvfile, vm);
+    defer_drop!(dialect, vm);
     let dialect = Dialect::resolve(dialect.as_ref(), params, vm)?;
     let source = csvfile.py_iter(vm)?.require_synchronous(vm)?;
     Ok(CsvObject::Reader(Reader::new(source, dialect)).allocate(vm))
@@ -221,7 +221,7 @@ fn reader_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn call_writer(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let args = check_positional_shape("writer", args, vm)?;
     let (target, dialect, params) = FmtParamArgs::from_args(args, vm)?.into_parts();
-    guard!(dialect, vm);
+    defer_drop!(dialect, vm);
     let mut target_guard = DropGuard::new(target, vm);
     let (target, vm) = target_guard.as_parts_mut();
     let dialect = Dialect::resolve(dialect.as_ref(), params, vm)?;
@@ -234,7 +234,7 @@ fn call_writer(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `csv.get_dialect(name)`: one of the built-in dialects.
 fn call_get_dialect(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let GetDialectArgs { name } = GetDialectArgs::from_args(args, vm)?, vm);
+    defer_drop!(let GetDialectArgs { name } = GetDialectArgs::from_args(args, vm)?, vm);
     let dialect = name.as_str(vm).and_then(Dialect::by_name);
     dialect
         .map(|dialect| CsvObject::Dialect(dialect).allocate(vm))
@@ -260,7 +260,7 @@ struct GetDialectArgs {
 
 /// `csv.field_size_limit([new_limit])`: reports CPython's default; the limit cannot change.
 fn call_field_size_limit(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let FieldSizeLimitArgs { new_limit: limit } = FieldSizeLimitArgs::from_args(args, vm)?, vm);
+    defer_drop!(let FieldSizeLimitArgs { new_limit: limit } = FieldSizeLimitArgs::from_args(args, vm)?, vm);
     match limit {
         None => Ok(Value::Int(
             i64::try_from(FIELD_SIZE_LIMIT).expect("the limit fits an int"),
@@ -293,7 +293,7 @@ pub(crate) fn dialect_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
         skipinitialspace,
         strict,
     } = DialectArgs::from_args(args, vm)?;
-    guard!(dialect, vm);
+    defer_drop!(dialect, vm);
     let params = FmtParams {
         delimiter,
         doublequote,
@@ -412,7 +412,7 @@ struct DictWriterArgs {
 
 /// Builds a `csv.DictWriter`; the wrapped `_csv.writer` gets `f`, `dialect` and the extras.
 pub(crate) fn dict_writer_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    crate::guard_mut!(let args = DictWriterArgs::from_args(args, vm)?, vm);
+    defer_drop_mut!(let args = DictWriterArgs::from_args(args, vm)?, vm);
     materialize_fieldnames(&mut args.fieldnames, vm)?;
     let lowered = check_extrasaction(&args.extrasaction, vm)?;
     mem::replace(&mut args.extrasaction, lowered).drop_with(vm);
@@ -439,7 +439,7 @@ fn materialize_fieldnames(fieldnames: &mut Value, vm: &mut VM<'_>) -> RunResult<
     if matches!(fieldnames, Value::None) {
         return Ok(());
     }
-    guard!(let iterator = fieldnames.py_iter(vm)?.require_synchronous(vm)?, vm);
+    defer_drop!(let iterator = fieldnames.py_iter(vm)?.require_synchronous(vm)?, vm);
     if iterator.is(fieldnames) {
         let names = collect_iterable(fieldnames, vm)?;
         mem::replace(fieldnames, List::allocate(names, vm.heap)).drop_with(vm);

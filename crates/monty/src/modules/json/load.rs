@@ -12,8 +12,8 @@ use super::{JsonStringCache, fp::FileTarget};
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    guard,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
     intern::StaticStrings,
     os_dispatch::PostConversionEffect,
@@ -64,7 +64,7 @@ const JSON_RECURSION_LIMIT: usize = 200;
 /// their respective tokens. `cls`, `object_hook`, and `object_pairs_hook` are
 /// unsupported.
 pub(super) fn call_loads(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let args = JsonLoadsArgs::from_args(args, vm)?, vm);
+    defer_drop!(let args = JsonLoadsArgs::from_args(args, vm)?, vm);
     let bytes = json_input_bytes(&args.s, vm)?;
     let hooks = NumberHooks {
         float: args.parse_float.py_bool_sync(vm)?.then_some(&args.parse_float),
@@ -109,7 +109,7 @@ struct JsonLoadsArgs {
 /// loaded one parses the rest of its buffer at once. Any other object has
 /// its `read` attribute called synchronously.
 pub(super) fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let JsonLoadArgs { fp } = JsonLoadArgs::from_args(args, vm)?, vm);
+    defer_drop!(let JsonLoadArgs { fp } = JsonLoadArgs::from_args(args, vm)?, vm);
     match FileTarget::reader(fp, vm)? {
         FileTarget::OpenFile(file_id) => {
             let HeapReadOutput::OpenFile(mut file) = vm.heap.read(file_id) else {
@@ -125,7 +125,7 @@ pub(super) fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
             parse_owned(text, vm).map(CallResult::Value)
         }
         FileTarget::Method(read) => {
-            guard!(read, vm);
+            defer_drop!(read, vm);
             let text = vm.evaluate_function(read, ArgValues::Empty)?;
             parse_owned(text, vm).map(CallResult::Value)
         }
@@ -141,7 +141,7 @@ pub(crate) fn apply_json_load(file_id: HeapId, result: Value, vm: &mut VM<'_>) -
 
 /// Parses what `fp.read()` returned, releasing it afterwards.
 fn parse_owned(text: Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    guard!(text, vm);
+    defer_drop!(text, vm);
     let bytes = json_input_bytes(text, vm)?;
     parse_json_bytes(&bytes, &NumberHooks::default(), vm)
 }

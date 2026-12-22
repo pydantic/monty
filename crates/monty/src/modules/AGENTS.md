@@ -92,7 +92,7 @@ The `guarded` option implements `DropWithContext` for `NormalizeArgs`.
 The guard releases both strings if parsing the form raises.
 
 ```rust
-crate::guard!(let args = NormalizeArgs::from_args(args, vm)?, vm);
+defer_drop!(let args = NormalizeArgs::from_args(args, vm)?, vm);
 let form = NormForm::parse(args.form.as_str(vm))?;
 normalize_with(form, args.unistr.as_str(vm), vm.heap)
 ```
@@ -114,7 +114,7 @@ normalize_with(form, args.unistr.as_str(vm), vm.heap)
     (in `crate::intern`) for kwarg matching — add one, or point
     `static_string = "ExistingVariant"` at an existing one.
 - `Value`, `StrArg` and `Option<Value>` fields hold heap references. Use
-    `guard!` for shared access and `guard_mut!` to mutate fields or transfer
+    `defer_drop!` for shared access and `defer_drop_mut!` to mutate fields or transfer
     ownership with `.take()`. The caller must transfer or release the taken
     value on every path. Without a guard, ensure `drop_with` runs on every
     path for each field the handler still owns.

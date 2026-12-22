@@ -9,9 +9,9 @@ use crate::{
     builtins::Builtins,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     comparison::RichCompareOp,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::FrozenFunction,
-    guard, guard_mut,
     hash::HashValue,
     heap::{
         BorrowedHeapRead, BorrowedHeapReadMut, ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem,
@@ -281,7 +281,7 @@ impl<'h> HeapRead<'h, SetStorage> {
         let Some(other_storage) = other_storage else {
             return Ok(None);
         };
-        guard!(other_storage, vm);
+        defer_drop!(other_storage, vm);
         let other_storage = vm.heap.protect(other_storage);
         self.algebra(&other_storage, op, vm).map(Some)
     }
@@ -289,7 +289,7 @@ impl<'h> HeapRead<'h, SetStorage> {
     /// Method forms accept any iterable, whose owned snapshot must survive comparison callbacks.
     fn algebra_from_value(&self, other: Value, op: SetAlgebra, vm: &mut VM<'h>) -> RunResult<SetStorage> {
         let Set(other_storage) = Set::from_iterable_as(other, op.hash_role(), vm)?;
-        guard!(other_storage, vm);
+        defer_drop!(other_storage, vm);
         let other_storage = vm.heap.protect(other_storage);
         self.algebra(&other_storage, op, vm)
     }
@@ -299,7 +299,7 @@ impl<'h> HeapRead<'h, SetStorage> {
     /// As in CPython, union and difference then update the first result in place
     /// rather than copying it for each later argument, so `set().union(*many)` stays linear.
     fn algebra_from_values(&self, others: ArgPosIter, op: SetAlgebra, vm: &mut VM<'h>) -> RunResult<SetStorage> {
-        guard_mut!(others, vm);
+        defer_drop_mut!(others, vm);
         let first = match others.next() {
             Some(first) => self.algebra_from_value(first, op, vm)?,
             None => self.copy(vm)?,
@@ -308,10 +308,10 @@ impl<'h> HeapRead<'h, SetStorage> {
         for other in others.by_ref() {
             let (result, vm) = result_guard.as_parts_mut();
             let Set(other_storage) = Set::from_iterable_as(other, op.hash_role(), vm)?;
-            guard!(other_storage, vm);
+            defer_drop!(other_storage, vm);
             let other_storage = vm.heap.protect(other_storage);
             if matches!(op, SetAlgebra::Union | SetAlgebra::Difference) {
-                guard_mut!(let iter = other_storage.iter(vm)?, vm);
+                defer_drop_mut!(let iter = other_storage.iter(vm)?, vm);
                 while let Some((value, hash)) = iter.next_entry(vm)? {
                     if matches!(op, SetAlgebra::Union) {
                         result.add_with_hash(value.clone_with_heap(vm.heap), hash, vm)?;
@@ -334,9 +334,9 @@ impl<'h> HeapRead<'h, SetStorage> {
         } else {
             Set::from_iterable_as(other.clone_with_heap(vm), op.hash_role(), vm)?.0
         };
-        guard!(other_storage, vm);
+        defer_drop!(other_storage, vm);
 
-        guard!(let self_storage = self.copy(vm)?, vm);
+        defer_drop!(let self_storage = self.copy(vm)?, vm);
         let self_read = vm.heap.protect(self_storage);
         let other_read = vm.heap.protect(other_storage);
 
@@ -415,7 +415,7 @@ impl<'h> HeapRead<'h, SetStorage> {
         if self.get(vm.heap).len() != other.get(vm.heap).len() {
             return Ok(false);
         }
-        guard_mut!(let iter = self.iter(vm)?, vm);
+        defer_drop_mut!(let iter = self.iter(vm)?, vm);
         while let Some((elem, hash)) = iter.next_entry(vm)? {
             if !other.contains_with_hash(elem, hash, vm)? {
                 return Ok(false);
@@ -444,7 +444,7 @@ impl<'h> HeapRead<'h, SetStorage> {
 
     /// Tests containment using cached hashes, without cloning either set's storage.
     fn is_subset(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<bool> {
-        guard_mut!(let iter = self.iter(vm)?, vm);
+        defer_drop_mut!(let iter = self.iter(vm)?, vm);
         while let Some((elem, hash)) = iter.next_entry(vm)? {
             if !other.contains_with_hash(elem, hash, vm)? {
                 return Ok(false);
@@ -476,7 +476,7 @@ impl<'h> HeapRead<'h, SetStorage> {
                 // Probe the view directly: an items view may contain unhashable values
                 // without preventing a set from being its subset.
                 if matches!(op, RichCompareOp::Lt | RichCompareOp::Le) {
-                    guard_mut!(let iter = self.iter(vm)?, vm);
+                    defer_drop_mut!(let iter = self.iter(vm)?, vm);
                     while let Some(elem) = iter.next(vm)? {
                         if view.py_contains_impl(elem, vm)? != Some(true) {
                             return Ok(Some(false));
@@ -488,7 +488,7 @@ impl<'h> HeapRead<'h, SetStorage> {
                 let Some(storage) = get_storage_from_set_operand(other, vm)? else {
                     return Ok(None);
                 };
-                guard!(storage, vm);
+                defer_drop!(storage, vm);
                 self.compare_storage(&vm.heap.protect(storage), op, vm)
             }
             // drop-lint: allow Option::map_or std::result::Result<std::option::Option<bool>, exception_private::RunError> --
@@ -522,11 +522,11 @@ impl<'h> HeapRead<'h, SetStorage> {
 /// iterator itself owns the most-recently-yielded element (using
 /// [`Value::Undefined`] as the empty sentinel) and drops the previous
 /// element at the start of each `next` call, so call sites do **not** need
-/// a per-item `guard!`.
+/// a per-item `defer_drop!`.
 ///
 /// **Recursion guard.** Acquires a [`RecursionToken`] at construction and
 /// releases it via [`DropWithContext`]. The iterator MUST be wrapped in
-/// [`guard_mut!`] so the token (and any in-flight element) is released
+/// [`defer_drop_mut!`] so the token (and any in-flight element) is released
 /// on every exit path — set iteration usually feeds into `py_eq` /
 /// `py_hash` / membership checks which recurse on cyclic structures (e.g.
 /// frozensets of frozensets).
@@ -617,7 +617,7 @@ impl<'h> HeapRead<'h, SetStorage> {
         let mut result_guard = DropGuard::new(self.copy(vm)?, vm);
         {
             let (result, vm) = result_guard.as_parts_mut();
-            guard_mut!(let iter = other.iter(vm)?, vm);
+            defer_drop_mut!(let iter = other.iter(vm)?, vm);
             while let Some((value, hash)) = iter.next_entry(vm)? {
                 let value = value.clone_with_heap(vm.heap);
                 result.add_with_hash(value, hash, vm)?;
@@ -640,7 +640,7 @@ impl<'h> HeapRead<'h, SetStorage> {
                 (other, self)
             };
 
-            guard_mut!(let iter = smaller.iter(vm)?, vm);
+            defer_drop_mut!(let iter = smaller.iter(vm)?, vm);
             while let Some((value, hash)) = iter.next_entry(vm)? {
                 if larger.contains_with_hash(value, hash, vm)? {
                     let value = value.clone_with_heap(vm.heap);
@@ -656,7 +656,7 @@ impl<'h> HeapRead<'h, SetStorage> {
         let mut result_guard = DropGuard::new(SetStorage::new(), vm);
         {
             let (result, vm) = result_guard.as_parts_mut();
-            guard_mut!(let iter = self.iter(vm)?, vm);
+            defer_drop_mut!(let iter = self.iter(vm)?, vm);
             while let Some((value, hash)) = iter.next_entry(vm)? {
                 if !other.contains_with_hash(value, hash, vm)? {
                     let value = value.clone_with_heap(vm.heap);
@@ -674,7 +674,7 @@ impl<'h> HeapRead<'h, SetStorage> {
             let (result, vm) = result_guard.as_parts_mut();
 
             // Add elements in self but not in other
-            guard_mut!(let iter = self.iter(vm)?, vm);
+            defer_drop_mut!(let iter = self.iter(vm)?, vm);
             while let Some((value, hash)) = iter.next_entry(vm)? {
                 if !other.contains_with_hash(value, hash, vm)? {
                     let value = value.clone_with_heap(vm.heap);
@@ -686,7 +686,7 @@ impl<'h> HeapRead<'h, SetStorage> {
             let (result, vm) = result_guard.as_parts_mut();
 
             // Add elements in other but not in self
-            guard_mut!(let iter = other.iter(vm)?, vm);
+            defer_drop_mut!(let iter = other.iter(vm)?, vm);
             while let Some((value, hash)) = iter.next_entry(vm)? {
                 if !self.contains_with_hash(value, hash, vm)? {
                     let value = value.clone_with_heap(vm.heap);
@@ -728,7 +728,7 @@ impl<'h> HeapRead<'h, SetStorage> {
         // copies to a list first, so a user `__repr__` mutating the set
         // mid-format changes nothing (and can't invalidate indices here).
         vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
-        guard_mut!(let items = Vec::with_capacity(len), vm);
+        defer_drop_mut!(let items = Vec::with_capacity(len), vm);
         // One borrow for the whole snapshot, so no user code can run under it.
         for (i, value) in self.get(vm.heap).iter().enumerate() {
             // The whole snapshot runs before `repr_items_fmt` reaches its first
@@ -924,7 +924,7 @@ impl Set {
         }
 
         let (iterable, vm) = guard.into_parts();
-        guard!(let iterator = iterable.into_py_iter(vm)?.require_synchronous(vm)?, vm);
+        defer_drop!(let iterator = iterable.into_py_iter(vm)?.require_synchronous(vm)?, vm);
         let mut iterator = iterator.read(vm);
         let hint = iterator.iter_size_hint(vm);
         let capacity = checked_preallocation_hint(hint, mem::size_of::<SetEntry>(), vm.heap.tracker())?;
@@ -1000,7 +1000,7 @@ impl<'h> HeapObjectRead<'h, Set> {
             old.drop_with(vm);
         } else {
             // These operators mutate incrementally, retaining earlier updates if a comparison raises.
-            guard_mut!(let iter = storage.iter(vm)?, vm);
+            defer_drop_mut!(let iter = storage.iter(vm)?, vm);
             while let Some((value, hash)) = iter.next_entry(vm)? {
                 let removed =
                     !matches!(op, SetAlgebra::Union) && self.storage_mut().remove_with_hash(value, hash, vm)?;
@@ -1031,7 +1031,7 @@ impl<'h> HeapObjectRead<'h, Set> {
         let Some(storage) = copy_storage_from_set(other, vm)? else {
             return Ok(false);
         };
-        guard!(storage, vm);
+        defer_drop!(storage, vm);
         // Equality callbacks may clear the source and collect cycles; keep snapshot members rooted.
         let storage = vm.heap.protect(storage);
         self.inplace_algebra_storage(&storage, op, vm)?;
@@ -1047,10 +1047,10 @@ impl<'h> HeapObjectRead<'h, Set> {
         }
 
         let (other, vm) = guard.into_parts();
-        guard!(let iter = other.into_py_iter(vm)?.require_synchronous(vm)?, vm);
+        defer_drop!(let iter = other.into_py_iter(vm)?.require_synchronous(vm)?, vm);
         let mut iter = iter.read(vm);
         while let Some(item) = iter.py_next(vm)? {
-            guard!(item, vm);
+            defer_drop!(item, vm);
             // Unlike `discard`, CPython's difference does not look up a `set` item as a `frozenset`.
             let hash = set_element_hash(item, vm)?;
             self.storage_mut().remove_with_hash(item, hash, vm)?;
@@ -1068,7 +1068,7 @@ impl<'h> HeapObjectRead<'h, Set> {
 
         let (other, vm) = guard.into_parts();
         let Set(storage) = Set::from_iterable(other, vm)?;
-        guard!(storage, vm);
+        defer_drop!(storage, vm);
         let storage = vm.heap.protect(storage);
         self.inplace_algebra_storage(&storage, SetAlgebra::SymmetricDifference, vm)
     }
@@ -1147,7 +1147,7 @@ impl<'h> HeapReadMut<'h, Set> {
     /// over the `Vec` would leak them. The guard on the source iterator settles
     /// whatever the loop did not reach.
     fn extend_from_entries(&self, entries: Vec<SetEntry>, vm: &mut VM<'h>) -> RunResult<()> {
-        guard_mut!(let entries = entries.into_iter(), vm);
+        defer_drop_mut!(let entries = entries.into_iter(), vm);
         loop {
             let Some(entry) = entries.next() else {
                 return Ok(());
@@ -1847,7 +1847,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, FrozenSet> {
     fn py_deep_copy(&self, _source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
         let len = self.get(vm.heap).len();
         vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
-        guard_mut!(let members = Vec::with_capacity(len), vm);
+        defer_drop_mut!(let members = Vec::with_capacity(len), vm);
         self.get(vm.heap).storage().clone_members_into(members, vm.heap)?;
         let mut guard = DropGuard::new(Set::new(), vm);
         for (index, member) in members.iter().enumerate() {
@@ -1873,7 +1873,7 @@ impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
-        guard!(let value = args.get_one_arg("frozenset.__contains__", vm.heap)?, vm);
+        defer_drop!(let value = args.get_one_arg("frozenset.__contains__", vm.heap)?, vm);
         Ok(Value::Bool(this.contains(value, vm)?))
     }
 
@@ -1917,7 +1917,7 @@ impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
 
     #[pymethod(Issubset)]
     fn issubset<'h>(this: &mut HeapObjectRead<'h, FrozenSet>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        guard!(let other = args.get_one_arg("frozenset.issubset", vm.heap)?, vm);
+        defer_drop!(let other = args.get_one_arg("frozenset.issubset", vm.heap)?, vm);
         Ok(Value::Bool(this.storage().comparison_op(
             other,
             SetComparison::Subset,
@@ -1927,7 +1927,7 @@ impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
 
     #[pymethod(Issuperset)]
     fn issuperset<'h>(this: &mut HeapObjectRead<'h, FrozenSet>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        guard!(let other = args.get_one_arg("frozenset.issuperset", vm.heap)?, vm);
+        defer_drop!(let other = args.get_one_arg("frozenset.issuperset", vm.heap)?, vm);
         Ok(Value::Bool(this.storage().comparison_op(
             other,
             SetComparison::Superset,
@@ -1937,7 +1937,7 @@ impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
 
     #[pymethod(Isdisjoint)]
     fn isdisjoint<'h>(this: &mut HeapObjectRead<'h, FrozenSet>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        guard!(let other = args.get_one_arg("frozenset.isdisjoint", vm.heap)?, vm);
+        defer_drop!(let other = args.get_one_arg("frozenset.isdisjoint", vm.heap)?, vm);
         Ok(Value::Bool(this.storage().comparison_op(
             other,
             SetComparison::Disjoint,
@@ -1954,7 +1954,7 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
 
     #[pymethod(DunderContains)]
     fn __contains__<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        guard!(let value = args.get_one_arg("set.__contains__", vm.heap)?, vm);
+        defer_drop!(let value = args.get_one_arg("set.__contains__", vm.heap)?, vm);
         Ok(Value::Bool(this.contains(value, vm)?))
     }
 
@@ -1967,14 +1967,14 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
 
     #[pymethod(Remove)]
     fn remove<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        guard!(let value = args.get_one_arg("set.remove", vm.heap)?, vm);
+        defer_drop!(let value = args.get_one_arg("set.remove", vm.heap)?, vm);
         this.remove(value, vm)?;
         Ok(Value::None)
     }
 
     #[pymethod(Discard)]
     fn discard<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        guard!(let value = args.get_one_arg("set.discard", vm.heap)?, vm);
+        defer_drop!(let value = args.get_one_arg("set.discard", vm.heap)?, vm);
         this.discard(value, vm)?;
         Ok(Value::None)
     }
@@ -2002,7 +2002,7 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
 
     #[pymethod(Update)]
     fn update<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        guard_mut!(let others = args.into_pos_only("set.update", vm.heap)?, vm);
+        defer_drop_mut!(let others = args.into_pos_only("set.update", vm.heap)?, vm);
         for other in others.by_ref() {
             this.hr_update(other, vm)?;
         }
@@ -2039,7 +2039,7 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
 
     #[pymethod(Issubset)]
     fn issubset<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        guard!(let other = args.get_one_arg("set.issubset", vm.heap)?, vm);
+        defer_drop!(let other = args.get_one_arg("set.issubset", vm.heap)?, vm);
         Ok(Value::Bool(this.storage().comparison_op(
             other,
             SetComparison::Subset,
@@ -2049,7 +2049,7 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
 
     #[pymethod(Issuperset)]
     fn issuperset<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        guard!(let other = args.get_one_arg("set.issuperset", vm.heap)?, vm);
+        defer_drop!(let other = args.get_one_arg("set.issuperset", vm.heap)?, vm);
         Ok(Value::Bool(this.storage().comparison_op(
             other,
             SetComparison::Superset,
@@ -2059,7 +2059,7 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
 
     #[pymethod(Isdisjoint)]
     fn isdisjoint<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        guard!(let other = args.get_one_arg("set.isdisjoint", vm.heap)?, vm);
+        defer_drop!(let other = args.get_one_arg("set.isdisjoint", vm.heap)?, vm);
         Ok(Value::Bool(this.storage().comparison_op(
             other,
             SetComparison::Disjoint,
@@ -2070,7 +2070,7 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
     /// Removes all elements found in each positional iterable.
     #[pymethod(DifferenceUpdate)]
     fn difference_update<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        guard_mut!(let others = args.into_pos_only("set.difference_update", vm.heap)?, vm);
+        defer_drop_mut!(let others = args.into_pos_only("set.difference_update", vm.heap)?, vm);
         for other in others {
             this.difference_update_one(other, vm)?;
         }
@@ -2084,7 +2084,7 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
-        guard_mut!(let others = args.into_pos_only("set.intersection_update", vm.heap)?, vm);
+        defer_drop_mut!(let others = args.into_pos_only("set.intersection_update", vm.heap)?, vm);
         // With no operands there is nothing to intersect, so skip copying the receiver.
         if others.len() == 0 {
             return Ok(Value::None);

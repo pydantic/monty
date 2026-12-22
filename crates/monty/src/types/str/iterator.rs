@@ -144,7 +144,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        guard,
+        defer_drop,
         heap::TrackedHeap,
         identity::Identity,
         intern::CompileInterns,
@@ -165,27 +165,27 @@ mod tests {
 
         program.with_test_vm(&mut heap, &mut tables, |vm| {
             for (text, id) in texts.into_iter().zip(ids) {
-                guard!(let source = allocate_string_on_heap(text, vm.heap), vm);
+                defer_drop!(let source = allocate_string_on_heap(text, vm.heap), vm);
                 let source_id = source.ref_id().unwrap();
                 let iterators = vec![
                     StringIterator::from_intern(id, vm),
                     StringIterator::from_inline(InlineStr::new(text).unwrap(), vm),
                     StringIterator::from_heap(source_id, text.is_ascii(), vm),
                 ];
-                guard!(iterators, vm);
+                defer_drop!(iterators, vm);
 
                 for iterator in iterators {
                     let mut read = vm.heap.read_as::<StringIterator>(iterator.ref_id().unwrap()).unwrap();
                     assert!(read.py_is_iterable(vm));
                     assert_eq!(read.py_len_impl_sync(vm).unwrap(), None);
                     assert_eq!(read.py_eq_impl(&Value::None, vm).unwrap(), None);
-                    guard!(let same = read.py_iter(vm).unwrap().require_synchronous(vm).unwrap(), vm);
+                    defer_drop!(let same = read.py_iter(vm).unwrap().require_synchronous(vm).unwrap(), vm);
                     assert!(Identity::new(same) == Identity::new(iterator));
 
                     let mut remaining = text.chars().count();
                     assert_eq!(read.get(vm.heap).size_hint(vm), remaining);
                     for expected in text.chars() {
-                        guard!(let item = read.py_next(vm).unwrap().unwrap().require_synchronous(vm).unwrap(), vm);
+                        defer_drop!(let item = read.py_next(vm).unwrap().unwrap().require_synchronous(vm).unwrap(), vm);
                         assert_eq!(item.as_str(vm).unwrap(), expected.to_string());
                         remaining -= 1;
                         assert_eq!(read.get(vm.heap).size_hint(vm), remaining);

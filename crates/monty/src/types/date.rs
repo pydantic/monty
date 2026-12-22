@@ -25,8 +25,8 @@ use crate::{
     args::{ArgValues, CInt, FromArgs, StrArg},
     bytecode::{CallResult, VM},
     comparison::RichCompareOp,
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    guard,
     hash::HashValue,
     heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
     intern::{Interns, StaticStrings},
@@ -219,7 +219,7 @@ pub(crate) fn isocalendar_value(date: Date, vm: &mut VM<'_>) -> Value {
 
 /// Constructor for `date(year, month, day)`.
 pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let DateInitArgs { year, month, day } = DateInitArgs::from_args(args, vm)?, vm);
+    defer_drop!(let DateInitArgs { year, month, day } = DateInitArgs::from_args(args, vm)?, vm);
     let date = from_ymd(c_int(year, vm)?, c_int(month, vm)?, c_int(day, vm)?)?;
     Ok(Value::allocate(date, vm.heap))
 }
@@ -655,7 +655,7 @@ fn call_datetime_descriptor<'h>(
         Some(StaticStrings::Toordinal) => return ordinal_value(date, args, vm).map(CallResult::Value),
         _ => {}
     }
-    guard!(let receiver = Value::allocate(date, vm.heap), vm);
+    defer_drop!(let receiver = Value::allocate(date, vm.heap), vm);
     let result = call(&mut receiver.py_value(vm), args, vm)?;
     if name != Some(StaticStrings::Replace) {
         return Ok(result);
@@ -701,7 +701,7 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
     #[pymethod(Strftime)]
     fn strftime<'h>(value: &mut HeapObjectRead<'h, Date>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let date = *value.get(vm.heap);
-        guard!(let StrftimeArgs { format } = StrftimeArgs::from_args(args, vm)?, vm);
+        defer_drop!(let StrftimeArgs { format } = StrftimeArgs::from_args(args, vm)?, vm);
         let formatted = format_date_strftime(date, format.as_str(vm), vm.heap.tracker())?;
         Ok(Value::from_str(formatted, vm.heap))
     }
@@ -829,7 +829,7 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
         let value = args
             .reject_kwargs("date.fromtimestamp", vm.heap)?
             .get_one_arg("date.fromtimestamp", vm.heap)?;
-        guard!(value, vm);
+        defer_drop!(value, vm);
         let (seconds, micros) = datetime::timestamp_parts(value, datetime::TimestampRounding::Floor, vm)?
             .ok_or_else(|| ExcType::type_error_not_real_number(&value.py_type_name(vm)))?;
         let offset = datetime::timestamp_zone(seconds, micros, &vm.env.os_policy.timezone).offset_seconds;
@@ -855,7 +855,7 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
 
 /// Reads the single positional ordinal accepted by `date` and `datetime`.
 pub(crate) fn ordinal(args: ArgValues, name: &str, vm: &mut VM<'_>) -> RunResult<i32> {
-    guard!(let value = args.reject_kwargs(name, vm.heap)?.get_one_arg(name, vm.heap)?, vm);
+    defer_drop!(let value = args.reject_kwargs(name, vm.heap)?.get_one_arg(name, vm.heap)?, vm);
     c_int(value, vm)
 }
 

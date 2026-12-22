@@ -16,9 +16,9 @@ use crate::{
     builtins::Builtins,
     bytecode::{CallResult, VM},
     comparison::{Number, RichCompareOp},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     fstring::FormatFloat,
-    guard,
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, Heap, HeapId, HeapObjectRead, HeapReadOutput, HeapReader},
     heap_data::heap_payloads,
@@ -316,7 +316,7 @@ impl<'h> PyValue<'h> {
         let Some(count) = count else {
             return Ok(None);
         };
-        guard!(count, vm);
+        defer_drop!(count, vm);
 
         // Check overflow before clamping: even an oversized negative count must raise.
         let count = count.as_int_with_overflow(vm, || ExcType::overflow_index_sized_int().into())?;
@@ -403,12 +403,12 @@ impl<'h> PyValue<'h> {
             Self::NativeMethod(method) => Ok(write!(f, "<method '{}' of '{}' objects>", vm.interns.get_str(method.name), method.owner.name())?),
             Self::ModuleFunction(function) => {
                 let py_id = self.py_identity().into_value(vm.heap);
-                guard!(py_id, vm);
+                defer_drop!(py_id, vm);
                 Ok(function.py_repr_fmt(f, PythonIdDisplay::new(py_id, vm.heap))?)
             }
             Self::DefFunction(id) => {
                 let py_id = self.py_identity().into_value(vm.heap);
-                guard!(py_id, vm);
+                defer_drop!(py_id, vm);
                 Ok(vm.interns
                     .get_function(*id)
                     .py_repr_fmt(f, vm.interns, PythonIdDisplay::new(py_id, vm.heap))?)
@@ -1032,8 +1032,8 @@ mod tests {
     use super::*;
     use crate::{
         builtins::BuiltinsFunctions,
+        defer_drop_mut,
         exception_private::ExceptionValue,
-        guard_mut,
         heap::{DropGuard, HeapData, TrackedHeap},
         heap_data::CellValue,
         intern::{BytesId, CompileInterns, LongIntId, StringId},
@@ -1104,7 +1104,7 @@ mod tests {
                 Value::InternBytes(ids.bytes),
                 Bytes::allocate(b"a\0\xff".to_vec(), vm.heap),
             ];
-            guard!(values, vm);
+            defer_drop!(values, vm);
             for value in values {
                 let expected = value.py_hash(vm).unwrap();
                 assert_eq!(value.py_value(vm).py_hash(vm).unwrap(), expected);
@@ -1116,11 +1116,11 @@ mod tests {
     fn identity_and_unsupported_hash_protocols_survive_conversion() {
         with_vm(|vm, _| {
             let cell_id = vm.heap.allocate(HeapData::Cell(CellValue(Value::None)));
-            guard!(let cell = Value::Ref(cell_id), vm);
+            defer_drop!(let cell = Value::Ref(cell_id), vm);
             assert_eq!(cell.py_value(vm).py_hash(vm).unwrap(), Some(identity_hash(cell_id)));
 
             let exception = ExceptionValue::allocate(SimpleException::new(ExcType::ValueError, None), vm.heap);
-            guard!(exception, vm);
+            defer_drop!(exception, vm);
             assert_eq!(exception.py_value(vm).py_hash(vm).unwrap(), None);
         });
     }
@@ -1129,7 +1129,7 @@ mod tests {
     fn native_method_descriptor_preserves_its_value_semantics() {
         with_vm(|vm, _| {
             let name = PyStr::Interned(vm.interns.intern_static(StaticStrings::Append));
-            guard!(let descriptor = Type::List.class_getattr(&name, vm).unwrap(), vm);
+            defer_drop!(let descriptor = Type::List.class_getattr(&name, vm).unwrap(), vm);
             let view = descriptor.py_value(vm);
             assert_eq!(view.py_type(vm), Type::MethodDescriptor);
             assert_eq!(descriptor.py_type_heap(vm.heap), Type::MethodDescriptor);
@@ -1169,7 +1169,7 @@ mod tests {
                 Value::InternBytes(ids.bytes),
                 Bytes::allocate(b"a\0\xff".to_vec(), vm.heap),
             ];
-            guard_mut!(values, vm);
+            defer_drop_mut!(values, vm);
             while let Some(value) = values.pop() {
                 let mut owner = DropGuard::new(value, vm);
                 let (value, vm) = owner.as_parts_mut();
@@ -1193,12 +1193,12 @@ mod tests {
                 drop(view);
                 let (value, vm) = owner.into_parts();
                 value.drop_with(vm);
-                guard_mut!(iterator, vm);
+                defer_drop_mut!(iterator, vm);
                 assert_eq!(iterator.py_type(vm), iterator_type);
                 assert!(iterator.py_is_iterator(vm));
                 let mut actual = Vec::new();
                 while let Some(item) = iterator.read(vm).py_next(vm).unwrap() {
-                    guard!(item, vm);
+                    defer_drop!(item, vm);
                     actual.push(if bytes {
                         let Value::Int(byte) = item else {
                             panic!("bytes must yield integers")
@@ -1218,8 +1218,8 @@ mod tests {
         with_vm(|vm, _| {
             let payload_id = vm.heap.allocate(HeapData::List(List::new(Vec::new())));
             {
-                guard!(let payload = Value::Ref(payload_id), vm);
-                guard!(let subjects = vec![Value::None, Value::InlineString(InlineStr::new("text").unwrap())], vm);
+                defer_drop!(let payload = Value::Ref(payload_id), vm);
+                defer_drop!(let subjects = vec![Value::None, Value::InlineString(InlineStr::new("text").unwrap())], vm);
                 let name = PyStr::Inline(InlineStr::new("missing").unwrap());
                 for subject in subjects {
                     let mut view = subject.py_value(vm);

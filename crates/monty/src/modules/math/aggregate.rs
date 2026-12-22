@@ -12,8 +12,8 @@ use super::value_to_float;
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
+    defer_drop,
     exception_private::{ExcType, RunResult, SimpleException},
-    guard,
     heap::{DropGuard, DropWithContext},
     types::{PyTrait, Type, iter::collect_iterable},
     value::Value,
@@ -30,7 +30,7 @@ struct HypotArgs {
 /// Computes a norm without overflowing intermediate squares.
 pub(super) fn hypot(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let args = args.reject_kwargs("math.hypot", vm.heap)?;
-    guard!(let HypotArgs { coordinates } = HypotArgs::from_args(args, vm)?, vm);
+    defer_drop!(let HypotArgs { coordinates } = HypotArgs::from_args(args, vm)?, vm);
     let mut values = coordinates
         .iter()
         .map(|value| value_to_float(value, vm).map(f64::abs))
@@ -50,9 +50,9 @@ struct DistArgs {
 
 /// Collects both points before checking dimensions and converting coordinates.
 pub(super) fn dist(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let DistArgs { p, q } = DistArgs::from_args(args, vm)?, vm);
-    guard!(let p = collect_iterable(p, vm)?, vm);
-    guard!(let q = collect_iterable(q, vm)?, vm);
+    defer_drop!(let DistArgs { p, q } = DistArgs::from_args(args, vm)?, vm);
+    defer_drop!(let p = collect_iterable(p, vm)?, vm);
+    defer_drop!(let q = collect_iterable(q, vm)?, vm);
     if p.len() != q.len() {
         return Err(SimpleException::new_msg(
             ExcType::ValueError,
@@ -134,13 +134,13 @@ fn two_product(a: f64, b: f64) -> (f64, f64) {
 pub(crate) fn fsum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let args = args.reject_kwargs("math.fsum", vm.heap)?;
     let iterable = args.get_one_arg("math.fsum", vm.heap)?;
-    guard!(let iterator = iterable.into_py_iter(vm)?.require_synchronous(vm)?, vm);
+    defer_drop!(let iterator = iterable.into_py_iter(vm)?.require_synchronous(vm)?, vm);
     let mut iterator = iterator.read(vm);
     let mut partials = SmallVec::<[f64; 32]>::new();
     let mut special_sum = 0.0;
     let mut inf_sum = 0.0;
     while let Some(item) = iterator.py_next(vm)? {
-        guard!(item, vm);
+        defer_drop!(item, vm);
         let original = value_to_float(item, vm)?;
         let mut x = original;
         let mut retained = 0;
@@ -228,10 +228,10 @@ pub(super) fn prod(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let mut result = DropGuard::new(start, vm);
     {
         let (total, vm) = result.as_parts_mut();
-        guard!(let iterator = iterable.into_py_iter(vm)?.require_synchronous(vm)?, vm);
+        defer_drop!(let iterator = iterable.into_py_iter(vm)?.require_synchronous(vm)?, vm);
         let mut iterator = iterator.read(vm);
         while let Some(item) = iterator.py_next(vm)? {
-            guard!(item, vm);
+            defer_drop!(item, vm);
             let next = multiply(total, item, vm)?;
             mem::replace(total, next).drop_with(vm);
         }
@@ -283,9 +283,9 @@ struct SumprodArgs {
 
 /// Uses exact integer arithmetic and compensated float products before generic arithmetic.
 pub(crate) fn sumprod(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let SumprodArgs { p, q } = SumprodArgs::from_args(args, vm)?, vm);
-    guard!(let p = p.py_iter(vm)?.require_synchronous(vm)?, vm);
-    guard!(let q = q.py_iter(vm)?.require_synchronous(vm)?, vm);
+    defer_drop!(let SumprodArgs { p, q } = SumprodArgs::from_args(args, vm)?, vm);
+    defer_drop!(let p = p.py_iter(vm)?.require_synchronous(vm)?, vm);
+    defer_drop!(let q = q.py_iter(vm)?.require_synchronous(vm)?, vm);
     let mut p = p.read(vm);
     let mut q = q.read(vm);
     let mut result = DropGuard::new(Value::Int(0), vm);
@@ -294,8 +294,8 @@ pub(crate) fn sumprod(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let mut float_total = Some(Triple::default());
     let mut float_used = false;
     loop {
-        guard!(let a = p.py_next(vm)?, vm);
-        guard!(let b = q.py_next(vm)?, vm);
+        defer_drop!(let a = p.py_next(vm)?, vm);
+        defer_drop!(let b = q.py_next(vm)?, vm);
         if a.is_some() != b.is_some() {
             return Err(SimpleException::new_msg(ExcType::ValueError, "Inputs are not the same length").into());
         }
@@ -333,7 +333,7 @@ pub(crate) fn sumprod(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             }
         }
         if let Some((a, b)) = pair {
-            guard!(let product = multiply(a, b, vm)?, vm);
+            defer_drop!(let product = multiply(a, b, vm)?, vm);
             let next = add(total, product, vm)?;
             mem::replace(total, next).drop_with(vm);
         } else {
@@ -387,7 +387,7 @@ struct MathFmaArgs {
 
 /// Performs one rounding and raises CPython's errors for invalid operations and overflow.
 pub(super) fn fma(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let MathFmaArgs { x, y, z } = MathFmaArgs::from_args(args, vm)?, vm);
+    defer_drop!(let MathFmaArgs { x, y, z } = MathFmaArgs::from_args(args, vm)?, vm);
     let x = value_to_float(x, vm)?;
     let y = value_to_float(y, vm)?;
     let z = value_to_float(z, vm)?;

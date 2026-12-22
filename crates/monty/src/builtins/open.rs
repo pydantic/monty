@@ -15,8 +15,8 @@ use monty_types::{MontyPath, OpenCallArgs, OsFunctionCall};
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
     bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    guard,
     os_dispatch::{PostConversionEffect, value_as_path_str},
     py_value::PyValue,
     types::{
@@ -32,7 +32,7 @@ use crate::{
 /// The resume effect preserves the supplied filename for `.name` and `repr()`;
 /// subsequent I/O uses the handle's path, independent of later directory changes.
 pub(crate) fn builtin_open(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let args = OpenArgs::from_args(args, vm)?, vm);
+    defer_drop!(let args = OpenArgs::from_args(args, vm)?, vm);
 
     // Reject non-default values for ignored kwargs so caller code can't
     // silently rely on (e.g.) `buffering=0` semantics Monty doesn't model.

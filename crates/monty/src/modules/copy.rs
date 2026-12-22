@@ -12,8 +12,8 @@ use crate::{
     args::{ArgValues, FromArgs},
     builtins::object::Object,
     bytecode::VM,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    guard, guard_mut,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
     modules::ModuleFunctions,
@@ -68,7 +68,7 @@ struct CopyArgs {
 
 /// `copy.copy(x)`: a new object holding the *same* items as `x`.
 fn call_copy(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard!(let CopyArgs { x } = CopyArgs::from_args(args, vm)?, vm);
+    defer_drop!(let CopyArgs { x } = CopyArgs::from_args(args, vm)?, vm);
     shallow_copy(x, vm)
 }
 
@@ -83,8 +83,8 @@ struct DeepcopyArgs {
 
 /// `copy.deepcopy(x, memo=None)`: rebuilds `x` and everything it holds.
 fn call_deepcopy(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard_mut!(let args = DeepcopyArgs::from_args(args, vm)?, vm);
-    guard_mut!(let memo = Memo::new(args.memo.take(), vm)?, vm);
+    defer_drop_mut!(let args = DeepcopyArgs::from_args(args, vm)?, vm);
+    defer_drop_mut!(let memo = Memo::new(args.memo.take(), vm)?, vm);
     deep_copy(&args.x, memo, vm)
 }
 
@@ -539,7 +539,7 @@ impl Memo {
 
     /// Returns the copy this pass already made for `source`, if any.
     pub(crate) fn get(&self, source: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-        guard!(let key = source.id().into_value(vm.heap), vm);
+        defer_drop!(let key = source.id().into_value(vm.heap), vm);
         let HeapReadOutput::Dict(dict) = vm.heap.read(self.dict_id()) else {
             unreachable!("memo is a dict")
         };
@@ -661,7 +661,7 @@ fn attrs<'a>(id: HeapId, vm: &'a VM<'_>) -> &'a Dict {
 /// *before* each pair is taken from the iterator, so a timeout leaves every
 /// remaining pair inside the guard; pulling first would strand the one in hand.
 fn insert_pairs(dict_id: HeapId, pairs: Vec<(Value, Value)>, vm: &mut VM<'_>) -> RunResult<()> {
-    guard_mut!(let pairs = pairs.into_iter(), vm);
+    defer_drop_mut!(let pairs = pairs.into_iter(), vm);
     for index in 0.. {
         vm.heap.tracker().check_time_every(index)?;
         let Some((key, value)) = pairs.next() else {
@@ -682,7 +682,7 @@ fn insert_pairs(dict_id: HeapId, pairs: Vec<(Value, Value)>, vm: &mut VM<'_>) ->
 /// `setattr` as [`deep_copy_attrs`] does. Guarded, and polled before the pull,
 /// for the reasons [`insert_pairs`] is.
 fn insert_attrs(id: HeapId, pairs: Vec<(Value, Value)>, vm: &mut VM<'_>) -> RunResult<()> {
-    guard_mut!(let pairs = pairs.into_iter(), vm);
+    defer_drop_mut!(let pairs = pairs.into_iter(), vm);
     for index in 0.. {
         vm.heap.tracker().check_time_every(index)?;
         let Some((key, value)) = pairs.next() else {

@@ -9,8 +9,8 @@
 
 use super::{CallResult, VM};
 use crate::{
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    guard,
     py_value::PyValue,
     types::PyTrait,
     value::Value,
@@ -53,7 +53,7 @@ impl VM<'_> {
         // Drop the ctx reference on every exit path of this function — whether
         // py_exit returns a value, yields, or errors. This matches the ref-count
         // balance from BeforeWith's push.
-        guard!(ctx, this);
+        defer_drop!(ctx, this);
         PyValue::from_heap(ctx_id, this.heap).py_exit(this, None)
     }
 

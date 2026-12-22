@@ -2,10 +2,12 @@ use monty_types::ResourceTracker;
 use num_bigint::BigInt;
 
 use super::*;
+#[cfg(feature = "ref-count-return")]
+use crate::defer_drop_mut;
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     bytecode::VM,
-    guard,
+    defer_drop,
     heap::{HeapData, TrackedHeap},
     intern::{CompileInterns, Interns},
     py_attrs::AttrDef,
@@ -24,7 +26,7 @@ fn with_test_vm<R>(f: impl for<'h> FnOnce(&mut VM<'h>) -> R) -> R {
 #[test]
 fn native_attr_lookup_borrows_heap_strings() {
     with_test_vm(|vm| {
-        guard!(let name = Value::from_str("symmetric_difference", vm.heap), vm);
+        defer_drop!(let name = Value::from_str("symmetric_difference", vm.heap), vm);
         let attr = PyStr::from_value(name, vm).unwrap();
         assert!(matches!(
             Type::Set.lookup_attr(&attr, vm),
@@ -45,7 +47,7 @@ struct HeapKeywordArgs {
 #[test]
 fn positional_only_name_retains_heap_keyword_identity() {
     with_test_vm(|vm| {
-        guard!(let key = Value::from_str("as_integer_ratio", vm.heap), vm);
+        defer_drop!(let key = Value::from_str("as_integer_ratio", vm.heap), vm);
         let key_id = key.ref_id().unwrap();
         let args = ArgValues::from_parts(
             vec![Value::Int(1)],
@@ -55,7 +57,7 @@ fn positional_only_name_retains_heap_keyword_identity() {
             as_integer_ratio,
             kwargs,
         } = HeapKeywordArgs::from_args(args, vm).unwrap();
-        guard!(let parsed = (as_integer_ratio, kwargs), vm);
+        defer_drop!(let parsed = (as_integer_ratio, kwargs), vm);
         assert!(matches!(parsed.0, Value::Int(1)));
         let KwargsValues::Pairs(pairs) = &parsed.1 else {
             panic!("expected retained keyword pairs")
@@ -79,14 +81,14 @@ fn nested_guards_release_values_in_reverse_order() {
     with_test_vm(|vm| {
         let item = Value::from_str("as_integer_ratio", vm.heap);
         let id = item.ref_id().unwrap();
-        guard!(item, vm);
+        defer_drop!(item, vm);
         {
             let input = ArgValues::One(item.clone_with_heap(vm.heap));
-            crate::guard!(let args = ItemArgs::from_args(input, vm, "get_item").unwrap(), vm);
+            defer_drop!(let args = ItemArgs::from_args(input, vm, "get_item").unwrap(), vm);
             assert_eq!(args.item.ref_id(), Some(id));
             {
                 let input = (args.item.clone_with_heap(vm.heap), Some(Value::Int(42)));
-                crate::guard_mut!(let (key, default) = input, vm);
+                defer_drop_mut!(let (key, default) = input, vm);
                 assert_eq!(key.ref_id(), Some(id));
                 assert_eq!(vm.heap.get_refcount(id), 3);
                 default.take().drop_with(vm);
@@ -101,7 +103,7 @@ fn nested_guards_release_values_in_reverse_order() {
 #[test]
 fn bound_args_release_remaining_fields_on_error() {
     fn fail(args: ArgValues, vm: &mut VM<'_>, taken: &mut Value) -> RunResult<()> {
-        crate::guard_mut!(let args = HeapKeywordArgs::from_args(args, vm)?, vm);
+        defer_drop_mut!(let args = HeapKeywordArgs::from_args(args, vm)?, vm);
         *taken = args.as_integer_ratio.take();
         Err(ExcType::value_error("handler failed"))
     }
@@ -115,7 +117,7 @@ fn bound_args_release_remaining_fields_on_error() {
         );
         let mut taken = Value::Undefined;
         let result = fail(args, vm, &mut taken);
-        guard!(taken, vm);
+        defer_drop!(taken, vm);
         assert!(result.is_err());
         assert_eq!(taken.ref_id(), Some(id));
         assert_eq!(vm.heap.get_refcount(id), 1);
@@ -126,7 +128,7 @@ fn bound_args_release_remaining_fields_on_error() {
 #[test]
 fn positional_guard_drops_unconsumed_values_on_error() {
     fn fail(args: ArgValues, vm: &mut VM<'_>, taken: &mut Value) -> RunResult<()> {
-        crate::guard_mut!(let args = args.into_pos_only("variadic", vm.heap)?, vm);
+        defer_drop_mut!(let args = args.into_pos_only("variadic", vm.heap)?, vm);
         *taken = args.next().expect("first argument");
         Err(ExcType::value_error("handler failed"))
     }
@@ -140,7 +142,7 @@ fn positional_guard_drops_unconsumed_values_on_error() {
         );
         let mut taken = Value::Undefined;
         let result = fail(args, vm, &mut taken);
-        guard!(taken, vm);
+        defer_drop!(taken, vm);
         assert!(result.is_err());
         assert_eq!(taken.ref_id(), Some(id));
         assert_eq!(vm.heap.get_refcount(id), 1);

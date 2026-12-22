@@ -15,8 +15,8 @@ use smallvec::SmallVec;
 use crate::{
     args::ArgValues,
     bytecode::VM,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, RunError, RunResult},
-    guard, guard_mut,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId},
     modules::{
         dataclasses::run_post_init,
@@ -137,7 +137,7 @@ fn validate_datetime<I: Input>(input: &mut I, state: &mut State, vm: &mut VM<'_>
             match input.validate_date(false, vm) {
                 Ok(matched) => {
                     datetime_errors.drop_with(vm);
-                    guard!(let date = matched.value, vm);
+                    defer_drop!(let date = matched.value, vm);
                     Ok(date_at_midnight(date, vm).expect("validate_date yields a date"))
                 }
                 Err(ValError::Lines(lines)) => Err(fallback_errors(
@@ -176,7 +176,7 @@ fn validate_date<I: Input>(input: &mut I, state: &mut State, vm: &mut VM<'_>) ->
             match input.validate_datetime(false, vm) {
                 Ok(matched) => {
                     date_errors.drop_with(vm);
-                    guard!(let datetime = matched.value, vm);
+                    defer_drop!(let datetime = matched.value, vm);
                     if datetime_is_midnight(datetime, vm) {
                         Ok(date_of(datetime, vm))
                     } else {
@@ -295,7 +295,7 @@ fn validate_list<I: Input>(
     vm: &mut VM<'_>,
 ) -> ValResult<Value> {
     guarded(id, input, state, vm, |input, state, vm| {
-        guard_mut!(let seq = input.validate_sequence(SeqKind::List, state.strict, vm)?.unpack(state), vm);
+        defer_drop_mut!(let seq = input.validate_sequence(SeqKind::List, state.strict, vm)?.unpack(state), vm);
         let items = validate_items::<I, _>(arena, item, seq, Vec::new(), push_item, state, vm)?;
         Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(items)))))
     })
@@ -314,7 +314,7 @@ fn validate_set<I: Input>(
 ) -> ValResult<Value> {
     guarded(id, input, state, vm, |input, state, vm| {
         let kind = if frozen { SeqKind::FrozenSet } else { SeqKind::Set };
-        guard_mut!(let seq = input.validate_sequence(kind, state.strict, vm)?.unpack(state), vm);
+        defer_drop_mut!(let seq = input.validate_sequence(kind, state.strict, vm)?.unpack(state), vm);
         // drop-lint: ignore call types::set::Set -- TODO: triage
         let set = validate_items::<I, _>(arena, item, seq, Set::new(), add_item, state, vm)?;
         let data = if frozen {
@@ -434,7 +434,7 @@ fn validate_tuple<I: Input>(
     vm: &mut VM<'_>,
 ) -> ValResult<Value> {
     guarded(id, input, state, vm, |input, state, vm| {
-        guard_mut!(let seq = input.validate_sequence(SeqKind::Tuple, state.strict, vm)?.unpack(state), vm);
+        defer_drop_mut!(let seq = input.validate_sequence(SeqKind::Tuple, state.strict, vm)?.unpack(state), vm);
         let actual_length = seq.len();
         let fixed = if variadic { items.len() - 1 } else { items.len() };
         let mut collected = DropGuard::new((Vec::new(), Vec::<LineError>::new()), vm);
@@ -531,7 +531,7 @@ fn validate_dict<I: Input>(
     vm: &mut VM<'_>,
 ) -> ValResult<Value> {
     guarded(id, input, state, vm, |input, state, vm| {
-        guard_mut!(let map = input.validate_dict(state.strict, vm)?.unpack(state), vm);
+        defer_drop_mut!(let map = input.validate_dict(state.strict, vm)?.unpack(state), vm);
         let mut collected = DropGuard::new((Dict::new(), Vec::<LineError>::new()), vm);
         let mut index = 0usize;
         loop {
@@ -787,7 +787,7 @@ fn push_choice_errors(
 /// `Literal[...]`: the input matched by value and type against the choices,
 /// yielding the choice itself.
 fn validate_literal<I: Input>(literal: &LiteralValidator, input: &mut I, vm: &mut VM<'_>) -> ValResult<Value> {
-    guard!(let value = input.to_value(vm)?, vm);
+    defer_drop!(let value = input.to_value(vm)?, vm);
     let input_type = value.py_type(vm);
     // An exact-type match first (`True` for `Literal[True]`, `1` for `Literal[1]`),
     // then plain equality, where the last equal choice wins as it does in the
@@ -842,7 +842,7 @@ fn validate_dataclass<I: Input>(
         );
     }
     guarded(id, input, state, vm, |input, state, vm| {
-        guard_mut!(let map = input.validate_dataclass_args(&dataclass.name, vm)?, vm);
+        defer_drop_mut!(let map = input.validate_dataclass_args(&dataclass.name, vm)?, vm);
         let fields = validate_fields(arena, &dataclass.fields, map, input, state, vm)?;
         state.floor_exactness(Exactness::Strict);
         build_instance(class_id, dataclass, fields, vm).map_err(ValError::Run)
@@ -989,7 +989,7 @@ fn fill_fields<I: Input>(
     state: &mut State,
     vm: &mut VM<'_>,
 ) -> ValResult<Vec<LineError>> {
-    guard_mut!(let whole = SharedInput::default(), vm);
+    defer_drop_mut!(let whole = SharedInput::default(), vm);
     for (field_index, field) in fields.iter().enumerate() {
         match &slots[field_index] {
             FieldSlot::Held(_) => {
@@ -1136,7 +1136,7 @@ fn read_keyword_arguments<I: Input>(
     errors: &mut Vec<LineError>,
     vm: &mut VM<'_>,
 ) -> ValResult<()> {
-    guard_mut!(let map = input.validate_dict(false, vm)?.value, vm);
+    defer_drop_mut!(let map = input.validate_dict(false, vm)?.value, vm);
     while let Some((mut key, mut value)) = map.next(vm)? {
         let position = key
             .key_value()
@@ -1164,7 +1164,7 @@ fn read_keyword_arguments<I: Input>(
 
 /// Fills `slots` from a sequence, or reports `too_long` on the whole input.
 fn read_positional_arguments<I: Input>(input: &mut I, slots: &mut [Option<Value>], vm: &mut VM<'_>) -> ValResult<()> {
-    guard_mut!(let seq = input.validate_sequence(SeqKind::Tuple, false, vm)?.value, vm);
+    defer_drop_mut!(let seq = input.validate_sequence(SeqKind::Tuple, false, vm)?.value, vm);
     for (index, slot) in slots.iter_mut().enumerate() {
         let Some(mut element) = seq.next(vm)? else {
             return Ok(());
@@ -1207,7 +1207,7 @@ fn fill_missing_arguments<I: Input>(
     };
     let unexpected = errors.len();
     let defaults_start = slots.len() - named_tuple.defaults;
-    guard_mut!(let whole = SharedInput::default(), vm);
+    defer_drop_mut!(let whole = SharedInput::default(), vm);
     for (position, slot) in slots.iter_mut().enumerate() {
         vm.heap.tracker().check_memory_time_every(position)?;
         if slot.is_some() {

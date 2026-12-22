@@ -3,8 +3,8 @@
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, RunError, RunResult, SimpleException},
-    guard, guard_mut,
     heap::DropGuard,
     types::{List, PyTrait, Tuple, tuple::TupleVec},
     value::Value,
@@ -18,10 +18,10 @@ use crate::{
 /// Note: In Python this returns an iterator, but we return a list for simplicity.
 pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ZipArgs { iterables, strict } = ZipArgs::from_args(args, vm)?;
-    guard_mut!(let iterables = iterables.into_iter(), vm);
+    defer_drop_mut!(let iterables = iterables.into_iter(), vm);
     // CPython's `strict` is truthy-checked (not strict typed), so test the raw
     // value rather than asking the macro to coerce to a strict `bool`.
-    guard!(strict, vm);
+    defer_drop!(strict, vm);
     let strict = strict.py_bool_sync(vm)?;
 
     if iterables.as_slice().is_empty() {
@@ -31,7 +31,7 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     // Create iterators for each iterable
     let iterators: Vec<Value> = Vec::with_capacity(iterables.len());
-    guard_mut!(iterators, vm);
+    defer_drop_mut!(iterators, vm);
     for iterable in iterables {
         iterators.push(iterable.into_py_iter(vm)?.require_synchronous(vm)?);
     }

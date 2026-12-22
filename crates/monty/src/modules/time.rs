@@ -22,8 +22,8 @@ use num_traits::ToPrimitive;
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    guard,
     heap::HeapReadOutput,
     intern::StaticStrings,
     modules::ModuleFunctions,
@@ -167,7 +167,7 @@ fn convert_clock(vm: &mut VM<'_>, args: ArgValues, caller: TimeCaller, reading: 
             TimeCaller::Localtime => "localtime",
             _ => "ctime",
         };
-        guard!(let ClockArgs { seconds } = ClockArgs::from_args(args, vm, name)?, vm);
+        defer_drop!(let ClockArgs { seconds } = ClockArgs::from_args(args, vm, name)?, vm);
         optional_instant(seconds, vm)?
     };
     match instant {
@@ -398,7 +398,7 @@ fn asctime(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 
 /// `time.strftime(format, t=None)`, formatting `t` or the clock.
 fn strftime(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let TimeStrftimeArgs { format, t } = TimeStrftimeArgs::from_args(args, vm)?, vm);
+    defer_drop!(let TimeStrftimeArgs { format, t } = TimeStrftimeArgs::from_args(args, vm)?, vm);
     let format = string_arg(format, "strftime", 1, vm)?;
     if matches!(t, Value::None) {
         suspend_or_apply(vm, TimeCaller::Strftime, ClockReading::Strftime(format.into()))
@@ -423,7 +423,7 @@ struct TimeStrftimeArgs {
 /// CPython's is the pure-Python `_strptime_time`, which is why the binding
 /// errors name that function rather than `strptime`.
 fn strptime(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    guard!(let StrptimeArgs { data_string, format } = StrptimeArgs::from_args(args, vm)?, vm);
+    defer_drop!(let StrptimeArgs { data_string, format } = StrptimeArgs::from_args(args, vm)?, vm);
     let text = string_arg(data_string, "strptime", 1, vm)?;
     let format = match format {
         Value::None => DEFAULT_STRPTIME_FORMAT.to_owned(),

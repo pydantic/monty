@@ -10,8 +10,8 @@ use monty_macros::pyattrs;
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     bytecode::VM,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    guard, guard_mut,
     heap::{DropGuard, DropWithContext, HEAP_ENTRY_SIZE, HeapObjectRead},
     intern::StaticStrings,
     modules::ModuleFunctions,
@@ -629,7 +629,7 @@ struct ZipLongestArgs {
 
 /// `itertools.zip_longest(*iterables, fillvalue=None)` — zip to the longest.
 fn call_zip_longest(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard_mut!(let ZipLongestArgs { iterables, fillvalue } = ZipLongestArgs::from_args(args, vm)?, vm);
+    defer_drop_mut!(let ZipLongestArgs { iterables, fillvalue } = ZipLongestArgs::from_args(args, vm)?, vm);
     // Take one slot at a time so an error releases the remaining arguments.
     let mut guard = DropGuard::new(Vec::with_capacity(iterables.len()), vm);
     for slot in iterables.iter_mut() {
@@ -741,7 +741,7 @@ fn call_permutations(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `__index__` object are both `Expected int as r`; a `bool` passes as an
 /// `int` subclass.
 fn permutations_r(r: Value, n: usize, vm: &mut VM<'_>) -> RunResult<usize> {
-    guard!(r, vm);
+    defer_drop!(r, vm);
     if matches!(r, Value::None) {
         Ok(n)
     } else if matches!(r.py_type_heap(vm.heap).native(), Some(Type::Int | Type::Bool)) {
@@ -769,7 +769,7 @@ struct ProductArgs {
 
 /// `itertools.product(*iterables, repeat=1)` — the cartesian product.
 fn call_product(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    guard_mut!(let ProductArgs { iterables, repeat } = ProductArgs::from_args(args, vm)?, vm);
+    defer_drop_mut!(let ProductArgs { iterables, repeat } = ProductArgs::from_args(args, vm)?, vm);
     let repeat = usize::try_from(ssize_arg(repeat, vm)?).map_err(|_| ExcType::product_negative_repeat())?;
 
     // `repeat=0` never touches the arguments: CPython skips collecting them,

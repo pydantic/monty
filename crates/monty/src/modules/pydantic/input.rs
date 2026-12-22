@@ -260,7 +260,7 @@ pub(crate) enum InputKind {
 }
 
 /// The items of a sequence input, in order. A cursor may hold references, so
-/// it is released through `drop_with`; callers guard it with `guard_mut!`.
+/// it is released through `drop_with`; callers guard it with `defer_drop_mut!`.
 pub(crate) trait Sequence<I: Input>: Sized + for<'h> DropWithContext<VM<'h>> {
     /// The item count when known up front.
     fn len(&self) -> Option<usize>;

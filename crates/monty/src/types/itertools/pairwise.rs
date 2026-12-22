@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bytecode::VM,
+    defer_drop,
     exception_private::RunResult,
-    guard,
     heap::{DropGuard, DropWithContext, HeapId, HeapReadMut},
     types::{
         Tuple,
@@ -141,7 +141,7 @@ fn drive_source<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> R
     let Some(source) = source else {
         return Ok(None);
     };
-    guard!(source, vm);
+    defer_drop!(source, vm);
     if let Some(item) = next_source(source, vm)? {
         Ok(Some(item))
     } else {

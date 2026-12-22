@@ -14,9 +14,9 @@ use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     builtins::{BuiltinsFunctions, object::object_method, type_::run_init_subclass},
     bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
-    guard,
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
     intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
@@ -274,7 +274,7 @@ pub(crate) fn get(value: &Value, instance: Option<HeapId>, owner: HeapId, vm: &m
             return Ok(CallResult::Value(Value::NativeMethod(*method)));
         };
         vm.heap.inc_ref(id);
-        guard!(let receiver = Value::Ref(id), vm);
+        defer_drop!(let receiver = Value::Ref(id), vm);
         return method.bind(receiver, vm).map(CallResult::Value);
     }
     if let Value::Ref(id) = value
@@ -284,7 +284,7 @@ pub(crate) fn get(value: &Value, instance: Option<HeapId>, owner: HeapId, vm: &m
     } else if let Some(class) = descriptor_class(value, vm)
         && let Some(getter) = class_member(class, "__get__", vm)
     {
-        guard!(getter, vm);
+        defer_drop!(getter, vm);
         let receiver = instance.map_or(Value::None, |id| {
             vm.heap.inc_ref(id);
             Value::Ref(id)
@@ -315,7 +315,7 @@ struct LookupArgs {
 
 /// Resolve an attribute for a frozen continuation, rejecting malformed helper arguments.
 pub(crate) fn get_attribute(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    guard!(let LookupArgs { object, name } = LookupArgs::from_args(args, vm)?, vm);
+    defer_drop!(let LookupArgs { object, name } = LookupArgs::from_args(args, vm)?, vm);
     let Some(name) = PyStr::from_value(name, vm) else {
         return Err(ExcType::type_error("attribute name must be a string"));
     };
@@ -347,7 +347,7 @@ pub(crate) fn call_attr<'h>(
 /// Keep call arguments alive in Python containers while a getter suspends.
 fn pack_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Value)> {
     let (pos, kwargs) = args.into_parts();
-    guard!(let pos = Tuple::allocate(pos.collect(), vm.heap), vm);
+    defer_drop!(let pos = Tuple::allocate(pos.collect(), vm.heap), vm);
     let kwargs = pack_kwargs(kwargs, vm)?;
     Ok((pos.clone_with_heap(vm.heap), kwargs))
 }
@@ -358,7 +358,7 @@ fn pack_kwargs(kwargs: KwargsValues, vm: &mut VM<'_>) -> RunResult<Value> {
 
 /// Bind the member selected by a frozen continuation after checking its receiver and owner.
 pub(crate) fn bind_descriptor(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    guard!(let BindingArgs { member, instance, owner } = BindingArgs::from_args(args, vm)?, vm);
+    defer_drop!(let BindingArgs { member, instance, owner } = BindingArgs::from_args(args, vm)?, vm);
     let instance = match instance {
         Value::None => None,
         Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Instance(_)) => Some(*id),
@@ -437,9 +437,9 @@ pub(crate) fn discard_call(function: Value, args: TupleVec, vm: &mut VM<'_>) -> 
 
 /// Descriptor writes use a continuation because Python ignores a setter's return value.
 pub(crate) fn set_attr<'h>(object: &Value, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<CallResult> {
-    guard!(value, vm);
+    defer_drop!(value, vm);
     if let Some(class) = descriptor_class(object, vm) {
-        guard!(let key = name.clone_value(vm.heap), vm);
+        defer_drop!(let key = name.clone_value(vm.heap), vm);
         if let Some(error) = dataclasses::frozen_assignment_error(class, key, vm) {
             return Err(error);
         }
@@ -447,7 +447,7 @@ pub(crate) fn set_attr<'h>(object: &Value, name: &PyStr<'h>, value: Value, vm: &
     if let Some(class) = descriptor_class(object, vm)
         && let Some(member) = data_member(class, name.as_str(vm), vm)
     {
-        guard!(member, vm);
+        defer_drop!(member, vm);
         return mutate(member, object, Some(value.clone_with_heap(vm.heap)), vm);
     }
     object.py_set_attr(name, value.clone_with_heap(vm.heap), vm)?;
@@ -497,7 +497,7 @@ pub(crate) fn mutate(
 
 /// Notify the original namespace's descriptors, resolving each hook when it runs.
 pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    guard!(class, vm);
+    defer_drop!(class, vm);
     let Value::Ref(id) = class else { unreachable!() };
     let HeapData::Class(cls) = vm.heap.get(*id) else {
         unreachable!()
@@ -536,7 +536,7 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
 /// Run the inherited hook after all name notifications have returned.
 pub(crate) fn init_subclass(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     let (args, kwargs) = args.into_parts();
-    guard!(args, vm);
+    defer_drop!(args, vm);
     let [Value::Ref(id)] = args.as_slice() else {
         kwargs.drop_with(vm);
         return Err(ExcType::type_error("expected a class"));
@@ -551,7 +551,7 @@ pub(crate) fn init_subclass(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallR
 
 /// Earlier name hooks may replace a later descriptor type's hook.
 pub(crate) fn lookup_set_name(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    guard!(let NameHookArgs { descriptor, missing } = NameHookArgs::from_args(args, vm)?, vm);
+    defer_drop!(let NameHookArgs { descriptor, missing } = NameHookArgs::from_args(args, vm)?, vm);
     if let Value::Ref(id) = descriptor
         && let HeapData::BuiltinDescriptor(d) = vm.heap.get(*id)
         && d.kind() == Type::Property
@@ -562,7 +562,7 @@ pub(crate) fn lookup_set_name(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Cal
         && let Some(owner) = descriptor_class(descriptor, vm)
         && let Some(function) = class_member(owner, "__set_name__", vm)
     {
-        guard!(function, vm);
+        defer_drop!(function, vm);
         get(function, Some(*instance), owner, vm)
     } else {
         Ok(CallResult::Value(missing.clone_with_heap(vm.heap)))

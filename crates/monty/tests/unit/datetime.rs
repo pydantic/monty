@@ -2,7 +2,7 @@ use monty_types::ResourceTracker;
 
 use super::*;
 use crate::{
-    guard_mut,
+    defer_drop_mut,
     heap::TrackedHeap,
     run::{Program, SessionTables},
 };
@@ -19,8 +19,8 @@ fn tzinfo_from_datetime_dump_without_retained_reference() {
     let mut tables = SessionTables::default();
     let program = Program::for_tests();
     program.with_test_vm(&mut heap, &mut tables, |vm| {
-        guard_mut!(let dt = vm.heap.allocate_as(datetime), vm);
-        guard!(let tz = dt.read(vm.heap).tzinfo_value(vm), vm);
+        defer_drop_mut!(let dt = vm.heap.allocate_as(datetime), vm);
+        defer_drop!(let tz = dt.read(vm.heap).tzinfo_value(vm), vm);
         let tz = tz.read_as::<TimeZone>(vm.heap).unwrap();
         let tz = tz.get(vm.heap);
         assert_eq!(tz.offset_seconds, 5400);

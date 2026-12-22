@@ -16,7 +16,7 @@ The generated code then converts each raw slot via `FromValue` in
 declaration order and applies defaults.
 
 ```rust
-use crate::{args::FromArgs, guard, value::Value};
+use crate::{args::FromArgs, defer_drop, value::Value};
 
 #[derive(FromArgs)]
 #[from_args(name = "function", style = c, guarded)]
@@ -30,13 +30,13 @@ struct DatetimeArgs {
     tzinfo: Value,
 }
 
-guard!(let args = DatetimeArgs::from_args(args, vm)?, vm);
+defer_drop!(let args = DatetimeArgs::from_args(args, vm)?, vm);
 let year = args.year;
 ```
 
 Add `guarded` when the handler needs to guard the whole struct.
 It generates a `DropWithContext` implementation that releases each field through the same cleanup code used on conversion errors.
-Use `guard!` for read access or `guard_mut!` to transfer a field to a result or container.
+Use `defer_drop!` for read access or `defer_drop_mut!` to transfer a field to a result or container.
 Both macros borrow the context until the end of the enclosing block.
 The macros rebind `vm` as `&mut VM`.
 `Value::take()` leaves `Value::Undefined` in the guard.

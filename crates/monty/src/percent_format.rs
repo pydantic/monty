@@ -23,9 +23,9 @@ use smallvec::{SmallVec, smallvec};
 
 use crate::{
     bytecode::VM,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     fstring::{MAX_FLOAT_PRECISION, ParsedFormatSpec, Sign, TypeChar, format_float_e, format_float_f, format_float_g},
-    guard, guard_mut,
     heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapView},
     py_value::PyValue,
     resource_checks::{check_estimated_size, check_repeat_size},
@@ -170,7 +170,7 @@ impl Target for StrTarget {
         _argument: &FormatArgument,
         vm: &mut VM<'_>,
     ) -> RunResult<Text<Self>> {
-        guard!(let text = value.py_str(vm)?, vm);
+        defer_drop!(let text = value.py_str(vm)?, vm);
         let text = text.as_str(vm).expect("py_str returns str");
         let (prefix, len) = str_text_prefix(text, spec);
         check_estimated_size(prefix.len(), vm.heap.tracker())?;
@@ -388,8 +388,8 @@ fn format_template<'h, T: Target>(
     args: &Value,
     vm: &mut VM<'h>,
 ) -> RunResult<T::Output> {
-    guard!(let arguments = Arguments::new(args, T::IS_BYTES, vm)?, vm);
-    guard_mut!(let cursor = Cursor::default(), vm);
+    defer_drop!(let arguments = Arguments::new(args, T::IS_BYTES, vm)?, vm);
+    defer_drop_mut!(let cursor = Cursor::default(), vm);
 
     let tracker = vm.heap.tracker();
     let mut output = T::Builder::from_existing(T::Output::default(), tracker);
@@ -615,7 +615,7 @@ fn render_directive<'h, T: Target>(
     } else {
         None
     };
-    guard!(key, vm);
+    defer_drop!(key, vm);
     if let Some(key) = key {
         lookup_key(key, arguments, cursor, vm)?;
     }
@@ -625,7 +625,7 @@ fn render_directive<'h, T: Target>(
         key: key.as_ref(),
         position: arguments.tuple.then_some(cursor.next),
     };
-    guard!(value, vm);
+    defer_drop!(value, vm);
     let spec = &parsed.spec;
     let rendered = match parsed.conversion {
         // drop-lint: ignore call std::result::Result<percent_format::Text<T>, exception_private::RunError> --
@@ -806,7 +806,7 @@ fn star_operand<'h>(
             position(vm)
         )));
     }
-    guard!(let value = next_argument(arguments, cursor, false, vm)?, vm);
+    defer_drop!(let value = next_argument(arguments, cursor, false, vm)?, vm);
     let argument = FormatArgument {
         key: None,
         position: Some(cursor.next),
@@ -850,7 +850,7 @@ fn format_integer<T: Target>(
     argument: &FormatArgument,
     vm: &mut VM<'_>,
 ) -> RunResult<T::Output> {
-    guard!(let operand = integer_operand(value, conversion, argument, vm)?, vm);
+    defer_drop!(let operand = integer_operand(value, conversion, argument, vm)?, vm);
     // CPython checks this once the operand is an int, before rendering digits.
     if spec
         .precision
@@ -1050,7 +1050,7 @@ fn char_text(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunRe
         }
         _ => match value.py_index_impl_sync(vm)? {
             Some(index) => {
-                guard!(index, vm);
+                defer_drop!(index, vm);
                 char_text(index, argument, vm)
             }
             None => Err(argument.error(
@@ -1097,7 +1097,7 @@ fn byte_char(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunRe
         },
         _ => match value.py_index_impl_sync(vm)? {
             Some(index) => {
-                guard!(index, vm);
+                defer_drop!(index, vm);
                 byte_char(index, argument, vm)
             }
             None => Err(argument.error(

@@ -17,8 +17,8 @@ use crate::{
     args::{ArgValues, KwargsValues},
     builtins::Builtins,
     bytecode::VM,
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    guard,
     heap::{DropGuard, HeapData, HeapId},
     intern::StaticStrings,
     modules::{
@@ -121,8 +121,8 @@ impl Builder<'_> {
         match vm.heap.get(id) {
             HeapData::GenericAlias(alias) => {
                 let (origin, args) = (alias.origin(), alias.args(vm.heap));
-                guard!(args, vm);
-                guard!(let args = tuple_items(args, vm)?.expect("GenericAlias::args is a tuple"), vm);
+                defer_drop!(args, vm);
+                defer_drop!(let args = tuple_items(args, vm)?.expect("GenericAlias::args is a tuple"), vm);
                 match origin {
                     AliasOrigin::Builtin(origin) => self.generic(origin, args, hint, vm),
                     AliasOrigin::Special(Marker(StaticStrings::Literal)) => self.literal(args, hint, vm),
@@ -135,8 +135,8 @@ impl Builder<'_> {
                 }
             }
             HeapData::Union(union) => {
-                guard!(let args = union.args(vm.heap), vm);
-                guard!(let members = tuple_items(args, vm)?.expect("Union::args is a tuple"), vm);
+                defer_drop!(let args = union.args(vm.heap), vm);
+                defer_drop!(let members = tuple_items(args, vm)?.expect("Union::args is a tuple"), vm);
                 self.union(members, vm)
             }
             HeapData::Class(_) if is_dataclass_class(id, vm) => self.dataclass(id, hint, vm),
@@ -277,7 +277,7 @@ impl Builder<'_> {
         }
         let id = self.arena.reserve(vm)?;
         self.classes.insert(class_id, id);
-        guard!(let hints = type_hints(fields_owner(class_id, vm), vm)?, vm);
+        defer_drop!(let hints = type_hints(fields_owner(class_id, vm), vm)?, vm);
         let HeapData::Class(class) = vm.heap.get(class_id) else {
             unreachable!("is_dataclass_class checked a class")
         };
@@ -288,11 +288,11 @@ impl Builder<'_> {
         else {
             unreachable!("is_dataclass_class found __dataclass_fields__")
         };
-        guard!(fields_dict, vm);
+        defer_drop!(fields_dict, vm);
         let Some(pairs) = dict_pairs(fields_dict, vm) else {
             return Err(schema_error(hint, vm));
         };
-        guard!(pairs, vm);
+        defer_drop!(pairs, vm);
         let mut fields = DropGuard::new(Vec::with_capacity(pairs.len()), vm);
         for (key, field) in pairs {
             let (fields, vm) = fields.as_parts_mut();
@@ -305,7 +305,7 @@ impl Builder<'_> {
                 .map(|value| value.clone_with_heap(vm.heap));
             let validator = match field_hint {
                 Some(field_hint) => {
-                    guard!(field_hint, vm);
+                    defer_drop!(field_hint, vm);
                     self.walk(field_hint, vm)?
                 }
                 None => self.arena.push(Validator::Any, vm)?,
@@ -443,8 +443,8 @@ fn display(
         Value::Ref(id) => match vm.heap.get(*id) {
             HeapData::GenericAlias(alias) => {
                 let (origin, args) = (alias.origin(), alias.args(vm.heap));
-                guard!(args, vm);
-                guard!(let items = tuple_items(args, vm)?.expect("GenericAlias::args is a tuple"), vm);
+                defer_drop!(args, vm);
+                defer_drop!(let items = tuple_items(args, vm)?.expect("GenericAlias::args is a tuple"), vm);
                 match origin {
                     AliasOrigin::Builtin(origin) => write!(f, "{}[", origin.dunder_name())?,
                     AliasOrigin::Special(Marker(form)) => write!(f, "{}[", <&'static str>::from(form))?,
@@ -463,8 +463,8 @@ fn display(
                 f.write_char(']')?;
             }
             HeapData::Union(union) => {
-                guard!(let args = union.args(vm.heap), vm);
-                guard!(let members = tuple_items(args, vm)?.expect("Union::args is a tuple"), vm);
+                defer_drop!(let args = union.args(vm.heap), vm);
+                defer_drop!(let members = tuple_items(args, vm)?.expect("Union::args is a tuple"), vm);
                 f.write_str("Union[")?;
                 for (index, member) in members.iter().enumerate() {
                     if index > 0 {

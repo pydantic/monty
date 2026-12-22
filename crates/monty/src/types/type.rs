@@ -15,8 +15,8 @@ use crate::{
     args::{ArgValues, FromArgs},
     builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    guard,
     heap::{DropGuard, DropWithContext, Heap},
     intern::StaticStrings,
     modules::collections,
@@ -156,7 +156,7 @@ impl Type {
                 let mut pending = DropGuard::new(args, vm);
                 let callable = (accessor.get)(obj, pending.ctx())?;
                 let (args, vm) = pending.into_parts();
-                guard!(callable, vm);
+                defer_drop!(callable, vm);
                 vm.call_function(callable, args)
             }
             Some((owner, AttrDef::Method(call))) => py_attrs::call_method(owner, obj, attr, call, args, vm),
@@ -195,7 +195,7 @@ impl Type {
             let key = args.get_one_arg(&name, vm.heap)?;
             Ok(CallResult::Value(GenericAlias::subscript(self, key, vm)))
         } else if let Some(value) = self.class_getattr(attr, vm) {
-            guard!(value, vm);
+            defer_drop!(value, vm);
             vm.call_function(value, args)
         } else {
             args.drop_with(vm.heap);
@@ -299,7 +299,7 @@ pub(crate) fn float_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let Some(v) = args.get_zero_one_arg("float", vm.heap)? else {
         return Ok(Value::Float(0.0));
     };
-    guard!(v, vm);
+    defer_drop!(v, vm);
     if let Some(value) = v.py_float(vm)? {
         Ok(Value::Float(value))
     } else if let Some(text) = v.as_str(vm) {
@@ -320,7 +320,7 @@ pub(crate) fn bool_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
     let Some(v) = args.reject_kwargs("bool", vm.heap)?.get_zero_one_arg("bool", vm.heap)? else {
         return Ok(CallResult::Value(Value::Bool(false)));
     };
-    guard!(v, vm);
+    defer_drop!(v, vm);
     v.py_bool(vm)
 }
 
@@ -423,7 +423,7 @@ pub(crate) fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             }
         };
     };
-    guard!(x, vm);
+    defer_drop!(x, vm);
     match base {
         None => int_convert(x, vm),
         Some(base) => {
@@ -461,7 +461,7 @@ fn int_convert(x: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
 /// lands in the range error, not `OverflowError`; non-integers raise
 /// `TypeError` before the range is checked.
 fn int_base(base: Value, vm: &mut VM<'_>) -> RunResult<u32> {
-    guard!(base, vm);
+    defer_drop!(base, vm);
     let n = base.saturating_index(vm)?;
     match u32::try_from(n) {
         Ok(0) => Ok(0),

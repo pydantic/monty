@@ -21,8 +21,8 @@ use crate::{
     builtins::open::builtin_open,
     bytecode::{CallResult, VM},
     comparison::RichCompareOp,
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
-    guard,
     hash::HashValue,
     heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead},
     intern::{Interns, StaticStrings},
@@ -413,7 +413,7 @@ impl Path {
     /// - `Path('a', 'b', 'c')` returns `Path('a/b/c')`
     /// - If an absolute path appears, it replaces everything before it.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        guard!(let pos_args = args.into_pos_only("Path", vm.heap)?, vm);
+        defer_drop!(let pos_args = args.into_pos_only("Path", vm.heap)?, vm);
 
         let path = match pos_args.as_slice() {
             [] => {
@@ -537,8 +537,8 @@ fn path_glob(
     recurse_symlinks: LaxBool,
     vm: &mut VM<'_>,
 ) -> RunResult<CallResult> {
-    guard!(pattern, vm);
-    guard!(case_sensitive, vm);
+    defer_drop!(pattern, vm);
+    defer_drop!(case_sensitive, vm);
     let pattern_text = match value_as_path_str(pattern, vm.heap, vm.interns) {
         Some(text) => text.to_owned(),
         // CPython's `bytes` handling trips over its own `str` separator.
@@ -809,7 +809,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
 
     #[pymethod(Match)]
     fn matches<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        guard!(let PathMatchArgs { path_pattern, case_sensitive } = PathMatchArgs::from_args(args, vm)?, vm);
+        defer_drop!(let PathMatchArgs { path_pattern, case_sensitive } = PathMatchArgs::from_args(args, vm)?, vm);
         let case_sensitive = match case_sensitive {
             Value::None => true,
             value => value.py_bool_sync(vm)?,
@@ -821,14 +821,14 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
 
     #[pymethod(IsRelativeTo)]
     fn is_relative_to<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        guard!(let PathIsRelativeToArgs { other } = PathIsRelativeToArgs::from_args(args, vm)?, vm);
+        defer_drop!(let PathIsRelativeToArgs { other } = PathIsRelativeToArgs::from_args(args, vm)?, vm);
         let other_path = Path::new(extract_pure_path_str(other, vm)?.to_owned());
         Ok(Value::Bool(this.get(vm.heap).is_relative_to(&other_path)))
     }
 
     #[pymethod(RelativeTo)]
     fn relative_to<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        guard!(let PathRelativeToArgs { other, walk_up } = PathRelativeToArgs::from_args(args, vm)?, vm);
+        defer_drop!(let PathRelativeToArgs { other, walk_up } = PathRelativeToArgs::from_args(args, vm)?, vm);
         let other_path = Path::new(extract_pure_path_str(other, vm)?.to_owned());
         let relative = if let Some(subpath) = this.get(vm.heap).subpath_of(&other_path) {
             subpath.to_owned()
@@ -843,7 +843,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
     #[pymethod(Joinpath)]
     fn joinpath<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         ({
-            guard!(let pos_args = args.into_pos_only("joinpath", vm.heap)?, vm);
+            defer_drop!(let pos_args = args.into_pos_only("joinpath", vm.heap)?, vm);
             let path = fold_joinpath(this.get(vm.heap).clone(), pos_args.as_slice(), vm)?;
             Ok(Value::allocate(path, vm.heap))
         })
@@ -853,7 +853,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
     #[pymethod(WithName)]
     fn with_name<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         ({
-            guard!(let PathWithNameArgs { name: name_val } = PathWithNameArgs::from_args(args, vm)?, vm);
+            defer_drop!(let PathWithNameArgs { name: name_val } = PathWithNameArgs::from_args(args, vm)?, vm);
             let name = name_val.try_as_str(vm)?.to_owned();
             let result = this
                 .get(vm.heap)
@@ -867,7 +867,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
     #[pymethod(WithStem)]
     fn with_stem<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         ({
-            guard!(let PathWithStemArgs { stem: stem_val } = PathWithStemArgs::from_args(args, vm)?, vm);
+            defer_drop!(let PathWithStemArgs { stem: stem_val } = PathWithStemArgs::from_args(args, vm)?, vm);
             let stem = stem_val.try_as_str(vm)?.to_owned();
             let result = this
                 .get(vm.heap)
@@ -881,7 +881,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
     #[pymethod(WithSuffix)]
     fn with_suffix<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         ({
-            guard!(let PathWithSuffixArgs { suffix: suffix_val } = PathWithSuffixArgs::from_args(args, vm)?, vm);
+            defer_drop!(let PathWithSuffixArgs { suffix: suffix_val } = PathWithSuffixArgs::from_args(args, vm)?, vm);
             let suffix = suffix_val.try_as_str(vm)?.to_owned();
             let result = this
                 .get(vm.heap)
@@ -921,7 +921,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
         // `errors`/`newline`) so the two entry points stay in sync.
         //
         // The `inc_ref` is required because the prepended `Value::Ref`
-        // is dropped by `builtin_open` via `guard!` once the path
+        // is dropped by `builtin_open` via `defer_drop!` once the path
         // string has been extracted, balancing the refcount.
         let args = args.prepend(this.clone_value(vm.heap));
         builtin_open(vm, args)

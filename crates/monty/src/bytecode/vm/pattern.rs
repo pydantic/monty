@@ -14,9 +14,9 @@ use crate::{
     args::ArgValues,
     builtins::{Builtins, isinstance::isinstance_check},
     bytecode::op::{MATCH_SHAPE_MAPPING, MATCH_SHAPE_MIN_LEN},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
-    guard,
     heap::{DropGuard, DropWithContext, HeapData, HeapReadOutput},
     types::{
         Dict, PyTrait, Tuple, TupleVec, Type, TypeRef, descriptor,
@@ -75,7 +75,7 @@ impl VM<'_> {
             )
         };
         let matched = shape_ok && {
-            guard!(let subject = subject.clone_with_heap(this.heap), this);
+            defer_drop!(let subject = subject.clone_with_heap(this.heap), this);
             let actual = subject.py_len_sync(this)?;
             if flags & MATCH_SHAPE_MIN_LEN != 0 {
                 actual >= i64::from(length)
@@ -116,8 +116,8 @@ impl VM<'_> {
         let this = self;
         let keys = this.pop();
         let subject = this.pop();
-        guard!(keys, this);
-        guard!(subject, this);
+        defer_drop!(keys, this);
+        defer_drop!(subject, this);
         let rest = build_rest_dict(subject, keys, this)?;
         this.push(rest);
         Ok(())
@@ -136,9 +136,9 @@ impl VM<'_> {
         let len = this.stack.len();
         let cls = this.stack[len - 1].clone_with_heap(this.heap);
         let subject = this.stack[len - 2].clone_with_heap(this.heap);
-        guard!(kwd_names, this);
-        guard!(cls, this);
-        guard!(subject, this);
+        defer_drop!(kwd_names, this);
+        defer_drop!(cls, this);
+        defer_drop!(subject, this);
         if !is_class_object(cls, this) {
             return Err(ExcType::type_error("class pattern must refer to a class"));
         }
@@ -203,7 +203,7 @@ impl VM<'_> {
     /// Validate resolved metadata after its descriptor has returned, possibly from the host.
     pub(crate) fn match_class_names(&mut self, args: ArgValues) -> RunResult<CallResult> {
         let this = self;
-        guard!(let args = args.into_pos_only("class pattern names", this.heap)?, this);
+        defer_drop!(let args = args.into_pos_only("class pattern names", this.heap)?, this);
         let [cls, keywords, Value::Int(nargs), match_args] = args.as_slice() else {
             return Err(ExcType::type_error(
                 "class pattern helper requires a class, keyword tuple, count and match args",
@@ -235,19 +235,19 @@ impl VM<'_> {
         let len = this.stack.len();
         let subject = this.stack[len - 3].clone_with_heap(this.heap);
         let cls = this.stack[len - 2].clone_with_heap(this.heap);
-        guard!(subject, this);
-        guard!(cls, this);
+        defer_drop!(subject, this);
+        defer_drop!(cls, this);
         let Some(names) = this.stack[len - 1].read_as::<Tuple>(this.heap) else {
             unreachable!("MatchAttr follows a successful MatchClass, which pushed the names tuple")
         };
-        guard!(let name = names.clone_item(index, this), this);
+        defer_drop!(let name = names.clone_item(index, this), this);
         let Some(attr) = PyStr::from_value(name, this) else {
             // A self-matching builtin: the sub-pattern gets the subject itself.
             this.push(subject.clone_with_heap(this.heap));
             return Ok(CallResult::Value(Value::Bool(true)));
         };
         for earlier in 0..index {
-            guard!(let earlier = names.clone_item(earlier, this), this);
+            defer_drop!(let earlier = names.clone_item(earlier, this), this);
             let repeated = earlier.as_str(this).is_some_and(|e| e == attr.as_str(this));
             if repeated {
                 let class = class_pattern_name(cls, this);
@@ -320,10 +320,10 @@ fn lookup_pattern_keys(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunRes
     let (values, vm) = guard.as_parts_mut();
     let mut hashes = Vec::with_capacity(len);
     for i in 0..len {
-        guard!(let key = keys.clone_item(i, vm), vm);
+        defer_drop!(let key = keys.clone_item(i, vm), vm);
         let hash = set_element_hash(key, vm)?;
         for earlier in (0..i).filter(|&earlier| hashes[earlier] == hash) {
-            guard!(let earlier = keys.clone_item(earlier, vm), vm);
+            defer_drop!(let earlier = keys.clone_item(earlier, vm), vm);
             if earlier.py_eq(key, vm)? {
                 return Err(ExcType::value_error_duplicate_mapping_key(key, vm));
             }
@@ -353,7 +353,7 @@ fn build_rest_dict(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<
     };
     let len = keys.get(vm.heap).as_slice().len();
     for i in 0..len {
-        guard!(let key = keys.clone_item(i, vm), vm);
+        defer_drop!(let key = keys.clone_item(i, vm), vm);
         if let Some(removed) = rest.pop(key, vm)? {
             removed.drop_with(vm);
         }
@@ -452,7 +452,7 @@ fn class_match_args(cls: &Value, nargs: usize, vm: &mut VM<'_>) -> RunResult<Mat
         check_count(0, vm)?;
         return Ok(MatchArgs::Names(Vec::new()));
     };
-    guard!(match_args, vm);
+    defer_drop!(match_args, vm);
     validate_match_args(cls, nargs, match_args, vm)
 }
 
