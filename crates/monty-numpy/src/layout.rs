@@ -161,6 +161,15 @@ impl Layout {
         })
     }
 
+    /// This layout without its first `count` axes, each of which must have length one.
+    pub(crate) fn without_leading(&self, count: usize) -> Self {
+        Self {
+            shape: self.shape[count..].into(),
+            strides: self.strides[count..].into(),
+            offset: self.offset,
+        }
+    }
+
     /// The same elements seen with `shape`, when that needs no copy.
     #[must_use]
     pub fn reshaped(&self, shape: Dims) -> Option<Self> {

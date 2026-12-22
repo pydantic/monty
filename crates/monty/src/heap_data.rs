@@ -348,7 +348,7 @@ impl HeapData {
             | Self::DecimalContext(_)
             | Self::DecimalSignalDict(_)
             | Self::DecimalContextManager(_)
-            // Arrays hold elements, never `Value`s.
+            // An array view only refers to an array that owns its elements, which is a leaf.
             | Self::NdArray(_)
             | Self::NdDType(_) => false,
         }

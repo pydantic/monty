@@ -277,9 +277,9 @@ fn call_linspace(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn elementwise(vm: &mut VM<'_>, args: ArgValues, name: &str, op: UnaryOp) -> RunResult<Value> {
     let value = args.get_one_arg(name, vm.heap)?;
     defer_drop!(value, vm);
-    let array = Coerced::array_like(value, vm)?.into_array(vm)?;
+    let array = Coerced::array_like(value, vm)?;
     budget!(vm, budget, raise);
-    let result = unary(op, array.view(), budget).map_err(&raise)?;
+    let result = array.with_view(vm, |view| unary(op, view, budget).map_err(&raise))?;
     Ok(NdArray::finish(result, vm.heap))
 }
 
@@ -300,8 +300,8 @@ macro_rules! reduction {
             let $args { a, axis } = $args::from_args(args, vm)?;
             defer_drop!(a, vm);
             defer_drop!(axis, vm);
-            let array = Coerced::array_like(a, vm)?.into_array(vm)?;
-            reduce_whole(&array, axis, $reduction, vm)
+            let array = Coerced::array_like(a, vm)?;
+            array.with_view(vm, |view| reduce_whole(view, axis, $reduction, vm))
         }
     };
 }
@@ -316,7 +316,7 @@ fn call_dot(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (a, b) = args.get_two_args("dot", vm.heap)?;
     defer_drop!(a, vm);
     defer_drop!(b, vm);
-    let a = Coerced::array_like(a, vm)?.into_array(vm)?;
-    let b = Coerced::array_like(b, vm)?.into_array(vm)?;
-    dot_values(&a, &b, vm)
+    let a = Coerced::array_like(a, vm)?;
+    let b = Coerced::array_like(b, vm)?;
+    a.with_view(vm, |a| b.with_view(vm, |b| dot_values(a, b, vm)))
 }

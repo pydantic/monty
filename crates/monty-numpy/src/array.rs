@@ -49,10 +49,10 @@ impl Array {
         &self.layout
     }
 
-    /// The same storage seen through another layout derived from this one.
+    /// The storage and the layout addressing it.
     #[must_use]
-    pub fn with_layout(&self, layout: Layout) -> Self {
-        Self::new(self.storage.clone(), layout)
+    pub fn into_parts(self) -> (Storage, Layout) {
+        (self.storage, self.layout)
     }
 }
 
@@ -64,6 +64,19 @@ pub struct ArrayView<'a> {
 }
 
 impl<'a> ArrayView<'a> {
+    /// Views `storage` through a `layout` whose positions all lie inside it.
+    #[must_use]
+    pub fn new(storage: &'a Storage, layout: &'a Layout) -> Self {
+        debug_assert!(layout.size() == 0 || layout.offset() < storage.len());
+        Self { storage, layout }
+    }
+
+    /// The storage the layout addresses.
+    #[must_use]
+    pub fn storage(self) -> &'a Storage {
+        self.storage
+    }
+
     /// The element type.
     #[must_use]
     pub fn dtype(self) -> DType {

@@ -189,7 +189,7 @@ impl Args<'_> {
 }
 
 /// One operand reduced to what the inner loop needs.
-enum Side<'a, T: Elem> {
+pub(crate) enum Side<'a, T: Elem> {
     /// One value per result element, in C order.
     Many(Cow<'a, [T]>),
     /// The same value for every result element.
@@ -197,7 +197,16 @@ enum Side<'a, T: Elem> {
 }
 
 impl<'a, T: Elem> Side<'a, T> {
-    fn load(operand: Operand<'a>, shape: &[usize], budget: Budget<'_>) -> NdResult<Self> {
+    /// The value for result element `index`.
+    #[inline]
+    pub(crate) fn get(&self, index: usize) -> T {
+        match self {
+            Self::Many(values) => values[index],
+            Self::One(value) => *value,
+        }
+    }
+
+    pub(crate) fn load(operand: Operand<'a>, shape: &[usize], budget: Budget<'_>) -> NdResult<Self> {
         match operand {
             Operand::Scalar(scalar) => Ok(Self::One(T::from_scalar(scalar))),
             Operand::Array(view) => match view.first() {

@@ -1,0 +1,168 @@
+import numpy as np
+
+# === item assignment ===
+a = np.arange(12).reshape(3, 4)
+a[1, 2] = -1
+a[2] = [7, 8, 9, 10]
+a[0, 1:3] = 50
+assert a.tolist() == [[0, 50, 50, 3], [4, 5, -1, 7], [7, 8, 9, 10]]
+a[:, 0] = np.array([1, 2, 3])
+a[-1, -1] = 0
+assert a.tolist() == [[1, 50, 50, 3], [2, 5, -1, 7], [3, 8, 9, 0]]
+a[...] = 0
+assert a.sum() == 0
+a[:] = [[1], [2], [3]]
+assert a.tolist() == [[1, 1, 1, 1], [2, 2, 2, 2], [3, 3, 3, 3]]
+a[::2, ::3] = [[5, 6]]
+assert a.tolist() == [[5, 1, 1, 6], [2, 2, 2, 2], [5, 3, 3, 6]]
+
+# === assignment converts to the array's dtype ===
+i = np.arange(4)
+i[0] = 7.9
+i[1] = True
+i[2:] = np.array([-1.5, 2.5])
+assert i.tolist() == [7, 1, -1, 2]
+assert i.dtype == np.int64
+f = np.zeros(3)
+f[0] = 2
+f[1:] = np.array([True, False])
+assert f.tolist() == [2.0, 1.0, 0.0]
+b = np.array([True, False, True])
+b[1] = 5
+b[2] = 0.0
+assert b.tolist() == [True, True, False]
+
+# === boolean mask assignment ===
+m = np.arange(6)
+m[m > 3] = 0
+assert m.tolist() == [0, 1, 2, 3, 0, 0]
+m[m == 0] = np.array([7, 8, 9])
+assert m.tolist() == [7, 1, 2, 3, 8, 9]
+m[m < 3] = [10, 20]
+assert m.tolist() == [7, 10, 20, 3, 8, 9]
+g = np.arange(6).reshape(2, 3) * 1.0
+g[g > 2] = -1.0
+assert g.tolist() == [[0.0, 1.0, 2.0], [-1.0, -1.0, -1.0]]
+flags = np.array([True, False, True])
+flags[flags] = False
+assert flags.tolist() == [False, False, False]
+
+# === a slice is a view: writes go both ways ===
+base = np.arange(12).reshape(3, 4)
+row = base[0]
+row += 10
+assert base[0].tolist() == [10, 11, 12, 13]
+base[0, 0] = -1
+assert row[0] == -1
+col = base[:, 1]
+col[:] = 0
+assert base.tolist() == [[-1, 0, 12, 13], [4, 0, 6, 7], [8, 0, 10, 11]]
+inner = base[1:, 2:][0]
+inner[1] = 99
+assert base[1, 3] == 99
+rev = base[::-1, ::-1]
+rev[0, 0] = 77
+assert base[2, 3] == 77
+base *= 2
+assert row.tolist() == [-2, 0, 24, 26]
+assert col.tolist() == [0, 0, 0]
+
+# === in-place operators on views ===
+z = np.zeros((2, 3))
+z[:, 0] += 1
+z[1] *= 0
+z[0, 1:] -= 2.5
+assert z.tolist() == [[1.0, -2.5, -2.5], [0.0, 0.0, 0.0]]
+rows = [r for r in z]
+rows[1] += 7
+assert z[1].tolist() == [7.0, 7.0, 7.0]
+z[0] /= 2
+z[0] **= 2
+assert z[0].tolist() == [0.25, 1.5625, 1.5625]
+
+# === .T and reshape share the elements ===
+r = np.arange(6).reshape(2, 3)
+t = r.T
+t[0, 1] = 30
+assert r[1, 0] == 30
+flat = r.reshape(6)
+flat[5] = 50
+assert r[1, 2] == 50
+tr = r.T.reshape(6)
+tr[0] = -9
+assert r[0, 0] == 0, 'reshaping a transposed array copies'
+
+# === copies do not share ===
+src = np.arange(4)
+dup = src.copy()
+dup[0] = 100
+cast = src.astype(float)
+cast[1] = 100.0
+picked = src[src >= 0]
+picked[2] = 100
+total = src + 0
+total[3] = 100
+assert src.tolist() == [0, 1, 2, 3]
+
+# === overlapping assignment reads the old values ===
+o = np.arange(6)
+o[1:] = o[:-1]
+assert o.tolist() == [0, 0, 1, 2, 3, 4]
+o[:-1] = o[1:]
+assert o.tolist() == [0, 1, 2, 3, 4, 4]
+o[::-1] = o
+assert o.tolist() == [4, 4, 3, 2, 1, 0]
+o[:3] += o[3:]
+assert o.tolist() == [6, 5, 3, 2, 1, 0]
+
+
+# === a view keeps its elements alive ===
+def tail():
+    local = np.arange(5) * 2
+    return local[3:]
+
+
+kept = tail()
+assert kept.tolist() == [6, 8]
+kept[0] = 1
+assert kept.tolist() == [1, 8]
+
+# === errors ===
+e = np.arange(12).reshape(3, 4)
+try:
+    e[0] = [1, 2, 3]
+    assert False, 'expected a broadcast error'
+except ValueError as exc:
+    assert str(exc) == 'could not broadcast input array from shape (3,) into shape (4,)'
+try:
+    e[:, 0] = np.zeros((3, 2))
+    assert False, 'expected a broadcast error'
+except ValueError as exc:
+    assert str(exc) == 'could not broadcast input array from shape (3,2) into shape (3,)'
+try:
+    e[e == 0] = np.array([1, 2])
+    assert False, 'expected a mask count error'
+except ValueError as exc:
+    assert str(exc) == (
+        'NumPy boolean array indexing assignment cannot assign 2 input values '
+        'to the 1 output values where the mask is true'
+    )
+try:
+    e[5] = 1
+    assert False, 'expected an index error'
+except IndexError as exc:
+    assert str(exc) == 'index 5 is out of bounds for axis 0 with size 3'
+try:
+    e[np.array([True, False])] = 1
+    assert False, 'expected a mask shape error'
+except IndexError as exc:
+    assert str(exc) == (
+        'boolean index did not match indexed array along axis 0; '
+        'size of axis is 3 but size of corresponding boolean axis is 2'
+    )
+try:
+    e[0, 0] = 2**70
+    assert False, 'expected an overflow error'
+except OverflowError as exc:
+    assert str(exc) == 'Python int too large to convert to C long'
+assert e.tolist() == [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]

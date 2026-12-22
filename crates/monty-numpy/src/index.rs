@@ -131,31 +131,7 @@ fn slice_indices(
 
 /// The elements of `view` where `mask` is true, as a new 1-D array (`a[mask]`).
 pub fn filter(view: ArrayView<'_>, mask: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Array> {
-    if view.shape() != mask.shape() {
-        let axis = view
-            .shape()
-            .iter()
-            .zip(mask.shape())
-            .position(|(a, b)| a != b)
-            .unwrap_or(0);
-        if mask.shape().len() > view.shape().len() {
-            return Err(NdError::index(format!(
-                "too many indices for array: array is {}-dimensional, but {} were indexed",
-                view.shape().len(),
-                mask.shape().len()
-            )));
-        }
-        if mask.shape().len() < view.shape().len() && view.shape().starts_with(mask.shape()) {
-            return Err(NdError::unsupported(
-                "a boolean index with fewer dimensions than the array is not supported",
-            ));
-        }
-        return Err(NdError::index(format!(
-            "boolean index did not match indexed array along axis {axis}; size of axis is {} but size of corresponding boolean axis is {}",
-            view.shape()[axis],
-            mask.shape()[axis]
-        )));
-    }
+    check_mask_shape(view.shape(), mask.shape())?;
     let mask = mask.load::<u8>(budget)?;
     let count = mask.iter().map(|keep| usize::from(*keep != 0)).sum();
     let storage = match view.dtype() {
@@ -164,6 +140,30 @@ pub fn filter(view: ArrayView<'_>, mask: ArrayView<'_>, budget: Budget<'_>) -> N
         DType::Float64 => select::<f64>(view, &mask, count, budget)?,
     };
     Ok(Array::new(storage, Layout::vector(count)))
+}
+
+/// Checks that a boolean index of shape `mask` selects from an array of `shape`.
+pub(crate) fn check_mask_shape(shape: &[usize], mask: &[usize]) -> NdResult<()> {
+    if shape != mask {
+        let axis = shape.iter().zip(mask).position(|(a, b)| a != b).unwrap_or(0);
+        if mask.len() > shape.len() {
+            return Err(NdError::index(format!(
+                "too many indices for array: array is {}-dimensional, but {} were indexed",
+                shape.len(),
+                mask.len()
+            )));
+        }
+        if mask.len() < shape.len() && shape.starts_with(mask) {
+            return Err(NdError::unsupported(
+                "a boolean index with fewer dimensions than the array is not supported",
+            ));
+        }
+        return Err(NdError::index(format!(
+            "boolean index did not match indexed array along axis {axis}; size of axis is {} but size of corresponding boolean axis is {}",
+            shape[axis], mask[axis]
+        )));
+    }
+    Ok(())
 }
 
 /// Compacts the elements whose mask byte is set, without a branch per element.

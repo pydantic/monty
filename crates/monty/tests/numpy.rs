@@ -35,8 +35,9 @@ fn outcomes(snippets: &[&str]) -> String {
 #[test]
 fn unsupported_features_name_themselves() {
     assert_snapshot!(outcomes(&[
-        "a[0] = 1",
-        "a[a > 2] = 0",
+        "a[0] = None",
+        "a[a > 2] = np.zeros((1, 3))",
+        "a[[0, 1]] = 0",
         "np.array([1], dtype='int32')",
         "np.array([1], dtype='complex128')",
         "np.zeros(2, dtype=str)",
@@ -60,8 +61,9 @@ fn unsupported_features_name_themselves() {
         "np.random",
         "np.float32",
     ]), @"
-    a[0] = 1 -> TypeError: 'numpy.ndarray' object does not support item assignment
-    a[a > 2] = 0 -> TypeError: 'numpy.ndarray' object does not support item assignment
+    a[0] = None -> TypeError: cannot assign a 'NoneType' object to array elements
+    a[a > 2] = np.zeros((1, 3)) -> NotImplementedError: numpy: assigning an array with more than one dimension through a boolean index is not supported
+    a[[0, 1]] = 0 -> NotImplementedError: numpy: indexing with a list is not supported
     np.array([1], dtype='int32') -> NotImplementedError: numpy: dtype 'int32' is not supported
     np.array([1], dtype='complex128') -> NotImplementedError: numpy: dtype 'complex128' is not supported
     np.zeros(2, dtype=str) -> NotImplementedError: numpy: dtype 'str' is not supported
@@ -99,10 +101,6 @@ fn documented_differences_from_numpy() {
         "isinstance(np.float64(1), np.float64)",
         "a.sum().item()",
         "list(np.arange(3))",
-        // A slice shares elements only until one side is updated in place.
-        "row = a[0]\nrow += 10\n(a.tolist(), row.tolist())",
-        "row = a[0]\na += 10\n(a.tolist(), row.tolist())",
-        "b = a\nb += 1\n(a is b, a.tolist())",
         // dtypes and casts.
         "str(np.sqrt(np.array([True])).dtype)",
         "np.array([np.nan, np.inf, -np.inf, 1e30]).astype(int).tolist()",
@@ -120,15 +118,6 @@ fn documented_differences_from_numpy() {
     isinstance(np.float64(1), np.float64) -> False
     a.sum().item() -> AttributeError: 'int' object has no attribute 'item'
     list(np.arange(3)) -> [0, 1, 2]
-    row = a[0]
-    row += 10
-    (a.tolist(), row.tolist()) -> ([[0, 1, 2], [3, 4, 5]], [10, 11, 12])
-    row = a[0]
-    a += 10
-    (a.tolist(), row.tolist()) -> ([[10, 11, 12], [13, 14, 15]], [0, 1, 2])
-    b = a
-    b += 1
-    (a is b, a.tolist()) -> (True, [[1, 2, 3], [4, 5, 6]])
     str(np.sqrt(np.array([True])).dtype) -> float64
     np.array([np.nan, np.inf, -np.inf, 1e30]).astype(int).tolist() -> [0, 9223372036854775807, -9223372036854775808, 9223372036854775807]
     type(a.dtype).__name__ -> dtype
@@ -138,8 +127,8 @@ fn documented_differences_from_numpy() {
     ");
 }
 
-/// Arrays of every dtype, a strided slice sharing its source's buffer and a `dtype`
-/// object survive the dump format while a run is suspended.
+/// Arrays of every dtype and a `dtype` object survive the dump format while a run is
+/// suspended, and a view still writes through to its base afterwards.
 #[test]
 fn arrays_survive_a_dump() {
     let code = r"
@@ -153,6 +142,8 @@ empty = np.zeros((0, 2))
 dt = f.dtype
 ext_fn(0)
 i += 1
+view[0, 0] = -7
+i[0] = 0
 [repr(f), repr(i), repr(b), repr(view), repr(empty), repr(dt), str(b.dtype), view.shape]
 "
     .to_owned();
@@ -178,5 +169,5 @@ i += 1
     };
     let from_loaded = finish(*loaded);
     assert_eq!(from_loaded, finish(progress));
-    assert_snapshot!(from_loaded, @r#"['array([[0.  ,  nan,  nan],\n       [0.25,  nan, -inf],\n       [0.5 ,  nan, -inf],\n       [0.75,  nan, -inf],\n       [1.  ,  nan, -inf]])', 'array([[ 1,  2,  3,  4],\n       [ 5,  6,  7,  8],\n       [ 9, 10, 11, 12]])', 'array([[ True, False, False,  True],\n       [False, False,  True, False],\n       [False,  True, False, False]])', 'array([[ 9, 11],\n       [ 5,  7],\n       [ 1,  3]])', 'array([], shape=(0, 2), dtype=float64)', "dtype('float64')", 'bool', (3, 2)]"#);
+    assert_snapshot!(from_loaded, @r#"['array([[0.  ,  nan,  nan],\n       [0.25,  nan, -inf],\n       [0.5 ,  nan, -inf],\n       [0.75,  nan, -inf],\n       [1.  ,  nan, -inf]])', 'array([[ 0,  0,  0,  0],\n       [ 5,  6,  7,  8],\n       [ 9, -7, 11, 12]])', 'array([[ True, False, False,  True],\n       [False, False,  True, False],\n       [False,  True, False, False]])', 'array([[-7, 12],\n       [ 6,  8],\n       [ 0,  0]])', 'array([], shape=(0, 2), dtype=float64)', "dtype('float64')", 'bool', (3, 2)]"#);
 }

@@ -448,15 +448,13 @@ None is blocked by the design: dtypes are a closed enum with macro dispatch, lay
 
 ### 9.2 Deviations from sections 3 and 6
 
-| Planned                                                  | Built                                                                               | Why                                                                                                                                      |
-| -------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `arrow-array` and `arrow-arith` typed kernels            | `arrow-buffer` only, with plain loops over `ScalarBuffer` slices                    | The loops vectorise to the same speed, and matching NumPy bit for bit (pairwise `sum`, `floor_divide`) needs hand-written kernels anyway |
-| Bit-packed `bool`                                        | One byte per element                                                                | NumPy's layout: `itemsize` and `nbytes` match, and masks and comparisons are plain byte loops                                            |
-| Views that hold the base array's `HeapId`                | A slice shares the base's buffer through its `Arc` and is copied on in-place update | A heap payload that owns a `HeapId` needs arms in `crates/monty/src/heap/mod.rs`, which needs approval                                   |
-| `__setitem__` in milestone 1                             | Not implemented                                                                     | Depends on the row above: assignment through a slice must reach the base                                                                 |
-| In-place hooks for every operator                        | The four that had none (`/= //= %= **=`)                                            | `<<= >>= @=` wait until an array operation needs them                                                                                    |
-| `AttributeError` or `TypeError` for unsupported features | `NotImplementedError: numpy: ...` where NumPy would succeed                         | The message names the gap, and model-written code can react to it                                                                        |
-| Milestone 1 limited to 1-D `float64`                     | N-D `bool`, `int64` and `float64` with broadcasting, basic indexing and masks       | The layout code was needed for the repr and slicing anyway                                                                               |
+| Planned                                                  | Built                                                                         | Why                                                                                                                                      |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `arrow-array` and `arrow-arith` typed kernels            | `arrow-buffer` only, with plain loops over `ScalarBuffer` slices              | The loops vectorise to the same speed, and matching NumPy bit for bit (pairwise `sum`, `floor_divide`) needs hand-written kernels anyway |
+| Bit-packed `bool`                                        | One byte per element                                                          | NumPy's layout: `itemsize` and `nbytes` match, and masks and comparisons are plain byte loops                                            |
+| In-place hooks for every operator                        | The four that had none (`/= //= %= **=`)                                      | `<<= >>= @=` wait until an array operation needs them                                                                                    |
+| `AttributeError` or `TypeError` for unsupported features | `NotImplementedError: numpy: ...` where NumPy would succeed                   | The message names the gap, and model-written code can react to it                                                                        |
+| Milestone 1 limited to 1-D `float64`                     | N-D `bool`, `int64` and `float64` with broadcasting, basic indexing and masks | The layout code was needed for the repr and slicing anyway                                                                               |
 
 ### 9.3 Performance
 
@@ -498,16 +496,44 @@ A strided operand is gathered into a temporary before the kernel runs; a strided
 
 The release `monty` binary grew from 32,025,856 to 32,323,536 bytes, 0.9%.
 
-### 9.4 Decisions needed before milestone 2
+### 9.4 Views and item assignment
 
-1. **Views.**
-    Write-through views and `__setitem__` need an array payload that owns its base's `HeapId`, so two arms in
-    `crates/monty/src/heap/mod.rs` (the child walker and `py_dec_ref_ids_for_data`).
-    The alternative keeps the heap untouched: share the buffer behind interior mutability inside `monty-numpy`, which
-    makes aliasing a property of the engine and not of the heap.
+A slice, `a.T` and a `reshape` that needs no copy are views, and `a[key] = value` is implemented for basic indices and
+full-shape boolean masks.
+A view's payload holds its layout and an owned `HeapId` of the array that owns the elements; a view of a view points at
+the same owner, so the chain is one link long.
+`crates/monty/src/heap/mod.rs` gained the two arms that walk and release that reference.
+A dump keeps the aliasing because it stores the id.
+
+A write takes the owner's buffer out of the heap, edits it and puts it back, so the engine never needs two borrows of the
+heap.
+A source that shares the target's elements is copied first, which also makes overlapping assignment
+(`a[1:] = a[:-1]`) read the old values.
+
+Timings on one million elements, same setup as 9.3:
+
+| Operation               | Monty (ms) | NumPy (ms) | Ratio |
+| ----------------------- | ---------- | ---------- | ----- |
+| `a[:] = b`              | 0.106      | 0.105      | 1.01  |
+| `a[::2] = 1.0`          | 0.132      | 0.133      | 0.99  |
+| `a += 1.0`              | 0.143      | 0.125      | 1.14  |
+| `a[mask] = 0.0`         | 0.662      | 0.229      | 2.9   |
+| `view += 1.0` (strided) | 0.521      | 0.163      | 3.2   |
+| `a[i:i+4]`, 100k ×      | 13.4       | 6.1        | 2.2   |
+| `a[i] = x`, 100k ×      | 10.7       | 3.0        | 3.5   |
+
+The last row is the one to fix first, since element-by-element loops are common in generated code.
+Each write converts the arrow buffer to a `Vec` and back, which allocates; holding a `Vec` in `Storage` and using
+`arrow-buffer` only for byte views would remove it.
+An in-place operator on a view computes into a temporary and then scatters; a kernel that writes in place would halve it.
+
+### 9.5 Decisions still open
+
 1. **Dump version.**
     The new `Type` variants and `HeapData` payloads are additive, and the fingerprint in `dump_format.rs` is updated.
     An older release cannot read a dump that holds an array, so `DUMP_VERSION` is unchanged and the bump is the
     maintainer's call.
 1. **Host boundary.**
     An array reaches the host as its repr until milestone 5 adds a wire form.
+1. **`Storage` on `Vec`.**
+    See 9.4: it speeds up per-element writes and leaves arrow with a smaller role.

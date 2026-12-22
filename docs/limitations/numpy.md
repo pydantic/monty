@@ -20,7 +20,8 @@ An `ndarray` supports:
 - `+ - * / // % **`, `& | ^ ~`, unary `-`, `+` and `abs()`, the six comparisons, and `@` between 1-D arrays, with
     broadcasting, between arrays and with Python numbers, lists and tuples;
 - the in-place forms `+= -= *= /= //= %= **= &= |= ^=`;
-- indexing with integers, slices, `...`, `None` and a boolean mask of the array's shape;
+- indexing and item assignment with integers, slices, `...`, `None` and a boolean mask of the array's shape;
+- views: a slice, `a.T` and a `reshape` that needs no copy share the array's elements, as in NumPy;
 - `len()`, iteration, `in`, `repr()`, `str()`, `bool()` of a one-element array, and `float()` / `int()` of a 0-d array.
 
 Everything else is missing from the namespace, so it fails type checking as well as raising `AttributeError` at runtime.
@@ -29,9 +30,6 @@ That includes `numpy.random`, `numpy.linalg`, `numpy.fft`, the manipulation func
 
 ## Not implemented
 
-- **Item assignment.**
-    `a[0] = 1`, `a[mask] = 0` and `a[1:3] = x` raise
-    `TypeError: 'numpy.ndarray' object does not support item assignment`.
 - **Other dtypes.**
     Asking for `int32`, `float32`, `uint8`, `complex128`, `str`, `object` or another unsupported dtype raises
     `NotImplementedError: numpy: dtype '<name>' is not supported`.
@@ -41,7 +39,7 @@ That includes `numpy.random`, `numpy.linalg`, `numpy.fft`, the manipulation func
 - **`out=` and `where=`** on the elementwise functions, and every other ufunc feature (`np.add.reduce`, `np.add.at`).
 - **Indexing with an integer array or a list** (`a[[0, 2]]`, `a[np.array([0, 2])]`) and with a `bool` scalar raises
     `NotImplementedError`.
-    A boolean mask must have the array's full shape.
+    A boolean mask must have the array's full shape, and `a[mask] = values` takes a scalar or a 1-D sequence.
 - **`dot`, `@` and `ndarray.dot` on anything but two 1-D operands** raise `NotImplementedError`.
 - **`//`, `%` and `**` between two `bool` arrays** raise `NotImplementedError`; NumPy returns `int8`.
 - **`np.array` arguments other than `object` and `dtype`** (`copy`, `order`, `ndmin`, ...), and `np.asarray` always
@@ -59,11 +57,9 @@ That includes `numpy.random`, `numpy.linalg`, `numpy.fft`, the manipulation func
 - **`np.float64(x)`, `np.int64(x)` and `np.bool_(x)` return Python scalars**, so `isinstance(x, np.float64)` is
     always `False`.
     They are accepted wherever a dtype is, and compare equal to the matching `dtype`.
-- **A slice shares its source's elements until either is updated in place.**
-    After `row = a[0]`, `row += 1` gives `row` its own elements and leaves `a` unchanged, and `a += 1` does not show
-    through `row`.
-    In NumPy both are visible through the other.
-    Two names for the same array (`b = a`) do see each other's in-place updates.
+- **Views have no `base` or `flags` attribute**, so code cannot ask whether an array owns its elements.
+- **Assigning a value that is not a number or a sequence of numbers** raises
+    `TypeError: cannot assign a '<type>' object to array elements`; NumPy's exception and message depend on the dtype.
 - **No warnings.**
     Division by zero, overflow and invalid values produce `inf`, `nan` or a wrapped integer silently, where NumPy also
     emits a `RuntimeWarning`.

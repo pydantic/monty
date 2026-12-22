@@ -8,7 +8,7 @@ use crate::dtype::{DType, Scalar};
 /// Owned element storage: one typed arrow buffer per dtype.
 ///
 /// The buffer always starts at element 0; offsets and strides live in the
-/// [`Layout`](crate::Layout). Cloning shares the buffer.
+/// [`Layout`](crate::Layout). Cloning shares the buffer until either copy is written to.
 #[derive(Debug, Clone)]
 pub enum Storage {
     /// One byte per element, always 0 or 1, as NumPy stores `bool`.
@@ -95,6 +95,13 @@ impl Storage {
                 })
             }
         }
+    }
+}
+
+impl Default for Storage {
+    /// Empty storage, left in place while an array's elements are being written.
+    fn default() -> Self {
+        Self::Bool(ScalarBuffer::default())
     }
 }
 

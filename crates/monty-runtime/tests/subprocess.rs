@@ -2122,6 +2122,13 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("import numpy as np\na = np.zeros(80_000)\na += a", 1_328_052),
         ("import numpy as np\na = np.zeros(100_000)\na.tolist()", 2_448_033),
         ("import numpy as np\nx = [0.5] * 40_000\nnp.array(x)", 1_081_135),
+        // An overlapping assignment copies its source, and a view's in-place update builds a temporary.
+        ("import numpy as np\na = np.zeros(100_000)\na[1:] = a[:-1]", 1_648_469),
+        ("import numpy as np\na = np.zeros(100_000)\nv = a[:]\nv += 1", 1_648_478),
+        (
+            "import numpy as np\na = np.zeros(55_000)\na[:] = np.arange(55_000)[::-1]",
+            1_368_740,
+        ),
     ];
 
     // A large dataclass exercises repeated growth of the repr buffer.
