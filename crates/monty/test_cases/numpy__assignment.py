@@ -270,9 +270,10 @@ except IndexError as exc:
         'boolean index did not match indexed array along axis 0; '
         'size of axis is 3 but size of corresponding boolean axis is 2'
     )
+# NumPy words this message differently on Windows, so only the type is checked
 try:
     e[0, 0] = 2**70
     assert False, 'expected an overflow error'
-except OverflowError as exc:
-    assert str(exc) == 'Python int too large to convert to C long'
+except OverflowError:
+    pass
 assert e.tolist() == [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]

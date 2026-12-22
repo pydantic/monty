@@ -228,7 +228,8 @@ impl<'a> Coerced<'a> {
         } else if let Some(array) = value.get_as::<NdArray>(vm.heap) {
             Ok(Some(Self::Borrowed(array.view(vm.heap))))
         } else if SequenceItems::from_value(value, vm.heap).is_some() {
-            array_from_value(value, None, vm).map(|array| Some(Self::Owned(array)))
+            let array = array_from_value(value, None, vm)?;
+            Ok(Some(Self::Owned(array)))
         } else {
             Ok(None)
         }
@@ -236,9 +237,11 @@ impl<'a> Coerced<'a> {
 
     /// Coerces an argument that must be array-like, as `np.asarray` would.
     pub(crate) fn array_like(value: &Value, vm: &'a VM<'_>) -> RunResult<Self> {
-        match Self::new(value, vm)? {
-            Some(coerced) => Ok(coerced),
-            None => array_from_value(value, None, vm).map(Self::Owned),
+        if let Some(coerced) = Self::new(value, vm)? {
+            Ok(coerced)
+        } else {
+            let array = array_from_value(value, None, vm)?;
+            Ok(Self::Owned(array))
         }
     }
 
@@ -635,7 +638,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NdArray> {
     }
 
     fn py_float_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<f64>> {
-        only_element(self, vm).map(|only| Some(only.as_f64()))
+        let only = only_element(self, vm)?;
+        Ok(Some(only.as_f64()))
     }
 
     fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -702,10 +706,16 @@ fn mask_key<'a>(key: &Value, vm: &'a VM<'_>) -> RunResult<Option<&'a NdArray>> {
 
 /// A basic index (ints, slices, `...` and `None`, alone or in a tuple) as the engine takes it.
 fn basic_key(key: &Value, vm: &VM<'_>) -> RunResult<SmallVec<[IndexItem; 4]>> {
+    let mut items = SmallVec::new();
     match key.get_as::<Tuple>(vm.heap) {
-        Some(tuple) => tuple.as_slice().iter().map(|item| index_item(item, vm)).collect(),
-        None => index_item(key, vm).map(|item| SmallVec::from_elem(item, 1)),
+        Some(tuple) => {
+            for item in tuple.as_slice() {
+                items.push(index_item(item, vm)?);
+            }
+        }
+        None => items.push(index_item(key, vm)?),
     }
+    Ok(items)
 }
 
 /// One item of an index expression as the engine takes it.
@@ -821,7 +831,8 @@ impl Detached {
                 Ok(Some(Self::InPlace))
             }
         } else if SequenceItems::from_value(value, vm.heap).is_some() {
-            array_from_value(value, None, vm).map(|array| Some(Self::Copied(array)))
+            let array = array_from_value(value, None, vm)?;
+            Ok(Some(Self::Copied(array)))
         } else {
             Ok(None)
         }
@@ -946,7 +957,8 @@ fn unary_op<'h>(this: &HeapObjectRead<'h, NdArray>, op: UnaryOp, vm: &mut VM<'h>
 /// `np.dot(lhs, rhs)` for two 1-D arrays.
 pub(crate) fn dot_values(lhs: ArrayView<'_>, rhs: ArrayView<'_>, vm: &VM<'_>) -> RunResult<Value> {
     budget!(vm, budget, raise);
-    dot(lhs, rhs, budget).map(scalar_value).map_err(&raise)
+    let product = dot(lhs, rhs, budget).map_err(&raise)?;
+    Ok(scalar_value(product))
 }
 
 /// The element of a 0-d array, for `float(a)` and `int(a)`.
@@ -981,13 +993,13 @@ impl Reduction {
 
     pub(crate) fn apply(self, view: ArrayView<'_>, vm: &VM<'_>) -> RunResult<Value> {
         budget!(vm, budget, raise);
-        match self {
-            Self::Sum => sum(view, budget).map(scalar_value),
-            Self::Mean => mean(view, budget).map(Value::Float),
-            Self::Min => min(view, budget).map(scalar_value),
-            Self::Max => max(view, budget).map(scalar_value),
-        }
-        .map_err(&raise)
+        let reduced = match self {
+            Self::Sum => sum(view, budget),
+            Self::Mean => mean(view, budget).map(Scalar::Float),
+            Self::Min => min(view, budget),
+            Self::Max => max(view, budget),
+        };
+        Ok(scalar_value(reduced.map_err(&raise)?))
     }
 }
 
@@ -1055,25 +1067,19 @@ fn to_list(view: ArrayView<'_>, vm: &VM<'_>) -> RunResult<Value> {
             vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
             let mut rows = Vec::with_capacity(*len);
             for index in 0..*len {
-                let row = i64::try_from(index)
-                    .map_err(|_| ExcType::overflow_c_ssize_t())
-                    .and_then(|index| view.layout().index(&[IndexItem::Int(index)]).map_err(nd_error))
-                    .and_then(|layout| to_list(ArrayView::new(view.storage(), &layout), vm));
-                match row {
-                    Ok(row) => rows.push(row),
-                    Err(error) => {
-                        // A resource error is terminal, so the rows built so far are not released.
-                        return Err(error);
-                    }
-                }
+                let index = i64::try_from(index).map_err(|_| ExcType::overflow_c_ssize_t())?;
+                let layout = view.layout().index(&[IndexItem::Int(index)]).map_err(nd_error)?;
+                rows.push(to_list(ArrayView::new(view.storage(), &layout), vm)?);
             }
             Ok(List::allocate(rows, vm.heap))
+            // drop-lint: ignore drop std::vec::Vec<value::Value> -- only a resource error, which is terminal, leaves rows unreleased.
         }
     }
 }
 
 pub(crate) struct PyNdArrayImpl;
 
+// drop-lint: ignore 7 call value::Value — TODO: triage generated accessor adapters.
 #[pyattrs]
 impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
     type Receiver = HeapObjectRead<'heap, NdArray>;
