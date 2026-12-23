@@ -54,18 +54,22 @@ That includes `numpy.random`, `numpy.linalg`, `numpy.fft`, `numpy.testing`, othe
 - **`median` along an axis, and `cumsum` along an axis of an array with several,** raise `NotImplementedError`.
 - **`sort`, `argsort` and `ndarray.sort` take no `axis`, `kind` or `order`**: they sort along the last axis.
     `unique` takes no `return_index`, `return_inverse`, `return_counts` or `axis`.
-- **Arguments NumPy accepts that are rejected**: `order` on `ravel`, `flatten`, `reshape` and `copy`; `axis` on `squeeze`;
-    an index on `item`; `dtype` and `out` on `concatenate`; `ddof` as a positional argument of `std` and `var`.
-- **The array argument of the functions that are also methods is positional-only** (`np.all(a)`, not `np.all(a=a)`),
-    as are the arrays of `concatenate`, `vstack`, `hstack`, `append`, `isclose`, `allclose`, `median`, `eye`'s `N` and `M`
-    and `transpose`'s axes.
+- **Arguments NumPy accepts that are rejected**: `order` on `ravel`, `flatten`, `reshape`, `copy` and the `*_like`
+    functions; `shape` on the `*_like` functions; `axis` on `squeeze`; an index on `item`; `dtype` and `out` on
+    `concatenate`; `equal_nan` on `array_equal`.
+- **Most functions take their leading arguments by position only.**
+    `np.all(a=a)`, `np.reshape(a, shape=(3, 2))`, `np.transpose(a, axes=(1, 0))`, `np.eye(N=2)`, `np.identity(n=2)`,
+    `np.dot(a=x, b=y)` and `np.isclose(a=x, b=y)` raise `TypeError`; `np.sum`, `np.mean`, `np.min` and `np.max` do
+    accept `a=`.
+    Later options (`axis`, `ddof`, `decimals`, `rtol`, `atol`, `equal_nan`, `k`, `dtype`, `fill_value`) are taken
+    by keyword.
     `clip` takes its bounds by position or as `min` and `max`, not `a_min` and `a_max`.
 - **The arrays to join must be in a list or tuple**; `np.concatenate(a)` on a 2-D array raises `NotImplementedError`.
     `atleast_1d` and `atleast_2d` take one argument.
 - **Rounding integers to a negative number of decimals** (`np.round(ints, -1)`) and **`np.square` of a `bool` array**
     raise `NotImplementedError`.
 - **`out=` and `where=`** on the elementwise functions, and every other ufunc feature (`np.add.reduce`, `np.add.at`).
-- **An integer array or list inside a tuple index** (`a[[0, 2], 1]`, `a[rows, cols]`), assignment through an index
+- **An array or list inside a tuple index** (`a[[0, 2], 1]`, `a[rows, cols]`, `a[:, mask]`), assignment through an index
     array with more than one dimension, and indexing with a `bool` scalar raise `NotImplementedError`.
     A boolean mask must have the array's full shape or be 1-D over its first axis, and a full-shape
     `a[mask] = values` takes a scalar or a 1-D sequence.
@@ -101,6 +105,9 @@ That includes `numpy.random`, `numpy.linalg`, `numpy.fft`, `numpy.testing`, othe
     sort may order them differently.
 - **`np.empty` and `np.empty_like` return zeros**; NumPy leaves the elements uninitialised.
 - **`np.round` of a `bool` array returns it unchanged**; NumPy returns `float16`.
+- **Indexing with a list of floats** raises `IndexError: arrays used as indices must be of integer (or boolean) type`,
+    the message NumPy gives for a float array; for a list NumPy's message is `only integers, slices ...`.
+- **`np.clip(a, 1)` clips from below only**; NumPy's function requires both bounds, though `a.clip(1)` does the same.
 - **A missing argument to `array`, `asarray`, `arange`, `zeros` or `full` is reported as `(pos 1)`**, counting from one;
     NumPy counts from zero.
 - **An `axis` out of range raises `ValueError`** with NumPy's message; NumPy raises `numpy.exceptions.AxisError`, a
