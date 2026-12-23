@@ -667,6 +667,7 @@ assert datetime.timedelta(
     days=0.5, seconds=0.5, microseconds=2.0, milliseconds=0.5, minutes=0.5, hours=0.5, weeks=0.5
 ) == datetime.timedelta(days=4, seconds=1830, microseconds=500502)
 assert datetime.timedelta(days=1, hours=0.5) == datetime.timedelta(days=1, seconds=1800)
+assert datetime.timedelta(days=True, hours=0.5) == datetime.timedelta(days=1, seconds=1800)
 assert datetime.timedelta(seconds=-0.0) == datetime.timedelta(0)
 assert datetime.timedelta(microseconds=5e-324) == datetime.timedelta(0)
 
