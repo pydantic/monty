@@ -147,7 +147,10 @@ impl GenericAlias {
         match self.origin {
             AliasOrigin::Builtin(origin) => Value::from(origin),
             AliasOrigin::Special(Marker(StaticStrings::Annotated)) => self.annotated_type(heap),
-            AliasOrigin::Special(form) => form_builtin(form).map_or(Value::Marker(form), Value::from),
+            AliasOrigin::Special(form) => match form_builtin(form) {
+                Some(ty) => Value::from(ty),
+                None => Value::Marker(form),
+            },
         }
     }
 
