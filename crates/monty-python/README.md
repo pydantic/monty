@@ -92,7 +92,12 @@ Separately, the transport refuses any message larger than the budget, clamped be
 
 ## Usage with a local monty worker
 
-Async snapshot resume operations claim the snapshot when they start running, not when the coroutine is created.
+Call `snapshot.abort()` or `await snapshot.abort()` to end a suspended feed and keep the session available for another feed.
+This consumes the snapshot and preserves changes made before the suspension.
+It skips sandbox exception handlers and cleanup blocks.
+Host calls already in progress may still finish.
+
+Async resume and abort operations claim the snapshot when the coroutine starts running.
 `AsyncFutureSnapshot.resume_auto()` raises without consuming the snapshot when no host coroutines remain to await,
 including after `load_snapshot()`.
 Resolve the pending calls manually with `await snapshot.resume({call_id: {'return_value': value}})` instead.

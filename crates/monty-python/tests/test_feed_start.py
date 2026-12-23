@@ -126,6 +126,49 @@ def test_name_lookup_resume_without_value_raises_name_error(session: MontySessio
     assert exc_info.value.display(format='msg') == snapshot("name 'missing' is not defined")
 
 
+@pytest.mark.parametrize('expression', ['lookup()', 'missing', "Path('/data').read_text()", 'await lookup()'])
+def test_abort_keeps_session_without_running_handlers(session: MontySession, expression: str):
+    snap = session.feed_start(f"""
+from pathlib import Path
+events = ['before']
+try:
+    {expression}
+except:
+    events.append('caught')
+finally:
+    events.append('cleanup')
+events.append('after')
+""")
+    if expression.startswith('await'):
+        assert isinstance(snap, FunctionSnapshot)
+        snap = snap.resume({'future': ...})
+        assert isinstance(snap, FutureSnapshot)
+    assert not isinstance(snap, MontyComplete)
+    assert snap.abort() is None
+    assert session.feed_run('events') == snapshot(['before'])
+    with pytest.raises(RuntimeError) as exc_info:
+        snap.dump()
+    assert str(exc_info.value) == snapshot('cannot dump a snapshot that has already been aborted')
+
+
+def test_abort_and_resume_are_mutually_exclusive(session: MontySession):
+    first = session.feed_start('first()')
+    assert isinstance(first, FunctionSnapshot)
+    first.abort()
+    second = session.feed_start('second()')
+    assert isinstance(second, FunctionSnapshot)
+    with pytest.raises(RuntimeError) as exc_info:
+        first.resume({'return_value': 1})
+    assert str(exc_info.value) == snapshot('snapshot has already been aborted')
+    with pytest.raises(RuntimeError) as exc_info:
+        first.abort()
+    assert str(exc_info.value) == snapshot('snapshot has already been aborted')
+    assert isinstance(second.resume({'return_value': 2}), MontyComplete)
+    with pytest.raises(RuntimeError) as exc_info:
+        second.abort()
+    assert str(exc_info.value) == snapshot('snapshot has already been resumed')
+
+
 def test_double_resume_raises(session: MontySession):
     snap = session.feed_start('f()')
     assert isinstance(snap, FunctionSnapshot)
@@ -546,6 +589,29 @@ def test_load_after_feed_raises(pool: Monty):
         assert str(exc_info.value) == snapshot(
             'load_session / load_snapshot is only valid on a fresh session, before any feed_run / feed_start / load_session / load_snapshot'
         )
+
+
+@pytest.mark.parametrize('expression', ['lookup()', 'missing', 'await lookup()'])
+async def test_async_abort_restored_snapshot(expression: str):
+    async with AsyncMonty() as pool:
+        async with pool.checkout() as session:
+            snap = await session.feed_start(f'x = 41\nx = {expression}')
+            if expression.startswith('await'):
+                assert isinstance(snap, AsyncFunctionSnapshot)
+                snap = await snap.resume({'future': ...})
+                assert isinstance(snap, AsyncFutureSnapshot)
+            assert not isinstance(snap, MontyComplete)
+            state = snap.dump()
+        async with pool.checkout() as session:
+            restored = await session.load_snapshot(state)
+            assert not isinstance(restored, MontyComplete)
+            unused = restored.abort()
+            unused.close()
+            assert await restored.abort() is None
+            saved = await session.dump()
+        async with pool.checkout() as session:
+            await session.load_session(saved)
+            assert await session.feed_run('x + 1') == snapshot(42)
 
 
 async def test_async_function_call_suspends_then_completes():
@@ -969,8 +1035,8 @@ async def test_async_future_snapshot_resume_auto_rejection_preserves_manual_resu
             assert done.output == snapshot(42)
 
 
-@pytest.mark.parametrize('competing_auto', [False, True])
-async def test_async_future_snapshot_resume_auto_claims_once(competing_auto: bool):
+@pytest.mark.parametrize('competing', ['resume', 'resume_auto', 'abort'])
+async def test_async_future_snapshot_resume_auto_claims_once(competing: str):
     release = asyncio.Event()
     calls: list[int] = []
 
@@ -992,7 +1058,9 @@ async def test_async_future_snapshot_resume_auto_claims_once(competing_auto: boo
             await asyncio.sleep(0)
             try:
                 with pytest.raises(RuntimeError) as exc_info:
-                    if competing_auto:
+                    if competing == 'abort':
+                        await asyncio.wait_for(snap.abort(), timeout=10)
+                    elif competing == 'resume_auto':
                         await asyncio.wait_for(snap.resume_auto(), timeout=10)
                     else:
                         await asyncio.wait_for(

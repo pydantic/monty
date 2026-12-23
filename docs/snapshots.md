@@ -141,6 +141,18 @@ Resuming twice or feeding while suspended raises `RuntimeError` in Python.
 JavaScript throws `Error` for a second resume and `ProtocolError` when feeding while suspended.
 To branch execution, dump the snapshot and restore it into separate sessions.
 
+### Ending a suspended feed in Python
+
+Call [`snapshot.abort()`][pydantic_monty.FunctionSnapshot.abort] or
+[`await snapshot.abort()`][pydantic_monty.AsyncFunctionSnapshot.abort] to end the feed at any suspension.
+For example, if the feed runs `a = first()` and then pauses at `b = second()`, aborting keeps `a` and skips the assignment to `b`.
+The sandbox skips the remaining code, including `except` and `finally` blocks.
+Host work that has already started can still finish.
+
+Aborting consumes the snapshot just as resuming does.
+You can run another snippet in the same session or save it with [`session.dump()`][pydantic_monty.MontySession.dump].
+This also works for a suspension restored with [`load_snapshot()`][pydantic_monty.MontySession.load_snapshot].
+
 ### Tracing manual handlers
 
 Python snapshots expose [`trace_context()`][pydantic_monty.FunctionSnapshot.trace_context]; JavaScript snapshots expose
@@ -416,8 +428,9 @@ Calling a loader after a feed or a previous load is rejected before restoration,
 ## Async
 
 [`AsyncMonty`][pydantic_monty.AsyncMonty] sessions expose the same `feed_start`, `load_session`, `load_snapshot` and `dump`, with awaitable
-`resume(...)` and `resume_auto()`.
-Creating a resume coroutine does not claim the snapshot; the first resume to start running claims it after validation.
+`resume(...)`, `resume_auto()` and [`abort()`][pydantic_monty.AsyncFunctionSnapshot.abort].
+Creating the coroutine leaves the snapshot available.
+The first operation to start running and pass validation claims it.
 A coroutine host function, or a coroutine answer to `asyncio.sleep()` under `os_policy={'sleep': 'call_host'}`, is awaited directly by `resume_auto()` when the
 snapshot's `allow_eager_await` is true,
 which it is for a call that is awaited immediately while no other sandbox task can run and no external future is pending.

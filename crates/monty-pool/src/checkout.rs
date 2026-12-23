@@ -829,6 +829,13 @@ fn is_suspension(event: &pb::WorkerEvent) -> bool {
     )
 }
 
+/// Ends the feed at its current suspension with an uncatchable exception.
+fn abort_request(exception: &MontyException) -> pb::ClientRequest {
+    request(pb::client_request::Kind::AbortFeed(pb::AbortFeed {
+        exception: Some(exception.into()),
+    }))
+}
+
 /// Recognizes the turn-enders a worker may answer `AbortFeed` with: the
 /// uncatchable exception's `Error`, or the announcement that it died.
 fn is_abort_reply(event: &pb::WorkerEvent) -> bool {
@@ -1455,6 +1462,34 @@ impl Checkout {
         self.expect_turn(&request, on_print).await
     }
 
+    /// Ends the suspended feed without running any more sandbox code, including exception handlers.
+    /// The session keeps changes made before the suspension. Host work already started may still finish.
+    pub async fn abort_feed(&mut self) -> Result<(), PoolError> {
+        self.ensure_ready()?;
+        if self.pending.is_none() {
+            return Err(PoolError::Protocol("no suspended feed to abort".into()));
+        }
+        // The worker acknowledges AbortFeed by returning the supplied exception with a traceback.
+        let reason = MontyException::new(ExcType::RuntimeError, Some("feed aborted by host".to_owned()));
+        let abort = abort_request(&reason);
+        let mut no_print = on_print_sync(|_, _| {});
+        let deadline = self.pool.config.request_timeout;
+        match self
+            .request_turn(TurnRequest::new(&abort), deadline, &mut no_print)
+            .await
+        {
+            Err(PoolError::Runtime(exc))
+                if self.pending.is_none()
+                    && exc.exc_type() == reason.exc_type()
+                    && exc.message() == reason.message() =>
+            {
+                Ok(())
+            }
+            Err(err) => Err(err),
+            Ok(_) => Err(self.protocol_violation("worker answered AbortFeed without an error")),
+        }
+    }
+
     /// Installs third-party Python packages into the session, making them
     /// importable by subsequent feeds. Session-scoped and repeatable; an empty
     /// `requirements` list is a no-op.
@@ -1866,9 +1901,7 @@ impl Checkout {
         {
             return Err(self.protocol_violation(format!("invalid OS call payload: {err}")));
         }
-        let abort = request(pb::client_request::Kind::AbortFeed(pb::AbortFeed {
-            exception: Some((&exception).into()),
-        }));
+        let abort = abort_request(&exception);
         let Some(worker) = self.worker.as_mut() else {
             return Err(PoolError::Finished);
         };
@@ -2354,10 +2387,9 @@ impl Checkout {
             }
             // a suspension past `max_suspensions` is aborted here and never
             // reaches the caller; the abort's reply is the next event
-            if self
-                .abort_if_over_budget(&mut event, !is_execution_turn(request.message))
-                .await?
-            {
+            let preserve_suspension = !is_execution_turn(request.message)
+                && !matches!(request.message.kind, Some(pb::client_request::Kind::AbortFeed(_)));
+            if self.abort_if_over_budget(&mut event, preserve_suspension).await? {
                 continue;
             }
             // Only a `Load` reply carries this; it lets `restore` report the

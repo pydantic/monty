@@ -1688,6 +1688,13 @@ class FunctionSnapshot:
         `external_lookup`; missing names raise `NameError`. Coroutine results raise
         `RuntimeError`; use `AsyncMonty` for async externals."""
 
+    def abort(self) -> None:
+        """End the feed at this suspension. The session keeps changes made so far.
+
+        No more sandbox code runs, including `except` and `finally` blocks.
+        This consumes the snapshot. Host operations already started may still finish.
+        """
+
     def dump(self) -> bytes:
         """Serialize the suspended worker; restore via `MontySession.load_snapshot`."""
 
@@ -1729,6 +1736,9 @@ class NameLookupSnapshot:
         `AttributeError`; any other exception raised while serving it, or a
         value that cannot be converted, is raised inside the sandbox)."""
 
+    def abort(self) -> None:
+        """End the feed and keep session changes, as for `FunctionSnapshot.abort`."""
+
     def dump(self) -> bytes:
         """Serialize the suspended worker; restore via `MontySession.load_snapshot`."""
 
@@ -1757,6 +1767,9 @@ class FutureSnapshot:
         externals. Resolve the pending futures manually with `resume({...})`, or
         use `AsyncMonty`. Does not consume the snapshot."""
 
+    def abort(self) -> None:
+        """End the feed and keep session changes, as for `FunctionSnapshot.abort`."""
+
     def dump(self) -> bytes:
         """Serialize the suspended worker; restore via `MontySession.load_snapshot`."""
 
@@ -1764,7 +1777,7 @@ class FutureSnapshot:
 
 @final
 class AsyncFunctionSnapshot:
-    """Async sibling of `FunctionSnapshot`; a resume claims it when the coroutine starts."""
+    """Async sibling of `FunctionSnapshot`. Resume and abort claim it when the coroutine starts."""
 
     @property
     def allow_eager_await(self) -> bool:
@@ -1798,12 +1811,15 @@ class AsyncFunctionSnapshot:
         """Awaits eligible coroutine calls directly. Other coroutines are spawned
         and later settled by `AsyncFutureSnapshot.resume_auto`."""
 
+    async def abort(self) -> None:
+        """End the feed as `FunctionSnapshot.abort` does. The coroutine claims the snapshot when it starts."""
+
     def dump(self) -> bytes: ...
     def __repr__(self) -> str: ...
 
 @final
 class AsyncNameLookupSnapshot:
-    """Async sibling of `NameLookupSnapshot`; a resume claims it when the coroutine starts."""
+    """Async sibling of `NameLookupSnapshot`. Resume and abort claim it when the coroutine starts."""
 
     @property
     def script_name(self) -> str: ...
@@ -1823,12 +1839,15 @@ class AsyncNameLookupSnapshot:
     async def resume_auto(self) -> AsyncSnapshot:
         """Async sibling of `NameLookupSnapshot.resume_auto`."""
 
+    async def abort(self) -> None:
+        """End the feed as `FunctionSnapshot.abort` does. The coroutine claims the snapshot when it starts."""
+
     def dump(self) -> bytes: ...
     def __repr__(self) -> str: ...
 
 @final
 class AsyncFutureSnapshot:
-    """Async sibling of `FutureSnapshot`; a resume claims it when the coroutine starts."""
+    """Async sibling of `FutureSnapshot`. Resume and abort claim it when the coroutine starts."""
 
     @property
     def script_name(self) -> str: ...
@@ -1847,6 +1866,9 @@ class AsyncFutureSnapshot:
         snapshot. Raises if there are no pending coroutines to await (e.g. a
         snapshot restored via `load_snapshot`) without consuming the snapshot;
         resolve it manually with `resume({call_id: ...})`."""
+
+    async def abort(self) -> None:
+        """End the feed as `FunctionSnapshot.abort` does. The coroutine claims the snapshot when it starts."""
 
     def dump(self) -> bytes: ...
     def __repr__(self) -> str: ...
