@@ -509,6 +509,8 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
         }
         "__bases__" => bases_tuple(class, vm.heap),
         "__mro__" => mro_tuple(class_id, vm.heap),
+        // A plain-dict copy where CPython gives a read-only `mappingproxy`, so writes never reach the class.
+        "__dict__" => annotations::class_namespace_copy(class_id, vm)?,
         // Annotations are per class: an inherited `__annotate__` would describe the base.
         "__annotate__" | "__annotate_func__" => class
             .namespace
