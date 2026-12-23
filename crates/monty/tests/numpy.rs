@@ -54,20 +54,17 @@ fn unsupported_features_name_themselves() {
         "a.sum(axis=(0, 1))",
         "np.max(a, axis=[0])",
         "a.sum(axis=2)",
-        "a.cumsum(axis=0)",
-        "np.median(a, axis=0)",
+        "np.percentile(a, 50, axis=0)",
         "np.round(a, -1)",
         "np.square(a > 1)",
         "a.sum(keepdims=True)",
         "a[0, [0, 1]]",
         "a[True]",
         "np.zeros((2, 2, 2))[np.eye(2) > 0]",
-        "a @ a.T",
-        "np.dot(a, a)",
         "np.array([True]) // np.array([True])",
         "np.ndarray((2, 2))",
         "np.concatenate(a)",
-        "np.stack",
+        "np.einsum",
         "a.view()",
         "np.random.poisson",
         "np.random.choice(3, 2, replace=False, p=[0.5, 0.25, 0.25])",
@@ -75,7 +72,7 @@ fn unsupported_features_name_themselves() {
         "np.random.randint(3, dtype='int32')",
         "np.random.seed([1, 2])",
         "np.random.default_rng().bytes",
-        "np.linalg",
+        "np.linalg.solve",
         "np.float32",
     ]), @"
     a[0] = None -> TypeError: cannot assign a 'NoneType' object to array elements
@@ -92,20 +89,17 @@ fn unsupported_features_name_themselves() {
     a.sum(axis=(0, 1)) -> NotImplementedError: numpy: reducing over several axes is not supported
     np.max(a, axis=[0]) -> NotImplementedError: numpy: reducing over several axes is not supported
     a.sum(axis=2) -> ValueError: axis 2 is out of bounds for array of dimension 2
-    a.cumsum(axis=0) -> NotImplementedError: numpy: cumsum along an axis of a multi-dimensional array is not supported
-    np.median(a, axis=0) -> NotImplementedError: numpy: median along an axis is not supported
+    np.percentile(a, 50, axis=0) -> NotImplementedError: numpy: percentile and quantile along an axis are not supported
     np.round(a, -1) -> NotImplementedError: numpy: rounding integers to a negative number of decimals is not supported
     np.square(a > 1) -> NotImplementedError: numpy: this operation on a bool array produces int8, which is not supported
     a.sum(keepdims=True) -> TypeError: sum() got an unexpected keyword argument 'keepdims'
     a[0, [0, 1]] -> NotImplementedError: numpy: indexing with an array or list inside a tuple is not supported
     a[True] -> NotImplementedError: numpy: indexing with a bool is not supported
     np.zeros((2, 2, 2))[np.eye(2) > 0] -> NotImplementedError: numpy: a boolean index with fewer dimensions than the array is not supported
-    a @ a.T -> NotImplementedError: numpy: dot is only supported for 1-D arrays
-    np.dot(a, a) -> NotImplementedError: numpy: dot is only supported for 1-D arrays
     np.array([True]) // np.array([True]) -> NotImplementedError: numpy: this operation on two bool arrays produces int8, which is not supported
     np.ndarray((2, 2)) -> TypeError: cannot create 'numpy.ndarray' instances
     np.concatenate(a) -> NotImplementedError: numpy: the arrays to join must be given as a list or tuple
-    np.stack -> AttributeError: module 'numpy' has no attribute 'stack'
+    np.einsum -> AttributeError: module 'numpy' has no attribute 'einsum'
     a.view() -> AttributeError: 'numpy.ndarray' object has no attribute 'view'
     np.random.poisson -> AttributeError: module 'numpy.random' has no attribute 'poisson'
     np.random.choice(3, 2, replace=False, p=[0.5, 0.25, 0.25]) -> NotImplementedError: numpy: choice without replacement is not supported with probabilities
@@ -113,7 +107,7 @@ fn unsupported_features_name_themselves() {
     np.random.randint(3, dtype='int32') -> NotImplementedError: numpy: dtype 'int32' is not supported
     np.random.seed([1, 2]) -> TypeError: seed must be an int or None, not 'list'
     np.random.default_rng().bytes -> AttributeError: 'numpy.random.Generator' object has no attribute 'bytes'
-    np.linalg -> AttributeError: module 'numpy' has no attribute 'linalg'
+    np.linalg.solve -> AttributeError: module 'numpy.linalg' has no attribute 'solve'
     np.float32 -> AttributeError: module 'numpy' has no attribute 'float32'
     ");
 }
@@ -258,6 +252,24 @@ fn tolist_of_empty_rows_respects_the_time_limit() {
     assert_eq!(error.exc_type(), ExcType::TimeoutError);
     assert!(
         started.elapsed() < Duration::from_secs(5),
+        "took {:?}",
+        started.elapsed()
+    );
+}
+
+/// A matrix product is not linear in its operands, so it stops at the time limit.
+#[test]
+fn matrix_product_respects_the_time_limit() {
+    let code = "import numpy as np\na = np.ones((1200, 1200))\nfor _ in range(50):\n    a @ a".to_owned();
+    let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+    let limits = ResourceLimits::default().max_feed_duration(Duration::from_millis(50));
+    let started = Instant::now();
+    let error = run
+        .run(vec![], ResourceTracker::new(limits), PrintWriter::Stdout)
+        .unwrap_err();
+    assert_eq!(error.exc_type(), ExcType::TimeoutError);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
         "took {:?}",
         started.elapsed()
     );

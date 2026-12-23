@@ -425,3 +425,27 @@ assert np.array_equal(np.array([np.nan]), np.array([np.nan])) == False
 assert np.array_equal(np.array([0.0]), np.array([-0.0])) == True
 assert np.array_equal(np.arange(4), np.arange(2)) == False
 assert np.array_equal(np.arange(6).reshape(2, 3).T, np.arange(6).reshape(2, 3).T.copy()) == True
+
+# === cumsum and cumprod along an axis ===
+table = np.arange(1, 13).reshape(3, 4)
+assert np.cumsum(table, axis=0).tolist() == [[1, 2, 3, 4], [6, 8, 10, 12], [15, 18, 21, 24]]
+assert table.cumsum(axis=1).tolist() == [[1, 3, 6, 10], [5, 11, 18, 26], [9, 19, 30, 42]]
+assert table.cumsum(-1).tolist() == table.cumsum(axis=1).tolist()
+assert table.T.cumsum(axis=0).tolist() == table.cumsum(axis=1).T.tolist()
+assert np.arange(24).reshape(2, 3, 4).cumsum(axis=1)[1].tolist() == [
+    [12, 13, 14, 15],
+    [28, 30, 32, 34],
+    [48, 51, 54, 57],
+]
+assert (table * 0.1).cumsum(axis=0)[2].tolist() == [1.5, 1.8, 2.1, 2.4000000000000004]
+assert (table > 3).cumsum(axis=1).tolist() == [[0, 0, 0, 1], [1, 2, 3, 4], [1, 2, 3, 4]]
+assert np.zeros((0, 3)).cumsum(axis=0).shape == (0, 3)
+assert np.zeros((3, 0)).cumsum(axis=0).shape == (3, 0)
+assert str(np.array([-0.0, -0.0]).cumsum()) == '[-0. -0.]'
+assert np.cumprod(np.array([1, 2, 3, 4])).tolist() == [1, 2, 6, 24]
+assert np.array([1.5, 2.0, 0.5]).cumprod().tolist() == [1.5, 3.0, 1.5]
+assert table.cumprod(axis=1).tolist() == [[1, 2, 6, 24], [5, 30, 210, 1680], [9, 90, 990, 11880]]
+assert np.cumprod(table, axis=0).tolist() == [[1, 2, 3, 4], [5, 12, 21, 32], [45, 120, 231, 384]]
+assert np.array([True, True, False]).cumprod().tolist() == [1, 1, 0]
+assert np.cumprod([1, 2, 3]).tolist() == [1, 2, 6]
+assert np.cumprod(5).tolist() == [5]

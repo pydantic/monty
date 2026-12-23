@@ -312,3 +312,32 @@ assert abs(-wt).tolist() == [[1, 4], [2, 5], [3, 6]]
 # the operands are unchanged
 assert w.tolist() == [1, 2, 3, 4, 5, 6]
 assert x.tolist() == [0.5, 1.0, 1.5, 2.0, 2.5, 3.0]
+
+# === matrix products ===
+ma = np.arange(6).reshape(2, 3)
+mb = np.arange(12).reshape(3, 4) * 0.5
+assert (ma @ mb).tolist() == [[10.0, 11.5, 13.0, 14.5], [28.0, 34.0, 40.0, 46.0]]
+assert np.dot(ma, mb).shape == (2, 4)
+assert ma.dot(mb).dtype == np.float64
+assert (ma @ np.array([1, 2, 3])).tolist() == [8, 26]
+assert (np.array([1.5, -2.0]) @ ma).tolist() == [-6.0, -6.5, -7.0]
+assert (ma @ ma.T).tolist() == [[5, 14], [14, 50]]
+assert (ma.T @ ma).tolist() == [[9, 12, 15], [12, 17, 22], [15, 22, 29]]
+assert (ma[:, ::2] @ ma[:, ::2].T).tolist() == [[4, 10], [10, 34]]
+assert (ma @ [[1], [2], [3]]).tolist() == [[8], [26]]
+assert ([[1, 2], [3, 4]] @ ma).tolist() == [[6, 9, 12], [12, 19, 26]]
+assert (np.array([[True, False], [False, False]]) @ np.array([[True], [True]])).tolist() == [[True], [False]]
+assert (np.array([[2**62, 2**62]]) @ np.array([2, 2])).tolist() == [0]
+assert (np.zeros((2, 0)) @ np.zeros((0, 3))).tolist() == [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+assert (np.zeros((0, 3)) @ np.zeros((3, 2))).shape == (0, 2)
+assert (np.zeros((2, 0)) @ np.zeros(0)).tolist() == [0.0, 0.0]
+for left, right, message in [
+    (ma, ma, 'shapes (2,3) and (2,3) not aligned: 3 (dim 1) != 2 (dim 0)'),
+    (ma, np.array([1.5, -2.0]), 'shapes (2,3) and (2,) not aligned: 3 (dim 1) != 2 (dim 0)'),
+    (np.array([1, 2, 3]), ma, 'shapes (3,) and (2,3) not aligned: 3 (dim 0) != 2 (dim 0)'),
+]:
+    try:
+        np.dot(left, right)
+        assert False, 'expected misaligned shapes to fail'
+    except ValueError as exc:
+        assert str(exc) == message

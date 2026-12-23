@@ -12,14 +12,24 @@ Array memory counts towards `max_memory`.
 - Elementwise functions: `sqrt`, `exp`, `expm1`, `log`, `log2`, `log10`, `log1p`, `sin`, `cos`, `tan`, `arcsin`, `arccos`,
     `arctan`, `arctan2`, `sinh`, `cosh`, `tanh`, `deg2rad`, `radians`, `rad2deg`, `degrees`, `floor`, `ceil`, `trunc`,
     `round`, `around`, `abs`, `absolute`, `sign`, `square`, `minimum`, `maximum`, `clip`, `where`, `isnan`, `isinf`,
-    `isfinite`, `isclose`, `logical_and`, `logical_or`, `logical_not`.
+    `isfinite`, `isclose`, `logical_and`, `logical_or`, `logical_not`, `hypot`, `nan_to_num`, `interp`.
 - The operators as functions: `add`, `subtract`, `multiply`, `divide`, `true_divide`, `floor_divide`, `mod`, `remainder`,
     `power`.
 - Reductions: `sum`, `mean`, `min`, `max`, `prod`, `std`, `var`, `all`, `any`, `argmax` and `argmin`, over the whole array or
-    along one `axis`; `median`, `cumsum`, `allclose` and `array_equal` over the whole array; `dot` for 1-D operands.
-- Joining and reshaping: `concatenate`, `vstack`, `hstack`, `append`, `reshape`, `ravel`, `transpose`, `squeeze`,
-    `atleast_1d`, `atleast_2d`, `copy`.
-- Sorting and searching: `sort`, `argsort`, `unique`, `nonzero`, `flatnonzero`, and `where` with one argument.
+    along one `axis`; `cumsum` and `cumprod`, flattened or along one `axis`; `median`, `nansum`, `nanmean`,
+    `nanmin`, `nanmax`, `count_nonzero` and `average`, likewise; `percentile`, `quantile`, `allclose`,
+    `array_equal` and `trace` over the whole array.
+- Products: `dot` for operands with one or two axes, `outer`, `cross`, `convolve`.
+- Statistics: `bincount`, `histogram`, `cov`, `corrcoef`.
+- Joining and reshaping: `concatenate`, `vstack`, `hstack`, `stack`, `column_stack`, `dstack`, `append`, `insert`,
+    `delete`, `split`, `array_split`, `reshape`, `ravel`, `transpose`, `swapaxes`, `squeeze`, `expand_dims`,
+    `atleast_1d`, `atleast_2d`, `broadcast_to`, `copy`.
+- Rearranging: `flip`, `flipud`, `fliplr`, `roll`, `repeat`, `tile`, `pad`, `take`, `diag`, `triu`, `tril`,
+    `fill_diagonal`, `meshgrid`, `diff`.
+- More creation: `logspace`.
+- Sorting and searching: `sort`, `argsort`, `lexsort`, `unique`, `nonzero`, `flatnonzero`, `argwhere`,
+    `searchsorted`, `digitize`, `isin`, `unravel_index`, and `where` with one argument.
+- Linear algebra, in the `numpy.linalg` submodule: `norm`.
 - Inspection: `shape`, `size`, `ndim`.
 - Random numbers, in the `numpy.random` submodule: `seed`, `rand`, `randn`, `randint`, `random`, `random_sample`,
     `uniform`, `normal`, `standard_normal`, `choice`, `shuffle`, `permutation`, `default_rng`, and the classes
@@ -30,21 +40,23 @@ Array memory counts towards `max_memory`.
 An `ndarray` supports:
 
 - the attributes `shape`, `ndim`, `size`, `dtype`, `itemsize`, `nbytes` and `T`;
-- the methods `sum`, `mean`, `min`, `max`, `prod`, `std`, `var`, `all`, `any`, `argmax`, `argmin`, `cumsum`, `clip`, `round`,
-    `dot`, `tolist`, `item`, `fill`, `copy`, `astype`, `reshape`, `ravel`, `flatten`, `transpose`, `squeeze`, `sort`,
-    `argsort` and `nonzero`;
-- `+ - * / // % **`, `& | ^ ~`, unary `-`, `+` and `abs()`, the six comparisons, and `@` between 1-D arrays, with
+- the methods `sum`, `mean`, `min`, `max`, `prod`, `std`, `var`, `all`, `any`, `argmax`, `argmin`, `cumsum`, `cumprod`, `clip`, `round`,
+    `dot`, `tolist`, `item`, `fill`, `copy`, `astype`, `reshape`, `ravel`, `flatten`, `transpose`, `swapaxes`, `squeeze`, `sort`,
+    `argsort`, `nonzero`, `repeat`, `take`, `searchsorted` and `trace`;
+- `+ - * / // % **`, `& | ^ ~`, unary `-`, `+` and `abs()`, the six comparisons, and `@` between arrays of one or two axes, with
     broadcasting, between arrays and with Python numbers, lists and tuples;
 - the in-place forms `+= -= *= /= //= %= **= &= |= ^=`;
 - indexing and item assignment with integers, slices, `...` and `None`, with a boolean mask of the array's shape or
     a 1-D one selecting rows, and with an integer array or a list of positions along the first axis;
-- views: a slice, `a.T`, `transpose`, `squeeze`, `atleast_1d` or `atleast_2d` of an array, and a `reshape` or
-    `ravel` that needs no copy share the array's elements, as in NumPy;
+- views: a slice, `a.T`, `transpose`, `swapaxes`, `squeeze`, `expand_dims`, `flip`, `flipud`, `fliplr`, the parts
+    of a `split`, `atleast_1d` or `atleast_2d` of an array, and a `reshape` or `ravel` that needs no copy share
+    the array's elements, as in NumPy;
 - `len()`, iteration, `in`, `repr()`, `str()`, `bool()` of a one-element array, and `float()` / `int()` of a 0-d array.
 
 Everything else is missing from the namespace, so it fails type checking as well as raising `AttributeError` at runtime.
-That includes `numpy.linalg`, `numpy.fft`, `numpy.testing`, other functions (`stack`, `diag`, `tile`,
-`repeat`, `meshgrid`, `percentile`, `einsum`, ...) and other array methods (`view`, `take`, `repeat`, `swapaxes`, ...).
+That includes `numpy.fft`, `numpy.testing`, the rest of `numpy.linalg` (`solve`, `inv`, `det`, ...), other
+functions (`einsum`, `matmul`, `errstate`, `r_`, `c_`, `triu_indices`, `take_along_axis`, ...), the methods of
+the ufuncs (`np.maximum.accumulate`, `np.add.at`) and other array methods (`view`, `flat`, `diagonal`, ...).
 
 ## Random numbers
 
@@ -89,11 +101,24 @@ Returned to the host, a generator arrives as its `repr()` string (see [host-valu
     `np.array` of strings or other objects raises `NotImplementedError`, where NumPy builds a string or object array.
 - **A tuple of axes** (`a.sum(axis=(0, 1))`) raises `NotImplementedError`; `axis` takes one int or `None`.
     `keepdims`, `dtype`, `out`, `initial` and `where` are rejected as unexpected keyword arguments.
-- **`median` along an axis, and `cumsum` along an axis of an array with several,** raise `NotImplementedError`.
+- **`percentile` and `quantile` along an axis**, and a weighted `average` along an axis of an array with several,
+    raise `NotImplementedError`. They interpolate linearly; `method` is not accepted.
+- **The new functions take a narrower set of arguments.** These raise `NotImplementedError`:
+    `repeat` with a count for each element, `roll` and `expand_dims` with several axes, `pad` with a mode other
+    than `'constant'` or `'edge'`, `insert` before anything but one int index of a flattened or 1-D array, `take`
+    and `delete` with an index array of more than one dimension, `cross` of 2-component vectors, `trace` and
+    `fill_diagonal` of anything but a 2-D array, `triu` and `tril` of a 1-D array, `lexsort` with keys that are not
+    1-D, `histogram` with a named bin rule, `convolve` of two `bool` arrays, and `linalg.norm` with an `ord` other
+    than `None`, `1`, `2`, `inf`, `-inf` or `'fro'`, or with an `ord` and no `axis` for a matrix.
+    Their other keywords (`keepdims`, `out`, `dtype`, `prepend`, `density`, `rowvar`, `ddof`, `sorter`, ...) are
+    rejected with `TypeError`.
+- **`broadcast_to` returns a new array**; NumPy returns a read-only view. `diag` of a 2-D array is likewise a copy.
+- **`meshgrid` takes `indexing` only**, and `unique` works on the flattened array (`axis` is not accepted).
+- **`fill_diagonal` takes one number**, and `nan_to_num` always returns a new array, whatever `copy` says.
 - **`sort`, `argsort` and `ndarray.sort` take no `axis`, `kind` or `order`**: they sort along the last axis.
     `unique` takes no `return_index`, `return_inverse`, `return_counts` or `axis`.
 - **Arguments NumPy accepts that are rejected**: `order` on `ravel`, `flatten`, `reshape`, `copy` and the `*_like`
-    functions; `shape` on the `*_like` functions; `axis` on `squeeze`; an index on `item`; `dtype` and `out` on
+    functions; `shape` on the `*_like` functions; an index on `item`; `dtype` and `out` on
     `concatenate`; `equal_nan` on `array_equal`.
 - **Most functions take their leading arguments by position only.**
     `np.all(a=a)`, `np.reshape(a, shape=(3, 2))`, `np.transpose(a, axes=(1, 0))`, `np.eye(N=2)`, `np.identity(n=2)`,
@@ -111,7 +136,9 @@ Returned to the host, a generator arrives as its `repr()` string (see [host-valu
     array with more than one dimension, and indexing with a `bool` scalar raise `NotImplementedError`.
     A boolean mask must have the array's full shape or be 1-D over its first axis, and a full-shape
     `a[mask] = values` takes a scalar or a 1-D sequence.
-- **`dot`, `@` and `ndarray.dot` on anything but two 1-D operands** raise `NotImplementedError`.
+- **`dot`, `@` and `ndarray.dot` with an operand of more than two axes** raise `NotImplementedError`, and there
+    is no `np.matmul`.
+    `@` reports mismatched shapes with `np.dot`'s message.
 - **`//`, `%` and `**` between two `bool` arrays** raise `NotImplementedError`; NumPy returns `int8`.
 - **`np.array` arguments other than `object` and `dtype`** (`copy`, `order`, `ndmin`, ...), and `np.asarray` always
     copies.
@@ -137,7 +164,9 @@ Returned to the host, a generator arrives as its `repr()` string (see [host-valu
 - **The float functions (`np.sqrt`, `np.sin`, `np.exp`, ...) of a `bool` array return `float64`**; NumPy returns `float16`.
 - **The float functions other than `sqrt`, `**` with a general exponent and float `dot` can differ from NumPy in the
     last bit**, because NumPy uses its own vectorised routines and BLAS.
-    `sum`, `mean`, `std`, `var`, `prod` and `cumsum` follow NumPy's order and match it exactly, with or without
+    The same goes for what is built on a product: `convolve`, `cov`, `corrcoef` and `linalg.norm` without an axis.
+    `interp` can differ too: NumPy's build fuses the multiply and add on some processors.
+    `sum`, `mean`, `std`, `var`, `prod`, `cumsum` and `cumprod` follow NumPy's order and match it exactly, with or without
     `axis`, as do `+ - * /`, `sqrt`, `floor`, `ceil`, `trunc`, `round`, `minimum` and `maximum`.
 - **`argsort` keeps equal elements in their original order**, as NumPy does with `kind='stable'`; NumPy's default
     sort may order them differently.

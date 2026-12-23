@@ -172,7 +172,8 @@ impl Layout {
     }
 
     /// The slice at `index` along `axis`, which the result no longer has.
-    pub(crate) fn pick(&self, axis: usize, index: usize) -> Self {
+    #[must_use]
+    pub fn pick(&self, axis: usize, index: usize) -> Self {
         let mut picked = self.clone();
         picked.shape.remove(axis);
         let stride = picked.strides.remove(axis);

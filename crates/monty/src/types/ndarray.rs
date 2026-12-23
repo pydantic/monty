@@ -13,8 +13,8 @@ use monty_macros::pyattrs;
 use monty_numpy::{
     Array, ArrayBuilder, ArrayView, BinaryOp, Budget, CompareOp, DType, Dims, FormatStyle, IndexItem, Layout, MAX_DIMS,
     NdError, Operand, Reduce, Scalar, Storage, UnaryOp, all, any, arg_extremum, argsort, assign, assign_where, binary,
-    binary_in_place, compare, cumsum, dot, filter, format_array, max, mean, min, nonzero, prod, put, reduce_axis,
-    round, sort, sum, take, unary, variance,
+    binary_in_place, compare, cumulative, dot, fill_diagonal, filter, format_array, max, mean, min, nonzero, prod, put,
+    reduce_axis, round, sort, sum, take, trace, unary, variance,
 };
 use smallvec::SmallVec;
 
@@ -28,6 +28,10 @@ use crate::{
     hash::{HashValue, hash_python_str},
     heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead, HeapPayload},
     intern::StaticStrings,
+    modules::{
+        numpy_shape::{repeated, swapped, taken},
+        numpy_stats::searched,
+    },
     py_attrs::PyAttrs,
     string_builder::StringBuilder,
     types::{
@@ -46,7 +50,15 @@ macro_rules! budget {
     ($vm:expr, $budget:ident, $raise:ident) => {
         let tracker = $vm.heap.tracker();
         let refused = std::cell::Cell::new(None);
-        let allow = |bytes: usize| match tracker.check_allocation(bytes) {
+        // A request for no bytes is a long kernel asking whether it may go on.
+        let checked = |bytes: usize| {
+            if bytes == 0 {
+                tracker.check_time()
+            } else {
+                tracker.check_allocation(bytes)
+            }
+        };
+        let allow = |bytes: usize| match checked(bytes) {
             Ok(()) => true,
             Err(error) => {
                 refused.set(Some(error));
@@ -1010,11 +1022,40 @@ fn unary_op<'h>(this: &HeapObjectRead<'h, NdArray>, op: UnaryOp, vm: &mut VM<'h>
     Ok(NdArray::finish(result, vm.heap))
 }
 
-/// `np.dot(lhs, rhs)` for two 1-D arrays.
+/// Stores `value` on the main diagonal of the 2-D array `this`.
+pub(crate) fn fill_diagonal_with<'h>(
+    this: &HeapObjectRead<'h, NdArray>,
+    value: Scalar,
+    vm: &mut VM<'h>,
+) -> RunResult<()> {
+    let layout = this.get(vm.heap).layout().clone();
+    write_elements(this.owner(vm), vm, |storage, _| {
+        fill_diagonal(storage, &layout, value).map_err(nd_error)
+    })
+}
+
+/// `a.cumsum(axis=None)` or, with `product`, `a.cumprod(axis=None)`.
+fn running<'h>(
+    this: &HeapObjectRead<'h, NdArray>,
+    args: ArgValues,
+    name: &'static str,
+    product: bool,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    let AxisArgs { axis } = AxisArgs::from_args(args, vm, name)?;
+    defer_drop!(axis, vm);
+    let view = this.get(vm.heap).view(vm.heap);
+    let axis = optional_axis(axis, view.shape().len(), vm)?;
+    budget!(vm, budget, raise);
+    let totals = cumulative(view, axis, product, budget).map_err(&raise)?;
+    Ok(NdArray::allocate(totals, vm.heap))
+}
+
+/// `np.dot(lhs, rhs)`: a scalar for two 1-D arrays.
 pub(crate) fn dot_values(lhs: ArrayView<'_>, rhs: ArrayView<'_>, vm: &VM<'_>) -> RunResult<Value> {
     budget!(vm, budget, raise);
     let product = dot(lhs, rhs, budget).map_err(&raise)?;
-    Ok(scalar_value(product))
+    Ok(NdArray::finish(product, vm.heap))
 }
 
 /// The element of a 0-d array, for `float(a)` and `int(a)`.
@@ -1041,6 +1082,33 @@ fn reduce_all(kind: Reduce, view: ArrayView<'_>, vm: &VM<'_>) -> RunResult<Value
         Reduce::Any => any(view, budget).map(Scalar::Bool),
     };
     Ok(scalar_value(reduced.map_err(&raise)?))
+}
+
+/// The arguments of `ndarray.repeat(repeats, axis=None)`.
+#[derive(FromArgs)]
+#[from_args(name = "repeat", style = c_named)]
+struct RepeatArgs {
+    repeats: Value,
+    #[from_args(default = Value::None)]
+    axis: Value,
+}
+
+/// The arguments of `ndarray.take(indices, axis=None)`.
+#[derive(FromArgs)]
+#[from_args(name = "take", style = c_named)]
+struct TakeArgs {
+    indices: Value,
+    #[from_args(default = Value::None)]
+    axis: Value,
+}
+
+/// The arguments of `ndarray.searchsorted(v, side='left')`.
+#[derive(FromArgs)]
+#[from_args(name = "searchsorted", style = c_named)]
+struct SearchsortedArgs {
+    v: Value,
+    #[from_args(default = Value::None)]
+    side: Value,
 }
 
 /// The arguments of a reduction method: `(axis=None)`.
@@ -1341,21 +1409,66 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
         arg_method(this, args, "argmin", vm)
     }
 
-    /// `a.cumsum()`: the running totals of the elements in C order.
+    /// `a.cumsum(axis=None)`: the running totals in C order, or along `axis`.
     #[pymethod(Cumsum)]
     pub(crate) fn cumsum<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let AxisArgs { axis } = AxisArgs::from_args(args, vm, "cumsum")?;
+        running(this, args, "cumsum", false, vm)
+    }
+
+    /// `a.cumprod(axis=None)`: the running products in C order, or along `axis`.
+    #[pymethod(Cumprod)]
+    pub(crate) fn cumprod<'h>(
+        this: &HeapObjectRead<'h, NdArray>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        running(this, args, "cumprod", true, vm)
+    }
+
+    /// `a.repeat(repeats, axis=None)`.
+    #[pymethod(Repeat)]
+    fn repeat<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let RepeatArgs { repeats, axis } = RepeatArgs::from_args(args, vm)?;
+        defer_drop!(repeats, vm);
         defer_drop!(axis, vm);
-        let view = this.get(vm.heap).view(vm.heap);
-        let ndim = view.shape().len();
-        if optional_axis(axis, ndim, vm)?.is_some() && ndim > 1 {
-            return Err(unsupported(
-                "cumsum along an axis of a multi-dimensional array is not supported",
-            ));
-        }
+        repeated(this.get(vm.heap).view(vm.heap), repeats, axis, vm)
+    }
+
+    /// `a.take(indices, axis=None)`.
+    #[pymethod(Take)]
+    fn take<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let TakeArgs { indices, axis } = TakeArgs::from_args(args, vm)?;
+        defer_drop!(indices, vm);
+        defer_drop!(axis, vm);
+        taken(this.get(vm.heap).view(vm.heap), indices, axis, vm)
+    }
+
+    /// `a.searchsorted(v, side='left')`.
+    #[pymethod(Searchsorted)]
+    fn searchsorted<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let SearchsortedArgs { v, side } = SearchsortedArgs::from_args(args, vm)?;
+        defer_drop!(v, vm);
+        defer_drop!(side, vm);
+        searched(this.get(vm.heap).view(vm.heap), v, side, vm)
+    }
+
+    /// `a.swapaxes(axis1, axis2)`: a view with the two axes exchanged.
+    #[pymethod(Swapaxes)]
+    fn swapaxes<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (first, second) = args.get_two_args("swapaxes", vm.heap)?;
+        defer_drop!(first, vm);
+        defer_drop!(second, vm);
+        let layout = swapped(this.get(vm.heap).layout(), first, second, vm)?;
+        Ok(this.allocate_view(layout, vm))
+    }
+
+    /// `a.trace()`: the sum of the main diagonal.
+    #[pymethod(Trace)]
+    fn trace<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("trace", vm.heap)?;
         budget!(vm, budget, raise);
-        let totals = cumsum(view, budget).map_err(&raise)?;
-        Ok(NdArray::allocate(totals, vm.heap))
+        let total = trace(this.get(vm.heap).view(vm.heap), budget).map_err(&raise)?;
+        Ok(scalar_value(total))
     }
 
     #[pymethod(Clip)]
@@ -1507,8 +1620,18 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
-        args.check_zero_args("squeeze", vm.heap)?;
-        let layout = this.get(vm.heap).layout().squeezed();
+        let AxisArgs { axis } = AxisArgs::from_args(args, vm, "squeeze")?;
+        defer_drop!(axis, vm);
+        let layout = this.get(vm.heap).layout();
+        let layout = match optional_axis(axis, layout.ndim(), vm)? {
+            None => layout.squeezed(),
+            Some(axis) if layout.shape()[axis] == 1 => layout.pick(axis, 0),
+            Some(_) => {
+                return Err(ExcType::value_error(
+                    "cannot select an axis to squeeze out which has size not equal to one",
+                ));
+            }
+        };
         Ok(this.allocate_view(layout, vm))
     }
 

@@ -80,6 +80,6 @@ pub(crate) fn is_nan<T: PartialOrd>(value: &T) -> bool {
 }
 
 /// NumPy's sort order: ascending, with `nan` last.
-fn sort_order<T: PartialOrd>(a: &T, b: &T) -> Ordering {
+pub(crate) fn sort_order<T: PartialOrd>(a: &T, b: &T) -> Ordering {
     a.partial_cmp(b).unwrap_or_else(|| is_nan(a).cmp(&is_nan(b)))
 }

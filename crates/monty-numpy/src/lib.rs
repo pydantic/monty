@@ -11,7 +11,9 @@ mod index;
 mod layout;
 pub mod random;
 mod reduce;
+mod shape;
 mod sort;
+mod stats;
 mod storage;
 
 pub use crate::{
@@ -27,8 +29,15 @@ pub use crate::{
     index::{IndexItem, filter, nonzero, put, take},
     layout::{Dims, Layout, MAX_DIMS, broadcast_shapes},
     reduce::{
-        Reduce, all, any, arg_extremum, cumsum, dot, equal, max, mean, median, min, prod, reduce_axis, sum, variance,
+        Reduce, all, any, arg_extremum, cumulative, dot, equal, max, mean, median, min, prod, reduce, reduce_axis, sum,
+        variance,
     },
+    shape::{cross, delete, diag, diff, fill_diagonal, meshgrid, outer, pad, repeat, roll, take_along, tile, triangle},
     sort::{argsort, sort, unique},
+    stats::{
+        ConvolveMode, Norm, Uniques, argwhere, bincount, convolve, corrcoef, count_nonzero, cov, digitize, histogram,
+        histogram_edges, interp, isin, lexsort, nan_reduce, nan_to_num, norm, quantiles, searchsorted, trace,
+        unique_parts, weighted_average,
+    },
     storage::Storage,
 };

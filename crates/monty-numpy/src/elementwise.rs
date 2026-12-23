@@ -28,6 +28,8 @@ pub enum BinaryOp {
     Maximum,
     /// `np.arctan2`: always `float64`.
     Arctan2,
+    /// `np.hypot`: always `float64`.
+    Hypot,
     /// `np.logical_and`: the truth of both, always `bool`.
     LogicalAnd,
     /// `np.logical_or`: the truth of either, always `bool`.
@@ -52,6 +54,7 @@ impl BinaryOp {
             Self::Minimum => "minimum",
             Self::Maximum => "maximum",
             Self::Arctan2 => "arctan2",
+            Self::Hypot => "hypot",
             Self::LogicalAnd => "logical_and",
             Self::LogicalOr => "logical_or",
         }
@@ -594,6 +597,7 @@ fn float_binary(op: BinaryOp, args: Args<'_>) -> NdResult<Storage> {
         BinaryOp::Minimum => args.zip(float_minimum),
         BinaryOp::Maximum => args.zip(float_maximum),
         BinaryOp::Arctan2 => args.zip(f64::atan2),
+        BinaryOp::Hypot => args.zip(f64::hypot),
         // The truth of an operand of any dtype is what loading it as `bool` gives.
         BinaryOp::LogicalAnd => args.zip(|a: u8, b: u8| a & b),
         BinaryOp::LogicalOr => args.zip(|a: u8, b: u8| a | b),
@@ -627,7 +631,9 @@ fn int_binary(op: BinaryOp, args: Args<'_>) -> NdResult<Storage> {
         BinaryOp::Sub => args.zip(i64::wrapping_sub),
         BinaryOp::Mul => args.zip(i64::wrapping_mul),
         // These give the same dtype whatever the operands'.
-        BinaryOp::TrueDiv | BinaryOp::Arctan2 | BinaryOp::LogicalAnd | BinaryOp::LogicalOr => float_binary(op, args),
+        BinaryOp::TrueDiv | BinaryOp::Arctan2 | BinaryOp::Hypot | BinaryOp::LogicalAnd | BinaryOp::LogicalOr => {
+            float_binary(op, args)
+        }
         BinaryOp::FloorDiv => args.zip(int_floor_div),
         BinaryOp::Mod => args.zip(int_mod),
         BinaryOp::Pow => int_pow(args),
@@ -644,7 +650,9 @@ fn bool_binary(op: BinaryOp, args: Args<'_>) -> NdResult<Storage> {
         BinaryOp::Add | BinaryOp::BitOr | BinaryOp::Maximum => args.zip(|a: u8, b: u8| a | b),
         BinaryOp::Mul | BinaryOp::BitAnd | BinaryOp::Minimum => args.zip(|a: u8, b: u8| a & b),
         BinaryOp::BitXor => args.zip(|a: u8, b: u8| a ^ b),
-        BinaryOp::TrueDiv | BinaryOp::Arctan2 | BinaryOp::LogicalAnd | BinaryOp::LogicalOr => float_binary(op, args),
+        BinaryOp::TrueDiv | BinaryOp::Arctan2 | BinaryOp::Hypot | BinaryOp::LogicalAnd | BinaryOp::LogicalOr => {
+            float_binary(op, args)
+        }
         BinaryOp::Sub => Err(NdError::type_(
             "numpy boolean subtract, the `-` operator, is not supported, use the bitwise_xor, the `^` operator, or the logical_xor function instead.",
         )),

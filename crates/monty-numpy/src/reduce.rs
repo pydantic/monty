@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use crate::{
     array::{Array, ArrayView, Elem, IntoOwnedWithin},
+    create::filled,
     dtype::{DType, Scalar},
     elementwise::{BinaryOp, Operand, UnaryOp, binary, float_maximum, float_minimum, unary},
     error::{Budget, NdError, NdResult},
@@ -386,41 +387,83 @@ pub fn variance(view: ArrayView<'_>, axis: Option<usize>, ddof: f64, std: bool, 
     }
 }
 
-/// `np.cumsum` of the elements in C order: a 1-D array of running totals.
-pub fn cumsum(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Array> {
+/// `np.cumsum` or, with `product`, `np.cumprod`: the running totals in C order, or along `axis`.
+pub fn cumulative(view: ArrayView<'_>, axis: Option<usize>, product: bool, budget: Budget<'_>) -> NdResult<Array> {
+    // In C order the elements along an axis are `step` apart, in blocks of the axis length times that.
+    let (shape, step, block) = match axis {
+        None => (Dims::from_slice(&[view.size()]), 1, view.size()),
+        Some(axis) => {
+            let step = Layout::contiguous(Dims::from_slice(&view.shape()[axis + 1..])).size();
+            (
+                Dims::from_slice(view.shape()),
+                step,
+                step.saturating_mul(view.shape()[axis]),
+            )
+        }
+    };
     let storage = if view.dtype() == DType::Float64 {
         let mut values = view.load::<f64>(budget)?.into_owned_within(budget)?;
-        // Starting from -0.0 leaves the first element as it is, negative zero included.
-        let mut total = -0.0;
-        for value in &mut values {
-            total += *value;
-            *value = total;
+        if product {
+            accumulate(&mut values, block, step, |total, value| total * value);
+        } else {
+            accumulate(&mut values, block, step, |total, value| total + value);
         }
         f64::into_storage(values)
     } else {
         let mut values = view.load::<i64>(budget)?.into_owned_within(budget)?;
-        let mut total = 0_i64;
-        for value in &mut values {
-            total = total.wrapping_add(*value);
-            *value = total;
+        if product {
+            accumulate(&mut values, block, step, i64::wrapping_mul);
+        } else {
+            accumulate(&mut values, block, step, i64::wrapping_add);
         }
         i64::into_storage(values)
     };
-    Ok(Array::contiguous(storage, Dims::from_slice(&[view.size()])))
+    Ok(Array::contiguous(storage, shape))
 }
 
-/// `np.median` of every element; `nan` for an empty array or one holding `nan`.
+/// Folds each element into the one `step` after it, within every run of `block` values.
+fn accumulate<T: Copy>(values: &mut [T], block: usize, step: usize, fold: impl Fn(T, T) -> T) {
+    if !values.is_empty() {
+        for block in values.chunks_exact_mut(block) {
+            for index in step..block.len() {
+                block[index] = fold(block[index - step], block[index]);
+            }
+        }
+    }
+}
+
+/// `np.median` of every element, or along `axis`; `nan` for no elements or any `nan`.
+pub fn median(view: ArrayView<'_>, axis: Option<usize>, budget: Budget<'_>) -> NdResult<Array> {
+    let (layout, len, shape) = match axis {
+        None => (None, view.size(), Dims::new()),
+        Some(axis) => {
+            let mut shape = Dims::from_slice(view.shape());
+            (Some(view.layout().axis_last(axis)), shape.remove(axis), shape)
+        }
+    };
+    let layout = layout.as_ref().unwrap_or(view.layout());
+    let mut values = view.load_as::<f64>(layout, budget)?.into_owned_within(budget)?;
+    let size = Layout::checked_size(&shape)?;
+    budget.reserve::<f64>(size)?;
+    let medians = if len == 0 {
+        vec![f64::NAN; size]
+    } else {
+        values.chunks_exact_mut(len).map(median_of).collect()
+    };
+    Ok(Array::contiguous(f64::into_storage(medians), shape))
+}
+
+/// The median of `values`, which it reorders.
 #[expect(
     clippy::manual_midpoint,
     reason = "NumPy adds the two middle values and halves, overflow included"
 )]
-pub fn median(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<f64> {
-    let mut values = view.load::<f64>(budget)?.into_owned_within(budget)?;
-    Ok(if values.is_empty() || values.iter().any(|value| value.is_nan()) {
+fn median_of(values: &mut [f64]) -> f64 {
+    if values.is_empty() || values.iter().any(|value| value.is_nan()) {
         f64::NAN
     } else {
         // Only the middle is put in place: everything before it is no larger.
-        let (middle, even) = (values.len() / 2, values.len() % 2 == 0);
+        let (middle, even) = (values.len() / 2, values.len().is_multiple_of(2));
         let (below, upper, _) = values.select_nth_unstable_by(middle, f64::total_cmp);
         if even {
             // The lower of the two middle values is the largest of those below.
@@ -429,7 +472,24 @@ pub fn median(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<f64> {
         } else {
             *upper
         }
-    })
+    }
+}
+
+/// A reduction over the whole array, as a 0-d array, or along `axis`.
+pub fn reduce(kind: Reduce, view: ArrayView<'_>, axis: Option<usize>, budget: Budget<'_>) -> NdResult<Array> {
+    let Some(axis) = axis else {
+        let whole = match kind {
+            Reduce::Sum => sum(view, budget)?,
+            Reduce::Mean => Scalar::Float(mean(view, budget)?),
+            Reduce::Min => min(view, budget)?,
+            Reduce::Max => max(view, budget)?,
+            Reduce::Prod => prod(view, budget)?,
+            Reduce::All => Scalar::Bool(all(view, budget)?),
+            Reduce::Any => Scalar::Bool(any(view, budget)?),
+        };
+        return filled(Dims::new(), whole, budget);
+    };
+    reduce_axis(kind, view, axis, budget)
 }
 
 /// `np.argmax` (or `np.argmin`): the index of the first largest element in C order, or along
@@ -474,38 +534,90 @@ fn arg_rows<T: Elem>(values: &[T], len: usize, largest: bool) -> Vec<i64> {
     values.chunks_exact(len).map(arg).collect()
 }
 
-/// The inner product of two 1-D arrays.
-pub fn dot(lhs: ArrayView<'_>, rhs: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Scalar> {
-    if lhs.shape().len() != 1 || rhs.shape().len() != 1 {
-        return Err(NdError::unsupported("dot is only supported for 1-D arrays"));
+/// `np.dot` of operands with one or two axes: the inner, matrix-vector or matrix product.
+pub fn dot(lhs: ArrayView<'_>, rhs: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Array> {
+    let (left, right) = (lhs.shape(), rhs.shape());
+    if !(1..=2).contains(&left.len()) || !(1..=2).contains(&right.len()) {
+        return Err(NdError::unsupported(
+            "dot is only supported for operands with one or two dimensions",
+        ));
     }
-    if lhs.size() != rhs.size() {
+    // A 1-D operand is a row on the left and a column on the right.
+    let (rows, inner) = if left.len() == 2 {
+        (left[0], left[1])
+    } else {
+        (1, left[0])
+    };
+    let (matched, columns) = if right.len() == 2 {
+        (right[0], right[1])
+    } else {
+        (right[0], 1)
+    };
+    if inner != matched {
         return Err(NdError::value(format!(
-            "shapes ({},) and ({},) not aligned: {} (dim 0) != {} (dim 0)",
-            lhs.size(),
-            rhs.size(),
-            lhs.size(),
-            rhs.size()
+            "shapes {} and {} not aligned: {inner} (dim {}) != {matched} (dim 0)",
+            lhs.layout().compact_shape(),
+            rhs.layout().compact_shape(),
+            left.len() - 1
         )));
     }
-    Ok(match lhs.dtype().promote(rhs.dtype()) {
-        DType::Bool => {
-            let (a, b) = (lhs.load::<u8>(budget)?, rhs.load::<u8>(budget)?);
-            Scalar::Bool(a.iter().zip(b.iter()).any(|(a, b)| a & b != 0))
-        }
-        DType::Int64 => {
-            let (a, b) = (lhs.load::<i64>(budget)?, rhs.load::<i64>(budget)?);
-            let total = a
-                .iter()
-                .zip(b.iter())
-                .fold(0_i64, |total, (a, b)| total.wrapping_add(a.wrapping_mul(*b)));
-            Scalar::Int(total)
-        }
+    let mut shape = Dims::new();
+    shape.extend(left[..left.len() - 1].iter().chain(&right[1..]).copied());
+    let sizes = (rows, inner, columns);
+    budget.reserve::<i64>(Layout::checked_size(&shape)?)?;
+    let storage = match lhs.dtype().promote(rhs.dtype()) {
         DType::Float64 => {
             let (a, b) = (lhs.load::<f64>(budget)?, rhs.load::<f64>(budget)?);
-            Scalar::Float(float_dot(&a, &b))
+            f64::into_storage(if columns == 1 && inner > 0 {
+                a.chunks_exact(inner).map(|row| float_dot(row, &b)).collect()
+            } else {
+                product(&a, &b, sizes, budget, |total, a, b| total + a * b)?
+            })
         }
-    })
+        dtype => {
+            let (a, b) = (lhs.load::<i64>(budget)?, rhs.load::<i64>(budget)?);
+            let totals = product(&a, &b, sizes, budget, |total: i64, a, b| {
+                total.wrapping_add(a.wrapping_mul(b))
+            })?;
+            if dtype == DType::Bool {
+                u8::into_storage(totals.iter().map(|total| u8::from(*total != 0)).collect())
+            } else {
+                i64::into_storage(totals)
+            }
+        }
+    };
+    Ok(Array::contiguous(storage, shape))
+}
+
+/// The matrix product of `a`, `rows` by `inner`, and `b`, `inner` by `columns`, in C order.
+///
+/// Each row of `a` scales and adds the rows of `b`, a loop that vectorises.
+fn product<T: Elem>(
+    a: &[T],
+    b: &[T],
+    (rows, inner, columns): (usize, usize, usize),
+    budget: Budget<'_>,
+    fused: impl Fn(T, T, T) -> T,
+) -> NdResult<Vec<T>> {
+    // How many multiplications run between two checks that the caller still allows the work.
+    const POLL: usize = 1 << 20;
+    let mut out = vec![T::default(); rows * columns];
+    if inner > 0 && columns > 0 {
+        let mut work = 0;
+        for (a_row, out_row) in a.chunks_exact(inner).zip(out.chunks_exact_mut(columns)) {
+            for (scale, b_row) in a_row.iter().zip(b.chunks_exact(columns)) {
+                for (total, value) in out_row.iter_mut().zip(b_row) {
+                    *total = fused(*total, *scale, *value);
+                }
+            }
+            work += inner * columns;
+            if work >= POLL {
+                work = 0;
+                budget.checkpoint()?;
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// A dot product with eight independent accumulators so the loop vectorises.

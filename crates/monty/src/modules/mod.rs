@@ -40,6 +40,8 @@ pub(crate) mod json;
 pub(crate) mod math;
 pub(crate) mod numpy;
 pub(crate) mod numpy_random;
+pub(crate) mod numpy_shape;
+pub(crate) mod numpy_stats;
 pub(crate) mod os;
 pub(crate) mod os_path;
 pub(crate) mod pathlib;
@@ -132,6 +134,8 @@ pub(crate) enum StandardLib {
     Numpy,
     /// The `numpy.random` module: the legacy functions, `RandomState` and `default_rng`.
     NumpyRandom,
+    /// The `numpy.linalg` module: `norm`.
+    NumpyLinalg,
     /// The `gc` module exposing a single `collect()` for tests. Only present
     /// under the `test-hooks` feature so production sandboxes never see it.
     ///
@@ -177,6 +181,7 @@ impl StandardLib {
             StaticStrings::Ast => Some(Self::Ast),
             StaticStrings::Numpy => Some(Self::Numpy),
             StaticStrings::NumpyRandom => Some(Self::NumpyRandom),
+            StaticStrings::NumpyLinalg => Some(Self::NumpyLinalg),
             #[cfg(feature = "test-hooks")]
             StaticStrings::Gc => Some(Self::Gc),
             _ => None,
@@ -229,6 +234,7 @@ impl StandardLib {
             Self::Ast => ast::create_module(vm),
             Self::Numpy => numpy::create_module(vm),
             Self::NumpyRandom => numpy_random::create_module(vm),
+            Self::NumpyLinalg => numpy::create_linalg_module(vm),
             #[cfg(feature = "test-hooks")]
             Self::Gc => gc::create_module(vm),
         };
@@ -278,6 +284,7 @@ impl StandardLib {
             | Self::Statistics
             | Self::Numpy
             | Self::NumpyRandom
+            | Self::NumpyLinalg
             | Self::Pydantic => Some(&[]),
         }
     }

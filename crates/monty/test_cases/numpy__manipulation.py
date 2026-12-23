@@ -326,3 +326,264 @@ except ValueError as exc:
 assert np.append(pm, pm.T).tolist() == pm.ravel().tolist() + pm.T.ravel().tolist()
 assert np.append(np.arange(3), 7).tolist() == [0, 1, 2, 7]
 assert np.concatenate([pm, np.arange(2)], axis=None).tolist() == pm.ravel().tolist() + [0, 1]
+
+# === stack, column_stack and dstack ===
+sa = np.arange(6)
+sg = np.arange(12).reshape(3, 4)
+sf = np.array([1.5, -2.0, 3.0])
+assert np.stack([sa, sa * 2]).tolist() == [[0, 1, 2, 3, 4, 5], [0, 2, 4, 6, 8, 10]]
+assert np.stack([sa, sa * 2], axis=1).tolist() == [[0, 0], [1, 2], [2, 4], [3, 6], [4, 8], [5, 10]]
+assert np.stack([sg, sg], axis=-1).shape == (3, 4, 2)
+assert np.stack((sa, sa * 0.5)).dtype == np.float64
+try:
+    np.stack([sa, sg])
+    assert False, 'expected mismatched shapes to fail'
+except ValueError as exc:
+    assert str(exc) == 'all input arrays must have the same shape'
+try:
+    np.stack([])
+    assert False, 'expected no arrays to fail'
+except ValueError as exc:
+    assert str(exc) == 'need at least one array to stack'
+assert np.column_stack([sa, sa * 2]).tolist() == [[0, 0], [1, 2], [2, 4], [3, 6], [4, 8], [5, 10]]
+assert np.column_stack([sg, np.arange(3)]).tolist() == [[0, 1, 2, 3, 0], [4, 5, 6, 7, 1], [8, 9, 10, 11, 2]]
+assert np.dstack([sa, sa]).shape == (1, 6, 2)
+assert np.dstack([sg, sg]).shape == (3, 4, 2)
+assert np.dstack([sg, sg])[1, 2].tolist() == [6, 6]
+
+# === expand_dims, swapaxes and flip are views ===
+assert np.expand_dims(sa, 0).shape == (1, 6)
+assert np.expand_dims(sg, 1).shape == (3, 1, 4)
+assert np.expand_dims(sg, -1).shape == (3, 4, 1)
+assert np.expand_dims(sg, axis=2).shape == (3, 4, 1)
+assert np.swapaxes(sg, 0, 1).tolist() == [[0, 4, 8], [1, 5, 9], [2, 6, 10], [3, 7, 11]]
+assert sg.swapaxes(1, 0).shape == (4, 3)
+assert np.squeeze(np.expand_dims(sg, 1), axis=1).shape == (3, 4)
+assert np.expand_dims(sg, 0).squeeze(0).shape == (3, 4)
+try:
+    np.squeeze(sg, axis=0)
+    assert False, 'expected a long axis to fail'
+except ValueError as exc:
+    assert str(exc) == 'cannot select an axis to squeeze out which has size not equal to one'
+assert np.flip(sg).tolist() == [[11, 10, 9, 8], [7, 6, 5, 4], [3, 2, 1, 0]]
+assert np.flip(sg, 0).tolist() == [[8, 9, 10, 11], [4, 5, 6, 7], [0, 1, 2, 3]]
+assert np.flip(sg, axis=1).tolist() == [[3, 2, 1, 0], [7, 6, 5, 4], [11, 10, 9, 8]]
+assert np.flipud(sg).tolist() == [[8, 9, 10, 11], [4, 5, 6, 7], [0, 1, 2, 3]]
+assert np.fliplr(sg).tolist() == [[3, 2, 1, 0], [7, 6, 5, 4], [11, 10, 9, 8]]
+try:
+    np.fliplr(sa)
+    assert False, 'expected a 1-D array to fail'
+except ValueError as exc:
+    assert str(exc) == 'Input must be >= 2-d.'
+sv = sg.copy()
+np.flip(sv, 0)[0, 0] = -1
+np.expand_dims(sv, 0)[0, 0, 1] = -2
+sv.swapaxes(0, 1)[2, 0] = -3
+assert sv.tolist() == [[0, -2, -3, 3], [4, 5, 6, 7], [-1, 9, 10, 11]]
+
+# === repeat, tile and roll ===
+assert np.repeat(sa[:3], 2).tolist() == [0, 0, 1, 1, 2, 2]
+assert np.repeat(sg, 2, axis=0).tolist() == [
+    [0, 1, 2, 3],
+    [0, 1, 2, 3],
+    [4, 5, 6, 7],
+    [4, 5, 6, 7],
+    [8, 9, 10, 11],
+    [8, 9, 10, 11],
+]
+assert sg.repeat(2, axis=1).tolist() == [
+    [0, 0, 1, 1, 2, 2, 3, 3],
+    [4, 4, 5, 5, 6, 6, 7, 7],
+    [8, 8, 9, 9, 10, 10, 11, 11],
+]
+assert np.repeat(sa, 0).tolist() == []
+assert np.repeat(3.5, 3).tolist() == [3.5, 3.5, 3.5]
+assert np.repeat(sg, 2).shape == (24,)
+assert np.tile(sa[:3], 2).tolist() == [0, 1, 2, 0, 1, 2]
+assert np.tile(sa[:2], (2, 2)).tolist() == [[0, 1, 0, 1], [0, 1, 0, 1]]
+assert np.tile(sg[:2, :2], (1, 2)).tolist() == [[0, 1, 0, 1], [4, 5, 4, 5]]
+assert np.tile(sg[:1, :2], 2).tolist() == [[0, 1, 0, 1]]
+assert np.tile(sf, 0).tolist() == []
+assert np.roll(sa, 2).tolist() == [4, 5, 0, 1, 2, 3]
+assert np.roll(sa, -1).tolist() == [1, 2, 3, 4, 5, 0]
+assert np.roll(sa, 13).tolist() == [5, 0, 1, 2, 3, 4]
+assert np.roll(sg, 1).tolist() == [[11, 0, 1, 2], [3, 4, 5, 6], [7, 8, 9, 10]]
+assert np.roll(sg, 1, axis=0).tolist() == [[8, 9, 10, 11], [0, 1, 2, 3], [4, 5, 6, 7]]
+assert np.roll(sg, -1, axis=1).tolist() == [[1, 2, 3, 0], [5, 6, 7, 4], [9, 10, 11, 8]]
+assert np.roll(sf, 0).tolist() == [1.5, -2.0, 3.0]
+
+# === pad ===
+assert np.pad(sa[:3], 1).tolist() == [0, 0, 1, 2, 0]
+assert np.pad(sa[:3], (1, 2)).tolist() == [0, 0, 1, 2, 0, 0]
+assert np.pad(sa[:3], (1, 2), constant_values=9).tolist() == [9, 0, 1, 2, 9, 9]
+assert np.pad(sa[:3], 2, mode='edge').tolist() == [0, 0, 0, 1, 2, 2, 2]
+assert np.pad(sg[:2, :2], 1).tolist() == [[0, 0, 0, 0], [0, 0, 1, 0], [0, 4, 5, 0], [0, 0, 0, 0]]
+assert np.pad(sg[:2, :2], ((1, 0), (0, 2))).tolist() == [[0, 0, 0, 0], [0, 1, 0, 0], [4, 5, 0, 0]]
+assert np.pad(sg[:2, :2], ((1, 2),)).tolist() == [
+    [0, 0, 0, 0, 0],
+    [0, 0, 1, 0, 0],
+    [0, 4, 5, 0, 0],
+    [0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0],
+]
+assert np.pad(sf, 1, 'constant', constant_values=0.5).tolist() == [0.5, 1.5, -2.0, 3.0, 0.5]
+assert np.pad(sg[:2, :2], ((0, 1), (2, 0)), mode='edge').tolist() == [[0, 0, 0, 1], [4, 4, 4, 5], [4, 4, 4, 5]]
+
+# === delete, insert and take ===
+assert np.delete(sa, 1).tolist() == [0, 2, 3, 4, 5]
+assert np.delete(sa, [0, -1]).tolist() == [1, 2, 3, 4]
+assert np.delete(sg, 1, axis=0).tolist() == [[0, 1, 2, 3], [8, 9, 10, 11]]
+assert np.delete(sg, [0, 2], axis=1).tolist() == [[1, 3], [5, 7], [9, 11]]
+assert np.delete(sg, 0).tolist() == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+try:
+    np.delete(sa, 9)
+    assert False, 'expected an index out of bounds to fail'
+except IndexError as exc:
+    assert str(exc) == 'index 9 is out of bounds for axis 0 with size 6'
+assert np.insert(sa, 1, 99).tolist() == [0, 99, 1, 2, 3, 4, 5]
+assert np.insert(sa, 6, [7, 8]).tolist() == [0, 1, 2, 3, 4, 5, 7, 8]
+assert np.insert(sa, -1, 5.7).tolist() == [0, 1, 2, 3, 4, 5, 5]
+assert np.insert(sf, 0, 1).tolist() == [1.0, 1.5, -2.0, 3.0]
+assert np.insert(sg, 2, 0).shape == (13,)
+try:
+    np.insert(sa, 9, 1)
+    assert False, 'expected an index out of bounds to fail'
+except IndexError as exc:
+    assert str(exc) == 'index 9 is out of bounds for axis 0 with size 6'
+assert np.take(sa, [0, -1, 2]).tolist() == [0, 5, 2]
+assert np.take(sg, [0, 2], axis=1).tolist() == [[0, 2], [4, 6], [8, 10]]
+assert np.take(sg, 1, axis=0).tolist() == [4, 5, 6, 7]
+assert np.take(sg, 5) == 5
+assert sg.take([1, 0], axis=0).tolist() == [[4, 5, 6, 7], [0, 1, 2, 3]]
+assert sg.take([11, 0]).tolist() == [11, 0]
+try:
+    np.take(sa, 7)
+    assert False, 'expected an index out of bounds to fail'
+except IndexError as exc:
+    assert str(exc) == 'index 7 is out of bounds for axis 0 with size 6'
+
+# === diag, triu, tril, trace and fill_diagonal ===
+assert np.diag([1, 2, 3]).tolist() == [[1, 0, 0], [0, 2, 0], [0, 0, 3]]
+assert np.diag([1.5, 2.5], k=1).tolist() == [[0.0, 1.5, 0.0], [0.0, 0.0, 2.5], [0.0, 0.0, 0.0]]
+assert np.diag([1, 2], -1).tolist() == [[0, 0, 0], [1, 0, 0], [0, 2, 0]]
+assert np.diag(sg).tolist() == [0, 5, 10]
+assert np.diag(sg, 1).tolist() == [1, 6, 11]
+assert np.diag(sg, -2).tolist() == [8]
+assert np.diag(sg, 9).tolist() == []
+assert np.diag(sg.T, 1).tolist() == [4, 9]
+try:
+    np.diag(np.zeros((2, 2, 2)))
+    assert False, 'expected a 3-D array to fail'
+except ValueError as exc:
+    assert str(exc) == 'Input must be 1- or 2-d.'
+assert np.triu(sg).tolist() == [[0, 1, 2, 3], [0, 5, 6, 7], [0, 0, 10, 11]]
+assert np.triu(sg, 1).tolist() == [[0, 1, 2, 3], [0, 0, 6, 7], [0, 0, 0, 11]]
+assert np.tril(sg).tolist() == [[0, 0, 0, 0], [4, 5, 0, 0], [8, 9, 10, 0]]
+assert np.tril(sg, -1).tolist() == [[0, 0, 0, 0], [4, 0, 0, 0], [8, 9, 0, 0]]
+assert np.triu(sg * 0.5, -1).tolist() == [[0.0, 0.5, 1.0, 1.5], [2.0, 2.5, 3.0, 3.5], [0.0, 4.5, 5.0, 5.5]]
+assert np.trace(sg) == 15
+assert (sg * 0.5).trace() == 7.5
+assert np.trace(sg.T) == 15
+sd = sg.copy()
+np.fill_diagonal(sd, -1)
+assert sd.tolist() == [[-1, 1, 2, 3], [4, -1, 6, 7], [8, 9, -1, 11]]
+st = np.zeros((4, 2))
+np.fill_diagonal(st, 7.5)
+assert st.tolist() == [[7.5, 0.0], [0.0, 7.5], [0.0, 0.0], [0.0, 0.0]]
+sw = np.zeros((3, 3))
+np.fill_diagonal(sw.T[::-1], 1)
+assert sw.tolist() == [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]]
+
+# === broadcast_to, meshgrid and split ===
+assert np.broadcast_to(sa[:3], (2, 3)).tolist() == [[0, 1, 2], [0, 1, 2]]
+assert np.broadcast_to(5, (2, 2)).tolist() == [[5, 5], [5, 5]]
+try:
+    np.broadcast_to(sa, (2, 3))
+    assert False, 'expected a shape that does not broadcast to fail'
+except ValueError as exc:
+    assert (
+        str(exc)
+        == 'operands could not be broadcast together with remapped shapes [original->remapped]: (6,)  and requested shape (2,3)'
+    )
+assert [axis.tolist() for axis in np.meshgrid(sa[:3], sa[:2])] == [[[0, 1, 2], [0, 1, 2]], [[0, 0, 0], [1, 1, 1]]]
+assert [axis.tolist() for axis in np.meshgrid(sa[:3], sa[:2], indexing='ij')] == [
+    [[0, 0], [1, 1], [2, 2]],
+    [[0, 1], [0, 1], [0, 1]],
+]
+assert [m.shape for m in np.meshgrid(sa[:3], sa[:2], sa[:4])] == [(2, 3, 4), (2, 3, 4), (2, 3, 4)]
+assert [axis.tolist() for axis in np.meshgrid(sf)] == [[1.5, -2.0, 3.0]]
+assert len(np.meshgrid()) == 0
+try:
+    np.meshgrid(sa, indexing='zz')
+    assert False, 'expected a bad indexing to fail'
+except ValueError as exc:
+    assert str(exc) == "Valid values for `indexing` are 'xy' and 'ij'."
+assert [part.tolist() for part in np.split(sa, 3)] == [[0, 1], [2, 3], [4, 5]]
+assert [part.tolist() for part in np.split(sa, [1, 4])] == [[0], [1, 2, 3], [4, 5]]
+assert [part.tolist() for part in np.split(sg, 2, axis=1)] == [[[0, 1], [4, 5], [8, 9]], [[2, 3], [6, 7], [10, 11]]]
+assert [part.tolist() for part in np.split(sa, [4, 2, 9])] == [[0, 1, 2, 3], [], [2, 3, 4, 5], []]
+try:
+    np.split(sa, 4)
+    assert False, 'expected an uneven split to fail'
+except ValueError as exc:
+    assert str(exc) == 'array split does not result in an equal division'
+try:
+    np.split(sa, 0)
+    assert False, 'expected no sections to fail'
+except ZeroDivisionError as exc:
+    assert str(exc) == 'division by zero'
+assert [part.tolist() for part in np.array_split(sa, 4)] == [[0, 1], [2, 3], [4], [5]]
+assert [part.shape for part in np.array_split(sg, 2)] == [(2, 4), (1, 4)]
+assert [part.tolist() for part in np.array_split(sa, 8)] == [[0], [1], [2], [3], [4], [5], [], []]
+sp = sa.copy()
+np.split(sp, 2)[1][0] = -5
+assert sp.tolist() == [0, 1, 2, -5, 4, 5]
+
+# === logspace, outer, cross, diff, hypot and unravel_index ===
+assert np.logspace(0, 3, 4).tolist() == [1.0, 10.0, 100.0, 1000.0]
+assert np.logspace(0, 4, 5, base=2.0).tolist() == [1.0, 2.0, 4.0, 8.0, 16.0]
+assert np.logspace(0, 1, 3, endpoint=False).tolist() == [1.0, 2.154434690031884, 4.641588833612778]
+assert np.logspace(1, 2, 0).tolist() == []
+assert np.outer(sa[:3], sa[:2]).tolist() == [[0, 0], [0, 1], [0, 2]]
+assert np.outer(sf, sg[0]).tolist() == [[0.0, 1.5, 3.0, 4.5], [-0.0, -2.0, -4.0, -6.0], [0.0, 3.0, 6.0, 9.0]]
+assert np.outer(sg[:2, :2], [1, 2]).shape == (4, 2)
+assert np.cross([1, 2, 3], [4, 5, 6]).tolist() == [-3, 6, -3]
+assert np.cross([1.0, 0, 0], [0, 1.0, 0]).tolist() == [0.0, 0.0, 1.0]
+assert np.cross(sg[:, :3], [1, 0, 0]).tolist() == [[0, 2, -1], [0, 6, -5], [0, 10, -9]]
+try:
+    np.cross([1, 2, 3, 4], [1, 2, 3, 4])
+    assert False, 'expected 4-component vectors to fail'
+except ValueError as exc:
+    assert (
+        str(exc)
+        == 'Both input arrays must be (arrays of) 3-dimensional vectors, but they are 4 and 4 dimensional instead.'
+    )
+assert np.diff(sa**2).tolist() == [1, 3, 5, 7, 9]
+assert np.diff(sa**2, n=2).tolist() == [2, 2, 2, 2]
+assert np.diff(sg, axis=0).tolist() == [[4, 4, 4, 4], [4, 4, 4, 4]]
+assert np.diff(sg * 1.5).tolist() == [[1.5, 1.5, 1.5], [1.5, 1.5, 1.5], [1.5, 1.5, 1.5]]
+assert np.diff(np.array([True, False, False, True])).tolist() == [True, False, True]
+assert np.diff(sa, n=0).tolist() == [0, 1, 2, 3, 4, 5]
+assert np.diff(sa[:1]).tolist() == []
+assert np.diff(sa[:2], n=5).tolist() == []
+try:
+    np.diff(5)
+    assert False, 'expected a 0-d array to fail'
+except ValueError as exc:
+    assert str(exc) == 'diff requires input that is at least one dimensional'
+try:
+    np.diff(sa, n=-1)
+    assert False, 'expected a negative order to fail'
+except ValueError as exc:
+    assert str(exc) == 'order must be non-negative but got -1'
+assert np.hypot(3, 4) == 5.0
+assert np.hypot(sa[:3], 4.0).tolist() == [4.0, 4.123105625617661, 4.47213595499958]
+assert np.hypot(sa[:2], sa[1:3]).dtype == np.float64
+assert np.unravel_index(7, (3, 4)) == (1, 3)
+assert [axis.tolist() for axis in np.unravel_index(np.array([0, 5, 11]), (3, 4))] == [[0, 1, 2], [0, 1, 3]]
+assert np.unravel_index(sg.argmax(), sg.shape) == (2, 3)
+try:
+    np.unravel_index(12, (3, 4))
+    assert False, 'expected an index out of bounds to fail'
+except ValueError as exc:
+    assert str(exc) == 'index 12 is out of bounds for array with size 12'

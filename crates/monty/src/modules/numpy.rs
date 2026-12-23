@@ -7,9 +7,10 @@ use std::f64::consts::{E, PI};
 
 use monty_numpy::{
     Array, ArrayView, BinaryOp, Budget, DType, Dims, IndexItem, Layout, NdResult, Reduce, Scalar, UnaryOp, all, arange,
-    binary, concatenate, equal, eye, filled, isclose, linspace, median, nonzero, select, sort, unary, unique,
+    binary, concatenate, equal, eye, filled, isclose, linspace, nonzero, select, sort, unary,
 };
 
+use super::{numpy_shape, numpy_stats};
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
@@ -23,7 +24,7 @@ use crate::{
         Module, PyTrait, Tuple, Type,
         ndarray::{
             ArrayArg, Coerced, NdArray, PyNdArrayImpl, array_from_value, as_array, axis_index, budget, dimension,
-            dot_values, dtype_from_value, nd_error, nonzero_tuple, optional_axis, reduce_whole, scalar_from_value,
+            dot_values, dtype_from_value, fill_diagonal_with, nd_error, nonzero_tuple, reduce_whole, scalar_from_value,
             shape_from_value, unsupported,
         },
         sequence::SequenceItems,
@@ -32,7 +33,7 @@ use crate::{
 };
 
 /// The functions of the `numpy` module.
-#[monty_macros::explicit_discriminants(checksum = 0xaea9_aaac_08ca_f167)]
+#[monty_macros::explicit_discriminants(checksum = 0x19a2_e8d6_8bbd_353e)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum NumpyFunctions {
@@ -131,6 +132,60 @@ pub(crate) enum NumpyFunctions {
     ArrayEqual = 90,
     Allclose = 91,
     Isclose = 92,
+    Cumprod = 93,
+    Stack = 94,
+    ColumnStack = 95,
+    Dstack = 96,
+    ExpandDims = 97,
+    Swapaxes = 98,
+    Flip = 99,
+    Flipud = 100,
+    Fliplr = 101,
+    Repeat = 102,
+    Tile = 103,
+    Roll = 104,
+    Pad = 105,
+    Delete = 106,
+    Insert = 107,
+    Take = 108,
+    Diag = 109,
+    Triu = 110,
+    Tril = 111,
+    Trace = 112,
+    BroadcastTo = 113,
+    Meshgrid = 114,
+    Split = 115,
+    ArraySplit = 116,
+    Logspace = 117,
+    Outer = 118,
+    Cross = 119,
+    Diff = 120,
+    UnravelIndex = 121,
+    Hypot = 122,
+    FillDiagonal = 123,
+    Nansum = 124,
+    Nanmean = 125,
+    Nanmin = 126,
+    Nanmax = 127,
+    CountNonzero = 128,
+    Percentile = 129,
+    Quantile = 130,
+    Average = 131,
+    Bincount = 132,
+    Histogram = 133,
+    Interp = 134,
+    Convolve = 135,
+    Searchsorted = 136,
+    Isin = 137,
+    Digitize = 138,
+    Lexsort = 139,
+    Argwhere = 140,
+    NanToNum = 141,
+    Cov = 142,
+    Corrcoef = 143,
+    /// `numpy.linalg.norm`.
+    #[strum(serialize = "norm")]
+    LinalgNorm = 144,
 }
 
 /// Creates the module with its functions, scalar types and constants.
@@ -206,6 +261,57 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         (StaticStrings::Argmax, NumpyFunctions::Argmax),
         (StaticStrings::Argmin, NumpyFunctions::Argmin),
         (StaticStrings::Cumsum, NumpyFunctions::Cumsum),
+        (StaticStrings::Cumprod, NumpyFunctions::Cumprod),
+        (StaticStrings::Stack, NumpyFunctions::Stack),
+        (StaticStrings::ColumnStack, NumpyFunctions::ColumnStack),
+        (StaticStrings::Dstack, NumpyFunctions::Dstack),
+        (StaticStrings::ExpandDims, NumpyFunctions::ExpandDims),
+        (StaticStrings::Swapaxes, NumpyFunctions::Swapaxes),
+        (StaticStrings::Flip, NumpyFunctions::Flip),
+        (StaticStrings::Flipud, NumpyFunctions::Flipud),
+        (StaticStrings::Fliplr, NumpyFunctions::Fliplr),
+        (StaticStrings::Repeat, NumpyFunctions::Repeat),
+        (StaticStrings::Tile, NumpyFunctions::Tile),
+        (StaticStrings::Roll, NumpyFunctions::Roll),
+        (StaticStrings::Pad, NumpyFunctions::Pad),
+        (StaticStrings::Delete, NumpyFunctions::Delete),
+        (StaticStrings::Insert, NumpyFunctions::Insert),
+        (StaticStrings::Take, NumpyFunctions::Take),
+        (StaticStrings::Diag, NumpyFunctions::Diag),
+        (StaticStrings::Triu, NumpyFunctions::Triu),
+        (StaticStrings::Tril, NumpyFunctions::Tril),
+        (StaticStrings::Trace, NumpyFunctions::Trace),
+        (StaticStrings::BroadcastTo, NumpyFunctions::BroadcastTo),
+        (StaticStrings::Meshgrid, NumpyFunctions::Meshgrid),
+        (StaticStrings::Split, NumpyFunctions::Split),
+        (StaticStrings::ArraySplit, NumpyFunctions::ArraySplit),
+        (StaticStrings::Logspace, NumpyFunctions::Logspace),
+        (StaticStrings::Outer, NumpyFunctions::Outer),
+        (StaticStrings::Cross, NumpyFunctions::Cross),
+        (StaticStrings::Diff, NumpyFunctions::Diff),
+        (StaticStrings::UnravelIndex, NumpyFunctions::UnravelIndex),
+        (StaticStrings::Hypot, NumpyFunctions::Hypot),
+        (StaticStrings::FillDiagonal, NumpyFunctions::FillDiagonal),
+        (StaticStrings::Nansum, NumpyFunctions::Nansum),
+        (StaticStrings::Nanmean, NumpyFunctions::Nanmean),
+        (StaticStrings::Nanmin, NumpyFunctions::Nanmin),
+        (StaticStrings::Nanmax, NumpyFunctions::Nanmax),
+        (StaticStrings::CountNonzero, NumpyFunctions::CountNonzero),
+        (StaticStrings::Percentile, NumpyFunctions::Percentile),
+        (StaticStrings::Quantile, NumpyFunctions::Quantile),
+        (StaticStrings::Average, NumpyFunctions::Average),
+        (StaticStrings::Bincount, NumpyFunctions::Bincount),
+        (StaticStrings::Histogram, NumpyFunctions::Histogram),
+        (StaticStrings::Interp, NumpyFunctions::Interp),
+        (StaticStrings::Convolve, NumpyFunctions::Convolve),
+        (StaticStrings::Searchsorted, NumpyFunctions::Searchsorted),
+        (StaticStrings::Isin, NumpyFunctions::Isin),
+        (StaticStrings::Digitize, NumpyFunctions::Digitize),
+        (StaticStrings::Lexsort, NumpyFunctions::Lexsort),
+        (StaticStrings::Argwhere, NumpyFunctions::Argwhere),
+        (StaticStrings::NanToNum, NumpyFunctions::NanToNum),
+        (StaticStrings::Cov, NumpyFunctions::Cov),
+        (StaticStrings::Corrcoef, NumpyFunctions::Corrcoef),
         (StaticStrings::Median, NumpyFunctions::Median),
         (StaticStrings::Concatenate, NumpyFunctions::Concatenate),
         (StaticStrings::Vstack, NumpyFunctions::Vstack),
@@ -257,10 +363,21 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     ] {
         module.set_attr(name, constant, vm);
     }
-    let random = vm
-        .import_native(StaticStrings::NumpyRandom)
-        .expect("numpy.random is native");
-    module.set_attr(StaticStrings::Random, Value::Ref(random), vm);
+    for (name, submodule) in [
+        (StaticStrings::Random, StaticStrings::NumpyRandom),
+        (StaticStrings::Linalg, StaticStrings::NumpyLinalg),
+    ] {
+        let submodule = vm.import_native(submodule).expect("the numpy submodules are native");
+        module.set_attr(name, Value::Ref(submodule), vm);
+    }
+    module
+}
+
+/// Creates the `numpy.linalg` module.
+pub fn create_linalg_module(vm: &mut VM<'_>) -> Module {
+    let mut module = Module::new(StaticStrings::NumpyLinalg, vm.interns);
+    let norm = Value::ModuleFunction(ModuleFunctions::Numpy(NumpyFunctions::LinalgNorm));
+    module.set_attr(StaticStrings::Norm, norm, vm);
     module
 }
 
@@ -342,7 +459,59 @@ pub(super) fn call(vm: &mut VM<'_>, function: NumpyFunctions, args: ArgValues) -
         NumpyFunctions::Argmax => on_array(vm, args, "argmax", PyNdArrayImpl::argmax),
         NumpyFunctions::Argmin => on_array(vm, args, "argmin", PyNdArrayImpl::argmin),
         NumpyFunctions::Cumsum => on_array(vm, args, "cumsum", PyNdArrayImpl::cumsum),
-        NumpyFunctions::Median => call_median(vm, args),
+        NumpyFunctions::Cumprod => on_array(vm, args, "cumprod", PyNdArrayImpl::cumprod),
+        NumpyFunctions::Stack => numpy_shape::call_stack(vm, args),
+        NumpyFunctions::ColumnStack => numpy_shape::call_stack_as(vm, args, "column_stack", false),
+        NumpyFunctions::Dstack => numpy_shape::call_stack_as(vm, args, "dstack", true),
+        NumpyFunctions::ExpandDims => numpy_shape::call_expand_dims(vm, args),
+        NumpyFunctions::Swapaxes => numpy_shape::call_swapaxes(vm, args),
+        NumpyFunctions::Flip => numpy_shape::call_flip(vm, args),
+        NumpyFunctions::Flipud => numpy_shape::call_flip_axis(vm, args, "flipud", 0),
+        NumpyFunctions::Fliplr => numpy_shape::call_flip_axis(vm, args, "fliplr", 1),
+        NumpyFunctions::Repeat => numpy_shape::call_repeat(vm, args),
+        NumpyFunctions::Tile => numpy_shape::call_tile(vm, args),
+        NumpyFunctions::Roll => numpy_shape::call_roll(vm, args),
+        NumpyFunctions::Pad => numpy_shape::call_pad(vm, args),
+        NumpyFunctions::Delete => numpy_shape::call_delete(vm, args),
+        NumpyFunctions::Insert => numpy_shape::call_insert(vm, args),
+        NumpyFunctions::Take => numpy_shape::call_take(vm, args),
+        NumpyFunctions::Diag => numpy_shape::call_diag(vm, args),
+        NumpyFunctions::Triu => numpy_shape::call_triangle(vm, args, false),
+        NumpyFunctions::Tril => numpy_shape::call_triangle(vm, args, true),
+        NumpyFunctions::Trace => numpy_shape::call_trace(vm, args),
+        NumpyFunctions::BroadcastTo => numpy_shape::call_broadcast_to(vm, args),
+        NumpyFunctions::Meshgrid => numpy_shape::call_meshgrid(vm, args),
+        NumpyFunctions::Split => numpy_shape::call_split(vm, args, false),
+        NumpyFunctions::ArraySplit => numpy_shape::call_split(vm, args, true),
+        NumpyFunctions::Logspace => numpy_shape::call_logspace(vm, args),
+        NumpyFunctions::Outer => numpy_shape::call_product(vm, args, "outer"),
+        NumpyFunctions::Cross => numpy_shape::call_product(vm, args, "cross"),
+        NumpyFunctions::Diff => numpy_shape::call_diff(vm, args),
+        NumpyFunctions::UnravelIndex => numpy_shape::call_unravel_index(vm, args),
+        NumpyFunctions::Hypot => pairwise(vm, args, "hypot", BinaryOp::Hypot),
+        NumpyFunctions::FillDiagonal => call_fill_diagonal(vm, args),
+        NumpyFunctions::Nansum => numpy_stats::call_nansum(vm, args),
+        NumpyFunctions::Nanmean => numpy_stats::call_nanmean(vm, args),
+        NumpyFunctions::Nanmin => numpy_stats::call_nanmin(vm, args),
+        NumpyFunctions::Nanmax => numpy_stats::call_nanmax(vm, args),
+        NumpyFunctions::CountNonzero => numpy_stats::call_count_nonzero(vm, args),
+        NumpyFunctions::Percentile => numpy_stats::call_quantile(vm, args, true),
+        NumpyFunctions::Quantile => numpy_stats::call_quantile(vm, args, false),
+        NumpyFunctions::Average => numpy_stats::call_average(vm, args),
+        NumpyFunctions::Bincount => numpy_stats::call_bincount(vm, args),
+        NumpyFunctions::Histogram => numpy_stats::call_histogram(vm, args),
+        NumpyFunctions::Interp => numpy_stats::call_interp(vm, args),
+        NumpyFunctions::Convolve => numpy_stats::call_convolve(vm, args),
+        NumpyFunctions::Searchsorted => numpy_stats::call_searchsorted(vm, args),
+        NumpyFunctions::Isin => numpy_stats::call_isin(vm, args),
+        NumpyFunctions::Digitize => numpy_stats::call_digitize(vm, args),
+        NumpyFunctions::Lexsort => numpy_stats::call_lexsort(vm, args),
+        NumpyFunctions::Argwhere => numpy_stats::call_argwhere(vm, args),
+        NumpyFunctions::NanToNum => numpy_stats::call_nan_to_num(vm, args),
+        NumpyFunctions::Cov => numpy_stats::call_cov(vm, args, false),
+        NumpyFunctions::Corrcoef => numpy_stats::call_cov(vm, args, true),
+        NumpyFunctions::LinalgNorm => numpy_stats::call_norm(vm, args),
+        NumpyFunctions::Median => numpy_stats::call_median(vm, args),
         NumpyFunctions::Concatenate => call_concatenate(vm, args),
         NumpyFunctions::Vstack => stack(vm, args, "vstack", Join::Vertical),
         NumpyFunctions::Hstack => stack(vm, args, "hstack", Join::Horizontal),
@@ -369,7 +538,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: NumpyFunctions, args: ArgValues) -
         NumpyFunctions::Atleast2d => at_least(vm, args, "atleast_2d", 2),
         NumpyFunctions::Sort => derive(vm, args, "sort", sort),
         NumpyFunctions::Argsort => on_array(vm, args, "argsort", PyNdArrayImpl::argsort),
-        NumpyFunctions::Unique => derive(vm, args, "unique", unique),
+        NumpyFunctions::Unique => numpy_stats::call_unique(vm, args),
         NumpyFunctions::Nonzero => on_array(vm, args, "nonzero", PyNdArrayImpl::nonzero),
         NumpyFunctions::Flatnonzero => call_flatnonzero(vm, args),
         NumpyFunctions::ArrayEqual => call_array_equal(vm, args),
@@ -699,29 +868,6 @@ fn call_where(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     }
 }
 
-/// The arguments of `numpy.median(a, axis=None)`.
-#[derive(FromArgs)]
-#[from_args(name = "median", style = c_named)]
-struct MedianArgs {
-    #[from_args(pos_only)]
-    a: Value,
-    #[from_args(default = Value::None)]
-    axis: Value,
-}
-
-/// `np.median(a)` over the whole array.
-fn call_median(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let MedianArgs { a, axis } = MedianArgs::from_args(args, vm)?;
-    defer_drop!(a, vm);
-    defer_drop!(axis, vm);
-    let array = ArrayArg::new(a, vm)?;
-    if optional_axis(axis, array.view().shape().len(), vm)?.is_some() {
-        return Err(unsupported("median along an axis is not supported"));
-    }
-    budget!(vm, budget, raise);
-    Ok(Value::Float(median(array.view(), budget).map_err(&raise)?))
-}
-
 /// How a join function prepares its arrays.
 #[derive(Clone, Copy)]
 enum Join {
@@ -786,7 +932,7 @@ fn at_least_layout(layout: &Layout, ndim: usize) -> NdResult<Layout> {
 }
 
 /// The arrays of a sequence argument such as `np.concatenate`'s first.
-fn array_args<'a>(arrays: &Value, vm: &'a VM<'_>) -> RunResult<Vec<ArrayArg<'a>>> {
+pub(super) fn array_args<'a>(arrays: &Value, vm: &'a VM<'_>) -> RunResult<Vec<ArrayArg<'a>>> {
     let items = SequenceItems::from_value(arrays, vm.heap)
         .ok_or_else(|| unsupported("the arrays to join must be given as a list or tuple"))?;
     // One list entry can name the same array many times, and each costs a view here and in `join`.
@@ -980,6 +1126,18 @@ fn at_least(vm: &mut VM<'_>, args: ArgValues, name: &str, ndim: usize) -> RunRes
     } else {
         let layout = at_least_layout(layout, ndim).map_err(nd_error)?;
         Ok(this.allocate_view(layout, vm))
+    }
+}
+
+/// `np.fill_diagonal(a, val)`: stores one number on the main diagonal of a 2-D array.
+fn call_fill_diagonal(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    let (a, val) = args.get_two_args("fill_diagonal", vm.heap)?;
+    defer_drop!(a, vm);
+    defer_drop!(val, vm);
+    let value = scalar_from_value(val, vm)?.ok_or_else(|| unsupported("fill_diagonal takes one number"))?;
+    match a.read_as::<NdArray>(vm.heap) {
+        Some(this) => fill_diagonal_with(&this, value, vm).map(|()| Value::None),
+        None => Err(ExcType::type_error("fill_diagonal needs an array")),
     }
 }
 
