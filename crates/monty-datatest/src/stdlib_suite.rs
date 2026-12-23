@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeMap,
+    env,
     error::Error,
     fs,
     path::{Path, PathBuf},
@@ -10,14 +11,24 @@ use std::{
 
 use monty::type_check_nesting_exception;
 use monty_fs::{MountMode, MountTable};
+use monty_pool::{
+    Checkout, MountSpec, MountSpecMode, Pool, PoolConfig, PoolError, ReplConfig, ResumeValue, TurnEvent, on_print_sync,
+};
 use monty_type_checking::{SourceFile, TypeCheckContext, TypeChecker, resolve_import_files};
-use monty_types::{ModuleStub, SOURCE_SCAN_THRESHOLD, TypeCheckingConfig, find_module_type_file};
+use monty_types::{
+    ExtFunctionResult, IMPORT_CALL, ImportArgs, ModuleFile, ModuleRead, ModuleStub, MontyObject, PrintStream,
+    SOURCE_SCAN_THRESHOLD, TypeCheckingConfig, find_module_type_file,
+};
 use pyo3::prelude::*;
 use serde::Deserialize;
+use tokio::{
+    runtime::Builder,
+    time::{sleep, timeout},
+};
 
 use crate::{
-    CPYTHON_TEST_LOCK, CpythonWatchdog, Expectation, TestConfig, ensure_python_modules_imported,
-    format_cpython_exception, import_script, run_monty_case, try_run_mounted_test,
+    CPYTHON_TEST_LOCK, CpythonWatchdog, TEST_TIMEOUT, default_test_limits, dispatch_os_call,
+    ensure_python_modules_imported, format_cpython_exception, import_script, reset_mutable_vfs,
 };
 
 pub(crate) const STDLIB_TESTS_DIR: &str =
@@ -25,6 +36,7 @@ pub(crate) const STDLIB_TESTS_DIR: &str =
 
 /// Virtual import root for the prepared CPython `Lib` tree.
 const SUITE_MOUNT: &str = "/mnt";
+const WORKER_MEMORY_LIMIT: usize = 256 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct VendorManifest {
@@ -146,25 +158,109 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
             .call_method1("monty_sources", (STDLIB_TESTS_DIR, path, module, exclude, isolated))?
             .extract()
     })?;
-    let mut mounts = suite_mounts()?;
-    run_monty_case(&suite.path, false, move |path| {
-        for (test_id, code) in snippets {
-            try_run_mounted_test(
-                path,
-                &code,
-                &Expectation::NoException,
-                &TestConfig::default(),
-                &mut mounts,
-            )
-            .map_err(|mut err| {
-                if let Some(test_id) = test_id {
-                    err.test_name = test_id;
-                }
-                err
-            })?;
-        }
-        Ok(())
+    let runtime = Builder::new_current_thread().enable_all().build()?;
+    runtime.block_on(async {
+        timeout(TEST_TIMEOUT, run_capped_suite(&suite, snippets))
+            .await
+            .map_err(|_| format!("{} exceeded the {TEST_TIMEOUT:?} suite timeout", suite.module))?
     })
+}
+
+async fn run_capped_suite(suite: &Suite, snippets: Vec<(Option<String>, String)>) -> Result<(), Box<dyn Error>> {
+    reset_mutable_vfs();
+    let binary = match env::var_os("MONTY_TEST_BIN") {
+        Some(path) => PathBuf::from(path),
+        None => env::current_exe()?.with_file_name(format!("monty{}", env::consts::EXE_SUFFIX)),
+    };
+    if !binary.is_file() {
+        return Err(format!(
+            "worker not found at {}; run `cargo build -p monty-runtime` or set MONTY_TEST_BIN",
+            binary.display()
+        )
+        .into());
+    }
+    let pool = Pool::new(PoolConfig {
+        max_processes: 1,
+        ..PoolConfig::subprocess(binary)
+    })
+    .await?;
+    let mount = MountSpec::new(SUITE_MOUNT, suite_lib(), MountSpecMode::ReadOnly)?;
+    let config = ReplConfig {
+        script_name: suite.file.clone(),
+        limits: Some(default_test_limits().max_memory(WORKER_MEMORY_LIMIT)),
+        import_prelude: false,
+        ..ReplConfig::default()
+    };
+    for (test_id, code) in snippets {
+        let mut session = pool.checkout(&config).await?;
+        run_snippet(&mut session, &code, mount.clone())
+            .await
+            .map_err(|err| format!("{}: {err}", test_id.as_deref().unwrap_or(&suite.module)))?;
+        session.finish().await?;
+    }
+    pool.close().await;
+    Ok(())
+}
+
+async fn run_snippet(session: &mut Checkout, code: &str, mount: MountSpec) -> Result<(), PoolError> {
+    let mut on_print = on_print_sync(|stream, text| match stream {
+        PrintStream::Stdout => print!("{text}"),
+        PrintStream::Stderr => eprint!("{text}"),
+    });
+    let mut event = session.feed(code, vec![], vec![mount], true, &mut on_print).await?;
+    loop {
+        event = match event {
+            TurnEvent::Complete(_) => return Ok(()),
+            TurnEvent::OsCall {
+                function_name, args, ..
+            } if function_name == IMPORT_CALL => {
+                let import = ImportArgs::from_call_args(&args)
+                    .ok_or_else(|| PoolError::Protocol("malformed import call".into()))?;
+                let mut answer = ResumeValue::NotHandled;
+                for path in import.candidates() {
+                    answer = match session.read_from_mounts(&path).await? {
+                        ModuleRead::Text(source) => ResumeValue::ModuleFile(ModuleFile { path, source }),
+                        ModuleRead::Error(error) => ResumeValue::Error(error),
+                        ModuleRead::Missing | ModuleRead::NotHandled => continue,
+                    };
+                    break;
+                }
+                session.resume(answer, &mut on_print).await?
+            }
+            TurnEvent::OsCall {
+                system_sleep: Some(delay),
+                ..
+            } => {
+                sleep(delay).await;
+                session
+                    .resume(ResumeValue::Return(MontyObject::none()), &mut on_print)
+                    .await?
+            }
+            TurnEvent::OsCall { .. } => {
+                if let Some(event) = session.resume_from_mounts(&mut on_print).await? {
+                    event
+                } else {
+                    let call = session
+                        .pending_os_call()
+                        .ok_or_else(|| PoolError::Protocol("missing OS call after a mount miss".into()))?;
+                    let answer = match dispatch_os_call(call) {
+                        ExtFunctionResult::Return(value) => ResumeValue::Return(value),
+                        ExtFunctionResult::Error(error) => ResumeValue::Error(error),
+                        ExtFunctionResult::Future(_) => ResumeValue::Future,
+                        ExtFunctionResult::NotFound(_) => ResumeValue::NotFound,
+                        ExtFunctionResult::ModuleFile(file) => ResumeValue::ModuleFile(file),
+                    };
+                    session.resume(answer, &mut on_print).await?
+                }
+            }
+            TurnEvent::NameLookup { .. } => session.resume_name_lookup(None, &mut on_print).await?,
+            other => {
+                return Err(PoolError::Protocol(
+                    format!("unexpected upstream test suspension: {other:?}").into(),
+                ));
+            }
+        };
+    }
 }
 
 /// Check the suite source, including methods excluded from runtime execution.
@@ -219,13 +315,15 @@ pub(crate) fn run_type_check_stdlib(path: &Path) -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// Mounts the same prepared `Lib` tree for execution and type checking.
-fn suite_mounts() -> Result<MountTable, Box<dyn Error>> {
-    let lib = Path::new(STDLIB_TESTS_DIR)
+fn suite_lib() -> &'static Path {
+    Path::new(STDLIB_TESTS_DIR)
         .parent()
-        .expect("test directory is under Lib");
+        .expect("test directory is under Lib")
+}
+
+fn suite_mounts() -> Result<MountTable, Box<dyn Error>> {
     let mut mounts = MountTable::new();
-    mounts.mount(SUITE_MOUNT, lib, MountMode::ReadOnly, None)?;
+    mounts.mount(SUITE_MOUNT, suite_lib(), MountMode::ReadOnly, None)?;
     Ok(mounts)
 }
 

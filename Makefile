@@ -205,6 +205,7 @@ test-cases: ## Run Monty's test cases on both interpreters
 .PHONY: test-cpython
 test-cpython: prepare-cpython-tests ## Type-check and run the enabled upstream CPython suites
 	# Avoid CPU contention with the type checker while Monty's wall-clock watchdog is active.
+	cargo --config profile.dev.package.monty.opt-level=1 build -p monty-runtime
 	cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_test_cases_monty_stdlib --nocapture
 	cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_test_cases_cpython_stdlib --nocapture
 	cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_type_check_stdlib --nocapture
@@ -222,7 +223,7 @@ prepare-pydantic-tests: ## Prepare the pinned Pydantic reference and patched Mon
 .PHONY: test-pydantic
 test-pydantic: prepare-pydantic-tests ## Run the enabled upstream Pydantic cases on Monty and stock pytest
 	PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 uv run --isolated --no-project --python 3.14 --with pytest==9.0.3 --with pydantic==2.14.4 --with dirty-equals==0.11 python -I -B $(PYDANTIC_SUITE)/run_reference.py
-	cargo run --locked -p monty-runtime -- --mount "$(CURDIR)/$(PYDANTIC_SUITE)/work/site::/suite::ro" --mount "$(CURDIR)/$(PYDANTIC_SUITE)/work/collection::/collection::ro" --cwd /suite --max-feed-duration 5 --max-memory 64MB $(PYDANTIC_SUITE)/run_monty.py
+	$(if $(MONTY_TEST_BIN),"$(MONTY_TEST_BIN)",cargo run --locked -p monty-runtime --) --mount "$(CURDIR)/$(PYDANTIC_SUITE)/work/site::/suite::ro" --mount "$(CURDIR)/$(PYDANTIC_SUITE)/work/collection::/collection::ro" --cwd /suite --max-feed-duration 5 --max-memory 64MB $(PYDANTIC_SUITE)/run_monty.py
 
 .PHONY: miri
 miri: ## Run library inline tests under miri (particularly relevant for heap.rs)

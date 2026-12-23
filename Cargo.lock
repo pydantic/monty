@@ -2438,6 +2438,7 @@ dependencies = [
  "monty",
  "monty-fixture",
  "monty-fs",
+ "monty-pool",
  "monty-type-checking",
  "monty-types",
  "pyo3",
@@ -2446,6 +2447,7 @@ dependencies = [
  "serde",
  "similar 3.2.1",
  "tempfile",
+ "tokio",
  "toml",
 ]
 

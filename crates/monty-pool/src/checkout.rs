@@ -1268,6 +1268,15 @@ impl Checkout {
         self.expect_turn(&request, on_print).await
     }
 
+    /// Borrows the typed OS call awaiting an answer, including after a mount miss.
+    #[must_use]
+    pub fn pending_os_call(&self) -> Option<&OsFunctionCall> {
+        match &self.pending {
+            Some(Pending::Call { os_call, .. }) => os_call.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Answers a pending [`TurnEvent::OsCall`] from this feed's mounts, when
     /// they cover it.
     ///

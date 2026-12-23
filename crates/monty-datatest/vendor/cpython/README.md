@@ -9,16 +9,19 @@ Both directories are gitignored.
 Use the CPython release in [`.python-version`](../../../../.python-version) for both test commands.
 Set `PYO3_PYTHON` to that interpreter's executable if your shell uses a different Python.
 
-To run a single suite, run `make prepare-cpython-tests` first, then use:
+To run a single suite, run `make prepare-cpython-tests` first, then build the worker and run the test:
 
 ```sh
-cargo run -p monty-datatest --features cpython-tests -- test_keyword.py --nocapture
+cargo --config profile.dev.package.monty.opt-level=1 build -p monty-runtime
+cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- test_keyword.py --nocapture
 ```
 
 ## Discovery and exclusions
 
 CPython discovers and runs the suite with its own `unittest` and resolves `test.support` and fixtures from the prepared tree.
 Monty uses that discovery to select methods, then imports the suite and the patched [`unittest` package](patches/0003-unittest-package.patch) from a read-only mount of `work/generated/Lib`.
+Monty runs the methods in ordinary workers with a 256 MiB memory limit per session.
+The cap matches wheel training; the CPython reference run does not use it.
 The patched [`test.support` package](patches/0016-test-support.patch) loads portable helpers such as `NEVER_EQ` on
 both interpreters, but does not initialize CPython-only helpers on Monty.
 Neither package is bundled with the runtime.
