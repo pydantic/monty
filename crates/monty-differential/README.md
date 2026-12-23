@@ -61,7 +61,7 @@ Some differences are not reported:
 - a program that prints something else on a second run (it reads a clock or an address);
 - a program Monty rejects with `NotImplementedError`, a `SyntaxError` or a failed import;
 - the values of a seed that mentions `random`, `uuid` or `secrets`, whose generators differ by design: such seeds are
-  only checked for crashes and wire differences.
+  only checked for crashes.
 
 ## Mutators
 

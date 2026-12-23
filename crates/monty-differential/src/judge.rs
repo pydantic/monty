@@ -90,8 +90,8 @@ impl Verdict {
     }
 }
 
-/// Runs a program everywhere and compares the outcomes. With `crashes_only` CPython is left
-/// out: the program draws random numbers, so its values say nothing.
+/// Runs a program everywhere and compares the outcomes. With `crashes_only` only a crash is a
+/// finding and CPython is left out: the program draws random numbers, so its values say nothing.
 pub async fn judge(runners: &Runners, program: &Instrumented, crashes_only: bool) -> Verdict {
     let (worker, cli, cpython) = tokio::join!(
         runners.worker(&program.monty),
@@ -117,7 +117,8 @@ pub async fn judge(runners: &Runners, program: &Instrumented, crashes_only: bool
             return Verdict::new(Kind::Crash, (format!("END {}", monty.end), String::new()), tokens);
         }
     }
-    if let Some(cli) = cli {
+    // A program that draws random numbers prints other values in every process.
+    if let Some(cli) = cli.filter(|_| !crashes_only) {
         let inside = normalise(&cli, false);
         if inside != ours && !inconclusive(&ours) && !inconclusive(&inside) {
             let again = normalise(&runners.worker(&program.monty).await, false);
