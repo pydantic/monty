@@ -163,6 +163,12 @@ check(
     'ValueError: unconverted data remains:  extra',
 )
 
+check(
+    lambda: time.strptime('2024-03-01', '%G-%m-%d'),
+    "ValueError: ISO year directive '%G' must be used with the ISO week directive '%V' and a weekday directive "
+    "('%A', '%a', '%w', or '%u').",
+)
+
 # === strptime %j rolls into the next year ===
 assert time.strptime('2023 366', '%Y %j')[:3] == (2024, 1, 1)
 
