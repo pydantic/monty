@@ -893,6 +893,7 @@ class MontySession:
     Obtained from `Monty.checkout()` and used as a context manager. Session
     state (globals, functions) persists across `feed_run` calls within the
     session. Entering an active session a second time raises `RuntimeError`.
+    Reusing the context manager after exit starts a fresh session with its own host objects and module cache.
     """
 
     def __enter__(self) -> Self: ...
@@ -1388,6 +1389,7 @@ class AsyncMontySession:
     Obtained from `AsyncMonty.checkout()` or `AsyncMontyRemote.checkout()`
     and used as an async context manager. Session state (globals, functions) persists across
     `feed_run` calls within the session. Entering an active session a second time raises `RuntimeError`.
+    Reusing the context manager after exit starts a fresh session with its own host objects and module cache.
     """
 
     async def __aenter__(self) -> Self: ...
@@ -1694,6 +1696,7 @@ class FunctionSnapshot:
         The type checker omits the aborted snippet from later checks.
         No more sandbox code runs, including `except` and `finally` blocks.
         This consumes the snapshot. Host operations already started may still finish.
+        Awaiting an unresolved host future from the aborted feed raises `RuntimeError` in a later feed.
         """
 
     def dump(self) -> bytes:

@@ -93,13 +93,15 @@ Separately, the transport refuses any message larger than the budget, clamped be
 ## Usage with a local monty worker
 
 Use one `with` or `async with` block at a time per session.
-Each entry gets a separate checkout, so snapshots from an earlier block cannot resume or abort the new feed.
+Each entry gets a separate checkout, host object store and module cache.
+Snapshots from an earlier block cannot invoke callbacks, resume or abort the new feed.
 
 Call `snapshot.abort()` or `await snapshot.abort()` to end a suspended feed and keep the session available for another feed.
 This consumes the snapshot and preserves changes made before the suspension.
 The type checker omits the aborted snippet from later checks.
 Aborting skips sandbox exception handlers and cleanup blocks.
 Host calls already in progress may still finish.
+Awaiting an unresolved host future from the aborted feed raises `RuntimeError` in a later feed.
 
 Async resume and abort operations claim the snapshot when the coroutine starts running.
 Cancelling an abort while it waits for the session releases its claim.

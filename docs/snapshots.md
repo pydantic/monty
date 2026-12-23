@@ -148,8 +148,11 @@ Call [`snapshot.abort()`][pydantic_monty.FunctionSnapshot.abort] or
 For example, if the feed runs `a = first()` and then pauses at `b = second()`, aborting keeps `a` and skips the assignment to `b`.
 The sandbox skips the remaining code, including `except` and `finally` blocks.
 Host work that has already started can still finish.
+If a global still holds an unresolved host future, awaiting it in a later feed raises `RuntimeError`.
+This also applies after you dump and restore the session.
 
 Aborting consumes the snapshot just as resuming does.
+If an answer fails validation or an abort wins a race with `resume()`, the rejected answer cannot change host permissions.
 You can run another snippet in the same session or save it with [`session.dump()`][pydantic_monty.MontySession.dump].
 This also works for a suspension restored with [`load_snapshot()`][pydantic_monty.MontySession.load_snapshot].
 

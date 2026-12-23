@@ -4,6 +4,8 @@
 //! and task identifiers. The host acts as the event loop - external function
 //! calls return `ExternalFuture` objects that can be awaited.
 
+use std::mem;
+
 use ahash::{AHashMap, AHashSet};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use smallvec::SmallVec;
@@ -177,6 +179,17 @@ impl ExternalFuture {
             is_sleep: sleep_result.is_some(),
             sleep_result,
         }
+    }
+
+    /// Records a failure and transfers the awaiter and unused sleep result to the caller.
+    pub fn fail(&mut self, error: RunError) -> (Option<Awaiter>, Option<Value>) {
+        let awaiter = match mem::replace(&mut self.state, ExternalFutureState::Failed(error)) {
+            ExternalFutureState::Pending { awaiter } => awaiter,
+            ExternalFutureState::Resolved(_) | ExternalFutureState::Failed(_) => {
+                panic!("external future was already resolved")
+            }
+        };
+        (awaiter, self.sleep_result.take())
     }
 }
 

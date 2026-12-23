@@ -40,6 +40,7 @@ Changes made before the suspension persist at runtime.
 The type checker omits the aborted snippet from later checks.
 Aborting skips sandbox exception handlers and cleanup blocks.
 Host work already started can still finish.
+Awaiting an unresolved host future from the aborted feed raises `RuntimeError` in a later feed.
 
 Use `Checkout::terminate` when cleanup must wait for subprocess exit.
 It discards the worker and returns `Some(ExitStatus)` only after the OS confirms exit.

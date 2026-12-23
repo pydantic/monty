@@ -481,16 +481,21 @@ impl HostModules {
     /// Keeps the mapping of modules or zero-argument factories returning them; only
     /// its type is checked here, each entry when a snippet reaches it (see
     /// [`check_entry`]).
-    pub(crate) fn capture(py: Python<'_>, entries: &Bound<'_, PyAny>) -> PyResult<Self> {
+    pub(crate) fn validate(entries: &Bound<'_, PyAny>) -> PyResult<Py<PyMapping>> {
         match entries.cast::<PyMapping>() {
-            Ok(mapping) => Ok(Self {
-                entries: mapping.clone().unbind(),
-                resolved: PyDict::new(py).unbind(),
-            }),
+            Ok(mapping) => Ok(mapping.clone().unbind()),
             Err(_) => Err(PyTypeError::new_err(format!(
                 "external_modules must be a mapping of module name to ExternalModule, not {}",
                 entries.get_type().name()?
             ))),
+        }
+    }
+
+    /// Keep the live mapping, with a fresh factory cache for each session.
+    pub(crate) fn new(py: Python<'_>, entries: &Py<PyMapping>) -> Self {
+        Self {
+            entries: entries.clone_ref(py),
+            resolved: PyDict::new(py).unbind(),
         }
     }
 

@@ -406,6 +406,33 @@ impl SnapshotState {
         Ok((ctx, prepared))
     }
 
+    /// Reject stale snapshots before converting host values or waiting for host work.
+    /// A busy checkout will be checked again by the turn once it has the lock.
+    fn check_checkout(&self) -> PyResult<()> {
+        if self.ctx.checkout.try_lock().is_ok_and(|slot| slot.is_none()) {
+            return Err(PyRuntimeError::new_err(PoolError::Finished.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Conversion can re-enter Python. Publish the answer's host permissions only
+    /// after validation, with the claim held until publication succeeds.
+    fn claim_answer<T>(
+        &self,
+        py: Python<'_>,
+        convert: impl FnOnce(&InstanceStore) -> PyResult<T>,
+    ) -> PyResult<(DriveContext, T)> {
+        drop(self.lock_live()?);
+        self.check_checkout()?;
+        let ctx = self.ctx.clone_ref(py);
+        let (mut claim, answer) = ctx.instances.with_pending_registrations(py, |instances| {
+            let answer = convert(instances)?;
+            Ok((self.lock_live()?, answer))
+        })?;
+        *claim = Some("resumed");
+        Ok((ctx, answer))
+    }
+
     fn dump(&self, py: Python<'_>) -> PyResult<Py<PyBytes>> {
         let turn = capture_turn_options(py);
         // An async turn needs the calling event loop to release the checkout.
@@ -538,8 +565,9 @@ impl FunctionSnapshot {
         Ok(self.py_arguments(py)?.1.bind(py).clone())
     }
 
-    fn resume_value(&self, py: Python<'_>, result: &Bound<'_, PyDict>) -> PyResult<ResumeValue> {
-        parse_external_result(py, result, &self.snapshot.ctx.instances)
+    fn claim_result(&self, py: Python<'_>, result: &Bound<'_, PyDict>) -> PyResult<(DriveContext, ResumeValue)> {
+        self.snapshot
+            .claim_answer(py, |instances| parse_external_result(py, result, instances))
     }
 
     /// `ResumeValue::NotHandled` for an OS-call snapshot: the sandbox raises
@@ -617,8 +645,7 @@ impl PyFunctionSnapshot {
     /// Resumes execution with an `ExternalResult` (return value, exception, or
     /// future), returning the next snapshot or [`MontyComplete`]. Resumes once.
     fn resume(&self, py: Python<'_>, result: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-        let value = self.0.resume_value(py, result)?;
-        let ctx = self.0.snapshot.claim(py)?;
+        let (ctx, value) = self.0.claim_result(py, result)?;
         drive_sync(py, ctx, turn_fn(move |c, p| Box::pin(c.resume(value, p))))
     }
 
@@ -640,15 +667,7 @@ impl PyFunctionSnapshot {
     /// externals need `AsyncMonty`). Consumes the snapshot.
     fn resume_auto(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let (ctx, guard) = self.0.snapshot.claim_with(py, |ctx| {
-            let native = py.detach(|| {
-                block_on_sync(async {
-                    ctx.checkout
-                        .lock()
-                        .await
-                        .as_ref()
-                        .map_or_default(Checkout::callback_context)
-                })
-            })?;
+            let native = py.detach(|| block_on_sync(ctx.checkout.callback_context()))??;
             Ok(callback_context::enter(py, &native))
         })?;
         let call = &self.0.call;
@@ -787,9 +806,9 @@ impl PyAsyncFunctionSnapshot {
     }
 
     fn resume<'py>(slf: Py<Self>, py: Python<'py>, result: &Bound<'_, PyDict>) -> PyResult<Bound<'py, PyAny>> {
-        let value = slf.get().0.resume_value(py, result)?;
+        let result = result.clone().unbind();
         future_into_py(py, async move {
-            let ctx = Python::attach(|py| slf.get().0.snapshot.claim(py))?;
+            let (ctx, value) = Python::attach(|py| slf.get().0.claim_result(py, result.bind(py)))?;
             drive_async(ctx, turn_fn(move |c, p| Box::pin(c.resume(value, p)))).await
         })
     }
@@ -879,31 +898,28 @@ struct NameLookupSnapshot {
 /// "omitted" case. Capturing the object here keeps `None` a real value, while
 /// the unit `Unset` default — which needs no `py` token, unlike any Python
 /// object — marks omission.
-enum MaybeValue<'py> {
+enum MaybeValue {
     Unset,
-    Set(Bound<'py, PyAny>),
+    Set(Py<PyAny>),
 }
 
-impl<'a, 'py> FromPyObject<'a, 'py> for MaybeValue<'py> {
+impl<'a, 'py> FromPyObject<'a, 'py> for MaybeValue {
     type Error = Infallible;
 
     fn extract(obj: Borrowed<'a, 'py, PyAny>) -> Result<Self, Self::Error> {
-        Ok(MaybeValue::Set(obj.to_owned()))
+        Ok(Self::Set(obj.to_owned().unbind()))
     }
 }
 
 impl NameLookupSnapshot {
-    /// Converts the `resume` argument into the name's binding: an omitted value
-    /// (`Unset`) leaves the lookup unanswered — the sandbox raises `NameError`
-    /// for a plain name, or `AttributeError` when `object_id` marks a lazy host
-    /// attribute — while a supplied value (**including `None`**) binds it.
-    fn resume_value(&self, py: Python<'_>, value: MaybeValue<'_>) -> PyResult<Option<MontyObject>> {
-        match value {
+    /// An omitted binding leaves the name undefined. An explicit `None` binds it.
+    fn claim_value(&self, py: Python<'_>, value: MaybeValue) -> PyResult<(DriveContext, Option<MontyObject>)> {
+        self.snapshot.claim_answer(py, |instances| match value {
             MaybeValue::Unset => Ok(None),
-            MaybeValue::Set(value) => py_to_monty_value(&value, &self.snapshot.ctx.instances)
+            MaybeValue::Set(value) => py_to_monty_value(value.bind(py), instances)
                 .map(Some)
                 .map_err(|e| MontyError::new_err(py, e)),
-        }
+        })
     }
 }
 
@@ -945,9 +961,8 @@ impl PyNameLookupSnapshot {
     }
 
     #[pyo3(signature = (*, value=MaybeValue::Unset))]
-    fn resume(&self, py: Python<'_>, value: MaybeValue<'_>) -> PyResult<Py<PyAny>> {
-        let value = self.0.resume_value(py, value)?;
-        let ctx = self.0.snapshot.claim(py)?;
+    fn resume(&self, py: Python<'_>, value: MaybeValue) -> PyResult<Py<PyAny>> {
+        let (ctx, value) = self.0.claim_value(py, value)?;
         drive_sync(py, ctx, turn_fn(move |c, p| Box::pin(c.resume_name_lookup(value, p))))
     }
 
@@ -958,15 +973,7 @@ impl PyNameLookupSnapshot {
     /// Consumes the snapshot.
     fn resume_auto(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let (ctx, guard) = self.0.snapshot.claim_with(py, |ctx| {
-            let native = py.detach(|| {
-                block_on_sync(async {
-                    ctx.checkout
-                        .lock()
-                        .await
-                        .as_ref()
-                        .map_or_default(Checkout::callback_context)
-                })
-            })?;
+            let native = py.detach(|| block_on_sync(ctx.checkout.callback_context()))??;
             Ok(callback_context::enter(py, &native))
         })?;
         let lookup = ExternalLookup::new(py, &ctx.names, &ctx.instances);
@@ -1030,10 +1037,9 @@ impl PyAsyncNameLookupSnapshot {
     }
 
     #[pyo3(signature = (*, value=MaybeValue::Unset))]
-    fn resume<'py>(slf: Py<Self>, py: Python<'py>, value: MaybeValue<'_>) -> PyResult<Bound<'py, PyAny>> {
-        let value = slf.get().0.resume_value(py, value)?;
+    fn resume(slf: Py<Self>, py: Python<'_>, value: MaybeValue) -> PyResult<Bound<'_, PyAny>> {
         future_into_py(py, async move {
-            let ctx = Python::attach(|py| slf.get().0.snapshot.claim(py))?;
+            let (ctx, value) = Python::attach(|py| slf.get().0.claim_value(py, value))?;
             drive_async(ctx, turn_fn(move |c, p| Box::pin(c.resume_name_lookup(value, p)))).await
         })
     }
@@ -1043,7 +1049,7 @@ impl PyAsyncNameLookupSnapshot {
         future_into_py(py, async move {
             let lookup = &slf.get().0;
             let ctx = Python::attach(|py| lookup.snapshot.claim(py))?;
-            let native = ctx.checkout.callback_context().await;
+            let native = ctx.checkout.callback_context().await?;
             let answer = answer_name(&lookup.name, lookup.object_id, &ctx.names, &ctx.instances, &native);
             let answer = discard_on_answer_error(&ctx.checkout, answer).await?;
             drive_async(ctx, turn_fn(move |c, p| Box::pin(answer.resume(c, p)))).await
@@ -1079,29 +1085,31 @@ struct FutureSnapshot {
 }
 
 impl FutureSnapshot {
-    /// Parses the `{call_id: result}` mapping into `ResumeValue`s, rejecting a
-    /// pending `future` answer up front: a future must settle to a return value
-    /// or exception, not to another future. Validating here — before `resume`
-    /// calls `claim()` — means an invalid resolution fails with a `PyTypeError`
-    /// without consuming the (single-use) snapshot or stranding the worker.
-    fn resume_values(&self, py: Python<'_>, results: &Bound<'_, PyDict>) -> PyResult<Vec<(u32, ResumeValue)>> {
-        let mut resolved = Vec::with_capacity(results.len());
-        for (key, value) in results {
-            let call_id: u32 = key
-                .extract()
-                .map_err(|_| PyTypeError::new_err("future result keys must be int call ids"))?;
-            let dict = value
-                .cast_into::<PyDict>()
-                .map_err(|_| PyTypeError::new_err("future result values must be ExternalResult dicts"))?;
-            let resume = parse_external_result(py, &dict, &self.snapshot.ctx.instances)?;
-            if matches!(resume, ResumeValue::Future) {
-                return Err(PyTypeError::new_err(format!(
-                    "future {call_id} cannot resolve to another future; provide a return value or exception"
-                )));
+    /// Validate the whole batch before claiming the snapshot or publishing any host objects.
+    fn claim_results(
+        &self,
+        py: Python<'_>,
+        results: &Bound<'_, PyDict>,
+    ) -> PyResult<(DriveContext, Vec<(u32, ResumeValue)>)> {
+        self.snapshot.claim_answer(py, |instances| {
+            let mut resolved = Vec::with_capacity(results.len());
+            for (key, value) in results {
+                let call_id: u32 = key
+                    .extract()
+                    .map_err(|_| PyTypeError::new_err("future result keys must be int call ids"))?;
+                let dict = value
+                    .cast_into::<PyDict>()
+                    .map_err(|_| PyTypeError::new_err("future result values must be ExternalResult dicts"))?;
+                let resume = parse_external_result(py, &dict, instances)?;
+                if matches!(resume, ResumeValue::Future) {
+                    return Err(PyTypeError::new_err(format!(
+                        "future {call_id} cannot resolve to another future; provide a return value or exception"
+                    )));
+                }
+                resolved.push((call_id, resume));
             }
-            resolved.push((call_id, resume));
-        }
-        Ok(resolved)
+            Ok(resolved)
+        })
     }
 }
 
@@ -1134,8 +1142,7 @@ impl PyFutureSnapshot {
     }
 
     fn resume(&self, py: Python<'_>, results: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-        let resolved = self.0.resume_values(py, results)?;
-        let ctx = self.0.snapshot.claim(py)?;
+        let (ctx, resolved) = self.0.claim_results(py, results)?;
         drive_sync(py, ctx, turn_fn(move |c, p| Box::pin(c.resume_futures(resolved, p))))
     }
 
@@ -1189,9 +1196,9 @@ impl PyAsyncFutureSnapshot {
     }
 
     fn resume<'py>(slf: Py<Self>, py: Python<'py>, results: &Bound<'_, PyDict>) -> PyResult<Bound<'py, PyAny>> {
-        let resolved = slf.get().0.resume_values(py, results)?;
+        let results = results.clone().unbind();
         future_into_py(py, async move {
-            let ctx = Python::attach(|py| slf.get().0.snapshot.claim(py))?;
+            let (ctx, resolved) = Python::attach(|py| slf.get().0.claim_results(py, results.bind(py)))?;
             drive_async(ctx, turn_fn(move |c, p| Box::pin(c.resume_futures(resolved, p)))).await
         })
     }
@@ -1204,7 +1211,9 @@ impl PyAsyncFutureSnapshot {
     fn resume_auto(slf: Py<Self>, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
         future_into_py(py, async move {
             let (ctx, mut join_set) = Python::attach(|py| {
-                slf.get().0.snapshot.claim_with(py, |ctx| {
+                let snapshot = &slf.get().0.snapshot;
+                snapshot.claim_with(py, |ctx| {
+                    snapshot.check_checkout()?;
                     let join_set = Arc::clone(&ctx.pending_futures)
                         .try_lock_owned()
                         .map_err(snapshot_busy)?;
