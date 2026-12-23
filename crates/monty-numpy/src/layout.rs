@@ -1,4 +1,4 @@
-use std::{fmt::Write, ops::Range};
+use std::{cmp::Reverse, fmt::Write, ops::Range};
 
 use serde::{Deserialize, Serialize};
 use smallvec::{SmallVec, smallvec};
@@ -153,14 +153,14 @@ impl Layout {
         let extra = shape
             .len()
             .checked_sub(self.ndim())
-            .ok_or_else(|| broadcast_error(&self.shape, shape))?;
+            .ok_or_else(|| broadcast_error(&[&self.shape, shape]))?;
         let mut strides = smallvec![0; shape.len()];
         for (axis, (dim, stride)) in self.shape.iter().zip(&self.strides).enumerate() {
             let target = shape[extra + axis];
             if *dim == target {
                 strides[extra + axis] = *stride;
             } else if *dim != 1 {
-                return Err(broadcast_error(&self.shape, shape));
+                return Err(broadcast_error(&[&self.shape, shape]));
             }
         }
         Ok(Self {
@@ -188,11 +188,41 @@ impl Layout {
         moved
     }
 
+    /// The order NumPy's iterator visits the axes in: by decreasing step, so the walk follows memory.
+    pub(crate) fn memory_order(&self) -> SmallVec<[usize; 4]> {
+        let mut axes: SmallVec<[usize; 4]> = (0..self.ndim()).collect();
+        axes.sort_by_key(|axis| Reverse(self.strides[*axis].unsigned_abs()));
+        axes
+    }
+
+    /// The axis lengths after merging each group of axes that walks the buffer in even steps:
+    /// one length when the elements, in C order, are a single run.
+    pub(crate) fn runs(&self) -> Dims {
+        let mut runs = Dims::new();
+        let mut inner: Option<(isize, usize)> = None;
+        for (stride, dim) in self.strides.iter().zip(&self.shape).rev().filter(|(_, dim)| **dim != 1) {
+            inner = match inner {
+                Some((step, len)) if *stride == step * len.cast_signed() => Some((step, len * dim)),
+                Some((_, len)) => {
+                    runs.push(len);
+                    Some((*stride, *dim))
+                }
+                None => Some((*stride, *dim)),
+            };
+        }
+        runs.extend(inner.map(|(_, len)| len));
+        runs.reverse();
+        runs
+    }
+
     /// The axis NumPy's reductions run their inner loop along: the one with the smallest step.
     pub(crate) fn inner_axis(&self) -> Option<usize> {
+        // An axis of length one takes no steps, so it never hosts the loop.
         (0..self.ndim())
             .rev()
+            .filter(|axis| self.shape[*axis] != 1)
             .min_by_key(|axis| self.strides[*axis].unsigned_abs())
+            .or(self.ndim().checked_sub(1))
     }
 
     /// This layout without its first `count` axes, each of which must have length one.
@@ -214,6 +244,27 @@ impl Layout {
         let mut layout = Self::contiguous(shape);
         layout.offset = range.start;
         Some(layout)
+    }
+
+    /// The layout with its axes in the order `axes`, which must be a permutation of them.
+    #[must_use]
+    pub fn permuted(&self, axes: &[usize]) -> Self {
+        Self {
+            shape: axes.iter().map(|axis| self.shape[*axis]).collect(),
+            strides: axes.iter().map(|axis| self.strides[*axis]).collect(),
+            offset: self.offset,
+        }
+    }
+
+    /// The layout without its axes of length one.
+    #[must_use]
+    pub fn squeezed(&self) -> Self {
+        let kept = || (0..self.ndim()).filter(|axis| self.shape[*axis] != 1);
+        Self {
+            shape: kept().map(|axis| self.shape[axis]).collect(),
+            strides: kept().map(|axis| self.strides[axis]).collect(),
+            offset: self.offset,
+        }
     }
 
     /// The layout with its axes reversed (`.T`).
@@ -261,19 +312,19 @@ pub fn broadcast_shapes(left: &[usize], right: &[usize]) -> NdResult<Dims> {
             (a, b) if a == b => a,
             (1, b) => b,
             (a, 1) => a,
-            _ => return Err(broadcast_error(left, right)),
+            _ => return Err(broadcast_error(&[left, right])),
         };
     }
     Ok(shape)
 }
 
 /// NumPy's message for operands whose shapes do not broadcast.
-fn broadcast_error(left: &[usize], right: &[usize]) -> NdError {
+pub(crate) fn broadcast_error(shapes: &[&[usize]]) -> NdError {
     let mut message = String::from("operands could not be broadcast together with shapes ");
-    write_compact_shape(&mut message, left);
-    message.push(' ');
-    write_compact_shape(&mut message, right);
-    message.push(' ');
+    for shape in shapes {
+        write_compact_shape(&mut message, shape);
+        message.push(' ');
+    }
     NdError::value(message)
 }
 

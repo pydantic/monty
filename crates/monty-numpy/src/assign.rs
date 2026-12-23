@@ -4,7 +4,7 @@ use crate::{
     array::{ArrayView, Elem},
     elementwise::{Operand, Side},
     error::{Budget, NdError, NdResult},
-    index::check_mask_shape,
+    index::{check_mask_shape, put_at, row_positions},
     layout::Layout,
     storage::Storage,
 };
@@ -23,7 +23,8 @@ pub fn assign(storage: &mut Storage, layout: &Layout, source: Operand<'_>, budge
 
 /// Stores `source` in the elements `layout` addresses for which `mask` is true (`a[mask] = value`).
 ///
-/// An array source supplies one value per true element, in C order.
+/// An array source supplies one value per true element, in C order. A 1-D mask over an array
+/// with more axes selects rows, which the source is broadcast to.
 pub fn assign_where(
     storage: &mut Storage,
     layout: &Layout,
@@ -31,6 +32,9 @@ pub fn assign_where(
     source: Operand<'_>,
     budget: Budget<'_>,
 ) -> NdResult<()> {
+    if let Some(rows) = row_positions(layout.shape(), mask, budget)? {
+        return put_at(storage, layout, &rows, source, budget);
+    }
     check_mask_shape(layout.shape(), mask.shape())?;
     match storage {
         Storage::Bool(data) => write_where(data, layout, mask, source, budget),

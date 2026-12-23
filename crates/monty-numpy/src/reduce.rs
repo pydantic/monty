@@ -3,9 +3,10 @@ use std::borrow::Cow;
 use crate::{
     array::{Array, ArrayView, Elem, IntoOwnedWithin},
     dtype::{DType, Scalar},
-    elementwise::{float_maximum, float_minimum},
+    elementwise::{BinaryOp, Operand, UnaryOp, binary, float_maximum, float_minimum, unary},
     error::{Budget, NdError, NdResult},
     layout::{Dims, Layout},
+    sort::is_nan,
 };
 
 /// A reduction [`reduce_axis`] can apply along one axis.
@@ -15,6 +16,11 @@ pub enum Reduce {
     Mean,
     Min,
     Max,
+    Prod,
+    /// Whether every element is true.
+    All,
+    /// Whether any element is true.
+    Any,
 }
 
 /// Reduces `view` along `axis`, which must be one of its axes; the result has the other axes.
@@ -25,7 +31,12 @@ pub fn reduce_axis(kind: Reduce, view: ArrayView<'_>, axis: usize, budget: Budge
     let storage = match (kind, view.dtype()) {
         (Reduce::Min | Reduce::Max, _) if len == 0 => return Err(no_identity(kind == Reduce::Min)),
         (Reduce::Sum, DType::Float64) => f64::into_storage(float_sums(view, axis, budget)?),
-        (Reduce::Sum, _) => i64::into_storage(fold_axis(view, axis, budget, i64::wrapping_add)?),
+        (Reduce::Sum, _) => i64::into_storage(fold_axis(view, axis, budget, 0, i64::wrapping_add)?),
+        (Reduce::Prod, DType::Float64) => f64::into_storage(fold_axis(view, axis, budget, 1.0, |a: f64, b| a * b)?),
+        (Reduce::Prod, _) => i64::into_storage(fold_axis(view, axis, budget, 1, i64::wrapping_mul)?),
+        // Loading as `bool` gives the truth of an element of any dtype.
+        (Reduce::All, _) => u8::into_storage(fold_axis(view, axis, budget, 1, |a: u8, b| a & b)?),
+        (Reduce::Any, _) => u8::into_storage(fold_axis(view, axis, budget, 0, |a: u8, b| a | b)?),
         (Reduce::Mean, _) => {
             let mut sums = float_sums(view, axis, budget)?;
             for total in &mut sums {
@@ -33,10 +44,10 @@ pub fn reduce_axis(kind: Reduce, view: ArrayView<'_>, axis: usize, budget: Budge
             }
             f64::into_storage(sums)
         }
-        (Reduce::Min, DType::Bool) => u8::into_storage(fold_axis(view, axis, budget, |a: u8, b| a & b)?),
-        (Reduce::Max, DType::Bool) => u8::into_storage(fold_axis(view, axis, budget, |a: u8, b| a | b)?),
-        (Reduce::Min, DType::Int64) => i64::into_storage(fold_axis(view, axis, budget, i64::min)?),
-        (Reduce::Max, DType::Int64) => i64::into_storage(fold_axis(view, axis, budget, i64::max)?),
+        (Reduce::Min, DType::Bool) => u8::into_storage(fold_axis(view, axis, budget, 0, |a: u8, b| a & b)?),
+        (Reduce::Max, DType::Bool) => u8::into_storage(fold_axis(view, axis, budget, 0, |a: u8, b| a | b)?),
+        (Reduce::Min, DType::Int64) => i64::into_storage(fold_axis(view, axis, budget, 0, i64::min)?),
+        (Reduce::Max, DType::Int64) => i64::into_storage(fold_axis(view, axis, budget, 0, i64::max)?),
         (Reduce::Min, DType::Float64) => f64::into_storage(float_extrema(view, axis, budget, Extremum::Min)?),
         (Reduce::Max, DType::Float64) => f64::into_storage(float_extrema(view, axis, budget, Extremum::Max)?),
     };
@@ -52,7 +63,7 @@ fn float_sums(view: ArrayView<'_>, axis: usize, budget: Budget<'_>) -> NdResult<
         let exact = view.dtype() == DType::Float64;
         Ok(rows.chunks_exact(len).map(|row| row_sum(row, exact)).collect())
     } else {
-        let mut sums = fold_axis(view, axis, budget, |total: f64, value| total + value)?;
+        let mut sums = fold_axis(view, axis, budget, 0.0, |total: f64, value| total + value)?;
         // NumPy starts from zero, so a sum of negative zeros is positive.
         for total in &mut sums {
             *total += 0.0;
@@ -73,8 +84,8 @@ fn float_extrema(view: ArrayView<'_>, axis: usize, budget: Budget<'_>, which: Ex
             .collect())
     } else {
         match which {
-            Extremum::Min => fold_axis(view, axis, budget, float_minimum),
-            Extremum::Max => fold_axis(view, axis, budget, float_maximum),
+            Extremum::Min => fold_axis(view, axis, budget, 0.0, float_minimum),
+            Extremum::Max => fold_axis(view, axis, budget, 0.0, float_maximum),
         }
     }
 }
@@ -90,11 +101,12 @@ fn rows_along<'a, T: Elem>(view: ArrayView<'a>, axis: usize, budget: Budget<'_>)
     }
 }
 
-/// Folds the slices along `axis` into one, in index order; zeros when the axis is empty.
+/// Folds the slices along `axis` into one, in index order; `identity` when the axis is empty.
 fn fold_axis<T: Elem>(
     view: ArrayView<'_>,
     axis: usize,
     budget: Budget<'_>,
+    identity: T,
     fold: impl Fn(T, T) -> T,
 ) -> NdResult<Vec<T>> {
     let layout = view.layout();
@@ -105,7 +117,7 @@ fn fold_axis<T: Elem>(
         Ok(Vec::new())
     } else if len == 0 {
         budget.reserve::<T>(size)?;
-        Ok(vec![T::default(); size])
+        Ok(vec![identity; size])
     } else if let Some(rows) = rows_along::<T>(view, axis, budget)? {
         // The elements along the axis lie together, so each run is folded where it is.
         budget.reserve::<T>(size)?;
@@ -123,13 +135,61 @@ fn fold_axis<T: Elem>(
     }
 }
 
-/// The sum of one run of floats; `exact` is false for values converted from another dtype,
-/// which NumPy sums one conversion buffer at a time.
+/// The elements NumPy's iterator buffer holds.
+const BUFFER: usize = 8192;
+
+/// The float total of every element, added in NumPy's order, and their number.
+///
+/// Its iterator follows memory, so the axes are taken by decreasing step, and each piece it
+/// hands over is summed pairwise and added to the total.
+fn float_total(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<(f64, usize)> {
+    let layout = view.layout();
+    let walk = layout.permuted(&layout.memory_order());
+    let values = view.load_as::<f64>(&walk, budget)?;
+    let runs = walk.runs();
+    let direct = view.dtype() == DType::Float64;
+    let (mut total, mut position) = (0.0, 0);
+    while position < values.len() {
+        let len = piece_len(&runs, position, direct);
+        total += pairwise_sum(&values[position..position + len]);
+        position += len;
+    }
+    Ok((total, values.len()))
+}
+
+/// The length of the piece NumPy's iterator hands over at `position` of a walk over `runs`.
+///
+/// A run of `float64` as long as the buffer is read where it is, whole. Otherwise elements
+/// are copied to the buffer: as many whole inner blocks as fit, never past the end of an
+/// outer block that was entered part way.
+fn piece_len(runs: &[usize], position: usize, direct: bool) -> usize {
+    let run = runs.last().copied().unwrap_or(1);
+    if direct && run >= BUFFER {
+        return run - position % run;
+    }
+    let (mut block, mut len) = (1, 1);
+    for dim in runs.iter().rev() {
+        let coord = (position / block) % dim;
+        let available = (dim - coord) * block;
+        if available >= BUFFER {
+            return (BUFFER / block * block).max(len);
+        }
+        len = available;
+        if coord != 0 {
+            break;
+        }
+        block *= dim;
+    }
+    len
+}
+
+/// The sum of one run of floats; `exact` is false for values NumPy copies to its buffer
+/// first (converted from another dtype, or not one run), which it sums a buffer at a time.
 fn row_sum(row: &[f64], exact: bool) -> f64 {
     if exact {
         0.0 + pairwise_sum(row)
     } else {
-        row.chunks(8192).fold(0.0, |total, chunk| total + pairwise_sum(chunk))
+        row.chunks(BUFFER).fold(0.0, |total, chunk| total + pairwise_sum(chunk))
     }
 }
 
@@ -151,14 +211,14 @@ pub fn sum(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Scalar> {
             let values = view.load::<i64>(budget)?;
             Scalar::Int(values.iter().fold(0_i64, |total, value| total.wrapping_add(*value)))
         }
-        DType::Float64 => Scalar::Float(0.0 + pairwise_sum(&view.load::<f64>(budget)?)),
+        DType::Float64 => Scalar::Float(float_total(view, budget)?.0),
     })
 }
 
 /// The arithmetic mean of every element as a float; `nan` for an empty array.
 pub fn mean(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<f64> {
-    let values = view.load::<f64>(budget)?;
-    Ok(row_sum(&values, view.dtype() == DType::Float64) / values.len() as f64)
+    let (total, count) = float_total(view, budget)?;
+    Ok(total / count as f64)
 }
 
 /// The smallest element; `nan` if any element is `nan`.
@@ -232,6 +292,167 @@ fn lanes_fold(values: &[f64], first: f64, pick: impl Fn(f64, f64) -> f64) -> f64
         }
     }
     lanes.iter().chain(rest).fold(first, |best, value| pick(best, *value))
+}
+
+/// The product of every element: wrapping for `bool` and `int64`, in index order for `float64`.
+pub fn prod(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Scalar> {
+    Ok(if view.dtype() == DType::Float64 {
+        Scalar::Float(view.load::<f64>(budget)?.iter().product())
+    } else {
+        let values = view.load::<i64>(budget)?;
+        Scalar::Int(values.iter().fold(1_i64, |total, value| total.wrapping_mul(*value)))
+    })
+}
+
+/// Whether every element is true; true for an empty array.
+pub fn all(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<bool> {
+    Ok(view.load::<u8>(budget)?.iter().all(|truth| *truth != 0))
+}
+
+/// Whether any element is true.
+pub fn any(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<bool> {
+    Ok(view.load::<u8>(budget)?.iter().any(|truth| *truth != 0))
+}
+
+/// `np.var` or, with `std`, `np.std`: over the whole array or along `axis`, dividing by `N - ddof`.
+///
+/// Follows NumPy step for step, so the result matches it exactly.
+pub fn variance(view: ArrayView<'_>, axis: Option<usize>, ddof: f64, std: bool, budget: Budget<'_>) -> NdResult<Array> {
+    let count = axis.map_or(view.size(), |axis| view.shape()[axis]);
+    let means = match axis {
+        None => Array::contiguous(f64::into_storage(vec![mean(view, budget)?]), Dims::new()),
+        Some(axis) => {
+            // The means keep the axis with length one, so they broadcast against the array.
+            let (storage, _) = reduce_axis(Reduce::Mean, view, axis, budget)?.into_parts();
+            let mut shape = Dims::from_slice(view.shape());
+            shape[axis] = 1;
+            Array::contiguous(storage, shape)
+        }
+    };
+    // NumPy lays the deviations out as the array lies in memory, which decides the order they are
+    // added in: they are computed with the axes in that order and then seen with them put back.
+    let order = view.layout().memory_order();
+    let walk = view.layout().permuted(&order);
+    let means_walk = match axis {
+        None => means.layout().clone(),
+        Some(_) => means.layout().permuted(&order),
+    };
+    let source = Operand::Array(ArrayView::new(view.storage(), &walk));
+    let means = Operand::Array(ArrayView::new(means.view().storage(), &means_walk));
+    let deviations = binary(BinaryOp::Sub, source, means, budget)?;
+    let deviations = Operand::Array(deviations.view());
+    let squares = binary(BinaryOp::Mul, deviations, deviations, budget)?;
+    let mut inverse = order.clone();
+    for (position, axis) in order.iter().enumerate() {
+        inverse[*axis] = position;
+    }
+    let restored = squares.layout().permuted(&inverse);
+    let squares = ArrayView::new(squares.view().storage(), &restored);
+    let total = match axis {
+        None => Array::contiguous(f64::into_storage(vec![sum(squares, budget)?.as_f64()]), Dims::new()),
+        Some(axis) => reduce_axis(Reduce::Sum, squares, axis, budget)?,
+    };
+    let divisor = Scalar::Float((count as f64 - ddof).max(0.0));
+    let variance = binary(
+        BinaryOp::TrueDiv,
+        Operand::Array(total.view()),
+        Operand::Scalar(divisor),
+        budget,
+    )?;
+    if std {
+        unary(UnaryOp::Sqrt, variance.view(), budget)
+    } else {
+        Ok(variance)
+    }
+}
+
+/// `np.cumsum` of the elements in C order: a 1-D array of running totals.
+pub fn cumsum(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Array> {
+    let storage = if view.dtype() == DType::Float64 {
+        let mut values = view.load::<f64>(budget)?.into_owned_within(budget)?;
+        // Starting from -0.0 leaves the first element as it is, negative zero included.
+        let mut total = -0.0;
+        for value in &mut values {
+            total += *value;
+            *value = total;
+        }
+        f64::into_storage(values)
+    } else {
+        let mut values = view.load::<i64>(budget)?.into_owned_within(budget)?;
+        let mut total = 0_i64;
+        for value in &mut values {
+            total = total.wrapping_add(*value);
+            *value = total;
+        }
+        i64::into_storage(values)
+    };
+    Ok(Array::contiguous(storage, Dims::from_slice(&[view.size()])))
+}
+
+/// `np.median` of every element; `nan` for an empty array or one holding `nan`.
+#[expect(
+    clippy::manual_midpoint,
+    reason = "NumPy adds the two middle values and halves, overflow included"
+)]
+pub fn median(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<f64> {
+    let mut values = view.load::<f64>(budget)?.into_owned_within(budget)?;
+    Ok(if values.is_empty() || values.iter().any(|value| value.is_nan()) {
+        f64::NAN
+    } else {
+        values.sort_unstable_by(f64::total_cmp);
+        let middle = values.len() / 2;
+        if values.len() % 2 == 1 {
+            values[middle]
+        } else {
+            (values[middle - 1] + values[middle]) / 2.0
+        }
+    })
+}
+
+/// `np.argmax` (or `np.argmin`): the index of the first largest element in C order, or along
+/// `axis`; the first `nan` wins.
+pub fn arg_extremum(view: ArrayView<'_>, axis: Option<usize>, largest: bool, budget: Budget<'_>) -> NdResult<Array> {
+    let (layout, len, shape) = match axis {
+        None => (None, view.size(), Dims::new()),
+        Some(axis) => {
+            let mut shape = Dims::from_slice(view.shape());
+            (Some(view.layout().axis_last(axis)), shape.remove(axis), shape)
+        }
+    };
+    if len == 0 {
+        let name = if largest { "argmax" } else { "argmin" };
+        return Err(NdError::value(format!("attempt to get {name} of an empty sequence")));
+    }
+    let layout = layout.as_ref().unwrap_or(view.layout());
+    budget.reserve::<i64>(view.size() / len)?;
+    let indices = match view.dtype() {
+        DType::Bool => arg_rows(&view.load_as::<u8>(layout, budget)?, len, largest),
+        DType::Int64 => arg_rows(&view.load_as::<i64>(layout, budget)?, len, largest),
+        DType::Float64 => arg_rows(&view.load_as::<f64>(layout, budget)?, len, largest),
+    };
+    Ok(Array::contiguous(i64::into_storage(indices), shape))
+}
+
+/// The index of the extremum of each run of `len` values.
+fn arg_rows<T: Elem>(values: &[T], len: usize, largest: bool) -> Vec<i64> {
+    let arg = |row: &[T]| {
+        let mut best = 0;
+        for (index, value) in row.iter().enumerate() {
+            if is_nan(&row[best]) {
+                break;
+            }
+            let better = if largest {
+                *value > row[best]
+            } else {
+                *value < row[best]
+            };
+            if better || is_nan(value) {
+                best = index;
+            }
+        }
+        i64::try_from(best).unwrap_or(i64::MAX)
+    };
+    values.chunks_exact(len).map(arg).collect()
 }
 
 /// The inner product of two 1-D arrays.

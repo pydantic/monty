@@ -2,9 +2,12 @@ use smallvec::SmallVec;
 
 use crate::{
     array::{Array, ArrayView, Elem},
+    assign::assign,
     dtype::DType,
-    error::{Budget, NdError, NdResult},
+    elementwise::Operand,
+    error::{Budget, NdError, NdResult, too_big},
     layout::{Dims, Layout, MAX_DIMS},
+    storage::Storage,
 };
 
 /// One item of a basic index expression such as `a[1, ::2, ..., None]`.
@@ -151,8 +154,151 @@ fn slice_indices(
     Ok((narrow(start), narrow(step), usize::try_from(count).unwrap_or(0)))
 }
 
-/// The elements of `view` where `mask` is true, as a new 1-D array (`a[mask]`).
+/// The sub-arrays of `view` at `indices` along its first axis, as a new array (`a[[2, 0]]`).
+///
+/// The result has the shape of `indices` followed by the rest of the array's.
+pub fn take(view: ArrayView<'_>, indices: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Array> {
+    let positions = positions(view.layout(), indices, budget)?;
+    take_at(view, &positions, indices.shape(), budget)
+}
+
+/// The sub-arrays at `positions` along the first axis, arranged in the `leading` shape.
+fn take_at(view: ArrayView<'_>, positions: &[usize], leading: &[usize], budget: Budget<'_>) -> NdResult<Array> {
+    let storage = match view.dtype() {
+        DType::Bool => gather::<u8>(view, positions, budget)?,
+        DType::Int64 => gather::<i64>(view, positions, budget)?,
+        DType::Float64 => gather::<f64>(view, positions, budget)?,
+    };
+    let mut shape = Dims::from_slice(leading);
+    shape.extend_from_slice(&view.shape()[1..]);
+    Ok(Array::new(storage, Layout::contiguous(shape)))
+}
+
+/// Stores `source` in the sub-arrays that `layout` addresses at `indices`, a 1-D array, along
+/// its first axis (`a[[2, 0]] = value`); a repeated index keeps the last value.
+pub fn put(
+    storage: &mut Storage,
+    layout: &Layout,
+    indices: ArrayView<'_>,
+    source: Operand<'_>,
+    budget: Budget<'_>,
+) -> NdResult<()> {
+    if indices.shape().len() != 1 {
+        return Err(NdError::unsupported(
+            "assigning through an index array with more than one dimension is not supported",
+        ));
+    }
+    put_at(storage, layout, &positions(layout, indices, budget)?, source, budget)
+}
+
+/// Stores `source` in the sub-arrays at `positions` along the first axis.
+pub(crate) fn put_at(
+    storage: &mut Storage,
+    layout: &Layout,
+    positions: &[usize],
+    source: Operand<'_>,
+    budget: Budget<'_>,
+) -> NdResult<()> {
+    let mut shape = Dims::from_slice(&[positions.len()]);
+    shape.extend_from_slice(&layout.shape()[1..]);
+    // An array source is broadcast to the selection, then written one sub-array at a time.
+    let rows = match source {
+        Operand::Array(view) => {
+            let rows = view.layout().broadcast_to(&shape).map_err(|_| {
+                NdError::value(format!(
+                    "shape mismatch: value array of shape {} could not be broadcast to indexing result of shape {}",
+                    view.layout().compact_shape(),
+                    Layout::contiguous(shape.clone()).compact_shape()
+                ))
+            })?;
+            Some((view, rows))
+        }
+        Operand::Scalar(_) => None,
+    };
+    for (row, position) in positions.iter().enumerate() {
+        let target = layout.pick(0, *position);
+        match &rows {
+            Some((view, rows)) => {
+                let row = rows.pick(0, row);
+                assign(
+                    storage,
+                    &target,
+                    Operand::Array(ArrayView::new(view.storage(), &row)),
+                    budget,
+                )?;
+            }
+            None => assign(storage, &target, source, budget)?,
+        }
+    }
+    Ok(())
+}
+
+/// The positions along the first axis of `layout` that the index array `indices` names.
+fn positions(layout: &Layout, indices: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Vec<usize>> {
+    let Some(len) = layout.shape().first() else {
+        return Err(NdError::index(
+            "too many indices for array: array is 0-dimensional, but 1 were indexed",
+        ));
+    };
+    // An empty list arrives as an empty float array and selects nothing.
+    if indices.dtype() == DType::Float64 && indices.size() > 0 {
+        return Err(NdError::index(
+            "arrays used as indices must be of integer (or boolean) type",
+        ));
+    }
+    budget.reserve::<usize>(indices.size())?;
+    let indices = indices.load::<i64>(budget)?;
+    let position = |index: &i64| {
+        normalize_index(*index, *len)
+            .ok_or_else(|| NdError::index(format!("index {index} is out of bounds for axis 0 with size {len}")))
+    };
+    indices.iter().map(position).collect()
+}
+
+/// The rows a 1-D boolean `mask` selects from an array of `shape` with more axes (`a[a[:, 0] > 1]`);
+/// `None` for any other mask.
+pub(crate) fn row_positions(shape: &[usize], mask: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Option<Vec<usize>>> {
+    if shape.len() > 1 && mask.shape() == &shape[..1] {
+        let flags = mask.load::<u8>(budget)?;
+        budget.reserve::<usize>(flags.len())?;
+        let rows = flags.iter().enumerate().filter(|(_, flag)| **flag != 0);
+        Ok(Some(rows.map(|(row, _)| row).collect()))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Copies the sub-array at each of `positions` along the first axis.
+fn gather<T: Elem>(view: ArrayView<'_>, positions: &[usize], budget: Budget<'_>) -> NdResult<Storage> {
+    let layout = view.layout();
+    let row = layout.size().checked_div(layout.shape()[0]).unwrap_or(0);
+    budget.reserve::<T>(positions.len().checked_mul(row).ok_or_else(too_big)?)?;
+    let mut out = Vec::with_capacity(positions.len() * row);
+    match T::slice(view.storage()) {
+        // One element per position needs no sub-array.
+        Some(data) if layout.ndim() == 1 => {
+            let (offset, stride) = (layout.offset().cast_signed(), layout.stride(0));
+            out.extend(
+                positions
+                    .iter()
+                    .map(|position| data[(offset + position.cast_signed() * stride).cast_unsigned()]),
+            );
+        }
+        _ => {
+            for position in positions {
+                out.extend_from_slice(&view.load_as::<T>(&layout.pick(0, *position), budget)?);
+            }
+        }
+    }
+    Ok(T::into_storage(out))
+}
+
+/// The elements of `view` where `mask` is true, as a new 1-D array (`a[mask]`), or its rows
+/// where a 1-D mask is.
 pub fn filter(view: ArrayView<'_>, mask: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Array> {
+    if let Some(rows) = row_positions(view.shape(), mask, budget)? {
+        return take_at(view, &rows, &[rows.len()], budget);
+    }
     check_mask_shape(view.shape(), mask.shape())?;
     let mask = mask.load::<u8>(budget)?;
     let count = mask.iter().map(|keep| usize::from(*keep != 0)).sum();
@@ -162,6 +308,26 @@ pub fn filter(view: ArrayView<'_>, mask: ArrayView<'_>, budget: Budget<'_>) -> N
         DType::Float64 => select::<f64>(view, &mask, count, budget)?,
     };
     Ok(Array::new(storage, Layout::vector(count)))
+}
+
+/// `np.nonzero`: one `int64` array per axis, holding the indices of the elements that are true.
+pub fn nonzero(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Vec<Array>> {
+    let shape = view.shape();
+    let flags = view.load::<u8>(budget)?;
+    let count = flags.iter().filter(|flag| **flag != 0).count();
+    budget.reserve::<i64>(count.saturating_mul(shape.len()))?;
+    let mut axes = vec![Vec::with_capacity(count); shape.len()];
+    for (flat, _) in flags.iter().enumerate().filter(|(_, flag)| **flag != 0) {
+        let mut rest = flat;
+        for (indices, dim) in axes.iter_mut().zip(shape).rev() {
+            indices.push(i64::try_from(rest % dim).unwrap_or(i64::MAX));
+            rest /= dim;
+        }
+    }
+    Ok(axes
+        .into_iter()
+        .map(|indices| Array::contiguous(i64::into_storage(indices), Dims::from_slice(&[count])))
+        .collect())
 }
 
 /// Checks that a boolean index of shape `mask` selects from an array of `shape`.
@@ -192,7 +358,7 @@ pub(crate) fn check_mask_shape(shape: &[usize], mask: &[usize]) -> NdResult<()> 
 ///
 /// Works eight at a time: a chunk the mask rejects or keeps whole is skipped or copied,
 /// and a mixed one is compacted without a branch per element.
-fn select<T: Elem>(view: ArrayView<'_>, mask: &[u8], count: usize, budget: Budget<'_>) -> NdResult<crate::Storage> {
+fn select<T: Elem>(view: ArrayView<'_>, mask: &[u8], count: usize, budget: Budget<'_>) -> NdResult<Storage> {
     const ALL: u64 = u64::from_ne_bytes([1; 8]);
     if count == 0 {
         return Ok(T::into_storage(Vec::new()));

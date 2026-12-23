@@ -583,9 +583,13 @@ pub enum StaticStrings {
     AlgorithmsAvailable,
     /// `hashlib.algorithms_guaranteed`.
     AlgorithmsGuaranteed,
+    /// `numpy.all()` function and `ndarray.all()` method.
+    All,
     /// `asyncio.ALL_COMPLETED`.
     #[strum(serialize = "ALL_COMPLETED")]
     AllCompleted,
+    /// `numpy.allclose()` function.
+    Allclose,
     /// `json.dumps(allow_nan=...)` keyword.
     #[strum(serialize = "allow_nan")]
     AllowNan,
@@ -626,14 +630,26 @@ pub enum StaticStrings {
     Arcsin,
     /// `numpy.arctan()` function.
     Arctan,
+    /// `numpy.arctan2()` function.
+    Arctan2,
     /// `arg` parameter of `annotationlib.ForwardRef()`.
     Arg,
+    /// `numpy.argmax()` function and `ndarray.argmax()` method.
+    Argmax,
+    /// `numpy.argmin()` function and `ndarray.argmin()` method.
+    Argmin,
     /// `BaseException.args` attribute.
     Args,
+    /// `numpy.argsort()` function and `ndarray.argsort()` method.
+    Argsort,
     /// `sys.argv` attribute.
     Argv,
+    /// `numpy.around()` function.
+    Around,
     /// `numpy.array()` function.
     Array,
+    /// `numpy.array_equal()` function.
+    ArrayEqual,
     /// `as_integer_ratio()` method on `int`, `float`, and `Decimal`.
     AsIntegerRatio,
     /// `Path.as_posix()` method, answered without host I/O.
@@ -669,6 +685,14 @@ pub enum StaticStrings {
     Atan2,
     /// `math.atanh()` function.
     Atanh,
+    /// `numpy.atleast_1d()` function.
+    #[strum(serialize = "atleast_1d")]
+    Atleast1d,
+    /// `numpy.atleast_2d()` function.
+    #[strum(serialize = "atleast_2d")]
+    Atleast2d,
+    /// Kwarg name `atol` of `numpy.isclose()` and `numpy.allclose()`.
+    Atol,
     /// Kwarg name `axis` of the `numpy` reductions.
     Axis,
     /// `base64.b16decode()` function.
@@ -857,6 +881,8 @@ pub enum StaticStrings {
     ClearFlags,
     /// `Context.clear_traps()`.
     ClearTraps,
+    /// `numpy.clip()` function and `ndarray.clip()` method.
+    Clip,
     /// `file.close()` method.
     Close,
     /// `file.closed` attribute.
@@ -901,6 +927,8 @@ pub enum StaticStrings {
     Compile,
     /// `itertools.compress()` function.
     Compress,
+    /// `numpy.concatenate()` function.
+    Concatenate,
     /// Kwarg name `config` — `TypeAdapter()`.
     Config,
     /// `complex.conjugate()` method.
@@ -964,6 +992,8 @@ pub enum StaticStrings {
     Ctx,
     /// `cum_weights` parameter of `random.choices()`.
     CumWeights,
+    /// `numpy.cumsum()` function and `ndarray.cumsum()` method.
+    Cumsum,
     /// `os.curdir` constant name.
     Curdir,
     /// `CacheInfo.currsize` field.
@@ -998,6 +1028,8 @@ pub enum StaticStrings {
     Daylight,
     /// `timedelta.days` attribute and constructor kwarg.
     Days,
+    /// Kwarg name `ddof` of `numpy.std()` and `numpy.var()`.
+    Ddof,
     /// `sys.flags.debug` field.
     Debug,
     /// `decimal.DecimalException` exception class.
@@ -1012,6 +1044,8 @@ pub enum StaticStrings {
     /// `decimal.Decimal` class.
     #[strum(serialize = "Decimal")]
     DecimalType,
+    /// Kwarg name `decimals` of `numpy.round()`.
+    Decimals,
     /// `bytes.decode()` method.
     Decode,
     /// `base64.decodebytes()` function.
@@ -1039,6 +1073,8 @@ pub enum StaticStrings {
     /// Value of `os.defpath`.
     #[strum(serialize = "/bin:/usr/bin")]
     DefpathString,
+    /// `numpy.deg2rad()` function.
+    Deg2rad,
     /// `math.degrees()` function.
     Degrees,
     /// `delay` parameter of `asyncio.sleep()`.
@@ -1492,6 +1528,10 @@ pub enum StaticStrings {
     Emin,
     #[strum(serialize = "EMLINK")]
     Emlink,
+    /// `numpy.empty()` function.
+    Empty,
+    /// `numpy.empty_like()` function.
+    EmptyLike,
     #[strum(serialize = "EMSGSIZE")]
     Emsgsize,
     #[strum(serialize = "EMULTIHOP")]
@@ -1617,6 +1657,8 @@ pub enum StaticStrings {
     Epsilon,
     /// `@dataclass(eq=...)`.
     Eq,
+    /// Kwarg name `equal_nan` of `numpy.isclose()` and `numpy.allclose()`.
+    EqualNan,
     #[strum(serialize = "ERANGE")]
     Erange,
     #[strum(serialize = "EREMCHG")]
@@ -1756,6 +1798,8 @@ pub enum StaticStrings {
     Extrasaction,
     /// `os.extsep` constant name.
     Extsep,
+    /// `numpy.eye()` function.
+    Eye,
     /// Kwarg name `f1` — `os.path.samefile(f1=...)`.
     F1,
     /// Kwarg name `f2` — `os.path.samefile(f2=...)`.
@@ -1788,6 +1832,8 @@ pub enum StaticStrings {
     Filename,
     /// `fileno()` method of the io classes.
     Fileno,
+    /// `ndarray.fill()` method.
+    Fill,
     /// Kwarg name `fill_value` of `numpy.full()`.
     FillValue,
     /// `zip_longest(fillvalue=...)` keyword.
@@ -1815,6 +1861,10 @@ pub enum StaticStrings {
     FirstException,
     /// `pattern.flags`
     Flags,
+    /// `numpy.flatnonzero()` function.
+    Flatnonzero,
+    /// `ndarray.flatten()` method.
+    Flatten,
     /// `numpy.float64` scalar type.
     Float64,
     /// `sys.float_info` attribute.
@@ -1826,6 +1876,8 @@ pub enum StaticStrings {
     FloatReprStyle,
     /// `math.floor()` function.
     Floor,
+    /// `numpy.floor_divide()` function.
+    FloorDivide,
     /// `file.flush()` method.
     Flush,
     /// `math.fma()` function.
@@ -1907,6 +1959,8 @@ pub enum StaticStrings {
     Fsum,
     /// `numpy.full()` function.
     Full,
+    /// `numpy.full_like()` function.
+    FullLike,
     /// `re.fullmatch()` / `pattern.fullmatch()` method
     Fullmatch,
     /// `partial.func` attribute, and the `accumulate(func=...)` keyword.
@@ -2027,8 +2081,12 @@ pub enum StaticStrings {
     Hour,
     /// `timedelta(hours=...)` constructor kwarg.
     Hours,
+    /// `numpy.hstack()` function.
+    Hstack,
     /// `math.hypot()` function.
     Hypot,
+    /// `numpy.identity()` function.
+    Identity,
     /// `decimal.IEEEContext()` function.
     #[strum(serialize = "IEEEContext")]
     IeeeContext,
@@ -2230,6 +2288,8 @@ pub enum StaticStrings {
     Istitle,
     /// `isupper()` method, shared by `str` and `bytes`.
     Isupper,
+    /// `ndarray.item()` method.
+    Item,
     /// `dict.items()` method.
     Items,
     /// `ndarray.itemsize` and `dtype.itemsize` attributes.
@@ -2359,6 +2419,8 @@ pub enum StaticStrings {
     LogicalAnd,
     /// `Decimal.logical_invert()` / `Context.logical_invert()`.
     LogicalInvert,
+    /// `numpy.logical_not()` function.
+    LogicalNot,
     /// `Decimal.logical_or()` / `Context.logical_or()`.
     LogicalOr,
     /// `Decimal.logical_xor()` / `Context.logical_xor()`.
@@ -2507,6 +2569,8 @@ pub enum StaticStrings {
     Mkdir,
     /// `time.mktime()` function.
     Mktime,
+    /// `numpy.mod()` function.
+    Mod,
     /// `file.mode` attribute and the `open(mode=...)` kwarg.
     Mode,
     /// `math.modf()` function.
@@ -2605,6 +2669,8 @@ pub enum StaticStrings {
     /// `repr()`/`str()` text of `None`, interned so rendering allocates nothing.
     #[strum(serialize = "None")]
     NoneRepr,
+    /// `numpy.nonzero()` function and `ndarray.nonzero()` method.
+    Nonzero,
     /// `unicodedata.normalize()` function.
     Normalize,
     /// `random.normalvariate()` function.
@@ -2628,6 +2694,9 @@ pub enum StaticStrings {
     Numerator,
     /// Module name for `import numpy`.
     Numpy,
+    /// `numpy.any()` function and `ndarray.any()` method.
+    #[strum(serialize = "any")]
+    NumpyAny,
     /// Kwarg name `obj` — `json.dumps(obj=...)`.
     Obj,
     /// Kwarg name `object` — `str(object=...)`, `itertools.repeat(object=...)`.
@@ -2642,6 +2711,8 @@ pub enum StaticStrings {
     Onerror,
     /// `numpy.ones()` function.
     Ones,
+    /// `numpy.ones_like()` function.
+    OnesLike,
     /// `Path.open()` and the `open()` builtin, which share the `OsFunctionCall::Open`
     /// round-trip. `PyPathImpl::open` delegates to `builtin_open` for mode/kwarg
     /// validation rather than building a generic path OS call.
@@ -2845,6 +2916,8 @@ pub enum StaticStrings {
     Quotetabs,
     /// `quoting` dialect attribute and `csv` format parameter.
     Quoting,
+    /// `numpy.rad2deg()` function.
+    Rad2deg,
     /// `math.radians()` function.
     Radians,
     /// `sys.float_info.radix` field.
@@ -2865,6 +2938,8 @@ pub enum StaticStrings {
     RandomVersion,
     /// `random.randrange()` function.
     Randrange,
+    /// `numpy.ravel()` function and `ndarray.ravel()` method.
+    Ravel,
     /// Module name for `import re`.
     Re,
     /// `file.read()` method.
@@ -2955,6 +3030,8 @@ pub enum StaticStrings {
     Root,
     /// `deque.rotate()` method.
     Rotate,
+    /// `numpy.round()` function and `ndarray.round()` method.
+    Round,
     /// `decimal.ROUND_05UP` rounding mode.
     #[strum(serialize = "ROUND_05UP")]
     Round05up,
@@ -2994,6 +3071,8 @@ pub enum StaticStrings {
     Rsplit,
     /// `rstrip()` method, shared by `str` and `bytes`.
     Rstrip,
+    /// Kwarg name `rtol` of `numpy.isclose()` and `numpy.allclose()`.
+    Rtol,
     /// `asyncio.run()` function.
     Run,
     /// Kwarg name `s1` — `os.path.samestat(s1=...)`.
@@ -3152,6 +3231,10 @@ pub enum StaticStrings {
     Splitroot,
     /// `math.sqrt()` function.
     Sqrt,
+    /// `numpy.square()` function.
+    Square,
+    /// `numpy.squeeze()` function and `ndarray.squeeze()` method.
+    Squeeze,
     /// Kwarg name `src` — `os.rename(src=...)`, `os.replace(src=...)`.
     Src,
     /// Kwarg name `src_dir_fd` — `os.rename(src_dir_fd=...)`.
@@ -3198,6 +3281,8 @@ pub enum StaticStrings {
     /// `statistics.StatisticsError` exception class.
     #[strum(serialize = "StatisticsError")]
     StatisticsError,
+    /// `numpy.std()` function and `ndarray.std()` method.
+    Std,
     /// `sys.stderr` attribute and the marker it holds.
     Stderr,
     /// `statistics.stdev()` function.
@@ -3388,10 +3473,14 @@ pub enum StaticStrings {
     TotalSeconds,
     /// `fnmatch.translate()` function and `str.translate()` method.
     Translate,
+    /// `numpy.transpose()` function and `ndarray.transpose()` method.
+    Transpose,
     /// Kwarg name `traps` — `decimal.Context()`.
     Traps,
     /// `random.triangular()` function.
     Triangular,
+    /// `numpy.true_divide()` function.
+    TrueDivide,
     /// `repr()`/`str()` text of `True`, interned so rendering allocates nothing.
     #[strum(serialize = "True")]
     TrueRepr,
@@ -3475,6 +3564,8 @@ pub enum StaticStrings {
     /// `typing.Union` marker.
     #[strum(serialize = "Union")]
     UnionType,
+    /// `numpy.unique()` function.
+    Unique,
     /// `csv.unix_dialect` dialect.
     UnixDialect,
     /// `Path.unlink()` and `os.unlink()` — yields a host call.
@@ -3537,6 +3628,8 @@ pub enum StaticStrings {
     ValueWithFakeGlobals,
     /// `dict.values()` method.
     Values,
+    /// `numpy.var()` function and `ndarray.var()` method.
+    Var,
     /// `statistics.variance()` function.
     Variance,
     /// `sys.flags.verbose` field.
@@ -3550,6 +3643,8 @@ pub enum StaticStrings {
     VersionInfo,
     /// `random.vonmisesvariate()` function.
     Vonmisesvariate,
+    /// `numpy.vstack()` function.
+    Vstack,
     /// `asyncio.wait()` function.
     Wait,
     /// `os.walk()` / `Path.walk()` — yields a host scan.
@@ -3572,6 +3667,8 @@ pub enum StaticStrings {
     Weibullvariate,
     /// `weights` parameter of `random.choices()`.
     Weights,
+    /// `numpy.where()` function.
+    Where,
     /// `Path.with_name()` method, answered without host I/O.
     WithName,
     /// `Path.with_stem()` method, answered without host I/O.
@@ -3611,6 +3708,8 @@ pub enum StaticStrings {
     Z85Encode,
     /// `numpy.zeros()` function.
     Zeros,
+    /// `numpy.zeros_like()` function.
+    ZerosLike,
     /// `zfill()` method, shared by `str` and `bytes`.
     Zfill,
     /// `itertools.zip_longest()` function.

@@ -220,3 +220,64 @@ try:
     assert False, 'expected a TypeError'
 except TypeError as exc:
     assert str(exc) == "ones() missing 1 required positional argument: 'shape'"
+
+# === empty, zeros_like, ones_like, empty_like and full_like ===
+src = np.arange(6).reshape(2, 3)
+assert np.empty(3).shape == (3,)
+assert np.empty((2, 2), dtype=int).dtype == np.int64
+assert np.empty(3).dtype == np.float64
+assert np.empty(0).tolist() == []
+assert np.zeros_like(src).tolist() == [[0, 0, 0], [0, 0, 0]]
+assert np.zeros_like(src).dtype == np.int64
+assert np.ones_like(src).tolist() == [[1, 1, 1], [1, 1, 1]]
+assert np.ones_like(src * 0.5).tolist() == [[1.0, 1.0, 1.0], [1.0, 1.0, 1.0]]
+assert np.ones_like(src, dtype=float).tolist() == [[1.0, 1.0, 1.0], [1.0, 1.0, 1.0]]
+assert np.ones_like(src, dtype=float).dtype == np.float64
+assert np.empty_like(src).shape == (2, 3)
+assert np.empty_like(src).dtype == np.int64
+assert np.full_like(src, 7).tolist() == [[7, 7, 7], [7, 7, 7]]
+assert np.full_like(src, 7.9).tolist() == [[7, 7, 7], [7, 7, 7]]
+assert np.full_like(src, 7.9, dtype=float).tolist() == [[7.9, 7.9, 7.9], [7.9, 7.9, 7.9]]
+assert np.full_like(src, fill_value=2).tolist() == [[2, 2, 2], [2, 2, 2]]
+assert np.zeros_like([1.5, 2]).tolist() == [0.0, 0.0]
+assert np.zeros_like([1.5, 2]).dtype == np.float64
+assert np.ones_like(3) == 1
+assert np.zeros_like(src > 2).tolist() == [[False, False, False], [False, False, False]]
+assert np.zeros_like(src.T).shape == (3, 2)
+try:
+    np.zeros_like()
+    assert False, 'expected a missing argument'
+except TypeError as exc:
+    assert str(exc) == "zeros_like() missing 1 required positional argument: 'a'"
+try:
+    np.full_like(src)
+    assert False, 'expected a missing fill value'
+except TypeError as exc:
+    assert str(exc) == "full_like() missing 1 required positional argument: 'fill_value'"
+
+# === eye and identity ===
+assert np.eye(3).tolist() == [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+assert np.eye(3).dtype == np.float64
+assert np.eye(2, 3).tolist() == [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+assert np.eye(3, 2).tolist() == [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]]
+assert np.eye(3, k=1).tolist() == [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]]
+assert np.eye(3, k=-1).tolist() == [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+assert np.eye(3, 3, -2, dtype=int).tolist() == [[0, 0, 0], [0, 0, 0], [1, 0, 0]]
+assert np.eye(2, dtype=bool).tolist() == [[True, False], [False, True]]
+assert np.eye(3, k=5).tolist() == [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+assert np.eye(0).tolist() == []
+assert np.eye(1).tolist() == [[1.0]]
+assert np.identity(2).tolist() == [[1.0, 0.0], [0.0, 1.0]]
+assert np.identity(2, dtype=int).tolist() == [[1, 0], [0, 1]]
+assert np.identity(3).dtype == np.float64
+assert np.identity(0).shape == (0, 0)
+try:
+    np.eye(-1)
+    assert False, 'expected a negative dimension to fail'
+except ValueError as exc:
+    assert str(exc) == 'negative dimensions are not allowed'
+try:
+    np.eye(2.5)
+    assert False, 'expected a float dimension to fail'
+except TypeError as exc:
+    assert str(exc) == "'float' object cannot be interpreted as an integer"

@@ -42,7 +42,7 @@ fn unsupported_features_name_themselves() {
     assert_snapshot!(outcomes(&[
         "a[0] = None",
         "a[a > 2] = np.zeros((1, 3))",
-        "a[[0, 1]] = 0",
+        "a[np.array([[0]])] = 1",
         "np.array([1], dtype='int32')",
         "np.array([1], dtype='complex128')",
         "np.zeros(1, dtype='i')",
@@ -54,25 +54,28 @@ fn unsupported_features_name_themselves() {
         "a.sum(axis=(0, 1))",
         "np.max(a, axis=[0])",
         "a.sum(axis=2)",
-        "np.cumsum",
+        "a.cumsum(axis=0)",
+        "np.median(a, axis=0)",
+        "np.round(a, -1)",
+        "np.square(a > 1)",
         "a.sum(keepdims=True)",
-        "a[[0, 1]]",
-        "a[np.array([0, 1])]",
         "a[0, [0, 1]]",
         "a[True]",
-        "a[np.array([True, False])]",
+        "np.zeros((2, 2, 2))[np.eye(2) > 0]",
         "a @ a.T",
         "np.dot(a, a)",
         "np.array([True]) // np.array([True])",
         "np.ndarray((2, 2))",
-        "np.concatenate",
-        "a.flatten()",
+        "np.concatenate(a)",
+        "np.stack",
+        "a.view()",
         "np.random",
+        "np.linalg",
         "np.float32",
     ]), @"
     a[0] = None -> TypeError: cannot assign a 'NoneType' object to array elements
     a[a > 2] = np.zeros((1, 3)) -> NotImplementedError: numpy: assigning an array with more than one dimension through a boolean index is not supported
-    a[[0, 1]] = 0 -> NotImplementedError: numpy: indexing with a list is not supported
+    a[np.array([[0]])] = 1 -> NotImplementedError: numpy: assigning through an index array with more than one dimension is not supported
     np.array([1], dtype='int32') -> NotImplementedError: numpy: dtype 'int32' is not supported
     np.array([1], dtype='complex128') -> NotImplementedError: numpy: dtype 'complex128' is not supported
     np.zeros(1, dtype='i') -> NotImplementedError: numpy: dtype 'i' is not supported
@@ -84,20 +87,23 @@ fn unsupported_features_name_themselves() {
     a.sum(axis=(0, 1)) -> NotImplementedError: numpy: reducing over several axes is not supported
     np.max(a, axis=[0]) -> NotImplementedError: numpy: reducing over several axes is not supported
     a.sum(axis=2) -> ValueError: axis 2 is out of bounds for array of dimension 2
-    np.cumsum -> AttributeError: module 'numpy' has no attribute 'cumsum'
+    a.cumsum(axis=0) -> NotImplementedError: numpy: cumsum along an axis of a multi-dimensional array is not supported
+    np.median(a, axis=0) -> NotImplementedError: numpy: median along an axis is not supported
+    np.round(a, -1) -> NotImplementedError: numpy: rounding integers to a negative number of decimals is not supported
+    np.square(a > 1) -> NotImplementedError: numpy: this operation on a bool array produces int8, which is not supported
     a.sum(keepdims=True) -> TypeError: sum() got an unexpected keyword argument 'keepdims'
-    a[[0, 1]] -> NotImplementedError: numpy: indexing with a list is not supported
-    a[np.array([0, 1])] -> NotImplementedError: numpy: indexing with an integer array is not supported
     a[0, [0, 1]] -> NotImplementedError: numpy: indexing with an array or list inside a tuple is not supported
     a[True] -> NotImplementedError: numpy: indexing with a bool is not supported
-    a[np.array([True, False])] -> NotImplementedError: numpy: a boolean index with fewer dimensions than the array is not supported
+    np.zeros((2, 2, 2))[np.eye(2) > 0] -> NotImplementedError: numpy: a boolean index with fewer dimensions than the array is not supported
     a @ a.T -> NotImplementedError: numpy: dot is only supported for 1-D arrays
     np.dot(a, a) -> NotImplementedError: numpy: dot is only supported for 1-D arrays
     np.array([True]) // np.array([True]) -> NotImplementedError: numpy: this operation on two bool arrays produces int8, which is not supported
     np.ndarray((2, 2)) -> TypeError: cannot create 'numpy.ndarray' instances
-    np.concatenate -> AttributeError: module 'numpy' has no attribute 'concatenate'
-    a.flatten() -> AttributeError: 'numpy.ndarray' object has no attribute 'flatten'
+    np.concatenate(a) -> NotImplementedError: numpy: the arrays to join must be given as a list or tuple
+    np.stack -> AttributeError: module 'numpy' has no attribute 'stack'
+    a.view() -> AttributeError: 'numpy.ndarray' object has no attribute 'view'
     np.random -> AttributeError: module 'numpy' has no attribute 'random'
+    np.linalg -> AttributeError: module 'numpy' has no attribute 'linalg'
     np.float32 -> AttributeError: module 'numpy' has no attribute 'float32'
     ");
 }

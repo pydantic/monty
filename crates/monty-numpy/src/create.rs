@@ -1,7 +1,12 @@
+use smallvec::{SmallVec, smallvec};
+
 use crate::{
-    array::{Array, Elem},
+    array::{Array, ArrayView, Elem},
+    assign::assign,
     dtype::{DType, Scalar},
+    elementwise::Operand,
     error::{Budget, NdError, NdResult, too_big},
+    index::IndexItem,
     layout::{Dims, Layout},
     storage::Storage,
 };
@@ -16,6 +21,73 @@ pub fn filled(shape: Dims, value: Scalar, budget: Budget<'_>) -> NdResult<Array>
         Scalar::Float(value) => f64::into_storage(vec![value; size]),
     };
     Ok(Array::contiguous(storage, shape))
+}
+
+/// `np.eye(rows, columns, k)`: zeros with ones on the `k`-th diagonal.
+pub fn eye(rows: usize, columns: usize, k: i64, dtype: DType, budget: Budget<'_>) -> NdResult<Array> {
+    let shape = Dims::from_slice(&[rows, columns]);
+    let (mut storage, layout) = filled(shape, Scalar::Bool(false).cast(dtype), budget)?.into_parts();
+    for row in 0..rows {
+        let column = i64::try_from(row).ok().and_then(|row| usize::try_from(row + k).ok());
+        if let Some(column) = column.filter(|column| *column < columns) {
+            storage.set(row * columns + column, Scalar::Bool(true));
+        }
+    }
+    Ok(Array::new(storage, layout))
+}
+
+/// `np.concatenate`: joins arrays along `axis`, which they all have; the other axes must match.
+pub fn concatenate(views: &[ArrayView<'_>], axis: usize, budget: Budget<'_>) -> NdResult<Array> {
+    let Some(first) = views.first() else {
+        return Err(NdError::value("need at least one array to concatenate"));
+    };
+    if first.shape().is_empty() {
+        return Err(NdError::value("zero-dimensional arrays cannot be concatenated"));
+    }
+    let ndim = first.shape().len();
+    if axis >= ndim {
+        return Err(NdError::value(format!(
+            "axis {axis} is out of bounds for array of dimension {ndim}"
+        )));
+    }
+    let mut shape = Dims::from_slice(first.shape());
+    let mut dtype = first.dtype();
+    for (index, view) in views.iter().enumerate().skip(1) {
+        if view.shape().len() != ndim {
+            return Err(NdError::value(format!(
+                "all the input arrays must have same number of dimensions, but the array at index 0 has {ndim} dimension(s) and the array at index {index} has {} dimension(s)",
+                view.shape().len()
+            )));
+        }
+        for (dim, (have, want)) in view.shape().iter().zip(first.shape()).enumerate() {
+            if dim != axis && have != want {
+                return Err(NdError::value(format!(
+                    "all the input array dimensions except for the concatenation axis must match exactly, but along dimension {dim}, the array at index 0 has size {want} and the array at index {index} has size {have}"
+                )));
+            }
+        }
+        shape[axis] = shape[axis].checked_add(view.shape()[axis]).ok_or_else(too_big)?;
+        dtype = dtype.promote(view.dtype());
+    }
+    let (mut storage, layout) = filled(shape, Scalar::Bool(false).cast(dtype), budget)?.into_parts();
+    let whole = IndexItem::Slice {
+        start: None,
+        stop: None,
+        step: None,
+    };
+    let mut key: SmallVec<[IndexItem; 4]> = smallvec![whole; axis + 1];
+    let mut start = 0_i64;
+    for view in views {
+        let stop = start + i64::try_from(view.shape()[axis]).unwrap_or(i64::MAX);
+        key[axis] = IndexItem::Slice {
+            start: Some(start),
+            stop: Some(stop),
+            step: None,
+        };
+        assign(&mut storage, &layout.index(&key)?, Operand::Array(*view), budget)?;
+        start = stop;
+    }
+    Ok(Array::new(storage, layout))
 }
 
 /// `numpy.arange`: `int64` when every argument is an integer, `float64` otherwise, then cast to `dtype`.

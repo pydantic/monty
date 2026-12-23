@@ -1,10 +1,11 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, f64::consts::PI};
 
 use crate::{
     array::{Array, ArrayView, Elem},
+    create::filled,
     dtype::{DType, Scalar},
     error::{Budget, NdError, NdResult},
-    layout::{Dims, Layout, broadcast_shapes},
+    layout::{Dims, Layout, broadcast_error, broadcast_shapes},
     storage::Storage,
 };
 
@@ -25,6 +26,12 @@ pub enum BinaryOp {
     Minimum,
     /// `np.maximum`: the larger of each pair, `nan` if either is.
     Maximum,
+    /// `np.arctan2`: always `float64`.
+    Arctan2,
+    /// `np.logical_and`: the truth of both, always `bool`.
+    LogicalAnd,
+    /// `np.logical_or`: the truth of either, always `bool`.
+    LogicalOr,
 }
 
 impl BinaryOp {
@@ -44,6 +51,9 @@ impl BinaryOp {
             Self::BitXor => "bitwise_xor",
             Self::Minimum => "minimum",
             Self::Maximum => "maximum",
+            Self::Arctan2 => "arctan2",
+            Self::LogicalAnd => "logical_and",
+            Self::LogicalOr => "logical_or",
         }
     }
 }
@@ -85,6 +95,19 @@ pub enum UnaryOp {
     Floor,
     Ceil,
     Trunc,
+    /// `np.deg2rad` / `np.radians`.
+    Deg2Rad,
+    /// `np.rad2deg` / `np.degrees`.
+    Rad2Deg,
+    /// `np.sign`: -1, 0 or 1, and `nan` for `nan`.
+    Sign,
+    Square,
+    /// `np.logical_not`: always `bool`.
+    LogicalNot,
+    /// `np.isnan`, `np.isinf` and `np.isfinite`: always `bool`.
+    IsNan,
+    IsInf,
+    IsFinite,
 }
 
 impl UnaryOp {
@@ -107,7 +130,21 @@ impl UnaryOp {
             Self::Sinh => f64::sinh,
             Self::Cosh => f64::cosh,
             Self::Tanh => f64::tanh,
-            Self::Neg | Self::Pos | Self::Abs | Self::Invert | Self::Floor | Self::Ceil | Self::Trunc => return None,
+            Self::Deg2Rad => |degrees| degrees * (PI / 180.0),
+            Self::Rad2Deg => |radians| radians * (180.0 / PI),
+            Self::Neg
+            | Self::Pos
+            | Self::Abs
+            | Self::Invert
+            | Self::Floor
+            | Self::Ceil
+            | Self::Trunc
+            | Self::Sign
+            | Self::Square
+            | Self::LogicalNot
+            | Self::IsNan
+            | Self::IsInf
+            | Self::IsFinite => return None,
         })
     }
 }
@@ -122,14 +159,14 @@ pub enum Operand<'a> {
 }
 
 impl Operand<'_> {
-    fn dtype(self) -> DType {
+    pub(crate) fn dtype(self) -> DType {
         match self {
             Self::Array(view) => view.dtype(),
             Self::Scalar(scalar) => scalar.dtype(),
         }
     }
 
-    fn shape(&self) -> &[usize] {
+    pub(crate) fn shape(&self) -> &[usize] {
         match self {
             Self::Array(view) => view.shape(),
             Self::Scalar(_) => &[],
@@ -266,6 +303,11 @@ pub fn unary(op: UnaryOp, view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<A
         (UnaryOp::Floor | UnaryOp::Ceil | UnaryOp::Trunc, _)
         | (UnaryOp::Abs, DType::Bool)
         | (UnaryOp::Pos, DType::Int64 | DType::Float64) => return view.copy(budget),
+        (UnaryOp::Square, DType::Bool) => {
+            return Err(NdError::unsupported(
+                "this operation on a bool array produces int8, which is not supported",
+            ));
+        }
         (UnaryOp::Neg, DType::Bool) => {
             return Err(NdError::type_(
                 "The numpy boolean negative, the `-` operator, is not supported, use the `~` operator or the logical_not function instead.",
@@ -279,6 +321,19 @@ pub fn unary(op: UnaryOp, view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<A
         (UnaryOp::Abs, DType::Float64) => map(view, budget, f64::abs)?,
         (UnaryOp::Invert, DType::Bool) => map(view, budget, |value: u8| 1 - value)?,
         (UnaryOp::Invert, DType::Int64) => map(view, budget, |value: i64| !value)?,
+        (UnaryOp::Sign, DType::Bool) => return Err(no_loop("sign")),
+        (UnaryOp::Sign, DType::Int64) => map(view, budget, i64::signum)?,
+        (UnaryOp::Sign, DType::Float64) => map(view, budget, float_sign)?,
+        (UnaryOp::Square, DType::Int64) => map(view, budget, |value: i64| value.wrapping_mul(value))?,
+        (UnaryOp::Square, DType::Float64) => map(view, budget, |value: f64| value * value)?,
+        (UnaryOp::LogicalNot, _) => map(view, budget, |truth: u8| 1 - truth)?,
+        (UnaryOp::IsNan, DType::Float64) => test(view, budget, f64::is_nan)?,
+        (UnaryOp::IsInf, DType::Float64) => test(view, budget, f64::is_infinite)?,
+        (UnaryOp::IsFinite, DType::Float64) => test(view, budget, f64::is_finite)?,
+        // Every bool and integer is finite.
+        (UnaryOp::IsNan | UnaryOp::IsInf | UnaryOp::IsFinite, _) => {
+            return filled(view.shape().into(), Scalar::Bool(op == UnaryOp::IsFinite), budget);
+        }
         // The rest call into libm.
         _ => match op.float_function() {
             Some(function) => map(view, budget, function)?,
@@ -302,6 +357,103 @@ fn map<T: Elem>(view: ArrayView<'_>, budget: Budget<'_>, f: impl Fn(T) -> T) -> 
             values
         }
     }))
+}
+
+/// Tests every element of a float `view` with `f`.
+fn test(view: ArrayView<'_>, budget: Budget<'_>, f: impl Fn(f64) -> bool) -> NdResult<Storage> {
+    let values = view.load::<f64>(budget)?;
+    budget.reserve::<u8>(values.len())?;
+    Ok(Storage::Bool(values.iter().map(|value| u8::from(f(*value))).collect()))
+}
+
+/// `np.sign` of a float: `nan` stays `nan` and either zero gives `0.0`.
+fn float_sign(value: f64) -> f64 {
+    if value > 0.0 {
+        1.0
+    } else if value < 0.0 {
+        -1.0
+    } else if value == 0.0 {
+        0.0
+    } else {
+        value
+    }
+}
+
+/// `np.round(a, decimals)`: floats round half to even at `decimals` places; integers are unchanged.
+pub fn round(view: ArrayView<'_>, decimals: i32, budget: Budget<'_>) -> NdResult<Array> {
+    // `10 ** n` is exact as a float up to 22, and a correctly rounded parse is what NumPy's int-to-float gives beyond.
+    let factor: f64 = format!("1e{}", decimals.unsigned_abs())
+        .parse()
+        .unwrap_or(f64::INFINITY);
+    let storage = match (view.dtype(), decimals) {
+        (DType::Float64, 0) => map(view, budget, f64::round_ties_even)?,
+        (DType::Float64, 1..) => map(view, budget, |value: f64| (value * factor).round_ties_even() / factor)?,
+        (DType::Float64, _) => map(view, budget, |value: f64| (value / factor).round_ties_even() * factor)?,
+        (_, 0..) => return view.copy(budget),
+        _ => {
+            return Err(NdError::unsupported(
+                "rounding integers to a negative number of decimals is not supported",
+            ));
+        }
+    };
+    Ok(Array::contiguous(storage, view.shape().into()))
+}
+
+/// `np.isclose(a, b)`: whether each pair is within `atol + rtol * abs(b)`, or equal.
+#[expect(clippy::float_cmp, reason = "exact equality is part of NumPy's definition")]
+pub fn isclose(
+    lhs: Operand<'_>,
+    rhs: Operand<'_>,
+    (rtol, atol): (f64, f64),
+    equal_nan: bool,
+    budget: Budget<'_>,
+) -> NdResult<Array> {
+    let shape = broadcast_shapes(lhs.shape(), rhs.shape())?;
+    let args = Args {
+        lhs,
+        rhs,
+        shape: &shape,
+        budget,
+    };
+    let storage = args.zip(|a: f64, b: f64| {
+        let close = ((a - b).abs() <= atol + rtol * b.abs() && b.is_finite()) || a == b;
+        u8::from(close || (equal_nan && a.is_nan() && b.is_nan()))
+    })?;
+    Ok(Array::contiguous(storage, shape))
+}
+
+/// `np.where(condition, x, y)`: `x` where `condition` is true and `y` elsewhere, broadcast together.
+pub fn select(condition: Operand<'_>, x: Operand<'_>, y: Operand<'_>, budget: Budget<'_>) -> NdResult<Array> {
+    let shape = broadcast_shapes(condition.shape(), x.shape())
+        .and_then(|shape| broadcast_shapes(&shape, y.shape()))
+        .map_err(|_| broadcast_error(&[condition.shape(), x.shape(), y.shape()]))?;
+    let storage = match x.dtype().promote(y.dtype()) {
+        DType::Float64 => choose::<f64>(condition, x, y, &shape, budget)?,
+        DType::Int64 => choose::<i64>(condition, x, y, &shape, budget)?,
+        DType::Bool => choose::<u8>(condition, x, y, &shape, budget)?,
+    };
+    Ok(Array::contiguous(storage, shape))
+}
+
+fn choose<T: Elem>(
+    condition: Operand<'_>,
+    x: Operand<'_>,
+    y: Operand<'_>,
+    shape: &[usize],
+    budget: Budget<'_>,
+) -> NdResult<Storage> {
+    let size = Layout::checked_size(shape)?;
+    let condition = Side::<u8>::load(condition, shape, budget)?;
+    let (x, y) = (Side::<T>::load(x, shape, budget)?, Side::<T>::load(y, shape, budget)?);
+    budget.reserve::<T>(size)?;
+    let pick = |index| {
+        if condition.get(index) != 0 {
+            x.get(index)
+        } else {
+            y.get(index)
+        }
+    };
+    Ok(T::into_storage((0..size).map(pick).collect()))
 }
 
 /// The operands of one binary operation and the shape they broadcast to.
@@ -427,6 +579,10 @@ fn float_binary(op: BinaryOp, args: Args<'_>) -> NdResult<Storage> {
         BinaryOp::Pow => float_pow(args),
         BinaryOp::Minimum => args.zip(float_minimum),
         BinaryOp::Maximum => args.zip(float_maximum),
+        BinaryOp::Arctan2 => args.zip(f64::atan2),
+        // The truth of an operand of any dtype is what loading it as `bool` gives.
+        BinaryOp::LogicalAnd => args.zip(|a: u8, b: u8| a & b),
+        BinaryOp::LogicalOr => args.zip(|a: u8, b: u8| a | b),
         BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => Err(not_supported(op.ufunc_name())),
     }
 }
@@ -456,7 +612,8 @@ fn int_binary(op: BinaryOp, args: Args<'_>) -> NdResult<Storage> {
         BinaryOp::Add => args.zip(i64::wrapping_add),
         BinaryOp::Sub => args.zip(i64::wrapping_sub),
         BinaryOp::Mul => args.zip(i64::wrapping_mul),
-        BinaryOp::TrueDiv => args.zip(|a: f64, b: f64| a / b),
+        // These give the same dtype whatever the operands'.
+        BinaryOp::TrueDiv | BinaryOp::Arctan2 | BinaryOp::LogicalAnd | BinaryOp::LogicalOr => float_binary(op, args),
         BinaryOp::FloorDiv => args.zip(int_floor_div),
         BinaryOp::Mod => args.zip(int_mod),
         BinaryOp::Pow => int_pow(args),
@@ -473,7 +630,7 @@ fn bool_binary(op: BinaryOp, args: Args<'_>) -> NdResult<Storage> {
         BinaryOp::Add | BinaryOp::BitOr | BinaryOp::Maximum => args.zip(|a: u8, b: u8| a | b),
         BinaryOp::Mul | BinaryOp::BitAnd | BinaryOp::Minimum => args.zip(|a: u8, b: u8| a & b),
         BinaryOp::BitXor => args.zip(|a: u8, b: u8| a ^ b),
-        BinaryOp::TrueDiv => args.zip(|a: f64, b: f64| a / b),
+        BinaryOp::TrueDiv | BinaryOp::Arctan2 | BinaryOp::LogicalAnd | BinaryOp::LogicalOr => float_binary(op, args),
         BinaryOp::Sub => Err(NdError::type_(
             "numpy boolean subtract, the `-` operator, is not supported, use the bitwise_xor, the `^` operator, or the logical_xor function instead.",
         )),

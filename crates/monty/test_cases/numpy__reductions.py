@@ -206,3 +206,182 @@ try:
     assert False, 'expected an identity error'
 except ValueError as exc:
     assert str(exc) == 'zero-size array to reduction operation minimum which has no identity'
+
+# === all and any ===
+t = np.array([3, -1, 0, 7])
+tm = np.arange(12).reshape(3, 4)
+tf = np.array([0.5, float('nan'), 0.0])
+assert np.all(t) == False
+assert np.any(t) == True
+assert t.all() == False
+assert t.any() == True
+assert ((t > -5).all()) == True
+assert ((t > 100).any()) == False
+assert np.all(tf) == False
+assert tf[:2].all() == True
+assert np.any([0, 0.0, False]) == False
+assert np.all([]) == True
+assert np.any([]) == False
+assert np.all(5) == True
+assert np.any(0) == False
+assert (tm > 3).all(axis=0).tolist() == [False, False, False, False]
+assert (tm > 3).all(axis=1).tolist() == [False, True, True]
+assert (tm > 8).any(axis=0).tolist() == [False, True, True, True]
+assert np.any(tm > 8, axis=1).tolist() == [False, False, True]
+assert tm.all(axis=0).tolist() == [False, True, True, True]
+assert tm.T.any(axis=-1).tolist() == [True, True, True, True]
+assert tm.all(axis=0).dtype == np.bool_
+assert np.zeros((0, 3)).all(axis=0).tolist() == [True, True, True]
+assert np.zeros((0, 3)).any(axis=0).tolist() == [False, False, False]
+assert np.zeros((0, 3)).all(axis=1).tolist() == []
+try:
+    t.all(axis=1)
+    assert False, 'expected an axis error'
+except ValueError as exc:
+    assert str(exc) == 'axis 1 is out of bounds for array of dimension 1'
+
+# === prod ===
+assert np.prod(t[:2]) == -3
+assert t.prod() == 0
+assert np.prod([1.5, 2.0, 4.0]) == 12.0
+assert np.array([1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9]).prod() == 33.52212864
+assert np.array([True, False]).prod() == 0
+assert np.prod([]) == 1.0
+assert np.prod(np.arange(1, 30)) == -7055958792655077376
+assert tm.prod(axis=0).tolist() == [0, 45, 120, 231]
+assert (tm * 1.5).prod(axis=1).tolist() == [0.0, 4252.5, 40095.0]
+assert tm.T.prod(axis=0).tolist() == [0, 840, 7920]
+assert np.zeros((0, 3)).prod(axis=0).tolist() == [1.0, 1.0, 1.0]
+assert np.prod(tm[:, 1:3], axis=-1).tolist() == [2, 30, 90]
+assert tm.prod(axis=0).dtype == np.int64
+
+# === std and var ===
+g = np.arange(1, 211).reshape(14, 15) / 7.0
+assert np.std(t) == 3.112474899497183
+assert np.var(t) == 9.6875
+assert t.std() == 3.112474899497183
+assert t.var() == 9.6875
+assert np.std(t, ddof=1) == 3.593976442141304
+assert np.var(t, ddof=1) == 12.916666666666666
+assert np.var([1.5, 2.5, 4.0]) == 1.0555555555555556
+assert np.std(np.array([True, False, True])) == 0.4714045207910317
+assert np.var(5) == 0.0
+assert tm.var(axis=0).tolist() == [10.666666666666666, 10.666666666666666, 10.666666666666666, 10.666666666666666]
+assert tm.std(axis=1).tolist() == [1.118033988749895, 1.118033988749895, 1.118033988749895]
+assert np.var(tm, axis=1, ddof=1).tolist() == [1.6666666666666667, 1.6666666666666667, 1.6666666666666667]
+assert tm.var(axis=-1).tolist() == [1.25, 1.25, 1.25]
+assert g.std() == 8.660155848466463
+assert g.var() == 74.99829931972789
+assert (g.var(axis=0)[:3]).tolist() == [74.61734693877553, 74.61734693877553, 74.61734693877551]
+assert (g.std(axis=1)[:3]).tolist() == [0.6172133998483676, 0.6172133998483678, 0.6172133998483676]
+assert (g.T.std(axis=0)[:3]).tolist() == [0.6172133998483676, 0.6172133998483678, 0.6172133998483676]
+assert (g.T.var(axis=1)[:3]).tolist() == [74.61734693877553, 74.61734693877553, 74.61734693877551]
+assert g.T.var() == 74.99829931972789
+assert (g[::2].std(axis=0)[:2]).tolist() == [8.571428571428571, 8.571428571428571]
+assert (g[:, ::-1].var(axis=1)[:2]).tolist() == [0.38095238095238104, 0.38095238095238104]
+assert g[::-1].std() == 8.660155848466463
+assert (g.std(axis=0, ddof=1)[:2]).tolist() == [8.964214570007954, 8.964214570007954]
+assert np.std(g, axis=0).dtype == np.float64
+try:
+    np.var(tm, axis=2)
+    assert False, 'expected an axis error'
+except ValueError as exc:
+    assert str(exc) == 'axis 2 is out of bounds for array of dimension 2'
+
+# === argmax and argmin ===
+assert np.argmax(t) == 3
+assert np.argmin(t) == 1
+assert t.argmax() == 3
+assert t.argmin() == 1
+assert np.argmax([1, 5, 5, 2]) == 1
+assert np.argmin([4, 1, 1]) == 1
+assert tf.argmax() == 1
+assert tf.argmin() == 1
+assert np.array([False, True, True]).argmax() == 1
+assert np.argmax(7) == 0
+assert tm.argmax() == 11
+assert tm.T.argmax() == 11
+assert (tm % 5).argmin() == 0
+assert tm.argmax(axis=0).tolist() == [2, 2, 2, 2]
+assert tm.argmax(axis=1).tolist() == [3, 3, 3]
+assert (tm % 3).argmin(axis=1).tolist() == [0, 2, 1]
+assert (tm % 5).argmax(axis=0).tolist() == [1, 2, 0, 0]
+assert np.argmax(tm * 1.5, axis=-1).tolist() == [3, 3, 3]
+assert tm.T.argmin(axis=1).tolist() == [0, 0, 0, 0]
+assert tm.argmax(axis=0).dtype == np.int64
+try:
+    np.argmax([])
+    assert False, 'expected an empty argmax to fail'
+except ValueError as exc:
+    assert str(exc) == 'attempt to get argmax of an empty sequence'
+try:
+    np.argmin(np.zeros((2, 0)), axis=1)
+    assert False, 'expected an empty argmin to fail'
+except ValueError as exc:
+    assert str(exc) == 'attempt to get argmin of an empty sequence'
+
+# === cumsum ===
+assert np.cumsum(t).tolist() == [3, 2, 2, 9]
+assert t.cumsum().tolist() == [3, 2, 2, 9]
+assert np.cumsum([0.5, 0.25, 0.125]).tolist() == [0.5, 0.75, 0.875]
+assert tm.cumsum().tolist() == [0, 1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 66]
+assert tm.T.cumsum().tolist() == [0, 4, 12, 13, 18, 27, 29, 35, 45, 48, 55, 66]
+assert np.array([True, True, False]).cumsum().tolist() == [1, 2, 2]
+assert t.cumsum(axis=0).tolist() == [3, 2, 2, 9]
+assert np.cumsum(t, axis=-1).tolist() == [3, 2, 2, 9]
+assert np.cumsum(5).tolist() == [5]
+assert np.cumsum([]).tolist() == []
+assert t.cumsum().dtype == np.int64
+assert str(np.cumsum(np.array([-0.0]))[0]) == '-0.0'
+assert np.cumsum([0.1] * 10).tolist() == [
+    0.1,
+    0.2,
+    0.30000000000000004,
+    0.4,
+    0.5,
+    0.6,
+    0.7,
+    0.7999999999999999,
+    0.8999999999999999,
+    0.9999999999999999,
+]
+
+# === median ===
+assert np.median(t) == 1.5
+assert np.median([3, 1, 2]) == 2.0
+assert np.median([1.5, 2.5, 4.0, 0.5]) == 2.0
+assert np.median(tm) == 5.5
+assert np.median(tm.T) == 5.5
+assert str(np.median(tf)) == 'nan'
+assert np.median(7) == 7.0
+assert np.median([True, False, True]) == 1.0
+assert np.median(tm, axis=None) == 5.5
+
+# === sum and mean of views follow NumPy's order ===
+w = np.array([1e0, 1e3, 1e-3, 1e6, 1e-6, 1e9, 1e-9])
+n = np.arange(12000)
+big = (((n * 7919) % 1013 - 506) / 7.0 * w[n % 7]).reshape(300, 40)
+long = big.reshape(3, 4000)
+assert big.sum() == -151427541226.14096
+assert big.T.sum() == -151427541226.14096
+assert big[::-1].sum() == -151427541226.14044
+assert big[5:, 3:].sum() == -180577710671.2755
+assert big[:, ::3].sum() == -176552872123.61926
+assert big[::3].sum() == 59823695338.18808
+assert big.T[::2].sum() == -189613179687.8874
+assert big.reshape(3, 100, 40)[:, 1:, 1:].sum() == -43558400063.36171
+assert big.mean() == -12618961.76884508
+assert big.T.mean() == -12618961.76884508
+assert big[5:, 3:].mean() == -16543995.480648238
+assert big.reshape(30, 400)[:, ::-1].sum() == -151427541226.14044
+assert np.vstack([long, long, long])[:, ::-1].sum() == -454282623678.42175
+assert np.hstack([long, long, long])[:, ::-1].sum() == -454282623678.422
+assert (big[:, :1].sum(axis=0)).tolist() == [-103976135799.6136]
+assert big[:1].sum(axis=1).tolist() == [22076391546.37593]
+assert big.astype(int).T.mean() == -12618961.768833334
+assert big.astype(int)[5:, 3:].mean() == -16543995.48053138
+assert big.astype(int)[::-1].mean() == -12618961.768833334
+assert big.T.std() == 15789177915.019732
+assert big[5:, 3:].var() == 2.493667706259422e20
+assert (big.T.var(axis=0)[:2]).tolist() == [2.8900943168745305e20, 1.8363839479562528e20]
+assert (big.T.std(axis=1)[:2]).tolist() == [15691099760.130459, 16064900340.064657]

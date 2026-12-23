@@ -12,10 +12,11 @@ use std::{
 use monty_macros::pyattrs;
 use monty_numpy::{
     Array, ArrayBuilder, ArrayView, BinaryOp, Budget, CompareOp, DType, Dims, FormatStyle, IndexItem, Layout, MAX_DIMS,
-    NdError, Operand, Reduce, Scalar, Storage, UnaryOp, assign, assign_where, binary, binary_in_place, compare, dot,
-    filter, format_array, max, mean, min, reduce_axis, sum, unary,
+    NdError, Operand, Reduce, Scalar, Storage, UnaryOp, all, any, arg_extremum, argsort, assign, assign_where, binary,
+    binary_in_place, compare, cumsum, dot, filter, format_array, max, mean, min, nonzero, prod, put, reduce_axis,
+    round, sort, sum, take, unary, variance,
 };
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -146,11 +147,19 @@ impl<'h> HeapObjectRead<'h, NdArray> {
     }
 
     /// Allocates a view of these elements through `layout`.
-    fn allocate_view(&self, layout: Layout, vm: &VM<'h>) -> Value {
+    pub(crate) fn allocate_view(&self, layout: Layout, vm: &VM<'h>) -> Value {
         let base = self.owner(vm);
         vm.heap.inc_ref(base);
         let data = Data::Base(base);
         Value::allocate(NdArray { data, layout }, vm.heap)
+    }
+
+    /// A view of these elements through `layout`, or the element itself when the layout has no axes.
+    fn view_or_scalar(&self, layout: Layout, vm: &VM<'h>) -> Value {
+        match ArrayView::new(self.get(vm.heap).storage(vm.heap), &layout).first() {
+            Some(only) if layout.ndim() == 0 => scalar_value(only),
+            _ => self.allocate_view(layout, vm),
+        }
     }
 
     /// The array that owns these elements: this one or its base.
@@ -261,6 +270,38 @@ impl<'a> Coerced<'a> {
             Self::Borrowed(view) => f(*view),
             Self::Owned(array) => f(array.view()),
         }
+    }
+}
+
+/// An array-like argument as an array: borrowed when it is one, converted otherwise.
+pub(crate) enum ArrayArg<'a> {
+    Borrowed(ArrayView<'a>),
+    Owned(Array),
+}
+
+impl<'a> ArrayArg<'a> {
+    /// Converts as `np.asarray` would; a number becomes a 0-d array.
+    pub(crate) fn new(value: &Value, vm: &'a VM<'_>) -> RunResult<Self> {
+        match value.get_as::<NdArray>(vm.heap) {
+            Some(array) => Ok(Self::Borrowed(array.view(vm.heap))),
+            None => Ok(Self::Owned(array_from_value(value, None, vm)?)),
+        }
+    }
+
+    pub(crate) fn view(&self) -> ArrayView<'_> {
+        match self {
+            Self::Borrowed(view) => *view,
+            Self::Owned(array) => array.view(),
+        }
+    }
+}
+
+/// `value` as an array object: itself when it is one, otherwise a new array built from it.
+pub(crate) fn as_array(value: &Value, vm: &VM<'_>) -> RunResult<Value> {
+    if value.get_as::<NdArray>(vm.heap).is_some() {
+        Ok(value.clone_with_heap(vm.heap))
+    } else {
+        Ok(NdArray::allocate(array_from_value(value, None, vm)?, vm.heap))
     }
 }
 
@@ -659,17 +700,19 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NdArray> {
         {
             return Ok(scalar_value(array.storage(vm.heap).get(position)));
         }
-        if let Some(mask) = mask_key(key, vm)? {
+        if is_array_key(key, vm) {
+            let index = ArrayArg::new(key, vm)?;
+            let (view, index) = (array.view(vm.heap), index.view());
             budget!(vm, budget, raise);
-            let selected = filter(array.view(vm.heap), mask.view(vm.heap), budget).map_err(&raise)?;
-            Ok(NdArray::allocate(selected, vm.heap))
+            let selected = if index.dtype() == DType::Bool {
+                filter(view, index, budget)
+            } else {
+                take(view, index, budget)
+            };
+            Ok(NdArray::allocate(selected.map_err(&raise)?, vm.heap))
         } else {
             let layout = array.layout().index(&basic_key(key, vm)?).map_err(nd_error)?;
-            // An index that leaves no axes selects one element.
-            Ok(match ArrayView::new(array.storage(vm.heap), &layout).first() {
-                Some(only) if layout.ndim() == 0 => scalar_value(only),
-                _ => self.allocate_view(layout, vm),
-            })
+            Ok(self.view_or_scalar(layout, vm))
         }
     }
 
@@ -697,14 +740,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NdArray> {
     }
 }
 
-/// The array of a boolean-mask index such as `a[a > 0]`; `None` for a basic index.
-fn mask_key<'a>(key: &Value, vm: &'a VM<'_>) -> RunResult<Option<&'a NdArray>> {
-    match key.get_as::<NdArray>(vm.heap) {
-        Some(mask) if mask.view(vm.heap).dtype() == DType::Bool => Ok(Some(mask)),
-        Some(_) => Err(unsupported("indexing with an integer array is not supported")),
-        None if key.get_as::<List>(vm.heap).is_some() => Err(unsupported("indexing with a list is not supported")),
-        None => Ok(None),
-    }
+/// Whether `key` is an index that is itself an array: a boolean mask or integer positions,
+/// given as an `ndarray` or a list.
+fn is_array_key(key: &Value, vm: &VM<'_>) -> bool {
+    key.get_as::<NdArray>(vm.heap).is_some() || key.get_as::<List>(vm.heap).is_some()
 }
 
 /// A basic index (ints, slices, `...` and `None`, alone or in a tuple) as the engine takes it.
@@ -761,14 +800,18 @@ fn set_item<'h>(this: &HeapObjectRead<'h, NdArray>, key: &Value, value: &Value, 
         store_element(owner, position, scalar, vm);
         return Ok(());
     }
-    if mask_key(key, vm)?.is_some() {
+    if is_array_key(key, vm) {
         let layout = this.get(vm.heap).layout().clone();
-        let (mask, source) = (Detached::new(key, owner, vm)?, Detached::new(value, owner, vm)?);
+        let (index, source) = (Detached::new(key, owner, vm)?, Detached::new(value, owner, vm)?);
         write_elements(owner, vm, |storage, vm| {
             budget!(vm, budget, raise);
-            match mask.operand(key, vm) {
-                Operand::Array(mask) => assign_where(storage, &layout, mask, source.operand(value, vm), budget),
-                Operand::Scalar(_) => unreachable!("a mask is an array"),
+            let source = source.operand(value, vm);
+            match index.operand(key, vm) {
+                Operand::Array(mask) if mask.dtype() == DType::Bool => {
+                    assign_where(storage, &layout, mask, source, budget)
+                }
+                Operand::Array(positions) => put(storage, &layout, positions, source, budget),
+                Operand::Scalar(_) => unreachable!("an index array is an array"),
             }
             .map_err(&raise)
         })
@@ -980,58 +1023,180 @@ fn reduce_all(kind: Reduce, view: ArrayView<'_>, vm: &VM<'_>) -> RunResult<Value
         Reduce::Mean => mean(view, budget).map(Scalar::Float),
         Reduce::Min => min(view, budget),
         Reduce::Max => max(view, budget),
+        Reduce::Prod => prod(view, budget),
+        Reduce::All => all(view, budget).map(Scalar::Bool),
+        Reduce::Any => any(view, budget).map(Scalar::Bool),
     };
     Ok(scalar_value(reduced.map_err(&raise)?))
 }
 
-/// Declares the `FromArgs` struct of one reduction method, so an argument error names it.
-macro_rules! reduction_args {
-    ($name:ident, $method:literal) => {
-        #[doc = concat!("The arguments of `ndarray.", $method, "(axis=None)`.")]
-        #[derive(FromArgs)]
-        #[from_args(name = $method, style = c_named)]
-        struct $name {
-            #[from_args(default = Value::None)]
-            axis: Value,
-        }
-    };
+/// The arguments of a reduction method: `(axis=None)`.
+#[derive(FromArgs)]
+#[from_args(name = dynamic, style = c_named)]
+struct AxisArgs {
+    #[from_args(default = Value::None)]
+    axis: Value,
 }
 
-reduction_args!(SumArgs, "sum");
-reduction_args!(MeanArgs, "mean");
-reduction_args!(MinArgs, "min");
-reduction_args!(MaxArgs, "max");
+/// The arguments of `ndarray.std` and `ndarray.var`: `(axis=None, *, ddof=0)`.
+#[derive(FromArgs)]
+#[from_args(name = dynamic, style = c_named)]
+struct SpreadArgs {
+    #[from_args(default = Value::None)]
+    axis: Value,
+    #[from_args(kw_only, default = Value::Int(0))]
+    ddof: Value,
+}
+
+/// The arguments of `ndarray.clip(min=None, max=None)`.
+#[derive(FromArgs)]
+#[from_args(name = "clip", style = c_named)]
+struct ClipArgs {
+    #[from_args(default = Value::None)]
+    min: Value,
+    #[from_args(default = Value::None)]
+    max: Value,
+}
+
+/// The arguments of `ndarray.round(decimals=0)`.
+#[derive(FromArgs)]
+#[from_args(name = "round", style = c_named)]
+struct RoundArgs {
+    #[from_args(default = Value::Int(0))]
+    decimals: Value,
+}
+
+/// An `axis` argument: `None` for the whole array, or one of an array's `ndim` axes.
+pub(crate) fn optional_axis(axis: &Value, ndim: usize, vm: &VM<'_>) -> RunResult<Option<usize>> {
+    match axis {
+        Value::None => Ok(None),
+        // A 0-d array has no axes, yet NumPy lets its only element be reduced along axis 0.
+        Value::Int(0 | -1) if ndim == 0 => Ok(None),
+        _ if SequenceItems::from_value(axis, vm.heap).is_some() => {
+            Err(unsupported("reducing over several axes is not supported"))
+        }
+        axis => axis_index(axis, ndim, vm).map(Some),
+    }
+}
+
+/// An axis number, counted from the end when negative, of an array with `ndim` axes.
+pub(crate) fn axis_index(axis: &Value, ndim: usize, vm: &VM<'_>) -> RunResult<usize> {
+    let Value::Int(axis) = axis else {
+        return Err(ExcType::type_error(format_args!(
+            "'{}' object cannot be interpreted as an integer",
+            axis.py_type_name(vm)
+        )));
+    };
+    let wrapped = if *axis < 0 {
+        *axis + i64::try_from(ndim).unwrap_or(i64::MAX)
+    } else {
+        *axis
+    };
+    usize::try_from(wrapped)
+        .ok()
+        .filter(|axis| *axis < ndim)
+        .ok_or_else(|| {
+            ExcType::value_error(format_args!(
+                "axis {axis} is out of bounds for array of dimension {ndim}"
+            ))
+        })
+}
 
 /// Applies `kind` to the whole array, or along `axis` when it is an int.
 pub(crate) fn reduce_whole(view: ArrayView<'_>, axis: &Value, kind: Reduce, vm: &VM<'_>) -> RunResult<Value> {
-    let ndim = view.shape().len();
-    match axis {
-        Value::None => reduce_all(kind, view, vm),
-        // A 0-d array has no axes, yet NumPy lets its only element be reduced along axis 0.
-        Value::Int(0 | -1) if ndim == 0 => reduce_all(kind, view, vm),
-        Value::Int(axis) => {
-            let wrapped = if *axis < 0 {
-                *axis + i64::try_from(ndim).unwrap_or(i64::MAX)
-            } else {
-                *axis
-            };
-            let Some(axis) = usize::try_from(wrapped).ok().filter(|axis| *axis < ndim) else {
-                return Err(ExcType::value_error(format_args!(
-                    "axis {axis} is out of bounds for array of dimension {ndim}"
-                )));
-            };
+    match optional_axis(axis, view.shape().len(), vm)? {
+        None => reduce_all(kind, view, vm),
+        Some(axis) => {
             budget!(vm, budget, raise);
             let reduced = reduce_axis(kind, view, axis, budget).map_err(&raise)?;
             Ok(NdArray::finish(reduced, vm.heap))
         }
-        _ if SequenceItems::from_value(axis, vm.heap).is_some() => {
-            Err(unsupported("reducing over several axes is not supported"))
-        }
-        other => Err(ExcType::type_error(format_args!(
-            "'{}' object cannot be interpreted as an integer",
-            other.py_type_name(vm)
-        ))),
     }
+}
+
+/// A reduction method taking only `axis`.
+fn reduce_method<'h>(
+    this: &HeapObjectRead<'h, NdArray>,
+    args: ArgValues,
+    name: &'static str,
+    kind: Reduce,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    let AxisArgs { axis } = AxisArgs::from_args(args, vm, name)?;
+    defer_drop!(axis, vm);
+    reduce_whole(this.get(vm.heap).view(vm.heap), axis, kind, vm)
+}
+
+/// `a.std()` or `a.var()`.
+fn spread_method<'h>(
+    this: &HeapObjectRead<'h, NdArray>,
+    args: ArgValues,
+    name: &'static str,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    let SpreadArgs { axis, ddof } = SpreadArgs::from_args(args, vm, name)?;
+    defer_drop!(axis, vm);
+    defer_drop!(ddof, vm);
+    let view = this.get(vm.heap).view(vm.heap);
+    let axis = optional_axis(axis, view.shape().len(), vm)?;
+    let ddof = scalar_from_value(ddof, vm)?
+        .ok_or_else(|| ExcType::type_error("ddof must be a number"))?
+        .as_f64();
+    budget!(vm, budget, raise);
+    let spread = variance(view, axis, ddof, name == "std", budget).map_err(&raise)?;
+    Ok(NdArray::finish(spread, vm.heap))
+}
+
+/// `a.argmax()` or `a.argmin()`.
+fn arg_method<'h>(
+    this: &HeapObjectRead<'h, NdArray>,
+    args: ArgValues,
+    name: &'static str,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    let AxisArgs { axis } = AxisArgs::from_args(args, vm, name)?;
+    defer_drop!(axis, vm);
+    let view = this.get(vm.heap).view(vm.heap);
+    let axis = optional_axis(axis, view.shape().len(), vm)?;
+    budget!(vm, budget, raise);
+    let indices = arg_extremum(view, axis, name == "argmax", budget).map_err(&raise)?;
+    Ok(NdArray::finish(indices, vm.heap))
+}
+
+/// `np.clip`: `view` limited to `min` and `max`, either of which may be `None`.
+fn clip_view(view: ArrayView<'_>, min: &Value, max: &Value, vm: &VM<'_>) -> RunResult<Value> {
+    let bound = |value: &Value| match value {
+        Value::None => Ok(None),
+        value => Coerced::array_like(value, vm).map(Some),
+    };
+    let (min, max) = (bound(min)?, bound(max)?);
+    budget!(vm, budget, raise);
+    let raised = match &min {
+        Some(min) => Some(binary(BinaryOp::Maximum, Operand::Array(view), min.operand(), budget).map_err(&raise)?),
+        None => None,
+    };
+    let clipped = match (raised, &max) {
+        (raised, Some(max)) => {
+            let current = raised.as_ref().map_or(view, Array::view);
+            binary(BinaryOp::Minimum, Operand::Array(current), max.operand(), budget).map_err(&raise)?
+        }
+        (Some(raised), None) => raised,
+        (None, None) => view.copy(budget).map_err(&raise)?,
+    };
+    Ok(NdArray::finish(clipped, vm.heap))
+}
+
+/// `a.nonzero()`: a tuple with one index array per axis.
+pub(crate) fn nonzero_tuple(view: ArrayView<'_>, vm: &VM<'_>) -> RunResult<Value> {
+    if view.shape().is_empty() {
+        return Err(ExcType::value_error(
+            "Calling nonzero on 0d arrays is not allowed. Use np.atleast_1d(scalar).nonzero() instead.",
+        ));
+    }
+    budget!(vm, budget, raise);
+    let axes = nonzero(view, budget).map_err(&raise)?;
+    let items = axes.into_iter().map(|indices| NdArray::allocate(indices, vm.heap));
+    Ok(Tuple::allocate(items.collect(), vm.heap))
 }
 
 /// The nested lists `ndarray.tolist()` returns.
@@ -1107,31 +1272,228 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
     }
 
     #[pymethod(Sum)]
-    fn sum<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let SumArgs { axis } = SumArgs::from_args(args, vm)?;
-        defer_drop!(axis, vm);
-        reduce_whole(this.get(vm.heap).view(vm.heap), axis, Reduce::Sum, vm)
+    pub(crate) fn sum<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        reduce_method(this, args, "sum", Reduce::Sum, vm)
     }
 
     #[pymethod(Mean)]
-    fn mean<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let MeanArgs { axis } = MeanArgs::from_args(args, vm)?;
-        defer_drop!(axis, vm);
-        reduce_whole(this.get(vm.heap).view(vm.heap), axis, Reduce::Mean, vm)
+    pub(crate) fn mean<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        reduce_method(this, args, "mean", Reduce::Mean, vm)
     }
 
     #[pymethod(Min)]
-    fn min<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let MinArgs { axis } = MinArgs::from_args(args, vm)?;
-        defer_drop!(axis, vm);
-        reduce_whole(this.get(vm.heap).view(vm.heap), axis, Reduce::Min, vm)
+    pub(crate) fn min<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        reduce_method(this, args, "min", Reduce::Min, vm)
     }
 
     #[pymethod(Max)]
-    fn max<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let MaxArgs { axis } = MaxArgs::from_args(args, vm)?;
+    pub(crate) fn max<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        reduce_method(this, args, "max", Reduce::Max, vm)
+    }
+
+    #[pymethod(Prod)]
+    pub(crate) fn prod<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        reduce_method(this, args, "prod", Reduce::Prod, vm)
+    }
+
+    #[pymethod(All)]
+    pub(crate) fn all<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        reduce_method(this, args, "all", Reduce::All, vm)
+    }
+
+    #[pymethod(NumpyAny)]
+    pub(crate) fn any<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        reduce_method(this, args, "any", Reduce::Any, vm)
+    }
+
+    #[pymethod(Std)]
+    pub(crate) fn std<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        spread_method(this, args, "std", vm)
+    }
+
+    #[pymethod(Var)]
+    pub(crate) fn var<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        spread_method(this, args, "var", vm)
+    }
+
+    #[pymethod(Argmax)]
+    pub(crate) fn argmax<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        arg_method(this, args, "argmax", vm)
+    }
+
+    #[pymethod(Argmin)]
+    pub(crate) fn argmin<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        arg_method(this, args, "argmin", vm)
+    }
+
+    /// `a.cumsum()`: the running totals of the elements in C order.
+    #[pymethod(Cumsum)]
+    pub(crate) fn cumsum<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let AxisArgs { axis } = AxisArgs::from_args(args, vm, "cumsum")?;
         defer_drop!(axis, vm);
-        reduce_whole(this.get(vm.heap).view(vm.heap), axis, Reduce::Max, vm)
+        let view = this.get(vm.heap).view(vm.heap);
+        let ndim = view.shape().len();
+        if optional_axis(axis, ndim, vm)?.is_some() && ndim > 1 {
+            return Err(unsupported(
+                "cumsum along an axis of a multi-dimensional array is not supported",
+            ));
+        }
+        budget!(vm, budget, raise);
+        let totals = cumsum(view, budget).map_err(&raise)?;
+        Ok(NdArray::allocate(totals, vm.heap))
+    }
+
+    #[pymethod(Clip)]
+    pub(crate) fn clip<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let ClipArgs { min, max } = ClipArgs::from_args(args, vm)?;
+        defer_drop!(min, vm);
+        defer_drop!(max, vm);
+        clip_view(this.get(vm.heap).view(vm.heap), min, max, vm)
+    }
+
+    #[pymethod(Round)]
+    pub(crate) fn round<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let RoundArgs { decimals } = RoundArgs::from_args(args, vm)?;
+        defer_drop!(decimals, vm);
+        let Value::Int(decimals) = decimals else {
+            return Err(ExcType::type_error(format_args!(
+                "'{}' object cannot be interpreted as an integer",
+                decimals.py_type_name(vm)
+            )));
+        };
+        let decimals = i32::try_from(*decimals).map_err(|_| ExcType::overflow_c_ssize_t())?;
+        budget!(vm, budget, raise);
+        let rounded = round(this.get(vm.heap).view(vm.heap), decimals, budget).map_err(&raise)?;
+        Ok(NdArray::finish(rounded, vm.heap))
+    }
+
+    /// `a.sort()`: sorts along the last axis, in place.
+    #[pymethod(Sort)]
+    fn sort<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("sort", vm.heap)?;
+        let sorted = {
+            budget!(vm, budget, raise);
+            sort(this.get(vm.heap).view(vm.heap), budget).map_err(&raise)?
+        };
+        let layout = this.get(vm.heap).layout().clone();
+        write_elements(this.owner(vm), vm, |storage, vm| {
+            budget!(vm, budget, raise);
+            assign(storage, &layout, Operand::Array(sorted.view()), budget).map_err(&raise)
+        })?;
+        Ok(Value::None)
+    }
+
+    #[pymethod(Argsort)]
+    pub(crate) fn argsort<'h>(
+        this: &HeapObjectRead<'h, NdArray>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        args.check_zero_args("argsort", vm.heap)?;
+        budget!(vm, budget, raise);
+        let indices = argsort(this.get(vm.heap).view(vm.heap), budget).map_err(&raise)?;
+        Ok(NdArray::allocate(indices, vm.heap))
+    }
+
+    #[pymethod(Nonzero)]
+    pub(crate) fn nonzero<'h>(
+        this: &HeapObjectRead<'h, NdArray>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        args.check_zero_args("nonzero", vm.heap)?;
+        nonzero_tuple(this.get(vm.heap).view(vm.heap), vm)
+    }
+
+    /// `a.item()`: the only element of a one-element array.
+    #[pymethod(Item)]
+    fn item<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("item", vm.heap)?;
+        let view = this.get(vm.heap).view(vm.heap);
+        match (view.size(), view.first()) {
+            (1, Some(only)) => Ok(scalar_value(only)),
+            _ => Err(ExcType::value_error(
+                "can only convert an array of size 1 to a Python scalar",
+            )),
+        }
+    }
+
+    /// `a.fill(value)`: sets every element.
+    #[pymethod(Fill)]
+    fn fill<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let value = args.get_one_arg("fill", vm.heap)?;
+        defer_drop!(value, vm);
+        let Some(scalar) = scalar_from_value(value, vm)? else {
+            return Err(ExcType::value_error("setting an array element with a sequence."));
+        };
+        let layout = this.get(vm.heap).layout().clone();
+        write_elements(this.owner(vm), vm, |storage, vm| {
+            budget!(vm, budget, raise);
+            assign(storage, &layout, Operand::Scalar(scalar), budget).map_err(&raise)
+        })?;
+        Ok(Value::None)
+    }
+
+    /// `a.ravel()`: the elements as one axis, shared when they are already in order.
+    #[pymethod(Ravel)]
+    pub(crate) fn ravel<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("ravel", vm.heap)?;
+        let size = this.get(vm.heap).layout().size();
+        reshaped(this, Dims::from_slice(&[size]), vm)
+    }
+
+    /// `a.flatten()`: a copy of the elements as one axis.
+    #[pymethod(Flatten)]
+    fn flatten<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("flatten", vm.heap)?;
+        budget!(vm, budget, raise);
+        let view = this.get(vm.heap).view(vm.heap);
+        let flat = view.reshape(Dims::from_slice(&[view.size()]), budget).map_err(&raise)?;
+        Ok(NdArray::allocate(flat, vm.heap))
+    }
+
+    /// `a.transpose()`, `a.transpose(1, 0)` or `a.transpose((1, 0))`: a view with the axes reordered.
+    #[pymethod(Transpose)]
+    pub(crate) fn transpose_axes<'h>(
+        this: &HeapObjectRead<'h, NdArray>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        let axes = args.into_pos_only("transpose", vm.heap)?;
+        defer_drop!(axes, vm);
+        let layout = this.get(vm.heap).layout();
+        let ndim = layout.ndim();
+        let axis = |item: &Value| axis_index(item, ndim, vm);
+        let order: SmallVec<[usize; 4]> = match axes.as_slice() {
+            [] | [Value::None] => (0..ndim).rev().collect(),
+            [single] => {
+                if let Some(items) = SequenceItems::from_value(single, vm.heap) {
+                    items.map(axis).collect::<RunResult<_>>()?
+                } else {
+                    smallvec![axis(single)?]
+                }
+            }
+            several => several.iter().map(axis).collect::<RunResult<_>>()?,
+        };
+        if order.len() != ndim {
+            Err(ExcType::value_error("axes don't match array"))
+        } else if (0..ndim).any(|axis| !order.contains(&axis)) {
+            Err(ExcType::value_error("repeated axis in transpose"))
+        } else {
+            Ok(this.allocate_view(layout.permuted(&order), vm))
+        }
+    }
+
+    /// `a.squeeze()`: a view without the axes of length one.
+    #[pymethod(Squeeze)]
+    pub(crate) fn squeeze<'h>(
+        this: &HeapObjectRead<'h, NdArray>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        args.check_zero_args("squeeze", vm.heap)?;
+        let layout = this.get(vm.heap).layout().squeezed();
+        Ok(this.view_or_scalar(layout, vm))
     }
 
     #[pymethod(Tolist)]
@@ -1141,7 +1503,7 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
     }
 
     #[pymethod(Copy)]
-    fn copy<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+    pub(crate) fn copy<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("copy", vm.heap)?;
         this.allocate_copy(vm)
     }
@@ -1159,7 +1521,11 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
 
     /// `a.reshape(2, 3)` or `a.reshape((2, 3))`; one dimension may be `-1`.
     #[pymethod(Reshape)]
-    fn reshape<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+    pub(crate) fn reshape<'h>(
+        this: &HeapObjectRead<'h, NdArray>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
         let dims = args.into_pos_only("reshape", vm.heap)?;
         defer_drop!(dims, vm);
         let dim = |item: &Value| match item {
@@ -1236,13 +1602,18 @@ fn reshape_to<'h>(
         }
         dims[axis] = size / known;
     }
-    budget!(vm, budget, raise);
-    // Elements that are already in order are shared; otherwise the result is a copy.
+    reshaped(this, dims, vm)
+}
+
+/// The array with shape `dims`: a view when the elements are already in order, otherwise a copy.
+fn reshaped<'h>(this: &HeapObjectRead<'h, NdArray>, dims: Dims, vm: &VM<'h>) -> RunResult<Value> {
+    let array = this.get(vm.heap);
     if let Some(layout) = array.layout().reshaped(dims.clone()) {
         Ok(this.allocate_view(layout, vm))
     } else {
-        let reshaped = array.view(vm.heap).reshape(dims, budget).map_err(&raise)?;
-        Ok(NdArray::allocate(reshaped, vm.heap))
+        budget!(vm, budget, raise);
+        let copy = array.view(vm.heap).reshape(dims, budget).map_err(&raise)?;
+        Ok(NdArray::allocate(copy, vm.heap))
     }
 }
 

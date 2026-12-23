@@ -2109,30 +2109,53 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             3_049_186,
         ),
         // `numpy`: every element buffer, including temporaries, is preflighted through the tracker.
-        ("import numpy as np\nnp.zeros(1_000_000)", 8_049_396),
-        ("import numpy as np\nnp.arange(1_000_000)", 8_049_397),
-        ("import numpy as np\nnp.linspace(0, 1, 1_000_000)", 8_049_413),
-        ("import numpy as np\na = np.zeros(80_000)\na + a", 1_329_587),
-        ("import numpy as np\na = np.arange(60_000)\na + 0.5", 1_489_590),
-        ("import numpy as np\na = np.zeros(80_000)\na[a == 0]", 1_410_071),
-        ("import numpy as np\na = np.zeros(120_000)\na[::2] + 1", 1_490_041),
-        ("import numpy as np\na = np.zeros(80_000)\na.copy()", 1_329_590),
-        ("import numpy as np\na = np.zeros(80_000)\nnp.sqrt(a)", 1_329_888),
-        ("import numpy as np\na = np.zeros(80_000)\na.astype(int)", 1_329_915),
-        ("import numpy as np\na = np.zeros(80_000)\na += a", 1_329_620),
-        ("import numpy as np\na = np.zeros(100_000)\na.tolist()", 2_449_601),
-        ("import numpy as np\nx = [0.5] * 40_000\nnp.array(x)", 1_082_703),
+        ("import numpy as np\nnp.zeros(1_000_000)", 8_056_308),
+        ("import numpy as np\nnp.arange(1_000_000)", 8_056_309),
+        ("import numpy as np\nnp.linspace(0, 1, 1_000_000)", 8_056_325),
+        ("import numpy as np\na = np.zeros(80_000)\na + a", 1_336_499),
+        ("import numpy as np\na = np.arange(60_000)\na + 0.5", 1_496_502),
+        ("import numpy as np\na = np.zeros(80_000)\na[a == 0]", 1_416_983),
+        ("import numpy as np\na = np.zeros(120_000)\na[::2] + 1", 1_496_953),
+        ("import numpy as np\na = np.zeros(80_000)\na.copy()", 1_336_502),
+        ("import numpy as np\na = np.zeros(80_000)\nnp.sqrt(a)", 1_336_800),
+        ("import numpy as np\na = np.zeros(80_000)\na.astype(int)", 1_336_827),
+        ("import numpy as np\na = np.zeros(80_000)\na += a", 1_336_532),
+        ("import numpy as np\na = np.zeros(100_000)\na.tolist()", 2_456_513),
+        ("import numpy as np\nx = [0.5] * 40_000\nnp.array(x)", 1_089_615),
         // An overlapping assignment copies its source, and an in-place operator with no in-place loop
         // builds a temporary.
-        ("import numpy as np\na = np.zeros(100_000)\na[1:] = a[:-1]", 1_650_037),
+        ("import numpy as np\na = np.zeros(100_000)\na[1:] = a[:-1]", 1_656_949),
         (
             "import numpy as np\na = np.zeros(100_000)\nv = a[:]\nv **= 3",
-            1_649_999,
+            1_656_911,
         ),
         (
             "import numpy as np\na = np.zeros(55_000)\na[:] = np.arange(55_000)[::-1]",
-            1_370_308,
+            1_377_220,
         ),
+        // Joining, index arrays, sorting and the reductions that build temporaries.
+        (
+            "import numpy as np\na = np.zeros(60_000)\nnp.concatenate([a, a])",
+            1_497_726,
+        ),
+        (
+            "import numpy as np\na = np.zeros(60_000)\na[np.arange(60_000)]",
+            1_496_918,
+        ),
+        (
+            "import numpy as np\na = np.zeros(60_000)\na[np.arange(60_000)] = a",
+            1_496_926,
+        ),
+        (
+            "import numpy as np\na = np.zeros(60_000)\nnp.where(a == 0, a, 1.0)",
+            1_076_974,
+        ),
+        ("import numpy as np\na = np.zeros(80_000)\nnp.sort(a)", 1_336_790),
+        ("import numpy as np\na = np.zeros(80_000)\na.argsort()", 1_976_502),
+        ("import numpy as np\na = np.zeros(80_000)\na.cumsum()", 1_336_502),
+        ("import numpy as np\na = np.zeros(80_000)\na.std()", 1_336_502),
+        ("import numpy as np\na = np.ones(100_000)\na.nonzero()", 1_756_502),
+        ("import numpy as np\nnp.eye(400)", 1_336_342),
     ];
 
     // A large dataclass exercises repeated growth of the repr buffer.

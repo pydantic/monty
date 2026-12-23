@@ -282,3 +282,83 @@ except OverflowError as exc:
     else:
         assert str(exc) == 'Python int too large to convert to C long'
 assert e.tolist() == [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]
+
+# === assigning through an integer array or a list ===
+v = np.array([10.0, 20.0, 30.0, 40.0, 50.0])
+grid = np.arange(12).reshape(3, 4)
+b = v.copy()
+b[[0, 1]] = 0.0
+assert b.tolist() == [0.0, 0.0, 30.0, 40.0, 50.0]
+b = v.copy()
+b[[0, 1]] = [7.0, 8.0]
+assert b.tolist() == [7.0, 8.0, 30.0, 40.0, 50.0]
+b = v.copy()
+b[np.array([0, 0, 1])] = np.array([1.0, 2.0, 3.0])
+# a repeated index keeps the last value
+assert b.tolist() == [2.0, 3.0, 30.0, 40.0, 50.0]
+c = grid.copy()
+c[[0, 2]] = 0
+assert c.tolist() == [[0, 0, 0, 0], [4, 5, 6, 7], [0, 0, 0, 0]]
+c = grid.copy()
+c[[0, 2]] = [1, 2, 3, 4]
+assert c.tolist() == [[1, 2, 3, 4], [4, 5, 6, 7], [1, 2, 3, 4]]
+c = grid.copy()
+c[[0, 2]] = [[1, 2, 3, 4], [5, 6, 7, 8]]
+assert c.tolist() == [[1, 2, 3, 4], [4, 5, 6, 7], [5, 6, 7, 8]]
+c = grid.copy()
+c[[2, 0]] = c[[0, 2]]
+assert c.tolist() == [[8, 9, 10, 11], [4, 5, 6, 7], [0, 1, 2, 3]]
+c = grid.copy()
+c[[1]] += 100
+assert c.tolist() == [[0, 1, 2, 3], [104, 105, 106, 107], [8, 9, 10, 11]]
+b = v.copy()
+b[[0, 2]] += 1
+assert b.tolist() == [11.0, 20.0, 31.0, 40.0, 50.0]
+b = v.copy()
+rows = np.array([1, 3])
+b[rows] = b[rows] * 2
+assert b.tolist() == [10.0, 40.0, 30.0, 80.0, 50.0]
+b = v.copy()
+b[[-1]] = 2.5
+assert b.tolist() == [10.0, 20.0, 30.0, 40.0, 2.5]
+d = np.arange(5)
+d[d] = d[::-1].copy()
+assert d.tolist() == [4, 3, 2, 1, 0]
+d = np.arange(5)
+d[[0, 1]] = 9.7
+assert d.tolist() == [9, 9, 2, 3, 4]
+e = grid.copy()
+e.T[[0, 3]] = -1
+assert e.tolist() == [[-1, 1, 2, -1], [-1, 5, 6, -1], [-1, 9, 10, -1]]
+e = grid.copy()
+e[[]] = 5
+assert e.tolist() == [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]
+e = grid.copy()
+e[[True, False, True]] = 0
+assert e.tolist() == [[0, 0, 0, 0], [4, 5, 6, 7], [0, 0, 0, 0]]
+e = grid.copy()
+e[e[:, 0] > 3] = [1, 2, 3, 4]
+assert e.tolist() == [[0, 1, 2, 3], [1, 2, 3, 4], [1, 2, 3, 4]]
+e = grid.copy()
+e[e[:, 0] > 3] *= -1
+assert e.tolist() == [[0, 1, 2, 3], [-4, -5, -6, -7], [-8, -9, -10, -11]]
+e = grid.copy()
+e[np.array([False, True, True])] = [[1, 1, 1, 1], [2, 2, 2, 2]]
+assert e.tolist() == [[0, 1, 2, 3], [1, 1, 1, 1], [2, 2, 2, 2]]
+try:
+    b[[0, 1]] = [1.0, 2.0, 3.0]
+    assert False, 'expected a shape mismatch'
+except ValueError as exc:
+    assert (
+        str(exc) == 'shape mismatch: value array of shape (3,) could not be broadcast to indexing result of shape (2,)'
+    )
+try:
+    b[[9]] = 1.0
+    assert False, 'expected an index error'
+except IndexError as exc:
+    assert str(exc) == 'index 9 is out of bounds for axis 0 with size 5'
+try:
+    b[np.array([0.5])] = 1.0
+    assert False, 'expected a float index to fail'
+except IndexError as exc:
+    assert str(exc) == 'arrays used as indices must be of integer (or boolean) type'

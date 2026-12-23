@@ -193,3 +193,66 @@ assert np.arange(8)[::2][5::big].tolist() == []
 # === an all-false mask ===
 assert s[s > 99].tolist() == []
 assert s[s > 99].dtype == s.dtype
+
+# === indexing with an integer array or a list ===
+v = np.array([10.0, 20.0, 30.0, 40.0, 50.0])
+grid = np.arange(12).reshape(3, 4)
+assert (v[[0, 2, 4]]).tolist() == [10.0, 30.0, 50.0]
+assert (v[np.array([4, 4, 0])]).tolist() == [50.0, 50.0, 10.0]
+assert (v[[-1, -2]]).tolist() == [50.0, 40.0]
+assert (v[np.array([[0, 1], [3, 4]])]).tolist() == [[10.0, 20.0], [40.0, 50.0]]
+assert v[[0, 2]].dtype == np.float64
+assert (grid[[2, 0]]).tolist() == [[8, 9, 10, 11], [0, 1, 2, 3]]
+assert (grid[np.array([1, 1])]).tolist() == [[4, 5, 6, 7], [4, 5, 6, 7]]
+assert grid[np.array([[0], [2]])].shape == (2, 1, 4)
+assert (grid.T[[0, 3]]).tolist() == [[0, 4, 8], [3, 7, 11]]
+assert (v[::2][[0, 2]]).tolist() == [10.0, 50.0]
+assert (v[::-1][[0, 1]]).tolist() == [50.0, 40.0]
+assert (v[np.argsort(-v)]).tolist() == [50.0, 40.0, 30.0, 20.0, 10.0]
+assert (v[np.where(v > 25)[0]]).tolist() == [30.0, 40.0, 50.0]
+assert (grid.ravel()[np.flatnonzero(grid.ravel() % 2)]).tolist() == [1, 3, 5, 7, 9, 11]
+assert (v[[True, False, True, False, True]]).tolist() == [10.0, 30.0, 50.0]
+assert (v[[]]).tolist() == []
+assert v[[]].dtype == np.float64
+assert grid[[]].shape == (0, 4)
+assert (v[np.array([], dtype=int)]).tolist() == []
+assert ((v > 15)[[0, 1]]).tolist() == [False, True]
+assert grid[[0, 0, 0]].shape == (3, 4)
+# a 1-D mask over an array with more axes selects rows
+assert (grid[np.array([True, False, True])]).tolist() == [[0, 1, 2, 3], [8, 9, 10, 11]]
+assert (grid[grid[:, 0] > 3]).tolist() == [[4, 5, 6, 7], [8, 9, 10, 11]]
+assert grid[grid[:, 1] > 100].shape == (0, 4)
+assert (grid.T[[True, False, False, True]]).tolist() == [[0, 4, 8], [3, 7, 11]]
+assert grid[[False, True, False]].shape == (1, 4)
+picked = v[[0, 1]]
+picked[0] = -1.0
+# the result is a copy
+assert v[0] == 10.0
+try:
+    v[[5]]
+    assert False, 'expected an index error'
+except IndexError as exc:
+    assert str(exc) == 'index 5 is out of bounds for axis 0 with size 5'
+try:
+    v[[-6]]
+    assert False, 'expected an index error'
+except IndexError as exc:
+    assert str(exc) == 'index -6 is out of bounds for axis 0 with size 5'
+try:
+    v[np.array([0.5])]
+    assert False, 'expected a float index to fail'
+except IndexError as exc:
+    assert str(exc) == 'arrays used as indices must be of integer (or boolean) type'
+try:
+    np.array(3)[[0]]
+    assert False, 'expected a 0-d index error'
+except IndexError as exc:
+    assert str(exc) == 'too many indices for array: array is 0-dimensional, but 1 were indexed'
+try:
+    grid[np.array([True, False])]
+    assert False, 'expected a mask length error'
+except IndexError as exc:
+    assert (
+        str(exc)
+        == 'boolean index did not match indexed array along axis 0; size of axis is 3 but size of corresponding boolean axis is 2'
+    )

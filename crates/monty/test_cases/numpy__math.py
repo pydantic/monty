@@ -84,3 +84,183 @@ try:
     assert False, 'expected a broadcast error'
 except ValueError as exc:
     assert str(exc) == 'operands could not be broadcast together with shapes (3,) (4,) '
+
+# === isnan, isinf and isfinite ===
+f = np.array([3.5, -1.0, 0.0, float('nan'), float('inf'), float('-inf')])
+k = np.array([3, -1, 0, 7])
+assert np.isnan(f).tolist() == [False, False, False, True, False, False]
+assert np.isinf(f).tolist() == [False, False, False, False, True, True]
+assert np.isfinite(f).tolist() == [True, True, True, False, False, False]
+assert np.isnan(f).dtype == np.bool_
+assert np.isnan(k).tolist() == [False, False, False, False]
+assert np.isinf(k).tolist() == [False, False, False, False]
+assert np.isfinite(k).tolist() == [True, True, True, True]
+assert np.isfinite(np.array([True, False])).tolist() == [True, True]
+assert np.isnan(1.5) == False
+assert np.isnan(float('nan')) == True
+assert np.isinf([1.0, float('inf')]).tolist() == [False, True]
+assert np.isfinite(f.reshape(2, 3).T).tolist() == [[True, False], [True, False], [True, False]]
+assert repr(f[~np.isnan(f)]) == 'array([ 3.5, -1. ,  0. ,  inf, -inf])'
+
+# === sign and square ===
+assert repr(np.sign(f)) == 'array([ 1., -1.,  0., nan,  1., -1.])'
+assert np.sign(k).tolist() == [1, -1, 0, 1]
+assert str(np.sign(np.array([-0.0]))[0]) == '0.0'
+assert np.sign(-2.5) == -1.0
+assert np.square(k).tolist() == [9, 1, 0, 49]
+assert np.square(f[:3]).tolist() == [12.25, 1.0, 0.0]
+assert np.square(3) == 9
+assert np.square(k).dtype == np.int64
+try:
+    np.sign(np.array([True]))
+    assert False, 'expected sign of a bool array to fail'
+except TypeError as exc:
+    assert (
+        str(exc)
+        == "ufunc 'sign' did not contain a loop with signature matching types <class 'numpy.dtypes.BoolDType'> -> None"
+    )
+
+# === degrees and radians ===
+assert np.deg2rad(np.array([0.0, 90.0, 180.0, -45.0])).tolist() == [
+    0.0,
+    1.5707963267948966,
+    3.141592653589793,
+    -0.7853981633974483,
+]
+assert np.radians(np.array([0.0, 90.0, 180.0, -45.0])).tolist() == [
+    0.0,
+    1.5707963267948966,
+    3.141592653589793,
+    -0.7853981633974483,
+]
+assert np.rad2deg(np.array([0.0, 1.0, -0.5])).tolist() == [0.0, 57.29577951308232, -28.64788975654116]
+assert np.degrees(np.array([0.0, 1.0, -0.5])).tolist() == [0.0, 57.29577951308232, -28.64788975654116]
+assert np.radians(180) == 3.141592653589793
+assert np.degrees(np.pi) == 180.0
+assert np.deg2rad(k).tolist() == [0.05235987755982989, -0.017453292519943295, 0.0, 0.12217304763960307]
+
+# === the operators as functions ===
+assert np.add(k, 1).tolist() == [4, 0, 1, 8]
+assert repr(np.subtract(k, f[:4])) == 'array([-0.5,  0. ,  0. ,  nan])'
+assert np.multiply(k, k).tolist() == [9, 1, 0, 49]
+assert np.divide(k, 2).tolist() == [1.5, -0.5, 0.0, 3.5]
+assert np.true_divide(k, 2).tolist() == [1.5, -0.5, 0.0, 3.5]
+assert np.floor_divide(k, 2).tolist() == [1, -1, 0, 3]
+assert np.mod(k, 3).tolist() == [0, 2, 0, 1]
+assert np.remainder(k, 3).tolist() == [0, 2, 0, 1]
+assert np.power(k, 2).tolist() == [9, 1, 0, 49]
+assert np.add([1, 2], [0.5, 0.5]).tolist() == [1.5, 2.5]
+assert np.add(1, 2) == 3
+assert np.subtract(k, k).dtype == np.int64
+assert np.divide(k, 2).dtype == np.float64
+assert close(np.arctan2(np.array([1.0, -1.0, 0.0]), np.array([1.0, 1.0, -1.0])), [np.pi / 4, -np.pi / 4, np.pi])
+assert abs(np.arctan2(0, -1) - np.pi) < 1e-15
+assert np.arctan2(k, k).dtype == np.float64
+
+# === logical functions ===
+assert np.logical_not(k).tolist() == [False, False, True, False]
+assert np.logical_not(f).tolist() == [False, False, True, False, False, False]
+assert np.logical_not(np.array([True, False])).tolist() == [False, True]
+assert np.logical_not(0) == True
+assert np.logical_and(k, f[:4]).tolist() == [True, True, False, True]
+assert np.logical_and(k > 0, k < 5).tolist() == [True, False, False, False]
+assert np.logical_or(k, [0, 0, 0, 0]).tolist() == [True, True, False, True]
+assert np.logical_or(0.0, 0) == False
+assert np.logical_and(k, 2.5).dtype == np.bool_
+assert np.logical_or(k.reshape(2, 2), [0, 1]).tolist() == [[True, True], [False, True]]
+
+# === round ===
+h = np.array([0.5, 1.5, 2.5, -0.5, -1.5, 1.2345, 2.675, 1234.5678])
+assert np.round(h).tolist() == [0.0, 2.0, 2.0, -0.0, -2.0, 1.0, 3.0, 1235.0]
+assert np.round(h, 2).tolist() == [0.5, 1.5, 2.5, -0.5, -1.5, 1.23, 2.68, 1234.57]
+assert np.round(h, decimals=3).tolist() == [0.5, 1.5, 2.5, -0.5, -1.5, 1.234, 2.675, 1234.568]
+assert np.around(h, 1).tolist() == [0.5, 1.5, 2.5, -0.5, -1.5, 1.2, 2.7, 1234.6]
+assert np.round(h, -2).tolist() == [0.0, 0.0, 0.0, -0.0, -0.0, 0.0, 0.0, 1200.0]
+assert h.round().tolist() == [0.0, 2.0, 2.0, -0.0, -2.0, 1.0, 3.0, 1235.0]
+assert h.round(1).tolist() == [0.5, 1.5, 2.5, -0.5, -1.5, 1.2, 2.7, 1234.6]
+assert h.round(decimals=2).tolist() == [0.5, 1.5, 2.5, -0.5, -1.5, 1.23, 2.68, 1234.57]
+assert np.round(k).tolist() == [3, -1, 0, 7]
+assert np.round(k).dtype == np.int64
+assert np.round(2.5) == 2.0
+assert np.round(3.14159, 3) == 3.142
+assert np.round(h.reshape(2, 4).T, 1).tolist() == [[0.5, -1.5], [1.5, 1.2], [2.5, 2.7], [-0.5, 1234.6]]
+assert str(np.round(np.array([-0.4]))[0]) == '-0.0'
+try:
+    np.round(h, 1.5)
+    assert False, 'expected float decimals to fail'
+except TypeError as exc:
+    assert str(exc) == "'float' object cannot be interpreted as an integer"
+
+# === where ===
+assert np.where(k > 1, k, -k).tolist() == [3, 1, 0, 7]
+assert np.where(k > 1, 1, 0).tolist() == [1, 0, 0, 1]
+assert np.where(k > 1, 1.5, 0).tolist() == [1.5, 0.0, 0.0, 1.5]
+assert np.where(k > 1, k, 0.5).tolist() == [3.0, 0.5, 0.5, 7.0]
+assert np.where(k > 1, True, False).tolist() == [True, False, False, True]
+assert np.where(k > 1, 1, 0).dtype == np.int64
+assert np.where(k.reshape(2, 2) > 1, k.reshape(2, 2), [10, 20]).tolist() == [[3, 20], [10, 7]]
+assert np.where([True, False], [[1, 2], [3, 4]], 0).tolist() == [[1, 0], [3, 0]]
+assert np.where(True, 1, 2) == 1
+assert repr(np.where(f > 0, f, 0.0)) == 'array([3.5, 0. , 0. , 0. , inf, 0. ])'
+assert [axis.tolist() for axis in np.where(k > 1)] == [[0, 3]]
+assert [axis.tolist() for axis in np.where(k.reshape(2, 2) > 1)] == [[0, 1], [0, 1]]
+assert [axis.tolist() for axis in np.where([0, 3, 0, 4])] == [[1, 3]]
+assert len(np.where(k > 100)[0]) == 0
+try:
+    np.where(k > 1, k)
+    assert False, 'expected two arguments to fail'
+except ValueError as exc:
+    assert str(exc) == 'either both or neither of x and y should be given'
+try:
+    np.where(k > 1, k, [1, 2, 3])
+    assert False, 'expected a broadcast error'
+except ValueError as exc:
+    assert str(exc) == 'operands could not be broadcast together with shapes (4,) (4,) (3,) '
+
+# === clip ===
+assert np.clip(k, 0, 5).tolist() == [3, 0, 0, 5]
+assert np.clip(k, 0, 5).dtype == np.int64
+assert np.clip(k, 0.5, 5).tolist() == [3.0, 0.5, 0.5, 5.0]
+assert repr(np.clip(f, -1.0, 1.0)) == 'array([ 1., -1.,  0., nan,  1., -1.])'
+assert np.clip(k, None, 1).tolist() == [1, -1, 0, 1]
+assert np.clip(k, 1, None).tolist() == [3, 1, 1, 7]
+assert k.clip(0, 5).tolist() == [3, 0, 0, 5]
+assert k.clip(min=1).tolist() == [3, 1, 1, 7]
+assert k.clip(max=1).tolist() == [1, -1, 0, 1]
+assert f[:3].clip(0.0, 3.0).tolist() == [3.0, 0.0, 0.0]
+assert np.clip(k, [0, 0, 1, 1], 4).tolist() == [3, 0, 1, 4]
+assert np.clip(k.reshape(2, 2), 0, [1, 5]).tolist() == [[1, 0], [0, 5]]
+assert np.clip(7, 0, 5) == 5
+assert np.clip([1, 9], 2, 3).tolist() == [2, 3]
+assert np.clip(k, None, None).tolist() == [3, -1, 0, 7]
+assert k.clip().tolist() == [3, -1, 0, 7]
+
+# === isclose, allclose and array_equal ===
+assert np.isclose(f, f).tolist() == [True, True, True, False, True, True]
+assert np.isclose(f, f, equal_nan=True).tolist() == [True, True, True, True, True, True]
+assert np.isclose(1.0, 1.0 + 1e-10) == True
+assert np.isclose(1.0, 1.1) == False
+assert np.isclose(k, k + 1e-7, rtol=0, atol=1e-6).tolist() == [True, True, True, True]
+assert np.isclose(k, k + 1e-5, rtol=0, atol=1e-6).tolist() == [False, False, False, False]
+assert np.isclose([1e10, 1e-8], [1.00001e10, 1e-9]).tolist() == [True, True]
+assert np.isclose(k.reshape(2, 2), [3, -1]).tolist() == [[True, True], [False, False]]
+assert np.allclose(f[:3], f[:3] + 1e-9) == True
+assert np.allclose(k, k + 1) == False
+assert np.allclose(f, f) == False
+assert np.allclose(f, f, equal_nan=True) == True
+assert np.allclose(1.0, 1.1, atol=0.2) == True
+assert np.allclose([100.0], [101.0], rtol=0.02) == True
+assert np.allclose([], []) == True
+assert np.allclose(k, k.astype(float)) == True
+assert np.array_equal(k, k.copy()) == True
+assert np.array_equal(k, k + 1) == False
+assert np.array_equal(k, k.reshape(2, 2)) == False
+assert np.array_equal([1, 2], [1, 2]) == True
+assert np.array_equal(k, k * 1.0) == True
+assert np.array_equal(f, f) == False
+assert np.array_equal(3, 3) == True
+try:
+    np.allclose(k, [1, 2, 3])
+    assert False, 'expected a broadcast error'
+except ValueError as exc:
+    assert str(exc) == 'operands could not be broadcast together with shapes (4,) (3,) '
