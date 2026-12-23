@@ -1504,5 +1504,98 @@ assert err.status == 500
 assert err.args == ('HTTP 500',)
 assert str(err) == 'HTTP 500'
 
+try:
+    err.status = 400
+    assert False, 'expected FrozenInstanceError'
+except AttributeError:
+    pass
+
+
+@dataclass
+class MutableDcError(Exception):
+    code: int
+    label: str = 'default'
+
+
+m_err = MutableDcError(42)
+assert m_err.code == 42
+assert m_err.label == 'default'
+m_err.code = 99
+assert m_err.code == 99
+
+
+# === object.__setattr__ on custom and native exceptions ===
+class PropExc(Exception):
+    def __init__(self, msg):
+        BaseException.__init__(self, msg)
+        object.__setattr__(self, '_v', 10)
+
+    @property
+    def val(self):
+        return self._v
+
+    @val.setter
+    def val(self, v):
+        object.__setattr__(self, '_v', v * 2)
+
+
+pe = PropExc('ok')
+assert pe.val == 10
+object.__setattr__(pe, 'val', 7)
+assert pe.val == 14
+object.__setattr__(pe, 'extra', 'abc')
+assert pe.extra == 'abc'
+
+try:
+    object.__setattr__(1, 'x', 1)
+    assert False, 'expected AttributeError for int'
+except AttributeError:
+    pass
+
+
+# === raise BareExc from ... and __class__ reassignment on exceptions ===
+class BareErr(Exception):
+    pass
+
+
+class OtherSameLayoutErr(Exception):
+    pass
+
+
+class OsLayoutErr(OSError):
+    pass
+
+
+try:
+    raise BareErr from None
+except BareErr as caught_bare:
+    assert caught_bare.args == ()
+    assert caught_bare.__suppress_context__ is True
+
+try:
+    raise BareErr from ValueError('root')
+except BareErr as caught_chained:
+    assert isinstance(caught_chained.__cause__, ValueError)
+
+reassigned = BareErr('hi')
+reassigned.__class__ = OtherSameLayoutErr
+assert type(reassigned) is OtherSameLayoutErr
+assert repr(reassigned) == "OtherSameLayoutErr('hi')"
+
+object.__setattr__(reassigned, '__class__', BareErr)
+assert type(reassigned) is BareErr
+
+try:
+    reassigned.__class__ = OsLayoutErr
+    assert False, 'expected TypeError for incompatible exception layout'
+except TypeError as layout_err:
+    assert 'object layout differs' in str(layout_err)
+
+try:
+    reassigned.__class__ = 1
+    assert False, 'expected TypeError for non-class __class__'
+except TypeError as non_cls_err:
+    assert "__class__ must be set to a class, not 'int' object" == str(non_cls_err)
+
 
 print('success')

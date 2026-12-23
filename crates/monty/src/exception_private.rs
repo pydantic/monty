@@ -25,7 +25,7 @@ use crate::{
     source_map::{SourceMap, StackFrameExt},
     string_builder::StringBuilder,
     types::{
-        BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Tuple, TupleVec, Type, TypeRef,
+        BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Tuple, TupleVec, Type, TypeRef, descriptor,
         dict::DictEntry,
         hash_table::{PyHashTable, TableCursor, TableSource},
         instance::{call_class_member, class_lookup, implicit_receiver, instance_call_str_dunder, is_method_value},
@@ -4425,6 +4425,31 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, PyException> {
     }
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        if let OwnedTypeRef::Class(class_id) = self.get(vm.heap).class {
+            let name = attr.static_string(vm);
+            let name_str = attr.as_str(vm);
+            let is_special = matches!(
+                name,
+                Some(
+                    StaticStrings::DunderCause
+                        | StaticStrings::DunderContext
+                        | StaticStrings::DunderSuppressContext
+                        | StaticStrings::Args
+                )
+            ) || name_str == "args"
+                || name_str == "__class__";
+            if !is_special {
+                match descriptor::resolve_instance(self.id(), name_str, vm) {
+                    descriptor::AttributeResolution::Getter(member) => {
+                        let member = member.clone_with_heap(vm.heap);
+                        defer_drop!(member, vm);
+                        return descriptor::get(member, Some(self.id()), class_id, vm).map(Some);
+                    }
+                    descriptor::AttributeResolution::Missing => {}
+                    resolution => return Ok(resolution.into_value(vm).map(CallResult::Value)),
+                }
+            }
+        }
         Ok(self.getattr_inner(attr, vm))
     }
 

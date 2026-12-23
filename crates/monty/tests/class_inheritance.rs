@@ -2223,3 +2223,71 @@ assert r.startswith("BigErr('item', 'item',")
 assert r.endswith("'item')")
 "#);
 }
+
+#[test]
+fn custom_exception_host_export_and_py_repr() {
+    let out = MontyRun::new(
+        r#"
+class PlainCustom(ValueError):
+    pass
+
+class StrCustom(Exception):
+    def __str__(self):
+        return "custom-str-msg"
+
+class BadStrCustom(Exception):
+    def __str__(self):
+        raise RuntimeError("boom")
+
+(PlainCustom("plain"), StrCustom("ignored"), BadStrCustom("ignored"))
+"#
+        .to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap()
+    .run_no_limits(vec![])
+    .unwrap();
+
+    assert_eq!(
+        out,
+        MontyObject::tuple(vec![
+            MontyObject::exception(ExcType::ValueError, Some("plain".to_owned())),
+            MontyObject::exception(ExcType::Exception, Some("custom-str-msg".to_owned())),
+            MontyObject::exception(ExcType::Exception, Some("<exception str() failed>".to_owned())),
+        ])
+    );
+
+    let err_with_msg = MontyRun::new(
+        r#"
+class MyExportErr(KeyError):
+    pass
+raise MyExportErr("missing")
+"#
+        .to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap()
+    .run_no_limits(vec![])
+    .unwrap_err();
+    assert_eq!(err_with_msg.py_repr(), "MyExportErr('missing')");
+
+    let err_no_msg = MontyRun::new(
+        r"
+class MyEmptyErr(Exception):
+    pass
+raise MyEmptyErr()
+"
+        .to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap()
+    .run_no_limits(vec![])
+    .unwrap_err();
+    assert_eq!(err_no_msg.py_repr(), "MyEmptyErr()");
+}
