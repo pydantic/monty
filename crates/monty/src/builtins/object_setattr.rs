@@ -17,8 +17,8 @@ use crate::{
 ///
 /// The escape hatch a class that hooks attribute writes needs: its own
 /// `__setattr__` has to store the value somehow, and going through `obj.x = v`
-/// would call itself. Only instances of user-defined classes are accepted, as
-/// CPython rejects anything whose `__setattr__` is not `object`'s.
+/// would call itself. Only instances of user-defined classes and exceptions are
+/// accepted, as CPython rejects anything whose `__setattr__` is not `object`'s.
 ///
 /// ```python
 /// object.__setattr__(point, 'x', 1)
@@ -49,9 +49,9 @@ pub fn builtin_object_setattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
         .into());
     };
 
-    // Only an instance has a `__dict__` to write into. Everything else gets the
-    // error CPython's own `object.__setattr__` produces for a type whose
-    // instances have no attribute storage.
+    // Only an instance or exception has a `__dict__` to write into. Everything
+    // else gets the error CPython's own `object.__setattr__` produces for a type
+    // whose instances have no attribute storage.
     let Value::Ref(heap_id) = object else {
         return Err(no_dict_error(object, &name, vm));
     };

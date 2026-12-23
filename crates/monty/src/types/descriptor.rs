@@ -230,6 +230,12 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
             Some(member) => AttributeResolution::Value(member),
             None if name == "__class__" => AttributeResolution::Class(class_id),
             None if name == "__module__" => AttributeResolution::DefaultModule,
+            None if matches!(vm.heap.get(id), HeapData::Exception(_)) && name == "__init__" => {
+                AttributeResolution::ObjectMethod(BuiltinsFunctions::BaseExceptionInit, Some(id))
+            }
+            None if matches!(vm.heap.get(id), HeapData::Exception(_)) && name == "__new__" => {
+                AttributeResolution::ObjectMethod(BuiltinsFunctions::BaseExceptionNew, None)
+            }
             None => object_method(name).map_or(AttributeResolution::Missing, |f| {
                 AttributeResolution::ObjectMethod(f, implicit_receiver(name, id, class_id))
             }),

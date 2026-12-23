@@ -1439,14 +1439,27 @@ impl<'h> VM<'h> {
             return self.instantiate_with_new(class_id, new_func, args);
         }
         if TypeRef::Class(class_id).nearest_exc_type(self.heap).is_some() {
-            let init_args = args.clone_with_heap(self.heap);
-            let mut init_args = DropGuard::new(init_args, self);
-            let this = init_args.ctx();
+            let mut args = DropGuard::new(args, self);
+            let (args_ref, this) = args.as_parts();
+            if class_lookup(class_id, "__init__", this.heap, this.interns).is_some() {
+                this.heap
+                    .tracker()
+                    .check_allocation(args_ref.count().saturating_mul(VALUE_SIZE))?;
+                let init_args = args_ref.clone_with_heap(this.heap);
+                let (args, this) = args.into_parts();
+                let mut init_args = DropGuard::new(init_args, this);
+                let this = init_args.ctx();
+                this.heap.inc_ref(class_id);
+                let instance = builtin_base_exception_new(this, args.prepend(Value::Ref(class_id)))?;
+                let (init_args, this) = init_args.into_parts();
+                let instance_id = instance.into_ref_id().expect("exception is a heap value");
+                return this.initialize_instance(class_id, instance_id, init_args);
+            }
             this.heap.inc_ref(class_id);
-            let instance = builtin_base_exception_new(this, args.prepend(Value::Ref(class_id)))?;
-            let (init_args, this) = init_args.into_parts();
+            let instance = builtin_base_exception_new(this, ArgValues::One(Value::Ref(class_id)))?;
+            let (args, this) = args.into_parts();
             let instance_id = instance.into_ref_id().expect("exception is a heap value");
-            return this.initialize_instance(class_id, instance_id, init_args);
+            return this.initialize_instance(class_id, instance_id, args);
         }
         let instance_id = self
             .heap

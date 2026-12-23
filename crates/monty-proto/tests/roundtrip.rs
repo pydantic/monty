@@ -455,6 +455,16 @@ fn exception_without_traceback_round_trips() {
     assert_eq!(back, exc);
 }
 
+#[test]
+fn custom_exception_type_name_round_trips() {
+    let exc = MontyException::new(ExcType::ValueError, Some("bad".to_owned()))
+        .with_custom_type_name(Some("MyValError".to_owned()));
+    let back = MontyException::try_from(pb::RaisedException::from(&exc)).unwrap();
+    assert_eq!(back, exc);
+    assert_eq!(back.custom_type_name(), Some("MyValError"));
+    assert_eq!(back.summary(), "MyValError: bad");
+}
+
 /// A raised exception whose type a newer peer added decodes as `Exception`, its message led by the name.
 #[test]
 fn unknown_raised_exception_falls_back_to_exception() {
@@ -474,6 +484,7 @@ fn raised(exc_type: &str, message: Option<&str>) -> pb::RaisedException {
         message: message.map(ToOwned::to_owned),
         traceback: vec![].into(),
         data: None,
+        custom_type_name: None,
     }
 }
 
@@ -484,6 +495,7 @@ fn unicode_exception(encoding: String, object: Vec<u8>, start: u64, end: u64, re
         exc_type: "UnicodeDecodeError".to_owned(),
         message: Some("boom".to_owned()),
         traceback: vec![].into(),
+        custom_type_name: None,
         data: Some(pb::ExcData {
             kind: Some(pb::exc_data::Kind::Unicode(pb::UnicodeErrorData {
                 encoding,
@@ -567,6 +579,7 @@ fn json_exception(msg: String, doc: Option<String>, pos: u64, lineno: u64, colno
         exc_type: "json.JSONDecodeError".to_owned(),
         message: Some(format!("{msg}: line {lineno} column {colno} (char {pos})")),
         traceback: vec![].into(),
+        custom_type_name: None,
         data: Some(pb::ExcData {
             kind: Some(pb::exc_data::Kind::Json(pb::JsonErrorData {
                 msg,

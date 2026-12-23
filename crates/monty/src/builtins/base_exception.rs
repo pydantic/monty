@@ -32,6 +32,18 @@ impl<'h> PyAttrs<'h> for PyBaseExceptionImpl {
     fn __init__(_vm: &mut VM<'_>) -> Value {
         Value::Builtin(Builtins::Function(BuiltinsFunctions::BaseExceptionInit))
     }
+
+    #[pymethod(DunderStr)]
+    fn __str__<'h>(exc: &HeapObjectRead<'h, PyException>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("__str__", vm.heap)?;
+        exc.base_str_value(vm)
+    }
+
+    #[pymethod(DunderRepr)]
+    fn __repr__<'h>(exc: &HeapObjectRead<'h, PyException>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("__repr__", vm.heap)?;
+        exc.base_repr_value(vm)
+    }
 }
 
 /// Initializes an exception instance with positional and keyword arguments.
@@ -49,7 +61,7 @@ pub(crate) fn init_exception_instance(
     kwargs: KwargsValues,
     vm: &mut VM<'_>,
 ) -> RunResult<()> {
-    let (exc_type, type_name) = match vm.heap.get(heap_id) {
+    let (class_ref, type_name) = match vm.heap.get(heap_id) {
         HeapData::Exception(e) => {
             let name = match e.class {
                 OwnedTypeRef::Native(ty) => ty.name().to_owned(),
@@ -58,16 +70,16 @@ pub(crate) fn init_exception_instance(
                     _ => "Exception".to_owned(),
                 },
             };
-            (e.exc_type, name)
+            (e.class.borrow(), name)
         }
         _ => unreachable!(),
     };
 
-    let is_attr_err = Type::from(exc_type).is_subclass_of(Type::AttributeError);
-    let is_name_err = Type::from(exc_type).is_subclass_of(Type::NameError);
-    let is_import_err = Type::from(exc_type).is_subclass_of(Type::ImportError);
-    let is_stop_iter = Type::from(exc_type).is_subclass_of(Type::StopIteration);
-    let is_sys_exit = Type::from(exc_type).is_subclass_of(Type::SystemExit);
+    let is_attr_err = class_ref.is_subclass_of(TypeRef::Native(Type::AttributeError), vm.heap);
+    let is_name_err = class_ref.is_subclass_of(TypeRef::Native(Type::NameError), vm.heap);
+    let is_import_err = class_ref.is_subclass_of(TypeRef::Native(Type::ImportError), vm.heap);
+    let is_stop_iter = class_ref.is_subclass_of(TypeRef::Native(Type::StopIteration), vm.heap);
+    let is_sys_exit = class_ref.is_subclass_of(TypeRef::Native(Type::SystemExit), vm.heap);
 
     let mut iter = kwargs.into_iter();
     let mut name_val: Option<Value> = None;

@@ -46,7 +46,8 @@ class and method decorators (including `property`, `classmethod`, and `staticmet
 `type()` constructor. The `__enter__`/`__exit__` divergences are in
 [with.md](with.md).
 
-Classes can inherit from other classes and from `object`, singly or with
+Classes can inherit from other classes, built-in exception types, `object`,
+and `type`, singly or with
 multiple bases. The MRO is CPython's C3 linearisation (`__mro__`, `mro()`,
 `__bases__`), and inherited methods, class variables and dunders resolve through
 it. `isinstance`, `issubclass`,
@@ -505,7 +506,7 @@ every construction request. Divergences:
     `__bases__`, `__mro__` and `mro()` work; the rest of what CPython's `object` carries (`__eq__`,
     `__getattribute__`, `__dict__`, ...) raises
     `AttributeError: type object 'object' has no attribute '...'`.
-- **`object.__setattr__` accepts only instances of sandbox-defined classes.**
+- **`object.__setattr__` accepts only instances of sandbox-defined classes and exceptions.**
     Anything else raises CPython's
     `AttributeError: '<type>' object has no attribute '<name>' and no __dict__ for setting new attributes` — including
     a class object, where CPython instead raises `TypeError: can't apply this __setattr__ to type object`.
@@ -533,7 +534,8 @@ of `AttributeError`, so `except AttributeError:` catches it, as in CPython's
     `<staticmethod(<function f at 0x...>)>`.
 - Metadata is only taken from a wrapped `def` or `lambda`: `staticmethod(len).__name__` raises `AttributeError`
     where CPython gives `'len'`, and `property(len).__doc__` is `None` where CPython gives `len`'s docstring.
-- Descriptor types cannot be subclassed, since sandbox classes can only inherit from other sandbox classes, `object` and `type`.
+- Descriptor types cannot be subclassed, since sandbox classes can only inherit from other sandbox classes,
+    built-in exception types, `object` and `type`.
 - Native operations that already run Python hooks synchronously, including dataclass comparison and repr,
     also require descriptor reads to finish synchronously.
     Data-descriptor setters in the synthesized dataclass initializer also cannot suspend; see [dataclasses.md](dataclasses.md).

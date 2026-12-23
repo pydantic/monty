@@ -2290,4 +2290,75 @@ raise MyEmptyErr()
     .run_no_limits(vec![])
     .unwrap_err();
     assert_eq!(err_no_msg.py_repr(), "MyEmptyErr()");
+
+    // Empty custom __str__() must not emit a trailing ": "
+    let empty_str_err = MontyRun::new(
+        r#"
+class EmptyStrErr(Exception):
+    def __str__(self):
+        return ""
+raise EmptyStrErr("ignored")
+"#
+        .to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap()
+    .run_no_limits(vec![])
+    .unwrap_err();
+    assert_eq!(empty_str_err.summary(), "EmptyStrErr");
+}
+
+#[test]
+fn custom_exception_unhandled_str_skips_args_formatting_and_dump_roundtrips() {
+    let mut runner = MontyRun::new(
+        r#"
+class Boom:
+    def __str__(self):
+        return "BOOM"
+
+class CustomStrErr(Exception):
+    def __str__(self):
+        return "custom_only"
+
+raise CustomStrErr(Boom())
+"#
+        .to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let err = runner.run_no_limits(vec![]).unwrap_err();
+    assert_eq!(err.summary(), "CustomStrErr: custom_only");
+
+    // Dump/load round-trip preserves a caught custom exception instance
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r#"
+class MyDumpErr(ValueError):
+    pass
+
+try:
+    raise MyDumpErr("saved")
+except MyDumpErr as e:
+    saved_exc = e
+"#,
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session");
+    };
+    let res = restored
+        .feed_run(
+            "assert isinstance(saved_exc, MyDumpErr) and isinstance(saved_exc, ValueError)\nrepr(saved_exc)",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    assert_eq!(res, MontyObject::string("MyDumpErr('saved')".to_owned()));
 }

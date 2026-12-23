@@ -43,6 +43,21 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
                 key.drop_with(vm);
                 value
             }),
+            HeapReadOutput::Exception(exc) => {
+                let attr_str = attr.as_str(vm);
+                if matches!(
+                    attr_str,
+                    "args" | "__cause__" | "__context__" | "__suppress_context__" | "__class__"
+                ) {
+                    let msg = match attr_str {
+                        "__suppress_context__" => "can't delete numeric/char attribute".to_owned(),
+                        "__class__" => "can't delete __class__ attribute".to_owned(),
+                        _ => format!("{attr_str} may not be deleted"),
+                    };
+                    return Err(deletion_error(ExcType::type_error(msg)));
+                }
+                exc.pop_attr(key, vm)?
+            }
             HeapReadOutput::Class(class) => class.pop_attr(key, vm)?,
             _ => None,
         },

@@ -18,7 +18,7 @@ use crate::{
     intern::StaticStrings,
     modules::ModuleFunctions,
     types::{
-        Dict, List, Module, Type, builtin_descriptor::BuiltinDescriptor, hash_table::TableCursor,
+        Dict, List, Module, OwnedTypeRef, Type, builtin_descriptor::BuiltinDescriptor, hash_table::TableCursor,
         instance_call_copy_hook,
     },
     value::{VALUE_SIZE, Value},
@@ -180,6 +180,14 @@ fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
                 Ok(Value::allocate(settings, vm.heap))
             }
             HeapReadOutput::Exception(exc) => {
+                if matches!(exc.get(vm.heap).class(), OwnedTypeRef::Class(_))
+                    && let Some(copy) = instance_call_copy_hook(id, "__copy__", None, vm)?
+                {
+                    return Ok(copy);
+                }
+                let HeapReadOutput::Exception(exc) = vm.heap.read(id) else {
+                    unreachable!("checked Exception above");
+                };
                 let new_exc = exc.shallow_copy(vm)?;
                 Ok(Value::allocate(new_exc, vm.heap))
             }

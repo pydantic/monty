@@ -450,28 +450,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     }
 
     fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
-        if op == RichCompareOp::Ne {
-            return match self.rich_ne(other, vm)? {
-                Some(result) => result.into_value(vm),
-                None => Ok(Value::NotImplemented),
-            };
-        }
-        let result = if op == RichCompareOp::Eq {
-            instance_user_eq(self.id(), other, vm)?
-        } else {
-            call_comparison_dunder(self.id(), op.dunder(), other, vm)?
-        };
-        if let Some(result) = result {
-            Ok(result)
-        } else if op == RichCompareOp::Eq {
-            if matches!(other, Value::Ref(id) if *id == self.id()) {
-                Ok(Value::Bool(true))
-            } else {
-                Ok(Value::NotImplemented)
-            }
-        } else {
-            Ok(Value::NotImplemented)
-        }
+        class_instance_richcompare(self.id(), other, op, vm)
     }
 
     /// Hashes an instance, following CPython's precedence: the class's
@@ -479,21 +458,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     /// defining `__eq__` is the same opt-out implicitly. What is left hashes by
     /// identity. A `@dataclass`-generated `__hash__` runs natively.
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        let class_id = self.get(vm.heap).class();
-        if let Some(field_names) = dataclasses::generated_fields(class_id, "__hash__", vm) {
-            dataclasses::dataclass_hash(self.id(), &field_names, vm).map(Some)
-        } else if class_defines(class_id, "__hash__", vm) {
-            if class_defines_not_none(class_id, "__hash__", vm) {
-                instance_user_hash(self.id(), vm)
-            } else {
-                Ok(None)
-            }
-        } else if class_defines(class_id, "__eq__", vm) {
-            // CPython's `type` sets `__hash__ = None` whenever `__eq__` is defined.
-            Ok(None)
-        } else {
-            Ok(Some(identity_hash(self.id())))
-        }
+        class_instance_hash(self.id(), self.get(vm.heap).class(), vm)
     }
 
     /// Dispatches to the class's `__repr__`, falling back to the
@@ -618,7 +583,12 @@ impl HeapItem for Instance {
 }
 
 /// Call the selected value, binding native methods without allocating a bound method.
-fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+pub(crate) fn instance_call_attr<'h>(
+    id: HeapId,
+    attr: &PyStr<'h>,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+) -> RunResult<CallResult> {
     InstanceCallee::resolve(id, attr.as_str(vm), vm).call(id, attr, args, vm)
 }
 
@@ -1044,6 +1014,83 @@ pub(crate) fn instance_class(self_id: HeapId, vm: &VM<'_>) -> HeapId {
     }
 }
 
+/// Dispatches rich comparison dunders for a user-class instance (including
+/// class-backed `PyException`), falling back to identity equality for `==`.
+pub(crate) fn class_instance_richcompare(
+    self_id: HeapId,
+    other: &Value,
+    op: RichCompareOp,
+    vm: &mut VM<'_>,
+) -> RunResult<Value> {
+    if op == RichCompareOp::Ne {
+        return match rich_ne_id(self_id, other, vm)? {
+            Some(result) => result.into_value(vm),
+            None => Ok(Value::NotImplemented),
+        };
+    }
+    let result = if op == RichCompareOp::Eq {
+        instance_user_eq(self_id, other, vm)?
+    } else {
+        call_comparison_dunder(self_id, op.dunder(), other, vm)?
+    };
+    if let Some(result) = result {
+        Ok(result)
+    } else if op == RichCompareOp::Eq {
+        if matches!(other, Value::Ref(id) if *id == self_id) {
+            Ok(Value::Bool(true))
+        } else {
+            Ok(Value::NotImplemented)
+        }
+    } else {
+        Ok(Value::NotImplemented)
+    }
+}
+
+/// Shared `!=` implementation for class instances and class-backed exceptions.
+pub(crate) fn rich_ne_id(self_id: HeapId, other: &Value, vm: &mut VM<'_>) -> RunResult<Option<RichCompareResult>> {
+    if let Some(result) = call_comparison_dunder(self_id, "__ne__", other, vm)? {
+        if matches!(result, Value::NotImplemented) {
+            result.drop_with(vm);
+        } else {
+            return Ok(Some(RichCompareResult::Value(result)));
+        }
+    }
+    match instance_user_eq(self_id, other, vm)? {
+        Some(eq_result) if !matches!(eq_result, Value::NotImplemented) => {
+            Ok(Some(RichCompareResult::Negate(eq_result)))
+        }
+        Some(not_impl) => {
+            not_impl.drop_with(vm);
+            Ok(None)
+        }
+        None => {
+            if matches!(other, Value::Ref(id) if *id == self_id) {
+                Ok(Some(RichCompareResult::Value(Value::Bool(false))))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Shared `__hash__` dispatch for class instances and class-backed exceptions.
+pub(crate) fn class_instance_hash(self_id: HeapId, class_id: HeapId, vm: &mut VM<'_>) -> RunResult<Option<HashValue>> {
+    if let Some(field_names) = dataclasses::generated_fields(class_id, "__hash__", vm) {
+        dataclasses::dataclass_hash(self_id, &field_names, vm).map(Some)
+    } else if class_defines(class_id, "__hash__", vm) {
+        if class_defines_not_none(class_id, "__hash__", vm) {
+            instance_user_hash(self_id, vm)
+        } else {
+            Ok(None)
+        }
+    } else if class_defines(class_id, "__eq__", vm) {
+        // CPython's `type` sets `__hash__ = None` whenever `__eq__` is defined.
+        Ok(None)
+    } else {
+        Ok(Some(identity_hash(self_id)))
+    }
+}
+
 /// Dispatches the class's `__eq__`, or `Ok(None)` when it is absent.
 ///
 /// The user's value is preserved so direct equality can return it unchanged;
@@ -1133,28 +1180,14 @@ pub(crate) fn call_member_bound(
     args: ArgValues,
     vm: &mut VM<'_>,
 ) -> RunResult<CallResult> {
-    if matches!(vm.heap.get(self_id), HeapData::Instance(_)) && descriptor::has_get(member, vm) {
+    if matches!(vm.heap.get(self_id), HeapData::Instance(_) | HeapData::Exception(_)) && descriptor::has_get(member, vm)
+    {
         descriptor::call_member(member, self_id, args, vm)
     } else if is_method_value(member, vm) {
         vm.heap.inc_ref(self_id);
         vm.call_function(member, args.prepend(Value::Ref(self_id)))
     } else {
         vm.call_function(member, args)
-    }
-}
-
-/// Calls a member looked up on `class_id` with implicit method/descriptor binding for `self_id`.
-pub(crate) fn call_class_member(
-    class_id: HeapId,
-    self_id: HeapId,
-    attr: &str,
-    member: &Value,
-    args: ArgValues,
-    vm: &mut VM<'_>,
-) -> RunResult<CallResult> {
-    match implicit_receiver(attr, self_id, class_id) {
-        Some(receiver) => call_member_bound(member, receiver, args, vm),
-        None => vm.call_function(member, args),
     }
 }
 

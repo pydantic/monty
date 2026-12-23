@@ -73,8 +73,10 @@ impl fmt::Display for MontyException {
             }
         }
 
-        let type_name: &str = self.custom_type_name.as_deref().unwrap_or_else(|| self.exc_type.into());
-        if let Some(msg) = &self.message {
+        let type_name = self.display_type_name();
+        if let Some(msg) = &self.message
+            && !msg.is_empty()
+        {
             write!(f, "{type_name}: {msg}")
         } else {
             write!(f, "{type_name}")
@@ -218,14 +220,22 @@ impl MontyException {
         &self.traceback
     }
 
+    /// Returns the display type name: the custom subclass name if set, otherwise
+    /// the built-in exception type name.
+    fn display_type_name(&self) -> &str {
+        self.custom_type_name.as_deref().unwrap_or_else(|| self.exc_type.into())
+    }
+
     /// Returns a compact summary of the exception.
     ///
     /// Format: `ExceptionType: message` (e.g., `NotImplementedError: feature not supported`)
-    /// If there's no message, just returns the exception type name.
+    /// If there's no message (or it's empty), just returns the exception type name.
     #[must_use]
     pub fn summary(&self) -> String {
-        let type_name: &str = self.custom_type_name.as_deref().unwrap_or_else(|| self.exc_type.into());
-        if let Some(msg) = &self.message {
+        let type_name = self.display_type_name();
+        if let Some(msg) = &self.message
+            && !msg.is_empty()
+        {
             format!("{type_name}: {msg}")
         } else {
             type_name.to_owned()
@@ -238,7 +248,7 @@ impl MontyException {
     /// Uses appropriate quoting for messages containing quotes.
     #[must_use]
     pub fn py_repr(&self) -> String {
-        let type_str: &str = self.custom_type_name.as_deref().unwrap_or_else(|| self.exc_type.into());
+        let type_str = self.display_type_name();
         if let Some(msg) = &self.message {
             format!("{type_str}({})", StringRepr(msg))
         } else {

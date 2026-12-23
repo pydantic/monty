@@ -64,9 +64,15 @@ Divergences from CPython for custom exception subclasses:
 
 - **Host representation**: When an unhandled custom exception reaches the host boundary, its `exc_type` is reported as
     the nearest built-in exception base (e.g., `ExcType::ValueError` for `class MyValError(ValueError)`), while its class
-    name is preserved in formatted traceback displays (`MyValError: message`).
-- **`object.__new__(CustomError)`**: Rejected with a `TypeError` naming the MRO-dependent allocator
-    (`object.__new__(CustomError) is not safe, use <Base>.__new__()`).
+    name is preserved in formatted traceback displays (`MyValError: message`) across both in-process execution and the
+    wire protocol (`monty-proto` / `pydantic_monty` / `@pydantic/monty` / `monty-pool`).
+- **Unsupported dunder protocols**: Custom exception instances support `__init__`, `__new__`, `__str__`, `__repr__`,
+    `__eq__`/`__ne__` (and comparison dunders), `__hash__`, `__copy__`/`__deepcopy__`, and descriptor
+    `__get__`/`__set__`/`__delete__`. Other class dunders (`__bool__`, `__len__`, `__call__`, `__getitem__`, `__iter__`,
+    arithmetic, `__enter__`/`__exit__`) are not dispatched on exception instances.
+- **`asyncio.create_task` exception flattening**: When a spawned `asyncio` task fails with an unhandled custom
+    exception, awaiting the task re-raises the nearest built-in exception type without the custom class or custom
+    attributes.
 - **Bare `raise CustomError` is synchronous**: Instantiating a bare exception class inside `raise CustomError` cannot
     suspend on external/OS calls (unlike `raise CustomError()`), raising `NotImplementedError` instead.
 

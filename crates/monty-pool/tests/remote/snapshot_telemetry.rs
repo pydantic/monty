@@ -243,6 +243,7 @@ async fn dump_span_scenario() {
                     message: Some("snapshot store refused the dump".to_owned()),
                     traceback: vec![].into(),
                     data: None,
+                    custom_type_name: None,
                 }),
             })),
         );

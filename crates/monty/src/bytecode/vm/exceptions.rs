@@ -140,19 +140,37 @@ impl VM<'_> {
 
     /// Converts an exception instance on the heap to a `SimpleException`.
     pub(crate) fn exception_to_simple_exception(&mut self, id: HeapId) -> RunResult<Option<SimpleException>> {
-        let (exc_type, args, data, custom_type_name) = match self.heap.get(id) {
+        let (exc_type, args, data, custom_type_name, has_custom_str) = match self.heap.get(id) {
             HeapData::Exception(e) => {
-                let name = match e.class {
-                    OwnedTypeRef::Class(cid) => match self.heap.get(cid) {
-                        HeapData::Class(c) => Some(c.name().as_str(self.heap, self.interns).to_owned()),
-                        _ => None,
-                    },
-                    OwnedTypeRef::Native(_) => None,
+                let (name, has_custom_str) = match e.class {
+                    OwnedTypeRef::Class(cid) => {
+                        let name = match self.heap.get(cid) {
+                            HeapData::Class(c) => Some(c.name().as_str(self.heap, self.interns).to_owned()),
+                            _ => None,
+                        };
+                        (name, class_dunder(cid, "__str__", self).is_some())
+                    }
+                    OwnedTypeRef::Native(_) => (None, false),
                 };
-                (e.exc_type, e.args.clone_with_heap(self.heap), e.data.clone(), name)
+                (
+                    e.exc_type,
+                    e.args.clone_with_heap(self.heap),
+                    e.data.clone(),
+                    name,
+                    has_custom_str,
+                )
             }
             _ => return Ok(None),
         };
+        if has_custom_str {
+            args.drop_with(self);
+            let arg = format_custom_exc_str(id, self)?;
+            return Ok(Some(
+                SimpleException::new(exc_type, arg)
+                    .with_data(data)
+                    .with_custom_type_name(custom_type_name),
+            ));
+        }
         let simple = PyException::to_simple_exception_from_parts(exc_type, args, data, self)?;
         Ok(Some(simple.with_custom_type_name(custom_type_name)))
     }
@@ -213,15 +231,27 @@ impl VM<'_> {
         })
     }
 
-    /// Instantiates a user exception class with no arguments if `value` is one.
+    /// Instantiates a user exception class with no arguments if `value` is one,
+    /// verifying that the constructor returns an exception instance.
     pub(super) fn instantiate_if_user_class(&mut self, value: Value) -> RunResult<Value> {
         if let Value::Ref(id) = value
             && matches!(self.heap.get(id), HeapData::Class(_))
             && TypeRef::Class(id).nearest_exc_type(self.heap).is_some()
         {
-            let this = self;
-            defer_drop!(value, this);
-            return this.evaluate_function(value, ArgValues::Empty);
+            let cls_name = TypeRef::Class(id).name(self.heap, self.interns).into_owned();
+            let result = {
+                let this = &mut *self;
+                defer_drop!(value, this);
+                this.evaluate_function(value, ArgValues::Empty)?
+            };
+            if matches!(result, Value::Ref(res_id) if matches!(self.heap.get(res_id), HeapData::Exception(_))) {
+                return Ok(result);
+            }
+            let ret_type = result.py_type(self).name(self.heap, self.interns).into_owned();
+            result.drop_with(self);
+            return Err(ExcType::type_error(format!(
+                "calling <class '{cls_name}'> should have returned an instance of BaseException, not <class '{ret_type}'>"
+            )));
         }
         Ok(value)
     }
@@ -233,47 +263,46 @@ impl VM<'_> {
     /// raised object records the cause and suppresses its context; a bare class
     /// is instantiated here so there is an object to record it on.
     pub(super) fn raise_with_cause(&mut self, exc: Value, cause: Value) -> Option<RunError> {
-        let exc = match self.instantiate_if_user_class(exc) {
+        let mut cause_guard = DropGuard::new(cause, self);
+        let this = cause_guard.ctx();
+        let exc = match this.instantiate_if_user_class(exc) {
             Ok(v) => v,
-            Err(err) => {
-                cause.drop_with(self);
-                return self.handle_exception(err);
-            }
+            Err(err) => return this.handle_exception(err),
         };
-        let cause = match self.instantiate_if_user_class(cause) {
-            Ok(v) => v,
-            Err(err) => {
-                exc.drop_with(self);
-                return self.handle_exception(err);
-            }
-        };
-        let error = self.make_exception(&exc, true);
-        let raised = match self.exception_object(exc) {
+        let error = this.make_exception(&exc, true);
+        let raised = match this.exception_object(exc) {
             Ok(raised) => raised,
             Err(other) => {
                 // `error` is the `exceptions must derive from BaseException` TypeError.
-                other.drop_with(self);
-                cause.drop_with(self);
-                return self.handle_exception_with_value(error, None);
+                other.drop_with(this);
+                return this.handle_exception_with_value(error, None);
             }
         };
+        let (cause, this) = cause_guard.into_parts();
+        let mut raised_guard = DropGuard::new(raised, this);
+        let this = raised_guard.ctx();
+        let cause = match this.instantiate_if_user_class(cause) {
+            Ok(v) => v,
+            Err(err) => return this.handle_exception(err),
+        };
+        let (raised, this) = raised_guard.into_parts();
         let cause = match cause {
             Value::None => None,
-            other => match self.exception_object(other) {
+            other => match this.exception_object(other) {
                 Ok(cause) => cause.into_ref_id(),
                 Err(other) => {
-                    other.drop_with(self);
-                    raised.drop_with(self);
+                    other.drop_with(this);
+                    raised.drop_with(this);
                     let error = ExcType::type_error("exception causes must derive from BaseException");
-                    return self.handle_exception_with_value(error, None);
+                    return this.handle_exception_with_value(error, None);
                 }
             },
         };
         let Value::Ref(raised_id) = &raised else {
             unreachable!("exceptions are heap values")
         };
-        self.set_exception_cause(*raised_id, cause);
-        self.handle_exception_with_value(error, Some(raised))
+        this.set_exception_cause(*raised_id, cause);
+        this.handle_exception_with_value(error, Some(raised))
         // drop-lint: ignore drop exception_private::RunError -- TODO: triage
     }
 
@@ -648,7 +677,16 @@ impl VM<'_> {
 
             // A `StopIteration` leaving a generator or coroutine becomes `RuntimeError`
             // (PEP 479); leaving a `yield from` delegate, it ends the delegation instead.
-            if error.is_stop_iteration() {
+            let is_stop_iter = error.is_stop_iteration()
+                || matches!(
+                    exc_value,
+                    Value::Ref(id) if matches!(
+                        this.heap.get(*id),
+                        HeapData::Exception(e)
+                            if e.class().borrow().is_subclass_of(TypeRef::Native(Type::StopIteration), this.heap)
+                    )
+                );
+            if is_stop_iter {
                 let role = &this.current_frame.generator;
                 let kind = if role.is_generator() {
                     Some("generator")
@@ -685,21 +723,7 @@ impl VM<'_> {
                     if let Value::Ref(id) = exc_val {
                         let id = *id;
                         match vm_ref.exception_to_simple_exception(id) {
-                            Ok(Some(mut simple)) => {
-                                if let HeapData::Exception(e) = vm_ref.heap.get(id)
-                                    && let OwnedTypeRef::Class(cid) = e.class
-                                    && class_dunder(cid, "__str__", vm_ref).is_some()
-                                {
-                                    match format_custom_exc_str(id, vm_ref) {
-                                        Ok(arg) => simple.arg = arg,
-                                        Err(err) => {
-                                            drop(exc_guard);
-                                            return ExceptionHandlingResult::Unhandled(err);
-                                        }
-                                    }
-                                }
-                                exc_raise.exc = simple;
-                            }
+                            Ok(Some(simple)) => exc_raise.exc = simple,
                             Ok(None) => {}
                             Err(terminal) => {
                                 drop(exc_guard);

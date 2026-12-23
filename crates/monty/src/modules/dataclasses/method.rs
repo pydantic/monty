@@ -20,13 +20,13 @@ use crate::{
     args::{ArgValues, KwargsValues},
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, PyException, RunError, RunResult, SimpleException},
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::{Interns, StaticStrings, StringId},
     string_builder::StringBuilder,
     types::{
-        LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
+        Instance, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
         host_class::write_dataclass_repr,
         instance::{class_dunder, class_name, instance_attr, instance_class},
         key_hash::plain_hash,
@@ -360,7 +360,15 @@ fn field_names(method_id: HeapId, vm: &VM<'_>) -> Vec<StringId> {
 /// The instance `self` names, or the `TypeError` Monty raises for any other `self`.
 fn require_instance(this: &Value, qualname: &str, vm: &VM<'_>) -> RunResult<HeapId> {
     match this {
-        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Instance(_)) => Ok(*id),
+        Value::Ref(id)
+            if matches!(vm.heap.get(*id), HeapData::Instance(_))
+                || matches!(
+                    vm.heap.get(*id),
+                    HeapData::Exception(exc) if matches!(exc.class(), OwnedTypeRef::Class(_))
+                ) =>
+        {
+            Ok(*id)
+        }
         _ => Err(ExcType::type_error(format!(
             "{qualname}() requires a class instance as self, not '{}'",
             this.py_type_name(vm)
@@ -547,22 +555,24 @@ fn store_fields(
     frozen: bool,
     vm: &mut VM<'_>,
 ) -> RunResult<()> {
+    enum Target<'h> {
+        Instance(HeapObjectRead<'h, Instance>),
+        Exception(HeapObjectRead<'h, PyException>),
+    }
+
     defer_drop_mut!(values, vm);
-    let (instance, exception) = match vm.heap.read(instance_id) {
-        HeapReadOutput::Instance(inst) => (Some(inst), None),
-        HeapReadOutput::Exception(exc) => (None, Some(exc)),
+    let target = match vm.heap.read(instance_id) {
+        HeapReadOutput::Instance(inst) => Target::Instance(inst),
+        HeapReadOutput::Exception(exc) => Target::Exception(exc),
         _ => unreachable!("init_instance runs on an instance or exception"),
     };
     for i in 0..values.len() {
-        let name = Value::InternString(names[i]);
-        let class_id = if let Some(inst) = &instance {
-            Some(inst.get(vm.heap).class())
-        } else if let Some(exc) = &exception
-            && let OwnedTypeRef::Class(cid) = exc.get(vm.heap).class()
-        {
-            Some(cid)
-        } else {
-            None
+        let class_id = match &target {
+            Target::Instance(inst) => Some(inst.get(vm.heap).class()),
+            Target::Exception(exc) => match exc.get(vm.heap).class() {
+                OwnedTypeRef::Class(cid) => Some(cid),
+                OwnedTypeRef::Native(_) => None,
+            },
         };
         if let Some(class_id) = class_id
             && let Some(member) = descriptor::data_member(class_id, vm.interns.get_str(names[i]), vm)
@@ -577,21 +587,23 @@ fn store_fields(
             continue;
         }
         let value = mem::replace(&mut values[i], Value::None);
-        if let Some(inst) = &instance {
-            let replaced = if frozen {
-                inst.set_attr_unchecked(name, value, vm)?
-            } else {
-                inst.set_attr(name, value, vm)?
-            };
-            replaced.drop_with(vm);
-        } else {
-            let exc = exception.as_ref().expect("checked above");
-            name.drop_with(vm);
-            let name_str = vm.interns.get_str(names[i]);
-            if frozen {
-                exc.set_attr_unchecked(name_str, value, vm)?;
-            } else {
-                exc.set_attr_by_str(name_str, value, vm)?;
+        match &target {
+            Target::Instance(inst) => {
+                let name = Value::InternString(names[i]);
+                let replaced = if frozen {
+                    inst.set_attr_unchecked(name, value, vm)?
+                } else {
+                    inst.set_attr(name, value, vm)?
+                };
+                replaced.drop_with(vm);
+            }
+            Target::Exception(exc) => {
+                let name_str = vm.interns.get_str(names[i]);
+                if frozen {
+                    exc.set_attr_unchecked(name_str, value, vm)?;
+                } else {
+                    exc.set_attr_by_str(name_str, value, vm)?;
+                }
             }
         }
     }
@@ -719,7 +731,12 @@ pub(crate) fn dataclass_eq(
         return Ok(Some(true));
     }
     let class_id = instance_class(self_id, vm);
-    if !matches!(vm.heap.get(other_id), HeapData::Instance(inst) if inst.class() == class_id) {
+    let other_matches = match vm.heap.get(other_id) {
+        HeapData::Instance(inst) => inst.class() == class_id,
+        HeapData::Exception(exc) => matches!(exc.class(), OwnedTypeRef::Class(cid) if cid == class_id),
+        _ => false,
+    };
+    if !other_matches {
         return Ok(None);
     }
     // Charge a recursion level: two distinct cyclic dataclasses (`a.x = a;

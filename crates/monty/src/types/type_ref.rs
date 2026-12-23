@@ -149,10 +149,13 @@ impl TypeRef {
     /// The nearest native exception type in this type's MRO, if any.
     #[must_use]
     pub(crate) fn nearest_exc_type(self, heap: &Heap) -> Option<ExcType> {
-        self.mro(heap).find_map(|t| match t {
+        match self {
             Self::Native(ty) => ty.exc_type(),
-            Self::Class(_) => None,
-        })
+            Self::Class(id) => match heap.get(id) {
+                HeapData::Class(class) => class.nearest_exc_type(),
+                _ => None,
+            },
+        }
     }
 
     /// This type then its ancestors, in method resolution order, ending at `object`.

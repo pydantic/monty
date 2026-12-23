@@ -1640,4 +1640,179 @@ except TypeError as non_cls_err:
     assert "__class__ must be set to a class, not 'int' object" == str(non_cls_err)
 
 
+# === Review fixes: layout, dataclass, dunder, MRO, delattr, super, raise-from ===
+for bad_bases in [(type, Exception), (Exception, type), (type, OSError)]:
+    try:
+        type('HybridBad', bad_bases, {})
+        assert False, 'expected layout conflict for metaclass + exception'
+    except TypeError as hybrid_err:
+        assert str(hybrid_err) == 'multiple bases have instance lay-out conflict'
+
+
+@dataclass(frozen=True)
+class FrozenDcEqErr(Exception):
+    code: int
+    msg: str
+
+
+from dataclasses import is_dataclass
+
+fd1 = FrozenDcEqErr(404, 'not found')
+fd2 = FrozenDcEqErr(404, 'not found')
+fd3 = FrozenDcEqErr(500, 'err')
+assert fd1 == fd2
+assert fd1 != fd3
+assert is_dataclass(fd1) is True
+assert hash(fd1) == hash(fd2)
+assert FrozenDcEqErr.__repr__(fd1) == "FrozenDcEqErr(code=404, msg='not found')"
+assert FrozenDcEqErr.__eq__(fd1, fd2) is True
+
+# Exceptions are hashable by default, and custom __eq__ / __hash__ work
+assert isinstance(hash(ValueError('a')), int)
+assert isinstance(hash(BareErr('a')), int)
+
+
+class EqErr(Exception):
+    def __init__(self, x):
+        self.x = x
+
+    def __eq__(self, other):
+        return isinstance(other, EqErr) and self.x == other.x
+
+
+assert EqErr(1) == EqErr(1)
+assert EqErr(1) != EqErr(2)
+
+# e.__init__ / e.__new__ resolve to BaseException, not object
+init_exc = BareErr('first')
+init_exc.__init__('second', 2)
+assert init_exc.args == ('second', 2)
+new_exc = init_exc.__new__(BareErr, 'third')
+assert isinstance(new_exc, BareErr) and new_exc.args == ('third',)
+
+
+# Exception before Mixin in MRO: BaseException beats Mixin
+class LateMixin:
+    def __init__(self, x):
+        self.from_mixin = x
+
+    def __new__(cls, *args):
+        return 'FROM_MIXIN'
+
+
+class ExcBeforeMixin(Exception, LateMixin):
+    pass
+
+
+ebm = ExcBeforeMixin('a', 'b')
+assert isinstance(ebm, ExcBeforeMixin) and ebm.args == ('a', 'b')
+
+
+# Multi-base native exception behavior (PEP 479, .value, kwargs, KeyError quoting)
+class ValStop(ValueError, StopIteration):
+    pass
+
+
+def gen_val_stop():
+    if False:
+        yield 1
+    raise ValStop(42)
+
+
+try:
+    next(gen_val_stop())
+    assert False, 'expected PEP 479 RuntimeError'
+except RuntimeError as pep479_err:
+    assert 'raised StopIteration' in str(pep479_err)
+
+assert ValStop(42).value == 42
+
+
+class ValAttr(ValueError, AttributeError):
+    pass
+
+
+va = ValAttr('bad', name='foo', obj=123)
+assert va.name == 'foo' and va.obj == 123
+
+
+class ValKey(ValueError, KeyError):
+    pass
+
+
+assert str(ValKey('k')) == "'k'"
+
+# raise exc from cause order and non-exception __new__ validation
+cause_called = []
+
+
+class TrackCause(Exception):
+    def __init__(self):
+        cause_called.append(True)
+
+
+try:
+    raise 123 from TrackCause  # pyright: ignore[reportGeneralTypeIssues]
+    assert False, 'expected TypeError'
+except TypeError:
+    assert cause_called == []
+
+
+class NoneReturningNew(Exception):
+    def __new__(cls):
+        return None
+
+
+try:
+    raise ValueError('x') from NoneReturningNew
+    assert False, 'expected TypeError for non-exception __new__'
+except TypeError as bad_new_err:
+    assert 'should have returned an instance of BaseException' in str(bad_new_err)
+
+
+# @classmethod __str__, @property args, super().__str__/repr, delattr, __qualname__
+class ClsMethodStrErr(Exception):
+    @classmethod
+    def __str__(cls):
+        return f'cls:{cls.__name__}'
+
+
+assert str(ClsMethodStrErr('x')) == 'cls:ClsMethodStrErr'
+
+
+class SuperFmtErr(ValueError):
+    def __str__(self):
+        return f'[wrap] {super().__str__()}'
+
+    def __repr__(self):
+        return f'Wrap({super().__repr__()})'
+
+
+sfe = SuperFmtErr('hi')
+assert str(sfe) == '[wrap] hi'
+assert repr(sfe) == "Wrap(SuperFmtErr('hi'))"
+
+sfe.temp = 123
+assert sfe.temp == 123
+del sfe.temp
+assert not hasattr(sfe, 'temp')
+
+nat_del = ValueError('n')
+nat_del.temp = 456
+del nat_del.temp
+assert not hasattr(nat_del, 'temp')
+
+try:
+    del sfe.args
+    assert False, 'expected TypeError for del e.args'
+except TypeError:
+    pass
+
+try:
+    _ = BareErr('q').__qualname__  # pyright: ignore[reportAttributeAccessIssue]
+    assert False, 'expected AttributeError for instance.__qualname__'
+except AttributeError:
+    pass
+
+
 print('success')

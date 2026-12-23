@@ -166,12 +166,19 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
         Some(ty @ TypeRef::Class(id)) if matches!(vm.heap.get(id), HeapData::Class(_)) && !ty.is_metaclass(vm.heap) => {
             if ty.nearest_exc_type(vm.heap).is_some() {
                 let name = ty.dunder_name(vm.heap, vm.interns);
-                let base = ty
-                    .mro(vm.heap)
-                    .find(|ancestor| match ancestor {
-                        TypeRef::Class(anc_id) => !class_defines(*anc_id, "__new__", vm),
+                let mut allocator = None;
+                for (index, ancestor) in ty.mro(vm.heap).enumerate() {
+                    vm.heap.tracker().check_time_every(index)?;
+                    let found = match ancestor {
+                        TypeRef::Class(anc_id) => !class_defines(anc_id, "__new__", vm),
                         TypeRef::Native(_) => true,
-                    })
+                    };
+                    if found {
+                        allocator = Some(ancestor);
+                        break;
+                    }
+                }
+                let base = allocator
                     .unwrap_or(TypeRef::Native(Type::BaseException))
                     .dunder_name(vm.heap, vm.interns);
                 return Err(ExcType::type_error_unsafe_object_new(&name, &base));
