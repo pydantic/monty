@@ -757,9 +757,9 @@ fn literal_hash(args: &Value, vm: &mut VM<'_>) -> RunResult<Option<HashValue>> {
 }
 
 /// `Callable[[a, b], r]` stores `(a, b, r)`, as CPython's `_CallableGenericAlias`
-/// does: a parameter list flattens, while `...` and a single bare parameter
-/// stand alone. Takes ownership of the `(params, result)` pair; the copy of
-/// the list is preflighted like any container copy.
+/// does: a parameter list or tuple flattens, while `...` and a single bare
+/// parameter stand alone. Takes ownership of the `(params, result)` pair; the
+/// copy of the parameters is preflighted like any container copy.
 fn callable_params(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     defer_drop!(key, vm);
     let Some(pair) = key.read_as::<Tuple>(vm.heap) else {
@@ -773,6 +773,8 @@ fn callable_params(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
             .tracker()
             .check_allocation(items.len().saturating_mul(VALUE_SIZE))?;
         items.cloned(vm.heap).collect::<TupleVec>()
+    } else if params.read_as::<Tuple>(vm.heap).is_some() {
+        tuple_items(params, vm)?
     } else {
         smallvec![params.clone_with_heap(vm)]
     };
