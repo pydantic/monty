@@ -7,9 +7,8 @@
 //! (literal choices, dataclass defaults, class objects) are reference-counted
 //! and cycle-collected with it, and the whole arena persists in dumps.
 
-use std::{cell::RefCell, rc::Rc, slice};
+use std::{slice, sync::Arc};
 
-use ahash::AHashMap;
 use monty_types::{ResourceError, ResourceTracker};
 use serde::{Deserialize, Serialize};
 
@@ -76,7 +75,7 @@ pub(crate) struct LiteralValidator {
     /// The choices in declaration order; OWNED references.
     pub(crate) choices: Vec<Value>,
     /// `'a' or 'b'`: the `expected` context of a `literal_error`.
-    pub(crate) expected: Rc<String>,
+    pub(crate) expected: Arc<String>,
     /// `literal['a','b']`: the validator's name.
     pub(crate) name: String,
 }
@@ -128,8 +127,6 @@ pub(crate) struct NamedTupleValidator {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Arena {
     validators: Vec<Validator>,
-    #[serde(skip)]
-    union_member_names: RefCell<AHashMap<ValidatorId, Rc<String>>>,
 }
 
 impl Arena {
@@ -171,18 +168,6 @@ impl Arena {
         let mut out = StringBuilder::new(tracker);
         self.write_name(id, 1, &mut out)?;
         out.finish_raw()
-    }
-
-    /// Lazily shares each union location label across failed inputs.
-    pub(crate) fn union_member_name(&self, id: ValidatorId, tracker: &ResourceTracker) -> RunResult<Rc<String>> {
-        let mut names = self.union_member_names.borrow_mut();
-        if let Some(name) = names.get(&id) {
-            Ok(Rc::clone(name))
-        } else {
-            let name = Rc::new(self.name(id, tracker)?);
-            names.insert(id, Rc::clone(&name));
-            Ok(name)
-        }
     }
 
     /// Writes nested names without allocating a temporary string for each member.
@@ -272,7 +257,6 @@ impl Arena {
                 .iter()
                 .map(|validator| validator.clone_with_heap(vm))
                 .collect(),
-            union_member_names: RefCell::default(),
         })
     }
 }
