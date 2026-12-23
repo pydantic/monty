@@ -197,8 +197,8 @@ Constructor: `timedelta(days=0, seconds=0, microseconds=0, milliseconds=0, minut
 Attributes: `days`, `seconds`, `microseconds`.
 Methods: `total_seconds`.
 
-A non-int component raises `TypeError: '{type}' object cannot be interpreted as an integer`; CPython names the offending
-component instead
+A component that is not an int or a float raises `TypeError: '{type}' object cannot be interpreted as an integer`;
+CPython names the offending component instead
 (`unsupported type for timedelta days component: str`).
 
 Arithmetic (`+`, `-`, `*`, `/`, `//`, `%`, `divmod`, comparisons) works
