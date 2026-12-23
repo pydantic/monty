@@ -12,8 +12,8 @@ use std::{
 use monty_macros::pyattrs;
 use monty_numpy::{
     Array, ArrayBuilder, ArrayView, BinaryOp, Budget, CompareOp, DType, Dims, FormatStyle, IndexItem, Layout, MAX_DIMS,
-    NdError, Operand, Reduce, Scalar, Storage, UnaryOp, all, any, arg_extremum, argsort, assign, assign_where, binary,
-    binary_in_place, compare, cumulative, dot, fill_diagonal, filter, format_array, max, mean, merge_axes, min,
+    NdError, Operand, Reduce, Scalar, Storage, UnaryOp, all, any, arange, arg_extremum, argsort, assign, assign_where,
+    binary, binary_in_place, compare, cumulative, dot, fill_diagonal, filter, format_array, max, mean, merge_axes, min,
     nonzero, prod, put, put_points, reduce, round, sort, sum, take, take_points, trace, unary, variance,
 };
 use smallvec::SmallVec;
@@ -35,7 +35,7 @@ use crate::{
     py_attrs::PyAttrs,
     string_builder::StringBuilder,
     types::{
-        LazyHeapSet, List, PyTrait, Slice, Tuple, Type, TypeRef, iter::SequenceIterator, native::Constructor,
+        LazyHeapSet, List, PyTrait, Range, Slice, Tuple, Type, TypeRef, iter::SequenceIterator, native::Constructor,
         sequence::SequenceItems, str::PyStr,
     },
     value::{VALUE_SIZE, Value},
@@ -254,7 +254,7 @@ impl<'a> Coerced<'a> {
             Ok(Some(Self::Scalar(scalar)))
         } else if let Some(array) = value.get_as::<NdArray>(vm.heap) {
             Ok(Some(Self::Borrowed(array.view(vm.heap))))
-        } else if SequenceItems::from_value(value, vm.heap).is_some() {
+        } else if is_sequence(value, vm) {
             let array = array_from_value(value, None, vm)?;
             Ok(Some(Self::Owned(array)))
         } else {
@@ -317,6 +317,11 @@ impl<'a> ArrayArg<'a> {
     }
 }
 
+/// Whether `value` is a list, a tuple or a range: what an operator converts to an array.
+fn is_sequence(value: &Value, vm: &VM<'_>) -> bool {
+    SequenceItems::from_value(value, vm.heap).is_some() || value.get_as::<Range>(vm.heap).is_some()
+}
+
 /// `value` as an array object: itself when it is one, otherwise a new array built from it.
 pub(crate) fn as_array(value: &Value, vm: &VM<'_>) -> RunResult<Value> {
     if value.get_as::<NdArray>(vm.heap).is_some() {
@@ -333,6 +338,16 @@ pub(crate) fn array_from_value(value: &Value, dtype: Option<DType>, vm: &VM<'_>)
         let view = existing.view(vm.heap);
         return view.cast(dtype.unwrap_or(view.dtype()), budget).map_err(&raise);
     }
+    if let Some(range) = value.get_as::<Range>(vm.heap) {
+        let (start, stop, step) = (
+            Scalar::Int(range.start),
+            Scalar::Int(range.stop),
+            Scalar::Int(range.step),
+        );
+        // An empty range is an empty sequence, which NumPy makes a float array.
+        let dtype = dtype.or(range.is_empty().then_some(DType::Float64));
+        return arange(start, stop, step, dtype, budget).map_err(&raise);
+    }
     let mut shape = Dims::new();
     discover_shape(value, &mut shape, vm)?;
     let mut builder = ArrayBuilder::default();
@@ -344,7 +359,13 @@ pub(crate) fn array_from_value(value: &Value, dtype: Option<DType>, vm: &VM<'_>)
 fn discover_shape(value: &Value, shape: &mut Dims, vm: &VM<'_>) -> RunResult<()> {
     if let Some(array) = value.get_as::<NdArray>(vm.heap) {
         shape.extend_from_slice(array.layout().shape());
-        Ok(())
+        if shape.len() > MAX_DIMS {
+            Err(ExcType::value_error(format_args!(
+                "setting an array element with a sequence. The requested array would exceed the maximum number of dimension of {MAX_DIMS}."
+            )))
+        } else {
+            Ok(())
+        }
     } else if let Some(items) = SequenceItems::from_value(value, vm.heap) {
         if shape.len() == MAX_DIMS {
             return Err(ExcType::value_error("too many dimensions 'array'"));
@@ -719,6 +740,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NdArray> {
     }
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
+        check_index_arrays(key, vm)?;
         let array = self.get(vm.heap);
         if let Value::Int(index) = key
             && let Some(position) = array.layout().element(*index).map_err(nd_error)?
@@ -780,6 +802,25 @@ fn is_array_key(key: &Value, vm: &VM<'_>) -> bool {
     key.get_as::<NdArray>(vm.heap).is_some() || key.get_as::<List>(vm.heap).is_some()
 }
 
+/// Refuses a float array as an index, alone or in a tuple; an empty list is one the engine lets through.
+fn check_index_arrays(key: &Value, vm: &VM<'_>) -> RunResult<()> {
+    let float = |item: &Value| {
+        item.get_as::<NdArray>(vm.heap)
+            .is_some_and(|array| array.view(vm.heap).dtype() == DType::Float64)
+    };
+    let found = match key.get_as::<Tuple>(vm.heap) {
+        Some(tuple) => tuple.as_slice().iter().any(float),
+        None => float(key),
+    };
+    if found {
+        Err(ExcType::index_error(
+            "arrays used as indices must be of integer (or boolean) type",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// A tuple key holding index arrays, as in `a[rows, columns]` and `a[:, columns]`.
 struct PointKey {
     /// The key to apply first: the tuple with a whole slice in place of each array.
@@ -799,7 +840,8 @@ impl PointKey {
             return Ok(None);
         };
         let items = tuple.as_slice();
-        if !items.iter().any(|item| is_array_key(item, vm)) {
+        let is_array = |item: &Value| is_array_key(item, vm) || item.get_as::<Tuple>(vm.heap).is_some();
+        if !items.iter().any(is_array) {
             return Ok(None);
         }
         let whole = IndexItem::Slice {
@@ -815,7 +857,7 @@ impl PointKey {
         };
         let (mut after, mut ellipsis, mut numbers) = (0, false, SmallVec::<[usize; 4]>::new());
         for (at, item) in items.iter().enumerate() {
-            let item = if is_array_key(item, vm) {
+            let item = if is_array(item) {
                 key.arrays.push(at);
                 numbers.push(at);
                 whole
@@ -897,6 +939,7 @@ fn index_item(value: &Value, vm: &VM<'_>) -> RunResult<IndexItem> {
 
 /// `a[key] = value`: writes into the elements `a` shares with its base and its views.
 fn set_item<'h>(this: &HeapObjectRead<'h, NdArray>, key: &Value, value: &Value, vm: &mut VM<'h>) -> RunResult<()> {
+    check_index_arrays(key, vm)?;
     check_storable(this, value, vm)?;
     let owner = this.owner(vm);
     // One number into one element of a 1-D array is the body of a loop over indices.
@@ -1025,7 +1068,7 @@ impl Detached {
             } else {
                 Ok(Some(Self::InPlace))
             }
-        } else if SequenceItems::from_value(value, vm.heap).is_some() {
+        } else if is_sequence(value, vm) {
             let array = array_from_value(value, None, vm)?;
             Ok(Some(Self::Copied(array)))
         } else {
@@ -1963,10 +2006,11 @@ fn reshape_to<'h>(
     let mut dims = Dims::new();
     for (axis, item) in requested.enumerate() {
         match item {
-            Some(-1) if inferred.is_none() => inferred = Some(axis),
-            Some(-1) => return Err(ExcType::value_error("can only specify one unknown dimension")),
+            // NumPy reads any negative dimension as the unknown one.
+            Some(..0) if inferred.is_none() => inferred = Some(axis),
+            Some(..0) => return Err(ExcType::value_error("can only specify one unknown dimension")),
             Some(dim) => {
-                let dim = usize::try_from(dim).map_err(|_| ExcType::value_error("negative dimensions not allowed"))?;
+                let dim = usize::try_from(dim).unwrap_or_default();
                 known = known.saturating_mul(dim);
                 dims.push(dim);
                 continue;

@@ -309,3 +309,36 @@ except OverflowError as exc:
     else:
         assert str(exc) == 'Python int too large to convert to C long'
 assert np.int64(2**62) == 2**62
+
+# === no route to more than 64 dimensions ===
+many = np.zeros((1,) * 64)
+try:
+    np.broadcast_to(np.zeros(1), (1,) * 65)
+    assert False, 'expected a dimension error'
+except ValueError as exc:
+    assert str(exc) == 'maximum supported dimension for an ndarray is currently 64, found 65'
+try:
+    many[np.zeros((1, 1), dtype=int)]
+    assert False, 'expected a dimension error'
+except IndexError as exc:
+    assert str(exc) == 'number of dimensions must be within [0, 64], indexing result would have 65'
+try:
+    np.array([many])
+    assert False, 'expected a dimension error'
+except ValueError as exc:
+    assert (
+        str(exc)
+        == 'setting an array element with a sequence. The requested array would exceed the maximum number of dimension of 64.'
+    )
+assert many[np.zeros(1, dtype=int)].ndim == 64
+
+# === a range is array-like ===
+assert np.array(range(3)).tolist() == [0, 1, 2]
+assert np.array(range(5, 0, -2), dtype=float).tolist() == [5.0, 3.0, 1.0]
+assert np.asarray(range(0)).dtype == np.float64
+assert (np.arange(3) == range(3)).tolist() == [True, True, True]
+assert (np.arange(3) + range(3)).tolist() == [0, 2, 4]
+assert np.sum(range(4)) == 6
+filled = np.zeros(3, dtype=int)
+filled[:] = range(3)
+assert filled.tolist() == [0, 1, 2]

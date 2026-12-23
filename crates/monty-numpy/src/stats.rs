@@ -287,8 +287,9 @@ pub fn interp(x: ArrayView<'_>, xp: ArrayView<'_>, fp: ArrayView<'_>, budget: Bu
         } else if x < points[0] {
             values[0]
         } else {
-            let below = points.partition_point(|point| *point <= x) - 1;
-            if points[below] == x {
+            // Points that are not increasing, or `nan`, can put the search anywhere: keep it inside.
+            let below = points.partition_point(|point| *point <= x).clamp(1, last.max(1)) - 1;
+            if last == 0 || points[below] == x {
                 values[below]
             } else {
                 let slope = (values[below + 1] - values[below]) / (points[below + 1] - points[below]);

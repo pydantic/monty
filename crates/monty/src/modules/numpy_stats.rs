@@ -275,6 +275,12 @@ pub(crate) fn searched(view: ArrayView<'_>, v: &Value, side: &Value, vm: &VM<'_>
         None if matches!(side, Value::None) => false,
         Some("left") => false,
         Some("right") => true,
+        None => {
+            return Err(ExcType::type_error(format_args!(
+                "search side must be str, not {}",
+                side.py_type_name(vm)
+            )));
+        }
         other => {
             return Err(ExcType::value_error(format_args!(
                 "search side must be 'left' or 'right' (got '{}')",

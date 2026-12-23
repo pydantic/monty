@@ -88,13 +88,7 @@ impl Layout {
         let rest = self.ndim() - axis;
         keep(&mut shape, &mut strides, &mut axis, rest);
         if shape.len() > MAX_DIMS {
-            return Err(NdError::Index(
-                format!(
-                    "number of dimensions must be within [0, {MAX_DIMS}], indexing result would have {}",
-                    shape.len()
-                )
-                .into(),
-            ));
+            return Err(too_many_axes(shape.len()));
         }
         let empty = shape.contains(&0);
         Ok(Self::from_parts(
@@ -115,6 +109,13 @@ impl Layout {
             (self.offset().cast_signed() + position.cast_signed() * self.stride(0)).cast_unsigned(),
         ))
     }
+}
+
+/// NumPy's error for an index whose result would have `ndim` axes, more than [`MAX_DIMS`].
+fn too_many_axes(ndim: usize) -> NdError {
+    NdError::index(format!(
+        "number of dimensions must be within [0, {MAX_DIMS}], indexing result would have {ndim}"
+    ))
 }
 
 /// Resolves a possibly negative index against an axis of `len`.
@@ -171,6 +172,10 @@ pub(crate) fn take_at(
     leading: &[usize],
     budget: Budget<'_>,
 ) -> NdResult<Array> {
+    let ndim = leading.len() + view.shape().len().saturating_sub(1);
+    if ndim > MAX_DIMS {
+        return Err(too_many_axes(ndim));
+    }
     let storage = match view.dtype() {
         DType::Bool => gather::<u8>(view, positions, budget)?,
         DType::Int64 => gather::<i64>(view, positions, budget)?,

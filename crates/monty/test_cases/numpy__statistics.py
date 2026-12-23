@@ -350,3 +350,10 @@ try:
     assert False, 'expected the smallest absolute value of no elements to fail'
 except ValueError as exc:
     assert str(exc) == 'zero-size array to reduction operation minimum which has no identity'
+
+# === searchsorted with a side that is not a string ===
+try:
+    np.searchsorted([1, 2], 1, side=9.0)
+    assert False, 'expected a float side to fail'
+except TypeError as exc:
+    assert str(exc) == 'search side must be str, not float'

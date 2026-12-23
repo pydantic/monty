@@ -57,6 +57,11 @@ fn edge_case_arguments_fail_cleanly() {
         "np.zeros((2**32, 2**31 - 1, 0))[[2**31], [2**30]].shape",
         "np.count_nonzero(a, None, True)",
         "np.median(a, None, True)",
+        "np.interp(2.0, [np.nan, 1, 3], [0.0, 10.0, -6.0])",
+        "np.interp(0.5, [np.nan], [4.0])",
+        "np.interp(2.0, [3, 1, 2.5], [0.0, 10.0, -6.0])",
+        "repr(np.broadcast_to(np.zeros(1), (1,) * 200000))",
+        "np.array([np.zeros((1,) * 64)[np.zeros(1, dtype=int)]]).ndim",
     ]), @"
     np.pad(a, ()) -> ValueError: pad_width must have one pair of widths for each axis
     np.pad(a, [[]]) -> ValueError: pad_width must have one pair of widths for each axis
@@ -71,6 +76,11 @@ fn edge_case_arguments_fail_cleanly() {
     np.zeros((2**32, 2**31 - 1, 0))[[2**31], [2**30]].shape -> (1, 0)
     np.count_nonzero(a, None, True) -> TypeError: count_nonzero() takes from 1 to 2 positional arguments but 3 were given
     np.median(a, None, True) -> TypeError: median() takes from 1 to 2 positional arguments but 3 were given
+    np.interp(2.0, [np.nan, 1, 3], [0.0, 10.0, -6.0]) -> 2.0
+    np.interp(0.5, [np.nan], [4.0]) -> 4.0
+    np.interp(2.0, [3, 1, 2.5], [0.0, 10.0, -6.0]) -> 0.0
+    repr(np.broadcast_to(np.zeros(1), (1,) * 200000)) -> ValueError: maximum supported dimension for an ndarray is currently 64, found 200000
+    np.array([np.zeros((1,) * 64)[np.zeros(1, dtype=int)]]).ndim -> ValueError: setting an array element with a sequence. The requested array would exceed the maximum number of dimension of 64.
     ");
 }
 

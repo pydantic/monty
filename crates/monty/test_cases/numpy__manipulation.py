@@ -675,3 +675,12 @@ for remove in [np.delete, np.take]:
         assert False, 'expected an index out of range to fail'
     except IndexError as exc:
         assert str(exc) == 'index 10 is out of bounds for axis 1 with size 3'
+
+# === any negative dimension is the unknown one ===
+assert np.arange(6).reshape(2, -2).shape == (2, 3)
+assert np.arange(6).reshape(-5).shape == (6,)
+try:
+    np.arange(6).reshape(-2, -3)
+    assert False, 'expected two unknown dimensions to fail'
+except ValueError as exc:
+    assert str(exc) == 'can only specify one unknown dimension'

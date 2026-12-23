@@ -53,10 +53,7 @@ impl Layout {
     /// The number of elements `shape` holds, rejecting too many axes and a product that overflows.
     pub fn checked_size(shape: &[usize]) -> NdResult<usize> {
         if shape.len() > MAX_DIMS {
-            return Err(NdError::value(format!(
-                "maximum supported dimension for an ndarray is currently {MAX_DIMS}, found {}",
-                shape.len()
-            )));
+            return Err(too_many_dims(shape.len()));
         }
         shape
             .iter()
@@ -164,6 +161,9 @@ impl Layout {
 
     /// This layout stretched to `shape` by NumPy's broadcasting rules.
     pub fn broadcast_to(&self, shape: &[usize]) -> NdResult<Self> {
+        if shape.len() > MAX_DIMS {
+            return Err(too_many_dims(shape.len()));
+        }
         let extra = shape
             .len()
             .checked_sub(self.ndim())
@@ -318,6 +318,13 @@ impl Layout {
     pub(crate) fn strides(&self) -> &[isize] {
         &self.strides
     }
+}
+
+/// NumPy's error for a shape with `ndim` axes, which is more than [`MAX_DIMS`].
+fn too_many_dims(ndim: usize) -> NdError {
+    NdError::value(format!(
+        "maximum supported dimension for an ndarray is currently {MAX_DIMS}, found {ndim}"
+    ))
 }
 
 /// The shape two operands broadcast to.

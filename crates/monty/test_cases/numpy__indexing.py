@@ -342,3 +342,25 @@ try:
     assert False, 'expected a column out of range to fail'
 except IndexError as exc:
     assert str(exc) == f'index 5 is out of bounds for axis 1 with size {pg.shape[1]}'
+
+# === a float array is no index, even an empty one ===
+for key in [np.array([]), (slice(None), np.array([]))]:
+    try:
+        np.zeros((2, 3))[key]
+        assert False, 'expected a float index array to fail'
+    except IndexError as exc:
+        assert str(exc) == 'arrays used as indices must be of integer (or boolean) type'
+try:
+    np.zeros(3)[np.array([])] = 1
+    assert False, 'expected a float index array to fail'
+except IndexError as exc:
+    assert str(exc) == 'arrays used as indices must be of integer (or boolean) type'
+assert np.zeros(3)[[]].tolist() == []
+
+# === tuples as index arrays inside a tuple ===
+grid = np.arange(6).reshape(2, 3)
+assert grid[(0, 1), (1, 2)].tolist() == [1, 5]
+assert grid[[0, 1], (1, 2)].tolist() == [1, 5]
+assert grid[:, (1, 2)].tolist() == [[1, 2], [4, 5]]
+grid[(0, 1), (1, 2)] += 10
+assert grid.tolist() == [[0, 11, 2], [3, 4, 15]]

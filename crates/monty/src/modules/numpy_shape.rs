@@ -1,8 +1,9 @@
 //! The `numpy` functions that rearrange, join and split arrays.
 
 use monty_numpy::{
-    Array, ArrayView, BinaryOp, DType, Dims, IndexItem, Layout, NdResult, Operand, Scalar, binary, concatenate, cross,
-    delete, diag, diff, linspace, meshgrid, outer, pad, repeat, roll, take_along, tile, trace, triangle,
+    Array, ArrayView, BinaryOp, DType, Dims, IndexItem, Layout, MAX_DIMS, NdResult, Operand, Scalar, binary,
+    concatenate, cross, delete, diag, diff, linspace, meshgrid, outer, pad, repeat, roll, take_along, tile, trace,
+    triangle,
 };
 use smallvec::SmallVec;
 
@@ -603,7 +604,10 @@ pub(super) fn call_broadcast_to(vm: &mut VM<'_>, args: ArgValues) -> RunResult<V
     let shape = shape_from_value(shape, vm)?;
     let array = ArrayArg::new(array, vm)?;
     let view = array.view();
-    let layout = view.layout().broadcast_to(&shape).map_err(|_| {
+    let layout = view.layout().broadcast_to(&shape).map_err(|error| {
+        if shape.len() > MAX_DIMS {
+            return nd_error(error);
+        }
         ExcType::value_error(format_args!(
             "operands could not be broadcast together with remapped shapes [original->remapped]: {}  and requested shape {}",
             view.layout().compact_shape(),

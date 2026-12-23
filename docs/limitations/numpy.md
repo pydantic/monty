@@ -88,7 +88,7 @@ Returned to the host, a generator arrives as its `repr()` string (see [host-valu
 - **Rounding integers to a negative number of decimals** (`np.round(ints, -1)`) and **`np.square` of a `bool` array**
     raise `NotImplementedError`.
 - **`out=` and `where=`** on the elementwise functions, and every other ufunc feature (`np.add.reduce`, `np.add.at`).
-- **Index arrays inside a tuple must have one dimension**: a list, an int array or a boolean mask over its axis.
+- **Index arrays inside a tuple must have one dimension**: a list, a tuple, an int array or a boolean mask over its axis.
     `np.newaxis` beside one, and an int or another index array separated from it by a slice (`a[0, :, [1, 2]]`),
     raise `NotImplementedError`, as do assignment through an index array with more than one dimension and
     indexing with a `bool` scalar.
@@ -142,6 +142,10 @@ Returned to the host, a generator arrives as its `repr()` string (see [host-valu
 - **Some argument errors are worded differently**: `np.zeros(2.5)` raises
     `TypeError: 'float' object cannot be interpreted as an integer`, `np.arange('a')` reports unsupported operand
     types, and `a.fill('x')` raises `ValueError: setting an array element with a sequence.`
+- **When a call is wrong in two ways, the error reported can be the other one**: `q += np.linspace(0, 1, 5)` on six
+    ints raises the broadcast `ValueError`, where NumPy raises the casting `TypeError` first.
+- **`nan` among the bins or sample points**: `np.digitize` raises `ValueError` for bins holding a `nan`, which
+    NumPy accepts, and `np.histogram` and `np.interp` return other values than NumPy for them.
 - **An index array out of range inside a tuple names its axis among those the ints before it leave**:
     `a[0, [9]]` reports axis 0, where NumPy reports axis 1.
 - **`np.round` of a `bool` array returns it unchanged**; NumPy returns `float16`.
