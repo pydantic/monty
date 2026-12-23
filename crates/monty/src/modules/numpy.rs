@@ -23,8 +23,8 @@ use crate::{
     types::{
         Module, PyTrait, Tuple, Type,
         ndarray::{
-            ArrayArg, Coerced, NdArray, PyNdArrayImpl, array_from_value, as_array, axis_index, budget, dot_values,
-            dtype_from_value, nd_error, nonzero_tuple, optional_axis, reduce_whole, scalar_from_value,
+            ArrayArg, Coerced, NdArray, PyNdArrayImpl, array_from_value, as_array, axis_index, budget, dimension,
+            dot_values, dtype_from_value, nd_error, nonzero_tuple, optional_axis, reduce_whole, scalar_from_value,
             shape_from_value, unsupported,
         },
         sequence::SequenceItems,
@@ -258,6 +258,10 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     ] {
         module.set_attr(name, constant, vm);
     }
+    let random = vm
+        .import_native(StaticStrings::NumpyRandom)
+        .expect("numpy.random is native");
+    module.set_attr(StaticStrings::Random, Value::Ref(random), vm);
     module
 }
 
@@ -954,19 +958,6 @@ fn call_identity(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     budget!(vm, budget, raise);
     let result = eye(size, size, 0, dtype, budget).map_err(&raise)?;
     Ok(NdArray::allocate(result, vm.heap))
-}
-
-/// One dimension given as a non-negative int.
-fn dimension(value: &Value, vm: &VM<'_>) -> RunResult<usize> {
-    match value {
-        Value::Int(len) => {
-            usize::try_from(*len).map_err(|_| ExcType::value_error("negative dimensions are not allowed"))
-        }
-        other => Err(ExcType::type_error(format_args!(
-            "'{}' object cannot be interpreted as an integer",
-            other.py_type_name(vm)
-        ))),
-    }
 }
 
 /// `np.atleast_1d(a)` and `np.atleast_2d(a)`: the array itself, or a view with leading axes added.

@@ -120,6 +120,7 @@ The following modules are present.
 | `keyword`       | [modules.md](modules.md#vendored-cpython-modules) |
 | `math`          | [math.md](math.md)                                |
 | `numpy`         | [numpy.md](numpy.md)                              |
+| `numpy.random`  | [numpy.md](numpy.md#random-numbers)               |
 | `operator`      | [modules.md](modules.md#vendored-cpython-modules) |
 | `os`            | [os.md](os.md)                                    |
 | `os.path`       | [os.md](os.md)                                    |

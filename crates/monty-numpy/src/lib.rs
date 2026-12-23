@@ -9,6 +9,7 @@ mod error;
 mod fmt;
 mod index;
 mod layout;
+pub mod random;
 mod reduce;
 mod sort;
 mod storage;

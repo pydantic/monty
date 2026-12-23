@@ -5,6 +5,8 @@ from typing import Any, TypeAlias
 
 from typing_extensions import Self
 
+from . import random as random
+
 _Number: TypeAlias = bool | int | float
 _ArrayLike: TypeAlias = ndarray | bool | int | float | Sequence[Any]
 _Shape: TypeAlias = int | Sequence[int]

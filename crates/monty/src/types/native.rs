@@ -29,7 +29,7 @@ use crate::{
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
     exception_private::{ExcType, RunResult, exc_new},
-    modules::{asyncio, collections, csv, hashlib, itertools, pydantic},
+    modules::{asyncio, collections, csv, hashlib, itertools, numpy_random, pydantic},
     py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
         ByteArray, Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone,
@@ -491,6 +491,8 @@ impl Type {
             Self::NpFloat64 => 187,
             Self::NpInt64 => 188,
             Self::NpBool => 189,
+            Self::NpRandomState => 190,
+            Self::NpGenerator => 191,
         }
     }
 
@@ -1432,6 +1434,13 @@ native_types! {
     /// `numpy.bool`: a dtype name and a conversion to a Python `bool`.
     NpBool("numpy.bool")
         .ctor(Constructor::Typed(super::ndarray::scalar_type_init)),
+    /// `numpy.random.RandomState`: a generator with the legacy functions as methods.
+    NpRandomState("numpy.random.RandomState")
+        .attrs(<numpy_random::PyNpRandomStateImpl as PyAttrs<'static>>::TABLE)
+        .ctor(Constructor::Value(numpy_random::random_state_init)),
+    /// `numpy.random.Generator`, as `numpy.random.default_rng()` returns.
+    NpGenerator("numpy.random.Generator")
+        .attrs(<numpy_random::PyNpGeneratorImpl as PyAttrs<'static>>::TABLE),
 }
 
 #[cfg(test)]

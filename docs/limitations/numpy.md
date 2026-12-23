@@ -21,6 +21,9 @@ Array memory counts towards `max_memory`.
     `atleast_1d`, `atleast_2d`, `copy`.
 - Sorting and searching: `sort`, `argsort`, `unique`, `nonzero`, `flatnonzero`, and `where` with one argument.
 - Inspection: `shape`, `size`, `ndim`.
+- Random numbers, in the `numpy.random` submodule: `seed`, `rand`, `randn`, `randint`, `random`, `random_sample`,
+    `uniform`, `normal`, `standard_normal`, `choice`, `shuffle`, `permutation`, `default_rng`, and the classes
+    `RandomState` and `Generator` (see [random numbers](#random-numbers)).
 - Types: `ndarray`, `dtype`, `float64`, `int64`, `bool_`.
 - Constants: `pi`, `e`, `inf`, `nan`, `newaxis`.
 
@@ -40,8 +43,43 @@ An `ndarray` supports:
 - `len()`, iteration, `in`, `repr()`, `str()`, `bool()` of a one-element array, and `float()` / `int()` of a 0-d array.
 
 Everything else is missing from the namespace, so it fails type checking as well as raising `AttributeError` at runtime.
-That includes `numpy.random`, `numpy.linalg`, `numpy.fft`, `numpy.testing`, other functions (`stack`, `diag`, `tile`,
+That includes `numpy.linalg`, `numpy.fft`, `numpy.testing`, other functions (`stack`, `diag`, `tile`,
 `repeat`, `meshgrid`, `percentile`, `einsum`, ...) and other array methods (`view`, `take`, `repeat`, `swapaxes`, ...).
+
+## Random numbers
+
+Every `numpy.random` generator is the MT19937 generator behind [`random`](random.md), and takes its first state the
+same way: OS entropy by default, or the session's `random_start` policy (see [entropy](random.md#entropy)).
+The module functions share one generator, separate from `random`'s; each `RandomState` and `Generator` has its own.
+Under a configured session seed, the module generator and each unseeded instance take successive states derived
+from it, which are reproducible and distinct.
+The generators are session state: they persist across `feed_run` calls and are included in a dump.
+Returned to the host, a generator arrives as its `repr()` string (see [host-values.md](host-values.md)).
+
+- **A seeded `RandomState` stream is NumPy's.**
+    After `np.random.seed(n)` or `RandomState(n)`, `rand`, `random`, `random_sample`, `randint`, `shuffle`,
+    `permutation` and `choice` return the values NumPy returns.
+    `randn`, `normal`, `standard_normal` and `uniform` with bounds can differ from NumPy in the last bit.
+- **A `Generator` stream is not NumPy's.**
+    `default_rng(n)` is reproducible, but NumPy's `Generator` uses PCG64 and other algorithms, so the values differ.
+    Its repr is `Generator(MT19937)`.
+- **A `Generator` has only** `random`, `integers`, `uniform`, `normal`, `standard_normal`, `choice`, `shuffle` and
+    `permutation`; a `RandomState` has the module's functions.
+    `Generator` cannot be called, and `default_rng` and `seed` take an int or `None`, not a sequence or a
+    `SeedSequence`.
+- **Every other distribution** (`poisson`, `binomial`, `exponential`, `gamma`, `beta`, `multivariate_normal`, ...),
+    `get_state`, `set_state` and `bytes` are missing.
+- **Distribution parameters must be single numbers**: `np.random.uniform([1, 2], 3)` and array bounds for `randint`
+    raise `NotImplementedError`, as does a `dtype` other than `int64` for `randint` and `integers`.
+- **`choice` without replacement does not take `p`**, and takes no `axis` or `shuffle`.
+    One draw from a list or tuple returns that item unchanged, so `np.random.choice(['a', 'b'])` works although
+    string arrays do not, and `np.random.choice(['a', 'b'], 2)` raises `NotImplementedError`.
+- **`shuffle` reorders a list or an array**; another mutable sequence raises `TypeError`.
+- **`np.random.seed` with a value that is not an int** raises
+    `TypeError: seed must be an int or None, not '<type>'`; NumPy's message describes a failed cast.
+- **`copy.copy` of a `RandomState` is independent of the original**; in NumPy the two share one stream.
+- **`type(rs)` reads `numpy.random.RandomState`** and `type(rng)` `numpy.random.Generator`, without NumPy's private
+    module names (`numpy.random.mtrand.RandomState`).
 
 ## Not implemented
 

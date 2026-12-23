@@ -67,6 +67,7 @@ pub(super) fn module_function(value: ModuleFunctions) -> u128 {
         ModuleFunctions::Io(function) => function as u32,
         ModuleFunctions::Ast(function) => function as u32,
         ModuleFunctions::Numpy(function) => function as u32,
+        ModuleFunctions::NumpyRandom(function) => function as u32,
         #[cfg(feature = "test-hooks")]
         ModuleFunctions::Gc(function) => function as u32,
         #[cfg(feature = "test-hooks")]

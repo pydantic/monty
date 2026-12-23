@@ -163,7 +163,12 @@ pub fn take(view: ArrayView<'_>, indices: ArrayView<'_>, budget: Budget<'_>) -> 
 }
 
 /// The sub-arrays at `positions` along the first axis, arranged in the `leading` shape.
-fn take_at(view: ArrayView<'_>, positions: &[usize], leading: &[usize], budget: Budget<'_>) -> NdResult<Array> {
+pub(crate) fn take_at(
+    view: ArrayView<'_>,
+    positions: &[usize],
+    leading: &[usize],
+    budget: Budget<'_>,
+) -> NdResult<Array> {
     let storage = match view.dtype() {
         DType::Bool => gather::<u8>(view, positions, budget)?,
         DType::Int64 => gather::<i64>(view, positions, budget)?,

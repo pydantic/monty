@@ -1064,6 +1064,8 @@ pub enum StaticStrings {
     /// `defaultdict.default_factory` attribute.
     #[strum(serialize = "default_factory")]
     DefaultFactory,
+    /// `numpy.random.default_rng()` function.
+    DefaultRng,
     /// The `collections.defaultdict` factory function.
     Defaultdict,
     /// `namedtuple(..., defaults=...)` keyword argument.
@@ -2156,6 +2158,8 @@ pub enum StaticStrings {
     Int64,
     /// `sys.flags.int_max_str_digits` field.
     IntMaxStrDigits,
+    /// `numpy.random.Generator.integers()` method.
+    Integers,
     /// `sys.flags.interactive` field.
     Interactive,
     /// `set.intersection()` method.
@@ -2671,6 +2675,8 @@ pub enum StaticStrings {
     NoneRepr,
     /// `numpy.nonzero()` function and `ndarray.nonzero()` method.
     Nonzero,
+    /// `numpy.random.normal()` function.
+    Normal,
     /// `unicodedata.normalize()` function.
     Normalize,
     /// `random.normalvariate()` function.
@@ -2697,6 +2703,9 @@ pub enum StaticStrings {
     /// `numpy.any()` function and `ndarray.any()` method.
     #[strum(serialize = "any")]
     NumpyAny,
+    /// Module name for `import numpy.random`.
+    #[strum(serialize = "numpy.random")]
+    NumpyRandom,
     /// Kwarg name `obj` — `json.dumps(obj=...)`.
     Obj,
     /// Kwarg name `object` — `str(object=...)`, `itertools.repeat(object=...)`.
@@ -2815,6 +2824,8 @@ pub enum StaticStrings {
     PerfCounterNs,
     /// `math.perm()` function.
     Perm,
+    /// `numpy.random.permutation()` function.
+    Permutation,
     /// `itertools.permutations()` function.
     Permutations,
     /// `person` parameter of `hashlib.blake2b()`.
@@ -2924,15 +2935,24 @@ pub enum StaticStrings {
     Radix,
     /// `extrasaction='raise'`, the `csv.DictWriter` default.
     Raise,
+    /// `numpy.random.rand()` function.
+    Rand,
     /// `random.randbytes()` function.
     Randbytes,
     /// `random.randint()` function.
     Randint,
+    /// `numpy.random.randn()` function.
+    Randn,
     /// Module name for `import random`, and the `random.random()` function.
     Random,
     /// The `random.Random` class.
     #[strum(serialize = "Random")]
     RandomClass,
+    /// `numpy.random.random_sample()` function.
+    RandomSample,
+    /// The `numpy.random.RandomState` class.
+    #[strum(serialize = "RandomState")]
+    RandomState,
     /// `Random.VERSION`, the `getstate()` format number.
     #[strum(serialize = "VERSION")]
     RandomVersion,
@@ -3094,6 +3114,8 @@ pub enum StaticStrings {
     Samestat,
     /// `random.sample()` function.
     Sample,
+    /// Kwarg name `scale` of `numpy.random.normal()`.
+    Scale,
     /// `Decimal.scaleb()` / `Context.scaleb()`.
     Scaleb,
     /// `os.scandir()` function — yields a host scan.
@@ -3265,6 +3287,8 @@ pub enum StaticStrings {
     /// `base64.standard_b64encode()` function.
     #[strum(serialize = "standard_b64encode")]
     StandardB64Encode,
+    /// `numpy.random.standard_normal()` function.
+    StandardNormal,
     /// `itertools.starmap()` function.
     Starmap,
     /// `slice.start` attribute; also the `start` kwarg of `itertools.count()`.

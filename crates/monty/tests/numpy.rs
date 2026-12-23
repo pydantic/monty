@@ -69,7 +69,12 @@ fn unsupported_features_name_themselves() {
         "np.concatenate(a)",
         "np.stack",
         "a.view()",
-        "np.random",
+        "np.random.poisson",
+        "np.random.choice(3, 2, replace=False, p=[0.5, 0.25, 0.25])",
+        "np.random.uniform([1, 2], 3)",
+        "np.random.randint(3, dtype='int32')",
+        "np.random.seed([1, 2])",
+        "np.random.default_rng().bytes",
         "np.linalg",
         "np.float32",
     ]), @"
@@ -102,7 +107,12 @@ fn unsupported_features_name_themselves() {
     np.concatenate(a) -> NotImplementedError: numpy: the arrays to join must be given as a list or tuple
     np.stack -> AttributeError: module 'numpy' has no attribute 'stack'
     a.view() -> AttributeError: 'numpy.ndarray' object has no attribute 'view'
-    np.random -> AttributeError: module 'numpy' has no attribute 'random'
+    np.random.poisson -> AttributeError: module 'numpy.random' has no attribute 'poisson'
+    np.random.choice(3, 2, replace=False, p=[0.5, 0.25, 0.25]) -> NotImplementedError: numpy: choice without replacement is not supported with probabilities
+    np.random.uniform([1, 2], 3) -> NotImplementedError: numpy: low given as a 'list' object
+    np.random.randint(3, dtype='int32') -> NotImplementedError: numpy: dtype 'int32' is not supported
+    np.random.seed([1, 2]) -> TypeError: seed must be an int or None, not 'list'
+    np.random.default_rng().bytes -> AttributeError: 'numpy.random.Generator' object has no attribute 'bytes'
     np.linalg -> AttributeError: module 'numpy' has no attribute 'linalg'
     np.float32 -> AttributeError: module 'numpy' has no attribute 'float32'
     ");

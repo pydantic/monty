@@ -34,6 +34,7 @@ use crate::{
         bytes::PyBytes,
         instance::{class_defines, instance_getattr, instance_str, subclass_overrides},
         long_int::{PyInt, bigint_divmod_tuple, bigint_eq_f64, bigint_eq_i64, i64_cmp_f64},
+        random::RandomKind,
         str::{InlineStr, PyStr},
     },
 };
@@ -936,7 +937,7 @@ impl Value {
             HeapData::NamedTuple(nt) => nt.name_either(),
             // A Python class in CPython, so messages carry the bare name and
             // only `repr(type(x))` the module-qualified one.
-            HeapData::Random(_) => return Some(Cow::Borrowed("Random")),
+            HeapData::Random(random) if random.kind() == RandomKind::Python => return Some(Cow::Borrowed("Random")),
             _ => return None,
         };
         Some(name.to_cow(heap, interns))

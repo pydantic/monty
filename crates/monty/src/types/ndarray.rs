@@ -163,6 +163,15 @@ impl<'h> HeapObjectRead<'h, NdArray> {
     }
 
     /// The array that owns these elements: this one or its base.
+    /// Overwrites the elements with those of `source`, which has this array's shape.
+    pub(crate) fn store(&self, source: &Array, vm: &mut VM<'h>) -> RunResult<()> {
+        let layout = self.get(vm.heap).layout().clone();
+        write_elements(self.owner(vm), vm, |storage, vm| {
+            budget!(vm, budget, raise);
+            assign(storage, &layout, Operand::Array(source.view()), budget).map_err(&raise)
+        })
+    }
+
     fn owner(&self, vm: &VM<'h>) -> HeapId {
         self.get(vm.heap).base_id().unwrap_or(self.id())
     }
@@ -420,7 +429,15 @@ pub(crate) fn dtype_from_value(value: &Value, vm: &VM<'_>) -> RunResult<Option<D
 
 /// A shape argument: an int, or a tuple or list of ints.
 pub(crate) fn shape_from_value(value: &Value, vm: &VM<'_>) -> RunResult<Dims> {
-    let dim = |value: &Value| match value {
+    match SequenceItems::from_value(value, vm.heap) {
+        Some(items) => items.map(|dim| dimension(dim, vm)).collect(),
+        None => dimension(value, vm).map(|len| Dims::from_slice(&[len])),
+    }
+}
+
+/// One dimension given as a non-negative int.
+pub(crate) fn dimension(value: &Value, vm: &VM<'_>) -> RunResult<usize> {
+    match value {
         Value::Int(len) => {
             usize::try_from(*len).map_err(|_| ExcType::value_error("negative dimensions are not allowed"))
         }
@@ -428,10 +445,6 @@ pub(crate) fn shape_from_value(value: &Value, vm: &VM<'_>) -> RunResult<Dims> {
             "'{}' object cannot be interpreted as an integer",
             other.py_type_name(vm)
         ))),
-    };
-    match SequenceItems::from_value(value, vm.heap) {
-        Some(items) => items.map(dim).collect(),
-        None => dim(value).map(|len| Dims::from_slice(&[len])),
     }
 }
 
