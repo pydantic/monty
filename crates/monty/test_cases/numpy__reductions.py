@@ -449,3 +449,68 @@ assert np.cumprod(table, axis=0).tolist() == [[1, 2, 3, 4], [5, 12, 21, 32], [45
 assert np.array([True, True, False]).cumprod().tolist() == [1, 1, 0]
 assert np.cumprod([1, 2, 3]).tolist() == [1, 2, 6]
 assert np.cumprod(5).tolist() == [5]
+
+# === keepdims ===
+kg = np.arange(12).reshape(3, 4)
+assert kg.sum(axis=1, keepdims=True).tolist() == [[6], [22], [38]]
+assert np.sum(kg, axis=0, keepdims=True).tolist() == [[12, 15, 18, 21]]
+assert kg.sum(keepdims=True).tolist() == [[66]]
+assert kg.sum(keepdims=True).shape == (1, 1)
+assert kg.sum(axis=1, keepdims=False).tolist() == [6, 22, 38]
+assert kg.mean(axis=1, keepdims=True).tolist() == [[1.5], [5.5], [9.5]]
+assert np.mean(kg, keepdims=True).tolist() == [[5.5]]
+assert kg.max(axis=0, keepdims=True).tolist() == [[8, 9, 10, 11]]
+assert np.min(kg, axis=1, keepdims=True).tolist() == [[0], [4], [8]]
+assert np.amax(kg, axis=1, keepdims=True).tolist() == [[3], [7], [11]]
+assert kg.prod(axis=1, keepdims=True).tolist() == [[0], [840], [7920]]
+assert (kg > 4).any(axis=1, keepdims=True).tolist() == [[False], [True], [True]]
+assert np.all(kg > 4, axis=0, keepdims=True).tolist() == [[False, False, False, False]]
+assert kg.argmax(axis=1, keepdims=True).tolist() == [[3], [3], [3]]
+assert np.argmin(kg, keepdims=True).tolist() == [[0]]
+kv = np.array([[1.0, 3.0], [5.0, 7.0]])
+assert kv.var(axis=0, keepdims=True).tolist() == [[4.0, 4.0]]
+assert np.std(kv, axis=1, keepdims=True).tolist() == [[1.0], [1.0]]
+assert np.var(kv, axis=0, ddof=1, keepdims=True).tolist() == [[8.0, 8.0]]
+assert (kg - kg.mean(axis=0, keepdims=True)).tolist() == [[-4.0] * 4, [0.0] * 4, [4.0] * 4]
+assert (kg / kg.sum(axis=1, keepdims=True)).shape == (3, 4)
+assert kg.T.sum(axis=0, keepdims=True).tolist() == [[6, 22, 38]]
+assert np.array(5).sum(keepdims=True).shape == ()
+assert np.zeros((0, 3)).sum(axis=0, keepdims=True).tolist() == [[0.0, 0.0, 0.0]]
+assert np.amin(kg) == 0
+assert np.amax(kg) == 11
+assert np.amin(kg, axis=0).tolist() == [0, 1, 2, 3]
+
+# === reductions over several axes ===
+kc = np.arange(24).reshape(2, 3, 4)
+assert kc.sum(axis=(0, 1)).tolist() == [60, 66, 72, 78]
+assert kc.sum(axis=(1, 2)).tolist() == [66, 210]
+assert kc.sum(axis=(0, 2)).tolist() == [60, 92, 124]
+assert kc.sum(axis=(-1, 0)).tolist() == [60, 92, 124]
+assert kc.sum(axis=(0, 1, 2)) == 276
+assert kc.sum(axis=(1,)).tolist() == [[12, 15, 18, 21], [48, 51, 54, 57]]
+assert np.sum(kc, axis=(2, 0), keepdims=True).tolist() == [[[60], [92], [124]]]
+assert kc.max(axis=(0, 2)).tolist() == [15, 19, 23]
+assert np.min(kc, axis=(1, 2)).tolist() == [0, 12]
+assert kc.mean(axis=(0, 1)).tolist() == [10.0, 11.0, 12.0, 13.0]
+assert kc.mean(axis=(1, 2), keepdims=True).tolist() == [[[5.5]], [[17.5]]]
+assert (kc > 20).any(axis=(1, 2)).tolist() == [False, True]
+assert (kc > 20).all(axis=(0, 1)).tolist() == [False, False, False, False]
+assert kc.prod(axis=(0, 1)).tolist()[1:] == [
+    1 * 5 * 9 * 13 * 17 * 21,
+    2 * 6 * 10 * 14 * 18 * 22,
+    3 * 7 * 11 * 15 * 19 * 23,
+]
+assert kc.T.sum(axis=(0, 1)).tolist() == [66, 210]
+assert kc[:, ::-1, ::2].sum(axis=(0, 2)).tolist() == [60, 44, 28]
+assert np.var(np.array([[1.0, 3.0], [5.0, 7.0]]), axis=(0, 1)) == 5.0
+assert np.zeros((2, 0, 3)).sum(axis=(0, 1)).tolist() == [0.0, 0.0, 0.0]
+try:
+    kc.sum(axis=(0, 0))
+    assert False, 'expected a repeated axis to fail'
+except ValueError as exc:
+    assert str(exc) == "duplicate value in 'axis'"
+try:
+    kc.sum(axis=(0, 3))
+    assert False, 'expected an axis out of bounds to fail'
+except ValueError as exc:
+    assert str(exc) == 'axis 3 is out of bounds for array of dimension 3'

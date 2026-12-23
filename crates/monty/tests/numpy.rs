@@ -37,6 +37,26 @@ fn outcomes(snippets: &[&str]) -> String {
     report
 }
 
+/// Arguments that once panicked or ran without end.
+#[test]
+fn edge_case_arguments_fail_cleanly() {
+    assert_snapshot!(outcomes(&[
+        "np.pad(a, ())",
+        "np.pad(a, [[]])",
+        "np.diff(a, 2**62).shape",
+        "np.cov(a[::-1, ::2]).shape",
+        "a[[], [5]]",
+        "np.zeros((0, 2**40, 2**40)).sum(axis=(1, 2))",
+    ]), @"
+    np.pad(a, ()) -> ValueError: pad_width must have one pair of widths for each axis
+    np.pad(a, [[]]) -> ValueError: pad_width must have one pair of widths for each axis
+    np.diff(a, 2**62).shape -> (2, 0)
+    np.cov(a[::-1, ::2]).shape -> (2, 2)
+    a[[], [5]] -> IndexError: index 5 is out of bounds for axis 0 with size 3
+    np.zeros((0, 2**40, 2**40)).sum(axis=(1, 2)) -> Repr('array([], dtype=float64)')
+    ");
+}
+
 #[test]
 fn unsupported_features_name_themselves() {
     assert_snapshot!(outcomes(&[
@@ -51,14 +71,16 @@ fn unsupported_features_name_themselves() {
         "np.array(['a', 'b'])",
         "np.array([None])",
         "np.array([1 + 2j])",
-        "a.sum(axis=(0, 1))",
-        "np.max(a, axis=[0])",
+        "a.sum(axis=())",
+        "np.roll(a, 1, axis=(0, 1))",
         "a.sum(axis=2)",
         "np.percentile(a, 50, axis=0)",
         "np.round(a, -1)",
         "np.square(a > 1)",
-        "a.sum(keepdims=True)",
-        "a[0, [0, 1]]",
+        "a.sum(dtype=float)",
+        "np.zeros((2, 2, 2))[0, :, [0, 1]]",
+        "a[None, [0, 1]]",
+        "a[:, np.array([[0]])]",
         "a[True]",
         "np.zeros((2, 2, 2))[np.eye(2) > 0]",
         "np.array([True]) // np.array([True])",
@@ -86,14 +108,16 @@ fn unsupported_features_name_themselves() {
     np.array(['a', 'b']) -> NotImplementedError: numpy: string arrays are not supported
     np.array([None]) -> NotImplementedError: numpy: arrays of 'NoneType' objects are not supported
     np.array([1 + 2j]) -> NotImplementedError: numpy: arrays of 'complex' objects are not supported
-    a.sum(axis=(0, 1)) -> NotImplementedError: numpy: reducing over several axes is not supported
-    np.max(a, axis=[0]) -> NotImplementedError: numpy: reducing over several axes is not supported
+    a.sum(axis=()) -> NotImplementedError: numpy: reducing over no axes is not supported
+    np.roll(a, 1, axis=(0, 1)) -> NotImplementedError: numpy: several axes are not supported here
     a.sum(axis=2) -> ValueError: axis 2 is out of bounds for array of dimension 2
     np.percentile(a, 50, axis=0) -> NotImplementedError: numpy: percentile and quantile along an axis are not supported
     np.round(a, -1) -> NotImplementedError: numpy: rounding integers to a negative number of decimals is not supported
     np.square(a > 1) -> NotImplementedError: numpy: this operation on a bool array produces int8, which is not supported
-    a.sum(keepdims=True) -> TypeError: sum() got an unexpected keyword argument 'keepdims'
-    a[0, [0, 1]] -> NotImplementedError: numpy: indexing with an array or list inside a tuple is not supported
+    a.sum(dtype=float) -> TypeError: sum() got an unexpected keyword argument 'dtype'
+    np.zeros((2, 2, 2))[0, :, [0, 1]] -> NotImplementedError: numpy: index arrays and integers separated by a slice are not supported
+    a[None, [0, 1]] -> NotImplementedError: numpy: np.newaxis beside an index array is not supported
+    a[:, np.array([[0]])] -> NotImplementedError: numpy: an index array inside a tuple must have one dimension
     a[True] -> NotImplementedError: numpy: indexing with a bool is not supported
     np.zeros((2, 2, 2))[np.eye(2) > 0] -> NotImplementedError: numpy: a boolean index with fewer dimensions than the array is not supported
     np.array([True]) // np.array([True]) -> NotImplementedError: numpy: this operation on two bool arrays produces int8, which is not supported

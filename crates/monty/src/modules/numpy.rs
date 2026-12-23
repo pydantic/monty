@@ -6,8 +6,8 @@
 use std::f64::consts::{E, PI};
 
 use monty_numpy::{
-    Array, ArrayView, BinaryOp, Budget, DType, Dims, IndexItem, Layout, NdResult, Reduce, Scalar, UnaryOp, all, arange,
-    binary, concatenate, equal, eye, filled, isclose, linspace, nonzero, select, sort, unary,
+    Array, ArrayView, BinaryOp, DType, Dims, IndexItem, Layout, NdResult, Reduce, Scalar, UnaryOp, all, arange, binary,
+    concatenate, equal, eye, filled, isclose, linspace, nonzero, select, unary,
 };
 
 use super::{numpy_shape, numpy_stats};
@@ -23,9 +23,9 @@ use crate::{
     types::{
         Module, PyTrait, Tuple, Type,
         ndarray::{
-            ArrayArg, Coerced, NdArray, PyNdArrayImpl, array_from_value, as_array, axis_index, budget, dimension,
-            dot_values, dtype_from_value, fill_diagonal_with, nd_error, nonzero_tuple, reduce_whole, scalar_from_value,
-            shape_from_value, unsupported,
+            ArrayArg, Coerced, NdArray, PyNdArrayImpl, array_from_value, as_array, axis_index, budget, clip_view,
+            dimension, dot_values, dtype_from_value, fill_diagonal_with, nd_error, nonzero_tuple, reduce_whole,
+            scalar_from_value, shape_from_value, sorted_copy, unsupported,
         },
         sequence::SequenceItems,
     },
@@ -208,7 +208,10 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         (StaticStrings::Mean, NumpyFunctions::Mean),
         (StaticStrings::Min, NumpyFunctions::Min),
         (StaticStrings::Max, NumpyFunctions::Max),
+        (StaticStrings::Amin, NumpyFunctions::Min),
+        (StaticStrings::Amax, NumpyFunctions::Max),
         (StaticStrings::Dot, NumpyFunctions::Dot),
+        (StaticStrings::Matmul, NumpyFunctions::Dot),
         (StaticStrings::Log2, NumpyFunctions::Log2),
         (StaticStrings::Log10, NumpyFunctions::Log10),
         (StaticStrings::Log1p, NumpyFunctions::Log1p),
@@ -450,7 +453,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: NumpyFunctions, args: ArgValues) -
         NumpyFunctions::LogicalOr => pairwise(vm, args, "logical_or", BinaryOp::LogicalOr),
         NumpyFunctions::Round => on_array(vm, args, "round", PyNdArrayImpl::round),
         NumpyFunctions::Where => call_where(vm, args),
-        NumpyFunctions::Clip => on_array(vm, args, "clip", PyNdArrayImpl::clip),
+        NumpyFunctions::Clip => call_clip(vm, args),
         NumpyFunctions::All => on_array(vm, args, "all", PyNdArrayImpl::all),
         NumpyFunctions::Any => on_array(vm, args, "any", PyNdArrayImpl::any),
         NumpyFunctions::Prod => on_array(vm, args, "prod", PyNdArrayImpl::prod),
@@ -536,7 +539,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: NumpyFunctions, args: ArgValues) -
         NumpyFunctions::Squeeze => on_array(vm, args, "squeeze", PyNdArrayImpl::squeeze),
         NumpyFunctions::Atleast1d => at_least(vm, args, "atleast_1d", 1),
         NumpyFunctions::Atleast2d => at_least(vm, args, "atleast_2d", 2),
-        NumpyFunctions::Sort => derive(vm, args, "sort", sort),
+        NumpyFunctions::Sort => on_array(vm, args, "sort", sorted_copy),
         NumpyFunctions::Argsort => on_array(vm, args, "argsort", PyNdArrayImpl::argsort),
         NumpyFunctions::Unique => numpy_stats::call_unique(vm, args),
         NumpyFunctions::Nonzero => on_array(vm, args, "nonzero", PyNdArrayImpl::nonzero),
@@ -742,22 +745,26 @@ fn pairwise(vm: &mut VM<'_>, args: ArgValues, name: &str, op: BinaryOp) -> RunRe
 /// Declares a reduction function, with its own `FromArgs` struct so an argument error names it.
 macro_rules! reduction {
     ($function:ident, $args:ident, $name:literal, $reduction:expr) => {
-        #[doc = concat!("The arguments of `numpy.", $name, "(a, axis=None)`.")]
+        #[doc = concat!("The arguments of `numpy.", $name, "(a, axis=None, *, keepdims=False)`.")]
         #[derive(FromArgs)]
         #[from_args(name = $name, style = c_named)]
         struct $args {
             a: Value,
             #[from_args(default = Value::None)]
             axis: Value,
+            #[from_args(kw_only, default = Value::Bool(false))]
+            keepdims: Value,
         }
 
-        #[doc = concat!("`np.", $name, "(a, axis=None)`: a reduction over the whole array or along one axis.")]
+        #[doc = concat!("`np.", $name, "(a, axis=None, *, keepdims=False)`: a reduction over the whole array or some axes.")]
         fn $function(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-            let $args { a, axis } = $args::from_args(args, vm)?;
+            let $args { a, axis, keepdims } = $args::from_args(args, vm)?;
             defer_drop!(a, vm);
             defer_drop!(axis, vm);
+            defer_drop!(keepdims, vm);
+            let keepdims = keepdims.py_bool_sync(vm)?;
             let array = Coerced::array_like(a, vm)?;
-            array.with_view(vm, |view| reduce_whole(view, axis, $reduction, vm))
+            array.with_view(vm, |view| reduce_whole(view, axis, keepdims, $reduction, vm))
         }
     };
 }
@@ -819,19 +826,41 @@ fn inspect(
     Ok(read(array.view(), vm))
 }
 
-/// A one-argument function that builds a new array from its argument, such as `np.sort(a)`.
-fn derive(
-    vm: &mut VM<'_>,
-    args: ArgValues,
-    name: &str,
-    build: impl FnOnce(ArrayView<'_>, Budget<'_>) -> NdResult<Array>,
-) -> RunResult<Value> {
-    let value = args.get_one_arg(name, vm.heap)?;
-    defer_drop!(value, vm);
-    let array = ArrayArg::new(value, vm)?;
-    budget!(vm, budget, raise);
-    let built = build(array.view(), budget).map_err(&raise)?;
-    Ok(NdArray::allocate(built, vm.heap))
+/// The arguments of `numpy.clip(a, a_min=None, a_max=None, *, min=None, max=None)`.
+#[derive(FromArgs)]
+#[from_args(name = "clip", style = c_named)]
+struct ClipArgs {
+    #[from_args(pos_only)]
+    a: Value,
+    #[from_args(default = Value::None)]
+    a_min: Value,
+    #[from_args(default = Value::None)]
+    a_max: Value,
+    #[from_args(kw_only, default = Value::None)]
+    min: Value,
+    #[from_args(kw_only, default = Value::None)]
+    max: Value,
+}
+
+/// `np.clip(a, a_min, a_max)`, the bounds also being accepted as `min` and `max`.
+fn call_clip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    let ClipArgs {
+        a,
+        a_min,
+        a_max,
+        min,
+        max,
+    } = ClipArgs::from_args(args, vm)?;
+    defer_drop!(a, vm);
+    defer_drop!(a_min, vm);
+    defer_drop!(a_max, vm);
+    defer_drop!(min, vm);
+    defer_drop!(max, vm);
+    let (min, max) = (
+        if matches!(min, Value::None) { a_min } else { min },
+        if matches!(max, Value::None) { a_max } else { max },
+    );
+    clip_view(ArrayArg::new(a, vm)?.view(), min, max, vm)
 }
 
 fn int_value(value: usize) -> Value {

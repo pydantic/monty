@@ -2193,6 +2193,22 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         ("import numpy as np\nnp.diag(np.zeros(500))", 2_070_643),
         ("import numpy as np\nnp.cumsum(np.zeros((300, 300)), axis=0)", 1_506_996),
+        // A reduction over several axes and a sort along one copy the array; index arrays in a tuple
+        // list their positions.
+        ("import numpy as np\nnp.zeros((40, 40, 40)).sum(axis=(0, 2))", 1_090_932),
+        ("import numpy as np\nnp.sort(np.zeros((300, 300)), axis=0)", 1_506_986),
+        (
+            "import numpy as np\na = np.zeros((300, 300))\na[:, np.arange(300)]",
+            1_514_346,
+        ),
+        (
+            "import numpy as np\ni = np.zeros(70_000, dtype=int)\nnp.zeros((10, 10))[i, i]",
+            1_188_021,
+        ),
+        (
+            "import numpy as np\ni = np.zeros(70_000, dtype=int)\nnp.zeros((10, 10))[i, i] = 1.0",
+            1_188_035,
+        ),
     ];
 
     // A large dataclass exercises repeated growth of the repr buffer.

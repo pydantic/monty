@@ -556,6 +556,12 @@ pub enum StaticStrings {
     /// `base64.a85encode()` function.
     #[strum(serialize = "a85encode")]
     A85Encode,
+    /// Kwarg name `a_max` of `numpy.clip()`.
+    #[strum(serialize = "a_max")]
+    AMax,
+    /// Kwarg name `a_min` of `numpy.clip()`.
+    #[strum(serialize = "a_min")]
+    AMin,
     /// `sys.abiflags` attribute.
     Abiflags,
     /// `Context.abs()`.
@@ -602,6 +608,12 @@ pub enum StaticStrings {
     Altsep,
     /// `time.altzone` constant.
     Altzone,
+    /// `numpy.amax` function.
+    #[strum(serialize = "amax")]
+    Amax,
+    /// `numpy.amin` function.
+    #[strum(serialize = "amin")]
+    Amin,
     /// `Path.anchor` property.
     Anchor,
     /// `typing.Annotated` marker.
@@ -2398,6 +2410,9 @@ pub enum StaticStrings {
     JsonSchema,
     /// `kappa` parameter of `random.vonmisesvariate()`.
     Kappa,
+    /// Kwarg name `keepdims` of the `numpy` reductions.
+    #[strum(serialize = "keepdims")]
+    Keepdims,
     /// Kwarg name `keepends` — `str.splitlines(keepends=...)`.
     Keepends,
     /// Kwarg name `key` — `sorted(key=...)`, `min(key=...)`, etc.
@@ -2549,6 +2564,9 @@ pub enum StaticStrings {
     /// `math.nan` constant
     #[strum(serialize = "nan")]
     MathNan,
+    /// `numpy.matmul` function.
+    #[strum(serialize = "matmul")]
+    Matmul,
     /// `sys.float_info.max` field; also the `max` class constant of the `datetime` classes.
     Max,
     /// `sys.float_info.max_10_exp` field.

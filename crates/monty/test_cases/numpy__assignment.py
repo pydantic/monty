@@ -397,3 +397,81 @@ try:
     assert False, 'expected an index out of bounds to fail'
 except IndexError as exc:
     assert str(exc) == 'index 9 is out of bounds for axis 0 with size 5'
+
+# === assigning through index arrays inside a tuple ===
+ph = np.zeros((3, 4), dtype=int)
+ph[np.arange(3), [1, 3, 0]] = 1
+assert ph.tolist() == [[0, 1, 0, 0], [0, 0, 0, 1], [1, 0, 0, 0]]
+ph[:, [0, 2]] = 7
+assert ph.tolist() == [[7, 1, 7, 0], [7, 0, 7, 1], [7, 0, 7, 0]]
+ph[[0, 2], 1] = [8, 9]
+assert ph.tolist() == [[7, 8, 7, 0], [7, 0, 7, 1], [7, 9, 7, 0]]
+ph[1, [0, 3]] = [5, 6]
+assert ph[1].tolist() == [5, 0, 7, 6]
+ph[[0, 1], [1, 2]] += 10
+assert ph.tolist() == [[7, 18, 7, 0], [5, 0, 17, 6], [7, 9, 7, 0]]
+ph[[2, 0], 1:3] = [[1, 2], [3, 4]]
+assert ph.tolist() == [[7, 3, 4, 0], [5, 0, 17, 6], [7, 1, 2, 0]]
+ph[np.array([True, False, True]), 3] = -1
+assert ph[:, 3].tolist() == [-1, 6, -1]
+ph[:, [1, 3]] = np.array([[1, 2], [3, 4], [5, 6]])
+assert ph.tolist() == [[7, 1, 4, 2], [5, 3, 17, 4], [7, 5, 2, 6]]
+ph[:, [0, 1]] *= 2
+assert ph[:, :2].tolist() == [[14, 2], [10, 6], [14, 10]]
+ph.T[[0, 1], [0, 1]] = 99
+assert ph[0, 0] == 99
+assert ph[1, 1] == 99
+ph[[0, 0], [2, 2]] = [1, 2]
+assert ph[0, 2] == 2
+pq = np.array([[1, 0], [0, 1]])
+pq[pq[0], pq[1]] = 5
+assert pq.tolist() == [[1, 5], [5, 1]]
+pr = np.zeros((2, 3, 2))
+pr[:, [0, 2], 1] = 1.5
+assert pr.tolist() == [[[0.0, 1.5], [0.0, 0.0], [0.0, 1.5]], [[0.0, 1.5], [0.0, 0.0], [0.0, 1.5]]]
+pr[[0, 1], [1, 1]] = [[1.0, 2.0], [3.0, 4.0]]
+assert pr[:, 1].tolist() == [[1.0, 2.0], [3.0, 4.0]]
+try:
+    ph[[0, 1], [0, 1]] = [1, 2, 3]
+    assert False, 'expected a value of the wrong length to fail'
+except ValueError as exc:
+    assert (
+        str(exc) == 'shape mismatch: value array of shape (3,) could not be broadcast to indexing result of shape (2,)'
+    )
+try:
+    ph[[0, 5], [0, 1]] = 1
+    assert False, 'expected an index out of bounds to fail'
+except IndexError as exc:
+    assert str(exc) == 'index 5 is out of bounds for axis 0 with size 3'
+
+# === a float with no integer value into an int array ===
+ia = np.arange(3)
+for bad, error, message in [
+    (np.nan, ValueError, 'cannot convert float NaN to integer'),
+    (np.inf, OverflowError, 'cannot convert float infinity to integer'),
+    (-np.inf, OverflowError, 'cannot convert float infinity to integer'),
+    (1e300, OverflowError, 'Python int too large to convert to C long'),
+]:
+    for store in [
+        'ia[0] = bad',
+        'ia[:] = bad',
+        'ia[[0, 1]] = bad',
+        'ia[ia > 0] = bad',
+        'ia[1:][0] = bad',
+        'ia.fill(bad)',
+    ]:
+        try:
+            exec(store)
+            assert False, 'expected the store to fail'
+        except error as exc:
+            assert str(exc) == message
+assert ia.tolist() == [0, 1, 2]
+ia[1] = 2.9
+assert ia.tolist() == [0, 2, 2]
+ib = np.array([1.0, 2.0])
+ib[0] = np.nan
+ib[1] = np.inf
+assert str(ib.tolist()) == '[nan, inf]'
+ic = np.array([True, False])
+ic[1] = np.nan
+assert ic.tolist() == [True, True]

@@ -1,7 +1,7 @@
 //! Statistics, counting and searching: nan-aware reductions, quantiles, histograms,
 //! interpolation, convolution and sorted lookups.
 
-use std::{cmp::Ordering, fmt};
+use std::{cmp::Ordering, fmt, iter};
 
 use smallvec::smallvec;
 
@@ -11,7 +11,7 @@ use crate::{
     dtype::{DType, Scalar},
     elementwise::{BinaryOp, CompareOp, Operand, UnaryOp, binary, compare, select, unary},
     error::{Budget, NdError, NdResult},
-    index::{IndexItem, nonzero},
+    index::nonzero,
     layout::Dims,
     reduce::{Reduce, dot, reduce, reduce_axis, sum},
     shape::diag,
@@ -537,7 +537,9 @@ fn uniques<T: Elem>(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Uniques
 /// `np.argwhere(a)`: one row of indices per true element.
 pub fn argwhere(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Array> {
     let axes = nonzero(view, budget)?;
-    let (count, ndim) = (axes.first().map_or(0, |axis| axis.view().size()), axes.len());
+    // A 0-d array has no axes: it gives one row without columns when it is true.
+    let scalar = usize::from(view.first().is_some_and(Scalar::as_bool));
+    let (count, ndim) = (axes.first().map_or(scalar, |axis| axis.view().size()), axes.len());
     budget.reserve::<i64>(count.saturating_mul(ndim))?;
     let mut rows = vec![0_i64; count * ndim];
     for (axis, indices) in axes.iter().enumerate() {
@@ -576,21 +578,17 @@ pub fn cov(m: ArrayView<'_>, y: Option<ArrayView<'_>>, budget: Budget<'_>) -> Nd
     if m.shape().len() > 2 || y.is_some_and(|y| y.shape().len() > 2) {
         return Err(NdError::value("m has more than 2 dimensions"));
     }
-    let rows = |view: ArrayView<'_>| match view.shape().len() {
-        2 => Ok(view.layout().clone()),
-        _ => view
-            .reshape(smallvec![view.size()], budget)?
-            .layout()
-            .index(&[IndexItem::NewAxis]),
+    // Each operand becomes rows of observations: its own, or one row for a 1-D array.
+    let rows = |view: ArrayView<'_>| {
+        let shape = if view.shape().len() == 2 {
+            Dims::from_slice(view.shape())
+        } else {
+            smallvec![1, view.size()]
+        };
+        view.reshape(shape, budget)
     };
-    let flat_m = m.reshape(Dims::from_slice(m.shape()), budget)?;
-    let flat_y = y.map(|y| y.reshape(Dims::from_slice(y.shape()), budget)).transpose()?;
-    let layout_m = rows(m)?;
-    let layout_y = y.map(rows).transpose()?;
-    let mut views = vec![ArrayView::new(flat_m.view().storage(), &layout_m)];
-    if let (Some(flat), Some(layout)) = (&flat_y, &layout_y) {
-        views.push(ArrayView::new(flat.view().storage(), layout));
-    }
+    let (m, y) = (rows(m)?, y.map(rows).transpose()?);
+    let views: Vec<ArrayView<'_>> = iter::once(&m).chain(&y).map(Array::view).collect();
     let table = concatenate(&views, 0, budget)?.view().cast(DType::Float64, budget)?;
     let [variables, observations] = *table.view().shape() else {
         unreachable!("the rows are 2-D");

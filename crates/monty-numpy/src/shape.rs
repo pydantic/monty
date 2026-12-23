@@ -325,7 +325,8 @@ pub fn diff(view: ArrayView<'_>, n: usize, axis: usize, budget: Budget<'_>) -> N
         stop,
         step: None,
     };
-    for _ in 0..n {
+    // Each pass shortens the axis by one, so no more than its length do anything.
+    for _ in 0..n.min(view.shape()[axis]) {
         let mut key = vec![slice(None, None); axis];
         key.push(slice(Some(1), None));
         let later = current.layout().index(&key)?;

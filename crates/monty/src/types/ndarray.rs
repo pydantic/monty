@@ -13,8 +13,8 @@ use monty_macros::pyattrs;
 use monty_numpy::{
     Array, ArrayBuilder, ArrayView, BinaryOp, Budget, CompareOp, DType, Dims, FormatStyle, IndexItem, Layout, MAX_DIMS,
     NdError, Operand, Reduce, Scalar, Storage, UnaryOp, all, any, arg_extremum, argsort, assign, assign_where, binary,
-    binary_in_place, compare, cumulative, dot, fill_diagonal, filter, format_array, max, mean, min, nonzero, prod, put,
-    reduce_axis, round, sort, sum, take, trace, unary, variance,
+    binary_in_place, compare, cumulative, dot, fill_diagonal, filter, format_array, max, mean, merge_axes, min,
+    nonzero, prod, put, put_points, reduce, round, sort, sum, take, take_points, trace, unary, variance,
 };
 use smallvec::SmallVec;
 
@@ -735,6 +735,15 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NdArray> {
                 take(view, index, budget)
             };
             Ok(NdArray::finish(selected.map_err(&raise)?, vm.heap))
+        } else if let Some((points, items)) = PointKey::new(key, vm)? {
+            let layout = array.layout().index(&points.basic).map_err(nd_error)?;
+            let indices = points.arrays.iter().map(|at| ArrayArg::new(&items[*at], vm));
+            let indices = indices.collect::<RunResult<SmallVec<[_; 2]>>>()?;
+            let views: SmallVec<[_; 2]> = indices.iter().map(ArrayArg::view).collect();
+            budget!(vm, budget, raise);
+            let view = ArrayView::new(array.storage(vm.heap), &layout);
+            let taken = take_points(view, &views, points.axis(layout.ndim()), budget).map_err(&raise)?;
+            Ok(NdArray::finish(taken, vm.heap))
         } else {
             let layout = array.layout().index(&basic_key(key, vm)?).map_err(nd_error)?;
             Ok(self.view_or_scalar(layout, vm))
@@ -769,6 +778,78 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NdArray> {
 /// given as an `ndarray` or a list.
 fn is_array_key(key: &Value, vm: &VM<'_>) -> bool {
     key.get_as::<NdArray>(vm.heap).is_some() || key.get_as::<List>(vm.heap).is_some()
+}
+
+/// A tuple key holding index arrays, as in `a[rows, columns]` and `a[:, columns]`.
+struct PointKey {
+    /// The key to apply first: the tuple with a whole slice in place of each array.
+    basic: SmallVec<[IndexItem; 4]>,
+    /// Where the arrays are in the tuple.
+    arrays: SmallVec<[usize; 2]>,
+    /// The slices before the first array, which is the axis it indexes unless an ellipsis precedes it.
+    before: usize,
+    /// With an ellipsis before the arrays, the axes from the first array on.
+    from_end: Option<usize>,
+}
+
+impl PointKey {
+    /// Splits `key`, also returning its items; `None` for a key that is not a tuple holding an array.
+    fn new<'a>(key: &Value, vm: &'a VM<'_>) -> RunResult<Option<(Self, &'a [Value])>> {
+        let Some(tuple) = key.get_as::<Tuple>(vm.heap) else {
+            return Ok(None);
+        };
+        let items = tuple.as_slice();
+        if !items.iter().any(|item| is_array_key(item, vm)) {
+            return Ok(None);
+        }
+        let whole = IndexItem::Slice {
+            start: None,
+            stop: None,
+            step: None,
+        };
+        let mut key = Self {
+            basic: SmallVec::new(),
+            arrays: SmallVec::new(),
+            before: 0,
+            from_end: None,
+        };
+        let (mut after, mut ellipsis, mut numbers) = (0, false, SmallVec::<[usize; 4]>::new());
+        for (at, item) in items.iter().enumerate() {
+            let item = if is_array_key(item, vm) {
+                key.arrays.push(at);
+                numbers.push(at);
+                whole
+            } else {
+                index_item(item, vm)?
+            };
+            match item {
+                IndexItem::Int(_) => numbers.push(at),
+                IndexItem::Slice { .. } if key.arrays.is_empty() => key.before += 1,
+                IndexItem::Slice { .. } => after += 1,
+                IndexItem::Ellipsis => ellipsis |= key.arrays.is_empty(),
+                IndexItem::NewAxis => return Err(unsupported("np.newaxis beside an index array is not supported")),
+            }
+            key.basic.push(item);
+        }
+        // NumPy moves the indexed axes to the front when a slice separates the arrays and ints.
+        if numbers
+            .last()
+            .zip(numbers.first())
+            .map(|(last, first)| last - first + 1)
+            != Some(numbers.len())
+        {
+            return Err(unsupported(
+                "index arrays and integers separated by a slice are not supported",
+            ));
+        }
+        key.from_end = ellipsis.then_some(after);
+        Ok(Some((key, items)))
+    }
+
+    /// The axis the first array indexes, in the `ndim` axes the basic key leaves.
+    fn axis(&self, ndim: usize) -> usize {
+        self.from_end.map_or(self.before, |after| ndim.saturating_sub(after))
+    }
 }
 
 /// A basic index (ints, slices, `...` and `None`, alone or in a tuple) as the engine takes it.
@@ -816,6 +897,7 @@ fn index_item(value: &Value, vm: &VM<'_>) -> RunResult<IndexItem> {
 
 /// `a[key] = value`: writes into the elements `a` shares with its base and its views.
 fn set_item<'h>(this: &HeapObjectRead<'h, NdArray>, key: &Value, value: &Value, vm: &mut VM<'h>) -> RunResult<()> {
+    check_storable(this, value, vm)?;
     let owner = this.owner(vm);
     // One number into one element of a 1-D array is the body of a loop over indices.
     if let (Value::Int(index), Value::Int(_) | Value::Float(_) | Value::Bool(_)) = (key, value)
@@ -840,6 +922,29 @@ fn set_item<'h>(this: &HeapObjectRead<'h, NdArray>, key: &Value, value: &Value, 
             }
             .map_err(&raise)
         })
+    } else if let Some((points, items)) = PointKey::new(key, vm)? {
+        let layout = this.get(vm.heap).layout().index(&points.basic).map_err(nd_error)?;
+        let indices = points.arrays.iter().map(|at| Detached::new(&items[*at], owner, vm));
+        let indices = indices.collect::<RunResult<SmallVec<[_; 2]>>>()?;
+        let source = Detached::new(value, owner, vm)?;
+        write_elements(owner, vm, |storage, vm| {
+            let Some(tuple) = key.get_as::<Tuple>(vm.heap) else {
+                unreachable!("a key with index arrays is a tuple");
+            };
+            let views =
+                points
+                    .arrays
+                    .iter()
+                    .zip(&indices)
+                    .map(|(at, index)| match index.operand(&tuple.as_slice()[*at], vm) {
+                        Operand::Array(view) => view,
+                        Operand::Scalar(_) => unreachable!("an index array is an array"),
+                    });
+            let views: SmallVec<[_; 2]> = views.collect();
+            budget!(vm, budget, raise);
+            let source = source.operand(value, vm);
+            put_points(storage, &layout, &views, points.axis(layout.ndim()), source, budget).map_err(&raise)
+        })
     } else {
         let target = this
             .get(vm.heap)
@@ -859,6 +964,25 @@ fn set_item<'h>(this: &HeapObjectRead<'h, NdArray>, key: &Value, value: &Value, 
                 })
             }
         }
+    }
+}
+
+/// Refuses a float with no `int64` value as an element of an int array, as NumPy does for a Python float.
+fn check_storable<'h>(this: &HeapObjectRead<'h, NdArray>, value: &Value, vm: &VM<'h>) -> RunResult<()> {
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    match value {
+        Value::Float(float)
+            if !(-LIMIT..LIMIT).contains(float) && this.get(vm.heap).view(vm.heap).dtype() == DType::Int64 =>
+        {
+            Err(if float.is_nan() {
+                ExcType::value_error("cannot convert float NaN to integer")
+            } else if float.is_infinite() {
+                ExcType::overflow_error("cannot convert float infinity to integer")
+            } else {
+                ExcType::overflow_error("Python int too large to convert to C long")
+            })
+        }
+        _ => Ok(()),
     }
 }
 
@@ -1111,7 +1235,7 @@ struct SearchsortedArgs {
     side: Value,
 }
 
-/// The arguments of a reduction method: `(axis=None)`.
+/// The arguments of a method taking only `axis`: `(axis=None)`.
 #[derive(FromArgs)]
 #[from_args(name = dynamic, style = c_named)]
 struct AxisArgs {
@@ -1119,7 +1243,55 @@ struct AxisArgs {
     axis: Value,
 }
 
-/// The arguments of `ndarray.std` and `ndarray.var`: `(axis=None, *, ddof=0)`.
+/// The arguments of a reduction method: `(axis=None, *, keepdims=False)`.
+#[derive(FromArgs)]
+#[from_args(name = dynamic, style = c_named)]
+struct ReduceArgs {
+    #[from_args(default = Value::None)]
+    axis: Value,
+    #[from_args(kw_only, default = Value::Bool(false))]
+    keepdims: Value,
+}
+
+/// The arguments of `sort` and `argsort`: `(axis=-1)`.
+#[derive(FromArgs)]
+#[from_args(name = dynamic, style = c_named)]
+struct SortArgs {
+    #[from_args(default = Value::Int(-1))]
+    axis: Value,
+}
+
+/// `np.sort(a, axis=-1)`: a sorted copy.
+pub(crate) fn sorted_copy<'h>(
+    this: &HeapObjectRead<'h, NdArray>,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    let sorted = sorted_along(this, args, "sort", sort, vm)?;
+    Ok(NdArray::allocate(sorted, vm.heap))
+}
+
+/// Runs the engine's `sort` or `argsort` along the `axis` argument: the flattened array for `None`
+/// and for a 0-d array.
+fn sorted_along<'h>(
+    this: &HeapObjectRead<'h, NdArray>,
+    args: ArgValues,
+    name: &'static str,
+    sorter: fn(ArrayView<'_>, Option<usize>, Budget<'_>) -> monty_numpy::NdResult<Array>,
+    vm: &mut VM<'h>,
+) -> RunResult<Array> {
+    let SortArgs { axis } = SortArgs::from_args(args, vm, name)?;
+    defer_drop!(axis, vm);
+    let view = this.get(vm.heap).view(vm.heap);
+    let axis = match (axis, view.shape().len()) {
+        (Value::None, _) | (_, 0) => None,
+        (axis, ndim) => Some(axis_index(axis, ndim, vm)?),
+    };
+    budget!(vm, budget, raise);
+    sorter(view, axis, budget).map_err(&raise)
+}
+
+/// The arguments of `ndarray.std` and `ndarray.var`: `(axis=None, *, ddof=0, keepdims=False)`.
 #[derive(FromArgs)]
 #[from_args(name = dynamic, style = c_named)]
 struct SpreadArgs {
@@ -1127,6 +1299,8 @@ struct SpreadArgs {
     axis: Value,
     #[from_args(kw_only, default = Value::Int(0))]
     ddof: Value,
+    #[from_args(kw_only, default = Value::Bool(false))]
+    keepdims: Value,
 }
 
 /// The arguments of `ndarray.clip(min=None, max=None)`.
@@ -1154,7 +1328,7 @@ pub(crate) fn optional_axis(axis: &Value, ndim: usize, vm: &VM<'_>) -> RunResult
         // A 0-d array has no axes, yet NumPy lets its only element be reduced along axis 0.
         Value::Int(0 | -1) if ndim == 0 => Ok(None),
         _ if SequenceItems::from_value(axis, vm.heap).is_some() => {
-            Err(unsupported("reducing over several axes is not supported"))
+            Err(unsupported("several axes are not supported here"))
         }
         axis => axis_index(axis, ndim, vm).map(Some),
     }
@@ -1183,19 +1357,73 @@ pub(crate) fn axis_index(axis: &Value, ndim: usize, vm: &VM<'_>) -> RunResult<us
         })
 }
 
-/// Applies `kind` to the whole array, or along `axis` when it is an int.
-pub(crate) fn reduce_whole(view: ArrayView<'_>, axis: &Value, kind: Reduce, vm: &VM<'_>) -> RunResult<Value> {
-    match optional_axis(axis, view.shape().len(), vm)? {
-        None => reduce_all(kind, view, vm),
-        Some(axis) => {
-            budget!(vm, budget, raise);
-            let reduced = reduce_axis(kind, view, axis, budget).map_err(&raise)?;
-            Ok(NdArray::finish(reduced, vm.heap))
+/// Reduces `view` with `reduce` over `axis`: every element for `None`, else an int or a tuple of ints.
+///
+/// With `keepdims` the result keeps each reduced axis with length one.
+pub(crate) fn reduced(
+    view: ArrayView<'_>,
+    axis: &Value,
+    keepdims: bool,
+    vm: &VM<'_>,
+    reduce: impl FnOnce(ArrayView<'_>, Option<usize>, Budget<'_>) -> monty_numpy::NdResult<Array>,
+) -> RunResult<Value> {
+    let ndim = view.shape().len();
+    let axes: SmallVec<[usize; 4]> = match SequenceItems::from_value(axis, vm.heap) {
+        Some(items) if items.len() == 0 => return Err(unsupported("reducing over no axes is not supported")),
+        Some(items) => items.map(|axis| axis_index(axis, ndim, vm)).collect::<RunResult<_>>()?,
+        None => optional_axis(axis, ndim, vm)?.into_iter().collect(),
+    };
+    if (1..axes.len()).any(|at| axes[..at].contains(&axes[at])) {
+        return Err(ExcType::value_error("duplicate value in 'axis'"));
+    }
+    budget!(vm, budget, raise);
+    let result = match *axes.as_slice() {
+        [] => reduce(view, None, budget),
+        [axis] => reduce(view, Some(axis), budget),
+        _ if axes.len() == ndim => reduce(view, None, budget),
+        _ => {
+            let merged = merge_axes(view, &axes, budget).map_err(&raise)?;
+            reduce(merged.view(), Some(ndim - axes.len()), budget)
         }
+    }
+    .map_err(&raise)?;
+    if keepdims {
+        let kept = |(axis, dim): (usize, &usize)| {
+            if axes.is_empty() || axes.contains(&axis) {
+                1
+            } else {
+                *dim
+            }
+        };
+        let shape = view.shape().iter().enumerate().map(kept).collect();
+        let (storage, _) = result.into_parts();
+        Ok(NdArray::allocate(
+            Array::new(storage, Layout::contiguous(shape)),
+            vm.heap,
+        ))
+    } else {
+        Ok(NdArray::finish(result, vm.heap))
     }
 }
 
-/// A reduction method taking only `axis`.
+/// Applies `kind` to the whole array or over `axis`.
+pub(crate) fn reduce_whole(
+    view: ArrayView<'_>,
+    axis: &Value,
+    keepdims: bool,
+    kind: Reduce,
+    vm: &VM<'_>,
+) -> RunResult<Value> {
+    if matches!(axis, Value::None) && !keepdims {
+        reduce_all(kind, view, vm)
+    } else {
+        reduced(view, axis, keepdims, vm, |view, axis, budget| {
+            reduce(kind, view, axis, budget)
+        })
+    }
+}
+
+/// A reduction method taking `axis` and `keepdims`.
 fn reduce_method<'h>(
     this: &HeapObjectRead<'h, NdArray>,
     args: ArgValues,
@@ -1203,9 +1431,11 @@ fn reduce_method<'h>(
     kind: Reduce,
     vm: &mut VM<'h>,
 ) -> RunResult<Value> {
-    let AxisArgs { axis } = AxisArgs::from_args(args, vm, name)?;
+    let ReduceArgs { axis, keepdims } = ReduceArgs::from_args(args, vm, name)?;
     defer_drop!(axis, vm);
-    reduce_whole(this.get(vm.heap).view(vm.heap), axis, kind, vm)
+    defer_drop!(keepdims, vm);
+    let keepdims = keepdims.py_bool_sync(vm)?;
+    reduce_whole(this.get(vm.heap).view(vm.heap), axis, keepdims, kind, vm)
 }
 
 /// `a.std()` or `a.var()`.
@@ -1215,17 +1445,18 @@ fn spread_method<'h>(
     name: &'static str,
     vm: &mut VM<'h>,
 ) -> RunResult<Value> {
-    let SpreadArgs { axis, ddof } = SpreadArgs::from_args(args, vm, name)?;
+    let SpreadArgs { axis, ddof, keepdims } = SpreadArgs::from_args(args, vm, name)?;
     defer_drop!(axis, vm);
     defer_drop!(ddof, vm);
-    let view = this.get(vm.heap).view(vm.heap);
-    let axis = optional_axis(axis, view.shape().len(), vm)?;
+    defer_drop!(keepdims, vm);
+    let keepdims = keepdims.py_bool_sync(vm)?;
     let ddof = scalar_from_value(ddof, vm)?
         .ok_or_else(|| ExcType::type_error("ddof must be a number"))?
         .as_f64();
-    budget!(vm, budget, raise);
-    let spread = variance(view, axis, ddof, name == "std", budget).map_err(&raise)?;
-    Ok(NdArray::finish(spread, vm.heap))
+    let view = this.get(vm.heap).view(vm.heap);
+    reduced(view, axis, keepdims, vm, |view, axis, budget| {
+        variance(view, axis, ddof, name == "std", budget)
+    })
 }
 
 /// `a.argmax()` or `a.argmin()`.
@@ -1235,17 +1466,18 @@ fn arg_method<'h>(
     name: &'static str,
     vm: &mut VM<'h>,
 ) -> RunResult<Value> {
-    let AxisArgs { axis } = AxisArgs::from_args(args, vm, name)?;
+    let ReduceArgs { axis, keepdims } = ReduceArgs::from_args(args, vm, name)?;
     defer_drop!(axis, vm);
+    defer_drop!(keepdims, vm);
+    let keepdims = keepdims.py_bool_sync(vm)?;
     let view = this.get(vm.heap).view(vm.heap);
-    let axis = optional_axis(axis, view.shape().len(), vm)?;
-    budget!(vm, budget, raise);
-    let indices = arg_extremum(view, axis, name == "argmax", budget).map_err(&raise)?;
-    Ok(NdArray::finish(indices, vm.heap))
+    reduced(view, axis, keepdims, vm, |view, axis, budget| {
+        arg_extremum(view, axis, name == "argmax", budget)
+    })
 }
 
 /// `np.clip`: `view` limited to `min` and `max`, either of which may be `None`.
-fn clip_view(view: ArrayView<'_>, min: &Value, max: &Value, vm: &VM<'_>) -> RunResult<Value> {
+pub(crate) fn clip_view(view: ArrayView<'_>, min: &Value, max: &Value, vm: &VM<'_>) -> RunResult<Value> {
     let bound = |value: &Value| match value {
         Value::None => Ok(None),
         value => Coerced::array_like(value, vm).map(Some),
@@ -1495,31 +1727,22 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
         Ok(NdArray::finish(rounded, vm.heap))
     }
 
-    /// `a.sort()`: sorts along the last axis, in place.
+    /// `a.sort(axis=-1)`: sorts along an axis, in place.
     #[pymethod(Sort)]
     fn sort<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("sort", vm.heap)?;
-        let sorted = {
-            budget!(vm, budget, raise);
-            sort(this.get(vm.heap).view(vm.heap), budget).map_err(&raise)?
-        };
-        let layout = this.get(vm.heap).layout().clone();
-        write_elements(this.owner(vm), vm, |storage, vm| {
-            budget!(vm, budget, raise);
-            assign(storage, &layout, Operand::Array(sorted.view()), budget).map_err(&raise)
-        })?;
+        let sorted = sorted_along(this, args, "sort", sort, vm)?;
+        this.store(&sorted, vm)?;
         Ok(Value::None)
     }
 
+    /// `a.argsort(axis=-1)`.
     #[pymethod(Argsort)]
     pub(crate) fn argsort<'h>(
         this: &HeapObjectRead<'h, NdArray>,
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
-        args.check_zero_args("argsort", vm.heap)?;
-        budget!(vm, budget, raise);
-        let indices = argsort(this.get(vm.heap).view(vm.heap), budget).map_err(&raise)?;
+        let indices = sorted_along(this, args, "argsort", argsort, vm)?;
         Ok(NdArray::allocate(indices, vm.heap))
     }
 
@@ -1554,6 +1777,7 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
         let Some(scalar) = scalar_from_value(value, vm)? else {
             return Err(ExcType::value_error("setting an array element with a sequence."));
         };
+        check_storable(this, value, vm)?;
         let layout = this.get(vm.heap).layout().clone();
         write_elements(this.owner(vm), vm, |storage, vm| {
             budget!(vm, budget, raise);

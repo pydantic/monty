@@ -363,7 +363,7 @@ fn pad_widths(pad_width: &Value, ndim: usize, vm: &VM<'_>) -> RunResult<Vec<(usi
         let Some(items) = SequenceItems::from_value(value, vm.heap) else {
             return width(value).map(|width| Some((width, width)));
         };
-        let numbers = items.map_item(0, |item| SequenceItems::from_value(item, vm.heap).is_none());
+        let numbers = items.len() > 0 && items.map_item(0, |item| SequenceItems::from_value(item, vm.heap).is_none());
         match items.len() {
             1 if numbers => {
                 let both = items.map_item(0, width)?;
@@ -389,10 +389,8 @@ fn pad_widths(pad_width: &Value, ndim: usize, vm: &VM<'_>) -> RunResult<Vec<(usi
     }
 }
 
-/// The positions along an axis of length `len` that an int or a 1-D sequence of ints names.
-fn positions(indices: &Value, len: usize, vm: &VM<'_>) -> RunResult<Vec<usize>> {
-    let array = ArrayArg::new(indices, vm)?;
-    let view = array.view();
+/// The positions along an axis of length `len` that `view` names: ints or, with `mask`, a boolean mask.
+fn positions(view: ArrayView<'_>, len: usize, mask: bool) -> RunResult<Vec<usize>> {
     if view.dtype() == DType::Float64 && view.size() > 0 {
         return Err(ExcType::index_error(
             "arrays used as indices must be of integer (or boolean) type",
@@ -402,6 +400,20 @@ fn positions(indices: &Value, len: usize, vm: &VM<'_>) -> RunResult<Vec<usize>> 
         return Err(unsupported(
             "an index array with more than one dimension is not supported here",
         ));
+    }
+    if mask && view.dtype() == DType::Bool {
+        if view.shape() != [len] {
+            return Err(ExcType::value_error(format_args!(
+                "boolean array argument obj to delete must be one dimensional and match the axis length of {len}"
+            )));
+        }
+        let mut kept = Vec::new();
+        let mut index = 0;
+        view.for_each(|keep| {
+            kept.extend(keep.as_bool().then_some(index));
+            index += 1;
+        });
+        return Ok(kept);
     }
     let mut positions = Vec::new();
     let mut error = None;
@@ -427,7 +439,7 @@ fn positions(indices: &Value, len: usize, vm: &VM<'_>) -> RunResult<Vec<usize>> 
 
 arguments!(DeleteArgs, "delete", (arr, obj), axis = Value::None);
 
-/// `np.delete(arr, obj, axis=None)` for an int or a sequence of ints.
+/// `np.delete(arr, obj, axis=None)` for an int, a sequence of ints or a boolean mask.
 pub(super) fn call_delete(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let DeleteArgs { arr, obj, axis } = DeleteArgs::from_args(args, vm)?;
     defer_drop!(arr, vm);
@@ -437,7 +449,7 @@ pub(super) fn call_delete(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     let view = array.view();
     let axis = optional_axis(axis, view.shape().len(), vm)?;
     let len = axis.map_or(view.size(), |axis| view.shape()[axis]);
-    let positions = positions(obj, len, vm)?;
+    let positions = positions(ArrayArg::new(obj, vm)?.view(), len, true)?;
     budget!(vm, budget, raise);
     Ok(NdArray::allocate(
         delete(view, &positions, axis, budget).map_err(&raise)?,
@@ -509,8 +521,9 @@ pub(super) fn call_take(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 pub(crate) fn taken(view: ArrayView<'_>, indices: &Value, axis: &Value, vm: &VM<'_>) -> RunResult<Value> {
     let axis = optional_axis(axis, view.shape().len(), vm)?;
     let len = axis.map_or(view.size(), |axis| view.shape()[axis]);
-    let single = matches!(indices, Value::Int(_) | Value::Bool(_));
-    let positions = positions(indices, len, vm)?;
+    let indices = ArrayArg::new(indices, vm)?;
+    let single = indices.view().shape().is_empty();
+    let positions = positions(indices.view(), len, false)?;
     budget!(vm, budget, raise);
     let taken = take_along(view, positions, axis, budget).map_err(&raise)?;
     if single {

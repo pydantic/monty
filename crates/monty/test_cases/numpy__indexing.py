@@ -286,3 +286,52 @@ assert np.where(keep, v, v * 2).tolist() == [20.0, 40.0, 30.0, 40.0, 50.0]
 assert np.where(keep, np.arange(5), 0.5).tolist() == [0.5, 0.5, 2.0, 3.0, 4.0]
 assert np.where(keep[::2], v[::2], 0.0).tolist() == [0.0, 30.0, 50.0]
 assert np.where(True, v, 0.0).tolist() == [10.0, 20.0, 30.0, 40.0, 50.0]
+
+# === index arrays inside a tuple ===
+pg = np.arange(12).reshape(3, 4)
+assert pg[[0, 2], [1, 3]].tolist() == [1, 11]
+assert pg[np.arange(3), np.array([0, 2, 1])].tolist() == [0, 6, 9]
+assert pg[:, [0, 2]].tolist() == [[0, 2], [4, 6], [8, 10]]
+assert pg[1:, [3, 0]].tolist() == [[7, 4], [11, 8]]
+assert pg[[2, 0], 1:3].tolist() == [[9, 10], [1, 2]]
+assert pg[[0, 2], 1].tolist() == [1, 9]
+assert pg[1, [0, -1]].tolist() == [4, 7]
+assert pg[np.array([True, False, True]), 1].tolist() == [1, 9]
+assert pg[pg[:, 0] > 0, 2].tolist() == [6, 10]
+assert pg[:, np.array([True, False, False, True])].tolist() == [[0, 3], [4, 7], [8, 11]]
+assert pg[[0, 1], [2]].tolist() == [2, 6]
+assert pg[..., [1, 0]].tolist() == [[1, 0], [5, 4], [9, 8]]
+assert pg[[2, 0], ...].tolist() == [[8, 9, 10, 11], [0, 1, 2, 3]]
+assert pg.T[[0, 3], [1, 2]].tolist() == [4, 11]
+assert pg[::-1, [0, 1]].tolist() == [[8, 9], [4, 5], [0, 1]]
+assert pg[::2, ::-1][[1, 0], [0, 3]].tolist() == [11, 0]
+assert pg[[], []].tolist() == []
+assert pg[[1], :].shape == (1, 4)
+assert pg[:, [1]].tolist() == [[1], [5], [9]]
+assert (pg * 0.5)[[0, 1], [1, 0]].tolist() == [0.5, 2.0]
+assert (pg > 5)[[0, 2], [0, 0]].tolist() == [False, True]
+pc = np.arange(24).reshape(2, 3, 4)
+assert pc[[0, 1], [1, 2], [3, 0]].tolist() == [7, 20]
+assert pc[:, [0, 2], [1, 3]].tolist() == [[1, 11], [13, 23]]
+assert pc[:, :, [0, 2]].shape == (2, 3, 2)
+assert pc[:, :, [3, 0]].tolist()[1] == [[15, 12], [19, 16], [23, 20]]
+assert pc[0, [0, 2]].tolist() == [[0, 1, 2, 3], [8, 9, 10, 11]]
+assert pc[[1, 0], 1, 2].tolist() == [18, 6]
+assert pc[:, [1], 2].tolist() == [[6], [18]]
+assert pc[[1, 0], [0, 2]].tolist() == [[12, 13, 14, 15], [8, 9, 10, 11]]
+assert pc[..., [0, 1], [2, 3]].tolist() == [[2, 7], [14, 19]]
+try:
+    pg[[0, 3], [0, 1]]
+    assert False, 'expected an index out of bounds to fail'
+except IndexError as exc:
+    assert str(exc) == 'index 3 is out of bounds for axis 0 with size 3'
+try:
+    pg[[0, 1], [0, 1, 2]]
+    assert False, 'expected index arrays of different lengths to fail'
+except IndexError as exc:
+    assert str(exc) == 'shape mismatch: indexing arrays could not be broadcast together with shapes (2,) (3,) '
+try:
+    pg[[0, 1], [0, 1], [0, 1]]
+    assert False, 'expected too many indices to fail'
+except IndexError as exc:
+    assert str(exc) == 'too many indices for array: array is 2-dimensional, but 3 were indexed'

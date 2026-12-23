@@ -3,7 +3,7 @@
 use monty_numpy::{
     Array, ArrayView, ConvolveMode, Dims, Norm, Reduce, Scalar, argwhere, bincount, convolve, corrcoef, count_nonzero,
     cov, digitize, histogram, histogram_edges, interp, isin, lexsort, median, nan_reduce, nan_to_num, norm, quantiles,
-    reduce, searchsorted, unique_parts, weighted_average,
+    reduce, searchsorted, unique, unique_parts, weighted_average,
 };
 
 use super::{
@@ -17,7 +17,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     types::{
         PyTrait, Tuple,
-        ndarray::{ArrayArg, NdArray, budget, optional_axis, scalar_from_value, unsupported},
+        ndarray::{ArrayArg, NdArray, budget, optional_axis, reduced, scalar_from_value, unsupported},
         sequence::SequenceItems,
     },
     value::Value,
@@ -35,26 +35,28 @@ fn is_number(value: &Value) -> bool {
     matches!(value, Value::Int(_) | Value::Float(_) | Value::Bool(_))
 }
 
-/// Declares a function of `(a, axis=None)` that reduces with the engine function `reducer`.
+/// Declares a function of `(a, axis=None, keepdims=False)` that reduces with the engine function `reducer`.
 macro_rules! axis_reduction {
     ($function:ident, $args:ident, $name:literal, $reducer:expr) => {
-        arguments!($args, $name, (a), axis = Value::None);
+        arguments!(
+            $args,
+            $name,
+            (a),
+            axis = Value::None,
+            keepdims = Value::Bool(false)
+        );
 
-        #[doc = concat!("`np.", $name, "(a, axis=None)`.")]
+        #[doc = concat!("`np.", $name, "(a, axis=None, keepdims=False)`.")]
         pub(super) fn $function(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-            let $args { a, axis } = $args::from_args(args, vm)?;
+            let $args { a, axis, keepdims } = $args::from_args(args, vm)?;
             defer_drop!(a, vm);
             defer_drop!(axis, vm);
+            defer_drop!(keepdims, vm);
+            let keepdims = keepdims.py_bool_sync(vm)?;
             let array = ArrayArg::new(a, vm)?;
-            let view = array.view();
-            let axis = optional_axis(axis, view.shape().len(), vm)?;
-            budget!(vm, budget, raise);
             let reducer: fn(ArrayView<'_>, Option<usize>, monty_numpy::Budget<'_>) -> monty_numpy::NdResult<Array> =
                 $reducer;
-            Ok(NdArray::finish(
-                reducer(view, axis, budget).map_err(&raise)?,
-                vm.heap,
-            ))
+            reduced(array.view(), axis, keepdims, vm, reducer)
         }
     };
 }
@@ -437,27 +439,40 @@ pub(super) fn call_unique(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     ];
     let array = ArrayArg::new(ar, vm)?;
     budget!(vm, budget, raise);
-    let parts = unique_parts(array.view(), budget).map_err(&raise)?;
     if wanted.contains(&true) {
+        let parts = unique_parts(array.view(), budget).map_err(&raise)?;
         let extras = [parts.index, parts.inverse, parts.counts].into_iter().zip(wanted);
         let mut results = vec![parts.values];
         results.extend(extras.filter(|(_, wanted)| *wanted).map(|(extra, _)| extra));
         let results = results.into_iter().map(|part| NdArray::allocate(part, vm.heap));
         Ok(Tuple::allocate(results.collect(), vm.heap))
     } else {
-        Ok(NdArray::allocate(parts.values, vm.heap))
+        // The values alone need no record of where each came from.
+        Ok(NdArray::allocate(
+            unique(array.view(), budget).map_err(&raise)?,
+            vm.heap,
+        ))
     }
 }
 
-arguments!(NormArgs, "norm", (x), ord = Value::None, axis = Value::None);
+arguments!(
+    NormArgs,
+    "norm",
+    (x),
+    ord = Value::None,
+    axis = Value::None,
+    keepdims = Value::Bool(false)
+);
 
-/// `np.linalg.norm(x, ord=None, axis=None)` for vector norms and the Frobenius norm.
+/// `np.linalg.norm(x, ord=None, axis=None, keepdims=False)` for vector norms and the Frobenius norm.
 #[expect(clippy::float_cmp, reason = "`ord` names a norm by its exact value")]
 pub(super) fn call_norm(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let NormArgs { x, ord, axis } = NormArgs::from_args(args, vm)?;
+    let NormArgs { x, ord, axis, keepdims } = NormArgs::from_args(args, vm)?;
     defer_drop!(x, vm);
     defer_drop!(ord, vm);
     defer_drop!(axis, vm);
+    defer_drop!(keepdims, vm);
+    let keepdims = keepdims.py_bool_sync(vm)?;
     let ord = match ord {
         Value::None => Norm::Default,
         Value::Int(2) => Norm::Two,
@@ -473,9 +488,14 @@ pub(super) fn call_norm(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             ));
         }
     };
+    // Over two axes only the Frobenius norm is the vector norm of their elements.
+    if ord != Norm::Default && SequenceItems::from_value(axis, vm.heap).is_some() {
+        return Err(unsupported(
+            "a matrix norm other than the Frobenius norm is not supported",
+        ));
+    }
     let array = ArrayArg::new(x, vm)?;
-    let view = array.view();
-    let axis = optional_axis(axis, view.shape().len(), vm)?;
-    budget!(vm, budget, raise);
-    Ok(NdArray::finish(norm(view, ord, axis, budget).map_err(&raise)?, vm.heap))
+    reduced(array.view(), axis, keepdims, vm, |view, axis, budget| {
+        norm(view, ord, axis, budget)
+    })
 }

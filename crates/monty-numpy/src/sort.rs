@@ -2,6 +2,8 @@
 
 use std::cmp::Ordering;
 
+use smallvec::smallvec;
+
 use crate::{
     array::{Array, ArrayView, Elem, IntoOwnedWithin},
     dtype::DType,
@@ -10,15 +12,40 @@ use crate::{
     storage::Storage,
 };
 
-/// `np.sort`: a copy sorted along the last axis.
-pub fn sort(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Array> {
-    let len = view.shape().last().copied().unwrap_or(1).max(1);
-    let storage = match view.dtype() {
-        DType::Bool => sorted_rows::<u8>(view, len, budget)?,
-        DType::Int64 => sorted_rows::<i64>(view, len, budget)?,
-        DType::Float64 => sorted_rows::<f64>(view, len, budget)?,
+/// `np.sort`: a copy sorted along `axis`, or the flattened array sorted for no axis.
+pub fn sort(view: ArrayView<'_>, axis: Option<usize>, budget: Budget<'_>) -> NdResult<Array> {
+    along(view, axis, budget, |rows, len| match rows.dtype() {
+        DType::Bool => sorted_rows::<u8>(rows, len, budget),
+        DType::Int64 => sorted_rows::<i64>(rows, len, budget),
+        DType::Float64 => sorted_rows::<f64>(rows, len, budget),
+    })
+}
+
+/// Sorts runs of `len` elements of `view` with `sort_rows`, `axis` being moved last for it and back after.
+fn along(
+    view: ArrayView<'_>,
+    axis: Option<usize>,
+    budget: Budget<'_>,
+    sort_rows: impl FnOnce(ArrayView<'_>, usize) -> NdResult<Storage>,
+) -> NdResult<Array> {
+    let Some(axis) = axis else {
+        // In C order the flattened array is one run.
+        let storage = sort_rows(view, view.size().max(1))?;
+        let len = storage.len();
+        return Ok(Array::contiguous(storage, smallvec![len]));
     };
-    Ok(Array::contiguous(storage, view.shape().into()))
+    let moved = view.layout().axis_last(axis);
+    let storage = sort_rows(ArrayView::new(view.storage(), &moved), view.shape()[axis].max(1))?;
+    let sorted = Array::contiguous(storage, moved.shape().into());
+    let last = view.shape().len() - 1;
+    if axis == last {
+        Ok(sorted)
+    } else {
+        let mut order: Dims = (0..last).collect();
+        order.insert(axis, last);
+        let back = sorted.layout().permuted(&order);
+        ArrayView::new(sorted.view().storage(), &back).copy(budget)
+    }
 }
 
 fn sorted_rows<T: Elem>(view: ArrayView<'_>, len: usize, budget: Budget<'_>) -> NdResult<Storage> {
@@ -31,16 +58,17 @@ fn sorted_rows<T: Elem>(view: ArrayView<'_>, len: usize, budget: Budget<'_>) -> 
     Ok(T::into_storage(values))
 }
 
-/// `np.argsort`: the indices that sort each run along the last axis; equal elements keep their order.
-pub fn argsort(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Array> {
-    let len = view.shape().last().copied().unwrap_or(1).max(1);
-    budget.reserve::<i64>(view.size().saturating_mul(2))?;
-    let indices = match view.dtype() {
-        DType::Bool => argsort_rows(&view.load::<u8>(budget)?, len),
-        DType::Int64 => argsort_rows(&view.load::<i64>(budget)?, len),
-        DType::Float64 => argsort_rows(&view.load::<f64>(budget)?, len),
-    };
-    Ok(Array::contiguous(i64::into_storage(indices), view.shape().into()))
+/// `np.argsort`: the indices that sort each run along `axis`, or the flattened array for no axis;
+/// equal elements keep their order.
+pub fn argsort(view: ArrayView<'_>, axis: Option<usize>, budget: Budget<'_>) -> NdResult<Array> {
+    along(view, axis, budget, |rows, len| {
+        budget.reserve::<i64>(rows.size().saturating_mul(2))?;
+        Ok(i64::into_storage(match rows.dtype() {
+            DType::Bool => argsort_rows(&rows.load::<u8>(budget)?, len),
+            DType::Int64 => argsort_rows(&rows.load::<i64>(budget)?, len),
+            DType::Float64 => argsort_rows(&rows.load::<f64>(budget)?, len),
+        }))
+    })
 }
 
 fn argsort_rows<T: Elem>(values: &[T], len: usize) -> Vec<i64> {

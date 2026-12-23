@@ -598,3 +598,55 @@ assert np.roll(np.zeros((0, 3)), 2).shape == (0, 3)
 assert np.roll(np.array([]), 1).tolist() == []
 assert np.roll(5, 1).tolist() == 5
 assert np.roll(sa > 2, 1).tolist() == [True, False, False, False, True, True]
+
+# === sort and argsort along an axis ===
+ks = np.array([[3, 1, 2], [0, 5, 4], [6, 2, 2]])
+assert np.sort(ks, axis=0).tolist() == [[0, 1, 2], [3, 2, 2], [6, 5, 4]]
+assert np.sort(ks, 0).tolist() == [[0, 1, 2], [3, 2, 2], [6, 5, 4]]
+assert np.sort(ks, axis=1).tolist() == [[1, 2, 3], [0, 4, 5], [2, 2, 6]]
+assert np.sort(ks, axis=-1).tolist() == np.sort(ks).tolist()
+assert np.sort(ks, axis=None).tolist() == [0, 1, 2, 2, 2, 3, 4, 5, 6]
+assert np.sort(ks.T, axis=0).tolist() == [[1, 0, 2], [2, 4, 2], [3, 5, 6]]
+assert np.sort(ks[::-1, ::2], axis=0).tolist() == [[0, 2], [3, 2], [6, 4]]
+kt = np.array([[3, 1, 2], [0, 5, 4], [6, 8, 7]])
+assert np.argsort(kt, axis=0).tolist() == [[1, 0, 0], [0, 1, 1], [2, 2, 2]]
+assert kt.argsort(axis=1).tolist() == [[1, 2, 0], [0, 2, 1], [0, 2, 1]]
+assert kt.argsort(axis=-2).tolist() == [[1, 0, 0], [0, 1, 1], [2, 2, 2]]
+assert np.argsort(kt, axis=None).tolist() == [3, 1, 2, 0, 5, 4, 6, 8, 7]
+assert kt.T.argsort(axis=0).tolist() == [[1, 0, 0], [2, 2, 2], [0, 1, 1]]
+kq = kt.copy()
+kq.sort(axis=0)
+assert kq.tolist() == [[0, 1, 2], [3, 5, 4], [6, 8, 7]]
+kq.sort()
+assert kq.tolist() == [[0, 1, 2], [3, 4, 5], [6, 7, 8]]
+kr = kt.copy()
+kr[:, 0].sort()
+assert kr.tolist() == [[0, 1, 2], [3, 5, 4], [6, 8, 7]]
+kd = np.array([[[2, 1], [0, 3]], [[1, 0], [5, 4]]])
+assert np.sort(kd, axis=0).tolist() == [[[1, 0], [0, 3]], [[2, 1], [5, 4]]]
+assert np.sort(kd, axis=1).tolist() == [[[0, 1], [2, 3]], [[1, 0], [5, 4]]]
+assert np.argsort(kd, axis=1).tolist() == [[[1, 0], [0, 1]], [[0, 0], [1, 1]]]
+assert np.sort(np.array([[2.5, np.nan], [np.nan, 1.0]]), axis=0).tolist()[0] == [2.5, 1.0]
+assert np.sort(np.zeros((0, 3)), axis=0).shape == (0, 3)
+assert np.argsort(np.array(5)).tolist() == [0]
+try:
+    np.sort(kt, axis=2)
+    assert False, 'expected an axis out of bounds to fail'
+except ValueError as exc:
+    assert str(exc) == 'axis 2 is out of bounds for array of dimension 2'
+
+# === delete with a mask, take with a 0-d index ===
+assert np.delete(np.arange(5), np.array([True, False, True, False, False])).tolist() == [1, 3, 4]
+assert np.delete(ks, [True, False, True], axis=0).tolist() == [[0, 5, 4]]
+assert np.delete(ks, np.array([False, True, False]), axis=1).tolist() == [[3, 2], [0, 4], [6, 2]]
+try:
+    np.delete(np.arange(5), [True, False])
+    assert False, 'expected a short mask to fail'
+except ValueError as exc:
+    assert str(exc) == 'boolean array argument obj to delete must be one dimensional and match the axis length of 5'
+assert np.take(np.arange(5), np.array(3)) == 3
+assert np.take(ks, np.array(1), axis=0).tolist() == [0, 5, 4]
+assert np.arange(5).take(np.array(-1)) == 4
+assert np.take(np.arange(5), [True, False]).tolist() == [1, 0]
+assert np.diff(np.arange(5), 7).tolist() == []
+assert np.diff(np.arange(12).reshape(3, 4), 5, axis=0).shape == (0, 4)

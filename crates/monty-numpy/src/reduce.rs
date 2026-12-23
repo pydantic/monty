@@ -387,6 +387,18 @@ pub fn variance(view: ArrayView<'_>, axis: Option<usize>, ddof: f64, std: bool, 
     }
 }
 
+/// A copy of `view` with the distinct `axes` merged into one last axis, for a reduction over them.
+pub fn merge_axes(view: ArrayView<'_>, axes: &[usize], budget: Budget<'_>) -> NdResult<Array> {
+    let ndim = view.shape().len();
+    let kept = (0..ndim).filter(|axis| !axes.contains(axis));
+    let order: Dims = kept.chain(axes.iter().copied()).collect();
+    let layout = view.layout().permuted(&order);
+    let (outer, merged) = layout.shape().split_at(ndim - axes.len());
+    let mut shape = Dims::from_slice(outer);
+    shape.push(Layout::contiguous(merged.into()).size());
+    ArrayView::new(view.storage(), &layout).reshape(shape, budget)
+}
+
 /// `np.cumsum` or, with `product`, `np.cumprod`: the running totals in C order, or along `axis`.
 pub fn cumulative(view: ArrayView<'_>, axis: Option<usize>, product: bool, budget: Budget<'_>) -> NdResult<Array> {
     // In C order the elements along an axis are `step` apart, in blocks of the axis length times that.
@@ -534,9 +546,13 @@ fn arg_rows<T: Elem>(values: &[T], len: usize, largest: bool) -> Vec<i64> {
     values.chunks_exact(len).map(arg).collect()
 }
 
-/// `np.dot` of operands with one or two axes: the inner, matrix-vector or matrix product.
+/// `np.dot` of operands with up to two axes: the inner, matrix-vector or matrix product, or with a
+/// 0-d operand the elementwise one.
 pub fn dot(lhs: ArrayView<'_>, rhs: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Array> {
     let (left, right) = (lhs.shape(), rhs.shape());
+    if left.is_empty() || right.is_empty() {
+        return binary(BinaryOp::Mul, Operand::Array(lhs), Operand::Array(rhs), budget);
+    }
     if !(1..=2).contains(&left.len()) || !(1..=2).contains(&right.len()) {
         return Err(NdError::unsupported(
             "dot is only supported for operands with one or two dimensions",

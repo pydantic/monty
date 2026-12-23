@@ -1,3 +1,5 @@
+use std::fmt::Write;
+
 use smallvec::SmallVec;
 
 use crate::{
@@ -252,11 +254,16 @@ pub(crate) fn put_at(
 
 /// The positions along the first axis of `layout` that the index array `indices` names.
 fn positions(layout: &Layout, indices: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Vec<usize>> {
-    let Some(len) = layout.shape().first() else {
-        return Err(NdError::index(
+    match layout.shape().first() {
+        Some(len) => axis_positions(*len, indices, budget),
+        None => Err(NdError::index(
             "too many indices for array: array is 0-dimensional, but 1 were indexed",
-        ));
-    };
+        )),
+    }
+}
+
+/// The positions along an axis of `len` that the index array `indices` names.
+fn axis_positions(len: usize, indices: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Vec<usize>> {
     // An empty list arrives as an empty float array and selects nothing.
     if indices.dtype() == DType::Float64 && indices.size() > 0 {
         return Err(NdError::index(
@@ -266,17 +273,161 @@ fn positions(layout: &Layout, indices: ArrayView<'_>, budget: Budget<'_>) -> NdR
     let indices = indices.load::<i64>(budget)?;
     budget.reserve::<usize>(indices.len())?;
     // Checked first, so that the conversion is a loop without an exit.
-    if let Some(index) = indices.iter().find(|index| normalize_index(**index, *len).is_none()) {
+    if let Some(index) = indices.iter().find(|index| normalize_index(**index, len).is_none()) {
         return Err(NdError::index(format!(
             "index {index} is out of bounds for axis 0 with size {len}"
         )));
     }
-    let wrap = i64::try_from(*len).unwrap_or(i64::MAX);
+    let wrap = i64::try_from(len).unwrap_or(i64::MAX);
     let position = |index: &i64| {
         let index = if *index < 0 { *index + wrap } else { *index };
         usize::try_from(index).unwrap_or(usize::MAX)
     };
     Ok(indices.iter().map(position).collect())
+}
+
+/// The position along each axis of `dims` of every point the 1-D `indices` select together, and
+/// how many points there are; an index of one element applies to them all.
+fn points(dims: &[usize], indices: &[ArrayView<'_>], budget: Budget<'_>) -> NdResult<(Vec<Vec<usize>>, usize)> {
+    let mut lists = Vec::with_capacity(indices.len());
+    for (len, index) in dims.iter().zip(indices) {
+        lists.push(match (index.shape(), index.dtype()) {
+            ([mask], DType::Bool) if mask == len => {
+                let flags = index.load::<u8>(budget)?;
+                budget.reserve::<usize>(flags.len())?;
+                let set = flags.iter().enumerate().filter(|(_, flag)| **flag != 0);
+                set.map(|(position, _)| position).collect()
+            }
+            ([mask], DType::Bool) => {
+                return Err(NdError::index(format!(
+                    "boolean index did not match indexed array; size of axis is {len} but size of corresponding boolean axis is {mask}"
+                )));
+            }
+            ([_], _) => axis_positions(*len, *index, budget)?,
+            _ => {
+                return Err(NdError::unsupported(
+                    "an index array inside a tuple must have one dimension",
+                ));
+            }
+        });
+    }
+    let count = lists.iter().map(Vec::len).find(|len| *len != 1).unwrap_or(1);
+    if lists.iter().any(|list| list.len() != count && list.len() != 1) {
+        let mut message = String::from("shape mismatch: indexing arrays could not be broadcast together with shapes ");
+        for list in &lists {
+            let _ = write!(message, "({},) ", list.len());
+        }
+        return Err(NdError::index(message));
+    }
+    Ok((lists, count))
+}
+
+/// The elements at the points the 1-D `indices` select together along the axes of `view` from
+/// `axis` on (`a[rows, columns]`, `a[:, columns]`); the points take the place of those axes.
+pub fn take_points(view: ArrayView<'_>, indices: &[ArrayView<'_>], axis: usize, budget: Budget<'_>) -> NdResult<Array> {
+    let ndim = view.shape().len();
+    let dims = &view.shape()[axis..axis + indices.len()];
+    let (lists, count) = points(dims, indices, budget)?;
+    budget.reserve::<usize>(count)?;
+    let flat = |point: usize| {
+        let along = |flat: usize, (list, dim): (&Vec<usize>, &usize)| flat * dim + list[point % list.len()];
+        lists.iter().zip(dims).fold(0, along)
+    };
+    let flat: Vec<usize> = (0..count).map(flat).collect();
+    // The indexed axes come first and become one, so that each point is a position along it.
+    let order: Dims = (axis..axis + dims.len())
+        .chain(0..axis)
+        .chain(axis + dims.len()..ndim)
+        .collect();
+    let moved = view.layout().permuted(&order);
+    let mut shape = Dims::from_slice(&[Layout::contiguous(dims.into()).size()]);
+    shape.extend_from_slice(&moved.shape()[dims.len()..]);
+    let copy;
+    let (storage, merged) = match moved.reshaped(shape.clone()) {
+        _ if dims.len() == 1 => (view.storage(), moved),
+        Some(merged) => (view.storage(), merged),
+        None => {
+            copy = ArrayView::new(view.storage(), &moved).reshape(shape, budget)?;
+            (copy.view().storage(), copy.layout().clone())
+        }
+    };
+    let taken = take_at(ArrayView::new(storage, &merged), &flat, &[count], budget)?;
+    if axis == 0 {
+        Ok(taken)
+    } else {
+        // The points lead the result; they go back where the indexed axes were.
+        let mut back: Dims = (1..=axis).collect();
+        back.push(0);
+        back.extend(axis + 1..taken.layout().ndim());
+        let layout = taken.layout().permuted(&back);
+        ArrayView::new(taken.view().storage(), &layout).copy(budget)
+    }
+}
+
+/// Stores `source` at the points the 1-D `indices` select together along the axes of `layout`
+/// from `axis` on (`a[rows, columns] = value`); a repeated point keeps the last value.
+pub fn put_points(
+    storage: &mut Storage,
+    layout: &Layout,
+    indices: &[ArrayView<'_>],
+    axis: usize,
+    source: Operand<'_>,
+    budget: Budget<'_>,
+) -> NdResult<()> {
+    let (before, rest) = layout.shape().split_at(axis);
+    let (dims, after) = rest.split_at(indices.len());
+    let (lists, count) = points(dims, indices, budget)?;
+    let mut shape = Dims::from_slice(before);
+    shape.push(count);
+    shape.extend_from_slice(after);
+    let rows = match source {
+        Operand::Array(view) => Some((
+            view,
+            view.layout().broadcast_to(&shape).map_err(|_| {
+                NdError::value(format!(
+                    "shape mismatch: value array of shape {} could not be broadcast to indexing result of shape {}",
+                    view.layout().compact_shape(),
+                    Layout::contiguous(shape.clone()).compact_shape()
+                ))
+            })?,
+        )),
+        Operand::Scalar(_) => None,
+    };
+    // With every axis indexed each point is one element, stored where it lies.
+    if layout.ndim() == lists.len() {
+        for point in 0..count {
+            let along = |position: isize, (axis, list): (usize, &Vec<usize>)| {
+                position + list[point % list.len()].cast_signed() * layout.stride(axis)
+            };
+            let position = lists.iter().enumerate().fold(layout.offset().cast_signed(), along);
+            let value = match (&rows, source) {
+                (Some((view, rows)), _) => {
+                    view.scalar_at((rows.offset().cast_signed() + point.cast_signed() * rows.stride(0)).cast_unsigned())
+                }
+                (None, Operand::Scalar(scalar)) => scalar,
+                (None, Operand::Array(_)) => unreachable!("an array source has rows"),
+            };
+            storage.set(position.cast_unsigned(), value);
+        }
+        return Ok(());
+    }
+    for point in 0..count {
+        let pick = |target: Layout, list: &Vec<usize>| target.pick(axis, list[point % list.len()]);
+        let target = lists.iter().fold(layout.clone(), pick);
+        match &rows {
+            Some((view, rows)) => {
+                let row = rows.pick(axis, point);
+                assign(
+                    storage,
+                    &target,
+                    Operand::Array(ArrayView::new(view.storage(), &row)),
+                    budget,
+                )?;
+            }
+            None => assign(storage, &target, source, budget)?,
+        }
+    }
+    Ok(())
 }
 
 /// The rows a 1-D boolean `mask` selects from an array of `shape` with more axes (`a[a[:, 0] > 1]`);

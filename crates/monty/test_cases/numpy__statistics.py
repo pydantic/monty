@@ -274,3 +274,35 @@ assert np.linalg.norm(tg, 'fro') == 22.494443758403985
 assert np.linalg.norm(tg, ord=1, axis=0).tolist() == [12.0, 15.0, 18.0, 21.0]
 assert np.linalg.norm([]) == 0.0
 assert np.linalg.norm(5) == 5.0
+
+# === cov and corrcoef of views ===
+cvw = np.array([[0.0, 9.0, 2.0, 9.0, 4.0], [1.0, 9.0, 1.0, 9.0, 4.0], [6.0, 9.0, 3.0, 9.0, 0.0]])
+cvt = np.array([[0.0, 1.0, 6.0], [2.0, 1.0, 3.0], [4.0, 4.0, 0.0]])
+cvc = [[4.0, 3.0, -6.0], [3.0, 3.0, -4.5], [-6.0, -4.5, 9.0]]
+assert np.cov(cvw[:, ::2]).tolist() == cvc
+assert np.cov(cvt.T).tolist() == cvc
+assert np.cov(cvt.T[::-1]).tolist() == [[9.0, -4.5, -6.0], [-4.5, 3.0, 3.0], [-6.0, 3.0, 4.0]]
+assert float(np.cov(cvt[:, 2])) == 9.0
+assert np.cov(cvt[:, 0], cvw[2, ::2]).tolist() == [[4.0, -6.0], [-6.0, 9.0]]
+assert np.cov(cvt.T[:2], cvt[:, 2]).tolist() == cvc
+assert np.corrcoef(cvw[::2, ::2]).tolist() == [[1.0, -1.0], [-1.0, 1.0]]
+assert np.corrcoef(cvt.T[::2]).tolist() == [[1.0, -1.0], [-1.0, 1.0]]
+
+# === keepdims and several axes ===
+kn = np.array([[3.0, 4.0], [6.0, 8.0]])
+assert np.linalg.norm(kn, axis=1, keepdims=True).tolist() == [[5.0], [10.0]]
+assert np.linalg.norm(np.array([[3.0, 4.0], [0.0, 0.0]]), axis=(0, 1)) == 5.0
+assert np.linalg.norm(kn, ord=1, axis=0, keepdims=True).tolist() == [[9.0, 12.0]]
+assert np.linalg.norm(kn, keepdims=True).shape == (1, 1)
+assert np.nanmean(np.array([[1.0, np.nan], [3.0, 5.0]]), axis=0, keepdims=True).tolist() == [[2.0, 5.0]]
+assert np.nansum(np.array([[1.0, np.nan], [3.0, 5.0]]), axis=(0, 1)) == 9.0
+assert np.nanmax(np.array([[1.0, np.nan], [3.0, 5.0]]), axis=1, keepdims=True).tolist() == [[1.0], [5.0]]
+km = np.arange(12).reshape(3, 4)
+assert np.median(km, axis=1, keepdims=True).tolist() == [[1.5], [5.5], [9.5]]
+assert np.median(km, axis=(0, 1)) == 5.5
+assert np.median(km, keepdims=True).tolist() == [[5.5]]
+assert np.count_nonzero(km > 3, axis=1, keepdims=True).tolist() == [[0], [4], [4]]
+assert np.count_nonzero(km > 3, axis=(0, 1)) == 8
+
+assert np.argwhere(5).shape == (1, 0)
+assert np.argwhere(0.0).shape == (0, 0)

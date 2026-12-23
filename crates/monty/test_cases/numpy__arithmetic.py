@@ -341,3 +341,19 @@ for left, right, message in [
         assert False, 'expected misaligned shapes to fail'
     except ValueError as exc:
         assert str(exc) == message
+
+# === dot with a scalar, matmul and clip by keyword ===
+assert np.dot(2, np.arange(3)).tolist() == [0, 2, 4]
+assert np.dot(np.arange(3), 2.5).tolist() == [0.0, 2.5, 5.0]
+assert np.dot(3, 4) == 12
+assert np.arange(3).dot(2).tolist() == [0, 2, 4]
+assert np.dot(np.arange(4).reshape(2, 2), 3).tolist() == [[0, 3], [6, 9]]
+dm = np.array([[1, 2], [3, 4]])
+assert np.matmul(dm, dm).tolist() == [[7, 10], [15, 22]]
+assert np.matmul(dm, [1, 1]).tolist() == [3, 7]
+assert np.clip(np.arange(6), a_min=2, a_max=4).tolist() == [2, 2, 2, 3, 4, 4]
+assert np.clip(np.arange(6), 2, 4).tolist() == [2, 2, 2, 3, 4, 4]
+assert np.clip(np.arange(6), min=2, max=4).tolist() == [2, 2, 2, 3, 4, 4]
+assert np.clip(np.arange(6), a_min=None, a_max=3).tolist() == [0, 1, 2, 3, 3, 3]
+assert np.clip(np.arange(6), 4, None).tolist() == [4, 4, 4, 4, 4, 5]
+assert np.clip(7, 0, 5) == 5
