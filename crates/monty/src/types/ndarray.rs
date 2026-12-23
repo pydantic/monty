@@ -1533,7 +1533,8 @@ fn to_list(view: ArrayView<'_>, vm: &VM<'_>, visited: &mut usize, unfinished: &m
         }
         [len, ..] => {
             vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
-            let mut rows = Vec::with_capacity(*len);
+            // Only an empty array has more rows than elements: those are counted as they come.
+            let mut rows = Vec::with_capacity(if view.size() == 0 { 0 } else { *len });
             let filled = (0..*len).try_for_each(|index| {
                 // Rows of an empty array cost no elements, so their count is not bounded by memory.
                 *visited += 1;
