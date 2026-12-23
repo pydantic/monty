@@ -596,6 +596,7 @@ pub fn dot(lhs: ArrayView<'_>, rhs: ArrayView<'_>, budget: Budget<'_>) -> NdResu
                 total.wrapping_add(a.wrapping_mul(b))
             })?;
             if dtype == DType::Bool {
+                budget.reserve::<u8>(totals.len())?;
                 u8::into_storage(totals.iter().map(|total| u8::from(*total != 0)).collect())
             } else {
                 i64::into_storage(totals)

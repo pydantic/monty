@@ -1,7 +1,7 @@
 # Monty's `numpy.random` subset: the legacy functions, `RandomState` and `default_rng`.
 # See docs/limitations/numpy.md for what is missing and what differs from NumPy.
 from collections.abc import Sequence
-from typing import Any, overload
+from typing import Any, Never, overload
 
 from numpy import _ArrayLike, _DTypeLike, _Shape, ndarray
 
@@ -103,6 +103,8 @@ class RandomState:
     def permutation(self, x: int | _ArrayLike, /) -> ndarray: ...
 
 class Generator:
+    # Only `default_rng` makes one.
+    def __init__(self, bit_generator: Never, /) -> None: ...
     @overload
     def random(self, size: None = None) -> float: ...
     @overload

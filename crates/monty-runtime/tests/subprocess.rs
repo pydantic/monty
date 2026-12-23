@@ -2183,8 +2183,8 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             2_946_981,
         ),
         (
-            "import numpy as np\nnp.convolve(np.zeros(100_000), np.zeros(100_000))",
-            1_666_982,
+            "import numpy as np\nnp.convolve(np.zeros(40_000), np.zeros(40_000))",
+            1_347_092,
         ),
         ("import numpy as np\nnp.bincount([500_000])", 4_066_611),
         (

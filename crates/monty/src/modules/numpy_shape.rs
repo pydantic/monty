@@ -390,7 +390,10 @@ fn pad_widths(pad_width: &Value, ndim: usize, vm: &VM<'_>) -> RunResult<Vec<(usi
 }
 
 /// The positions along an axis of length `len` that `view` names: ints or, with `mask`, a boolean mask.
-fn positions(view: ArrayView<'_>, len: usize, mask: bool) -> RunResult<Vec<usize>> {
+fn positions(view: ArrayView<'_>, len: usize, mask: bool, vm: &VM<'_>) -> RunResult<Vec<usize>> {
+    vm.heap
+        .tracker()
+        .check_allocation(view.size().saturating_mul(size_of::<usize>()))?;
     if view.dtype() == DType::Float64 && view.size() > 0 {
         return Err(ExcType::index_error(
             "arrays used as indices must be of integer (or boolean) type",
@@ -449,7 +452,7 @@ pub(super) fn call_delete(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     let view = array.view();
     let axis = optional_axis(axis, view.shape().len(), vm)?;
     let len = axis.map_or(view.size(), |axis| view.shape()[axis]);
-    let positions = positions(ArrayArg::new(obj, vm)?.view(), len, true)?;
+    let positions = positions(ArrayArg::new(obj, vm)?.view(), len, true, vm)?;
     budget!(vm, budget, raise);
     Ok(NdArray::allocate(
         delete(view, &positions, axis, budget).map_err(&raise)?,
@@ -468,10 +471,13 @@ pub(super) fn call_insert(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     defer_drop!(axis, vm);
     let (array, values) = (ArrayArg::new(arr, vm)?, ArrayArg::new(values, vm)?);
     let view = array.view();
-    if !matches!(axis, Value::None) && view.shape().len() != 1 {
-        return Err(unsupported(
-            "insert along an axis of a multi-dimensional array is not supported",
-        ));
+    if !matches!(axis, Value::None) {
+        if view.shape().len() != 1 {
+            return Err(unsupported(
+                "insert along an axis of a multi-dimensional array is not supported",
+            ));
+        }
+        axis_index(axis, 1, vm)?;
     }
     let Value::Int(index) = obj else {
         return Err(unsupported("insert is only supported before one int index"));
@@ -523,7 +529,7 @@ pub(crate) fn taken(view: ArrayView<'_>, indices: &Value, axis: &Value, vm: &VM<
     let len = axis.map_or(view.size(), |axis| view.shape()[axis]);
     let indices = ArrayArg::new(indices, vm)?;
     let single = indices.view().shape().is_empty();
-    let positions = positions(indices.view(), len, false)?;
+    let positions = positions(indices.view(), len, false, vm)?;
     budget!(vm, budget, raise);
     let taken = take_along(view, positions, axis, budget).map_err(&raise)?;
     if single {

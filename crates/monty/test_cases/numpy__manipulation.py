@@ -612,7 +612,7 @@ kt = np.array([[3, 1, 2], [0, 5, 4], [6, 8, 7]])
 assert np.argsort(kt, axis=0).tolist() == [[1, 0, 0], [0, 1, 1], [2, 2, 2]]
 assert kt.argsort(axis=1).tolist() == [[1, 2, 0], [0, 2, 1], [0, 2, 1]]
 assert kt.argsort(axis=-2).tolist() == [[1, 0, 0], [0, 1, 1], [2, 2, 2]]
-assert np.argsort(kt, axis=None).tolist() == [3, 1, 2, 0, 5, 4, 6, 8, 7]
+assert np.argsort(kt * 10 + 1, axis=None).tolist() == [3, 1, 2, 0, 5, 4, 6, 8, 7]
 assert kt.T.argsort(axis=0).tolist() == [[1, 0, 0], [2, 2, 2], [0, 1, 1]]
 kq = kt.copy()
 kq.sort(axis=0)
@@ -650,3 +650,20 @@ assert np.arange(5).take(np.array(-1)) == 4
 assert np.take(np.arange(5), [True, False]).tolist() == [1, 0]
 assert np.diff(np.arange(5), 7).tolist() == []
 assert np.diff(np.arange(12).reshape(3, 4), 5, axis=0).shape == (0, 4)
+
+# === insert checks its axis; diff of an empty array; sort in place takes no None ===
+try:
+    np.insert(np.arange(3), 1, 9, axis=1)
+    assert False, 'expected an axis error'
+except ValueError as exc:
+    assert str(exc) == 'axis 1 is out of bounds for array of dimension 1'
+assert np.insert(np.arange(3), 1, 9, axis=-1).tolist() == [0, 9, 1, 2]
+assert np.diff(np.zeros((0, 5)), 3, axis=1).shape == (0, 2)
+assert np.diff(np.zeros((0, 5)), 9, axis=1).shape == (0, 0)
+assert np.diff(np.zeros((0, 5), dtype=bool), 2, axis=0).dtype == np.bool_
+for unsorted in [np.array([3, 1, 2]), np.array([[3, 1], [2, 0]])]:
+    try:
+        unsorted.sort(axis=None)
+        assert False, 'expected sort in place to reject None'
+    except TypeError as exc:
+        assert str(exc) == "'NoneType' object cannot be interpreted as an integer"

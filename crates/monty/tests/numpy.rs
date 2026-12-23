@@ -19,10 +19,13 @@ use monty_types::{
 fn run(code: &str) -> Result<MontyObject, String> {
     let code = format!("import numpy as np\na = np.arange(6).reshape(2, 3)\n{code}");
     let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).expect("code should compile");
-    run.run_no_limits(vec![]).map_err(|err| {
-        let message = err.message().map_or_else(|| err.to_string(), ToOwned::to_owned);
-        format!("{}: {message}", err.exc_type())
-    })
+    // Bounded, so that a case which regresses into a loop fails and does not hang.
+    let limits = ResourceLimits::default().max_feed_duration(Duration::from_secs(20));
+    run.run(vec![], ResourceTracker::new(limits), PrintWriter::Disabled)
+        .map_err(|err| {
+            let message = err.message().map_or_else(|| err.to_string(), ToOwned::to_owned);
+            format!("{}: {message}", err.exc_type())
+        })
 }
 
 /// One line per snippet: its source, then its result or exception.
@@ -47,6 +50,13 @@ fn edge_case_arguments_fail_cleanly() {
         "np.cov(a[::-1, ::2]).shape",
         "a[[], [5]]",
         "np.zeros((0, 2**40, 2**40)).sum(axis=(1, 2))",
+        "np.diff(np.zeros((0, 2**62)), 2**62, axis=1).shape",
+        "np.random.permutation(-1).tolist()",
+        "np.fill_diagonal(np.zeros((0, 2**63 - 1)), 1)",
+        "np.zeros((2**63 - 1, 0))[[2**62], []].shape",
+        "np.zeros((2**32, 2**31 - 1, 0))[[2**31], [2**30]].shape",
+        "np.count_nonzero(a, None, True)",
+        "np.median(a, None, True)",
     ]), @"
     np.pad(a, ()) -> ValueError: pad_width must have one pair of widths for each axis
     np.pad(a, [[]]) -> ValueError: pad_width must have one pair of widths for each axis
@@ -54,6 +64,13 @@ fn edge_case_arguments_fail_cleanly() {
     np.cov(a[::-1, ::2]).shape -> (2, 2)
     a[[], [5]] -> IndexError: index 5 is out of bounds for axis 0 with size 3
     np.zeros((0, 2**40, 2**40)).sum(axis=(1, 2)) -> Repr('array([], dtype=float64)')
+    np.diff(np.zeros((0, 2**62)), 2**62, axis=1).shape -> (0, 0)
+    np.random.permutation(-1).tolist() -> []
+    np.fill_diagonal(np.zeros((0, 2**63 - 1)), 1) -> None
+    np.zeros((2**63 - 1, 0))[[2**62], []].shape -> (0,)
+    np.zeros((2**32, 2**31 - 1, 0))[[2**31], [2**30]].shape -> (1, 0)
+    np.count_nonzero(a, None, True) -> TypeError: count_nonzero() takes from 1 to 2 positional arguments but 3 were given
+    np.median(a, None, True) -> TypeError: median() takes from 1 to 2 positional arguments but 3 were given
     ");
 }
 
@@ -266,19 +283,22 @@ fn empty_arrays_with_huge_axes_cost_nothing() {
 /// `tolist()` of an array with no elements but many rows stops at the time limit.
 #[test]
 fn tolist_of_empty_rows_respects_the_time_limit() {
-    let code = "import numpy as np\nnp.zeros((10**12, 0)).tolist()".to_owned();
-    let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
-    let limits = ResourceLimits::default().max_feed_duration(Duration::from_millis(50));
-    let started = Instant::now();
-    let error = run
-        .run(vec![], ResourceTracker::new(limits), PrintWriter::Stdout)
-        .unwrap_err();
-    assert_eq!(error.exc_type(), ExcType::TimeoutError);
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "took {:?}",
-        started.elapsed()
-    );
+    // Many rows at one level, then few at each of many.
+    for shape in ["(10**12, 0)", "(60,) * 10 + (0,)"] {
+        let code = format!("import numpy as np\nnp.zeros({shape}).tolist()");
+        let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+        let limits = ResourceLimits::default().max_feed_duration(Duration::from_millis(50));
+        let started = Instant::now();
+        let error = run
+            .run(vec![], ResourceTracker::new(limits), PrintWriter::Stdout)
+            .unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::TimeoutError);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{shape} took {:?}",
+            started.elapsed()
+        );
+    }
 }
 
 /// A matrix product is not linear in its operands, so it stops at the time limit.

@@ -35,18 +35,21 @@ fn is_number(value: &Value) -> bool {
     matches!(value, Value::Int(_) | Value::Float(_) | Value::Bool(_))
 }
 
-/// Declares a function of `(a, axis=None, keepdims=False)` that reduces with the engine function `reducer`.
+/// Declares a function of `(a, axis=None, *, keepdims=False)` that reduces with the engine function `reducer`.
 macro_rules! axis_reduction {
     ($function:ident, $args:ident, $name:literal, $reducer:expr) => {
-        arguments!(
-            $args,
-            $name,
-            (a),
-            axis = Value::None,
-            keepdims = Value::Bool(false)
-        );
+        #[doc = concat!("The arguments of `numpy.", $name, "(a, axis=None, *, keepdims=False)`.")]
+        #[derive(FromArgs)]
+        #[from_args(name = $name, style = def)]
+        pub(super) struct $args {
+            a: Value,
+            #[from_args(default = Value::None)]
+            axis: Value,
+            #[from_args(kw_only, default = Value::Bool(false))]
+            keepdims: Value,
+        }
 
-        #[doc = concat!("`np.", $name, "(a, axis=None, keepdims=False)`.")]
+        #[doc = concat!("`np.", $name, "(a, axis=None, *, keepdims=False)`.")]
         pub(super) fn $function(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             let $args { a, axis, keepdims } = $args::from_args(args, vm)?;
             defer_drop!(a, vm);
@@ -481,7 +484,17 @@ pub(super) fn call_norm(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         Value::Float(value) if *value == 1.0 => Norm::One,
         Value::Float(value) if *value == f64::INFINITY => Norm::Max,
         Value::Float(value) if *value == f64::NEG_INFINITY => Norm::Min,
-        _ if ord.as_str(vm) == Some("fro") => Norm::Default,
+        // The Frobenius norm is of a matrix: without an axis, or over two.
+        _ if ord.as_str(vm) == Some("fro") => {
+            let vector = match axis {
+                Value::None => ArrayArg::new(x, vm)?.view().shape().len() == 1,
+                axis => SequenceItems::from_value(axis, vm.heap).is_none(),
+            };
+            if vector {
+                return Err(ExcType::value_error("Invalid norm order 'fro' for vectors"));
+            }
+            Norm::Default
+        }
         _ => {
             return Err(unsupported(
                 "norm is only supported for ord None, 1, 2, inf, -inf and 'fro'",

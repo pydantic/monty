@@ -1,3 +1,5 @@
+import sys
+
 import numpy as np
 
 # === array from lists ===
@@ -284,7 +286,9 @@ except TypeError as exc:
 
 # === dtype aliases of int64 ===
 assert np.zeros(1, dtype='longlong').dtype == np.int64
-assert np.zeros(1, dtype='long').dtype == np.int64
+# a C long is 32 bits on Windows, where NumPy's 'long' is int32
+if sys.platform != 'win32':
+    assert np.zeros(1, dtype='long').dtype == np.int64
 
 # === eye with a diagonal off the array ===
 assert np.eye(2, 1, k=2**62).tolist() == [[0.0], [0.0]]

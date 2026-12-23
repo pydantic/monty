@@ -382,8 +382,8 @@ except ValueError as exc:
 d = np.arange(5)
 d[[0, -1]] = 2.7
 assert d.tolist() == [2, 1, 2, 3, 2]
-d[np.array([1])] = True
-assert d.tolist() == [2, 1, 2, 3, 2]
+d[np.array([3])] = True
+assert d.tolist() == [2, 1, 2, 1, 2]
 e = np.zeros(3, dtype=bool)
 e[[1]] = 5
 assert e.tolist() == [False, True, False]
@@ -450,7 +450,11 @@ for bad, error, message in [
     (np.nan, ValueError, 'cannot convert float NaN to integer'),
     (np.inf, OverflowError, 'cannot convert float infinity to integer'),
     (-np.inf, OverflowError, 'cannot convert float infinity to integer'),
-    (1e300, OverflowError, 'Python int too large to convert to C long'),
+    (
+        1e300,
+        OverflowError,
+        'int too big to convert' if sys.platform == 'win32' else 'Python int too large to convert to C long',
+    ),
 ]:
     for store in [
         'ia[0] = bad',
@@ -475,3 +479,18 @@ assert str(ib.tolist()) == '[nan, inf]'
 ic = np.array([True, False])
 ic[1] = np.nan
 assert ic.tolist() == [True, True]
+
+# === a value with leading axes of length one through index arrays ===
+ls = np.zeros((2, 2))
+ls[[0, 1], [0, 1]] = np.array([[5.0, 6.0]])
+assert ls.tolist() == [[5.0, 0.0], [0.0, 6.0]]
+ls[:, [1, 0]] = np.array([[[1.0, 2.0], [3.0, 4.0]]])
+assert ls.tolist() == [[2.0, 1.0], [4.0, 3.0]]
+try:
+    ls[[0, 1], [0, 1]] = np.ones((2, 1, 2))
+    assert False, 'expected a shape mismatch'
+except ValueError as exc:
+    assert (
+        str(exc)
+        == 'shape mismatch: value array of shape (2,1,2) could not be broadcast to indexing result of shape (2,)'
+    )

@@ -339,7 +339,7 @@ struct IntegersArgs {
     size: Value,
     #[from_args(default = Value::None)]
     dtype: Value,
-    #[from_args(default = Value::Bool(false))]
+    #[from_args(default = Value::None)]
     endpoint: Value,
 }
 
@@ -362,7 +362,12 @@ fn call_integers(target: RandomTarget, args: ArgValues, name: &'static str, vm: 
             "a dtype other than int64 for {name} is not supported"
         )));
     }
-    let endpoint = name == "integers" && endpoint.py_bool_sync(vm)?;
+    if name != "integers" && !matches!(endpoint, Value::None) {
+        return Err(ExcType::type_error(format_args!(
+            "{name}() got an unexpected keyword argument 'endpoint'"
+        )));
+    }
+    let endpoint = endpoint.py_bool_sync(vm)?;
     let bound = |value: &Value, what: &str| match value {
         Value::Int(bound) => Ok(*bound),
         Value::Bool(bound) => Ok(i64::from(*bound)),
@@ -415,6 +420,8 @@ fn call_choice(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunRes
     defer_drop!(p, vm);
     let replace = replace.py_bool_sync(vm)?;
     let shape = shape_of(size, vm)?;
+    // An empty population is fine when a size asks for no samples.
+    let no_samples = shape.contains(&0);
     let items = SequenceItems::from_value(a, vm.heap).filter(|_| shape.is_empty());
     let one_item = items.is_some();
     let chosen = target.with_generator(vm, |random, vm| {
@@ -430,7 +437,7 @@ fn call_choice(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunRes
                 _ => return Err(ExcType::value_error("a must be 1-dimensional")),
             },
             (None, Value::Int(len)) => match usize::try_from(*len) {
-                Ok(len) if len > 0 => Ok(len),
+                Ok(len) if len > 0 || no_samples => Ok(len),
                 _ => Err("a must be greater than 0 unless no samples are taken"),
             },
             (None, a) => SequenceItems::from_value(a, vm.heap)
@@ -438,7 +445,9 @@ fn call_choice(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunRes
                 .ok_or("a must be 1-dimensional or an integer"),
         };
         let len = match len {
-            Ok(0) => return Err(ExcType::value_error("'a' cannot be empty unless no samples are taken")),
+            Ok(0) if !no_samples => {
+                return Err(ExcType::value_error("'a' cannot be empty unless no samples are taken"));
+            }
             Ok(len) => len,
             Err(message) => return Err(ExcType::value_error(message)),
         };

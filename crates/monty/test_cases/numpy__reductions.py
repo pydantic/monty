@@ -495,7 +495,8 @@ assert kc.mean(axis=(0, 1)).tolist() == [10.0, 11.0, 12.0, 13.0]
 assert kc.mean(axis=(1, 2), keepdims=True).tolist() == [[[5.5]], [[17.5]]]
 assert (kc > 20).any(axis=(1, 2)).tolist() == [False, True]
 assert (kc > 20).all(axis=(0, 1)).tolist() == [False, False, False, False]
-assert kc.prod(axis=(0, 1)).tolist()[1:] == [
+assert kc.prod(axis=(0, 1)).tolist() == [
+    0,
     1 * 5 * 9 * 13 * 17 * 21,
     2 * 6 * 10 * 14 * 18 * 22,
     3 * 7 * 11 * 15 * 19 * 23,

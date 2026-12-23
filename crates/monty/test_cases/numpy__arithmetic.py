@@ -357,3 +357,9 @@ assert np.clip(np.arange(6), min=2, max=4).tolist() == [2, 2, 2, 3, 4, 4]
 assert np.clip(np.arange(6), a_min=None, a_max=3).tolist() == [0, 1, 2, 3, 3, 3]
 assert np.clip(np.arange(6), 4, None).tolist() == [4, 4, 4, 4, 4, 5]
 assert np.clip(7, 0, 5) == 5
+try:
+    np.clip(np.arange(5), 1, 3, min=2)
+    assert False, 'expected both spellings of a bound to fail'
+except ValueError as exc:
+    assert str(exc) == 'Passing `min` or `max` keyword argument when `a_min` and `a_max` are provided is forbidden.'
+assert np.clip(np.arange(5), min=1, max=3).tolist() == [1, 1, 2, 3, 3]

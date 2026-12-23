@@ -209,31 +209,29 @@ pub(crate) fn put_at(
     let mut shape = Dims::from_slice(&[positions.len()]);
     shape.extend_from_slice(&layout.shape()[1..]);
     // An array source is broadcast to the selection, then written one sub-array at a time.
-    let rows = match source {
-        Operand::Array(view) => {
-            // Leading axes of length one are dropped first, as NumPy does.
-            let extra = view.shape().len().saturating_sub(shape.len());
-            let extra = extra.min(view.shape().iter().take_while(|dim| **dim == 1).count());
-            let rows = view.layout().without_leading(extra).broadcast_to(&shape).map_err(|_| {
+    let rows =
+        match source {
+            Operand::Array(view) => {
+                let rows = leading_ones_dropped(view, shape.len()).broadcast_to(&shape).map_err(|_| {
                 NdError::value(format!(
                     "shape mismatch: value array of shape {} could not be broadcast to indexing result of shape {}",
                     view.layout().compact_shape(),
                     Layout::contiguous(shape.clone()).compact_shape()
                 ))
             })?;
-            Some((view, rows))
-        }
-        // One scalar per position needs no sub-array.
-        Operand::Scalar(scalar) if layout.ndim() == 1 => {
-            let (offset, stride) = (layout.offset().cast_signed(), layout.stride(0));
-            let scalar = scalar.cast(storage.dtype());
-            for position in positions {
-                storage.set((offset + position.cast_signed() * stride).cast_unsigned(), scalar);
+                Some((view, rows))
             }
-            return Ok(());
-        }
-        Operand::Scalar(_) => None,
-    };
+            // One scalar per position needs no sub-array.
+            Operand::Scalar(scalar) if layout.ndim() == 1 => {
+                let (offset, stride) = (layout.offset().cast_signed(), layout.stride(0));
+                let scalar = scalar.cast(storage.dtype());
+                for position in positions {
+                    storage.set((offset + position.cast_signed() * stride).cast_unsigned(), scalar);
+                }
+                return Ok(());
+            }
+            Operand::Scalar(_) => None,
+        };
     for (row, position) in positions.iter().enumerate() {
         let target = layout.pick(0, *position);
         match &rows {
@@ -364,6 +362,14 @@ pub fn take_points(view: ArrayView<'_>, indices: &[ArrayView<'_>], axis: usize, 
     }
 }
 
+/// The layout of a value to assign without the leading axes of length one that it has beyond
+/// `ndim`, which NumPy drops before it broadcasts the value.
+fn leading_ones_dropped(view: ArrayView<'_>, ndim: usize) -> Layout {
+    let extra = view.shape().len().saturating_sub(ndim);
+    let ones = view.shape().iter().take_while(|dim| **dim == 1).count();
+    view.layout().without_leading(extra.min(ones))
+}
+
 /// Stores `source` at the points the 1-D `indices` select together along the axes of `layout`
 /// from `axis` on (`a[rows, columns] = value`); a repeated point keeps the last value.
 pub fn put_points(
@@ -383,13 +389,15 @@ pub fn put_points(
     let rows = match source {
         Operand::Array(view) => Some((
             view,
-            view.layout().broadcast_to(&shape).map_err(|_| {
-                NdError::value(format!(
-                    "shape mismatch: value array of shape {} could not be broadcast to indexing result of shape {}",
-                    view.layout().compact_shape(),
-                    Layout::contiguous(shape.clone()).compact_shape()
-                ))
-            })?,
+            leading_ones_dropped(view, shape.len())
+                .broadcast_to(&shape)
+                .map_err(|_| {
+                    NdError::value(format!(
+                        "shape mismatch: value array of shape {} could not be broadcast to indexing result of shape {}",
+                        view.layout().compact_shape(),
+                        Layout::contiguous(shape.clone()).compact_shape()
+                    ))
+                })?,
         )),
         Operand::Scalar(_) => None,
     };

@@ -856,9 +856,15 @@ fn call_clip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(a_max, vm);
     defer_drop!(min, vm);
     defer_drop!(max, vm);
+    let given = |value: &Value| !matches!(value, Value::None);
+    if (given(min) || given(max)) && (given(a_min) || given(a_max)) {
+        return Err(ExcType::value_error(
+            "Passing `min` or `max` keyword argument when `a_min` and `a_max` are provided is forbidden.",
+        ));
+    }
     let (min, max) = (
-        if matches!(min, Value::None) { a_min } else { min },
-        if matches!(max, Value::None) { a_max } else { max },
+        if given(min) { min } else { a_min },
+        if given(max) { max } else { a_max },
     );
     clip_view(ArrayArg::new(a, vm)?.view(), min, max, vm)
 }

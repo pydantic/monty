@@ -290,7 +290,8 @@ assert repr(rng)[:10] == 'Generator('
 assert type(rng.random()) is float
 assert rng.random((2, 2)).shape == (2, 2)
 assert rng.random(3).dtype == np.float64
-assert bool(((rng.random(1000) >= 0) & (rng.random(1000) < 1)).all())
+unit = rng.random(1000)
+assert bool(((unit >= 0) & (unit < 1)).all())
 assert rng.integers(5, size=3).dtype == np.int64
 assert int(rng.integers(3)) in (0, 1, 2)
 low_high = rng.integers(1, 5, 1000)
@@ -300,7 +301,8 @@ closed = rng.integers(1, 5, size=1000, endpoint=True)
 assert int(closed.max()) == 5
 assert int(rng.integers(4, 4, endpoint=True)) == 4
 assert rng.uniform(1, 2, 4).shape == (4,)
-assert bool(((rng.uniform(1, 2, 100) >= 1) & (rng.uniform(1, 2, 100) < 2)).all())
+between = rng.uniform(1, 2, 100)
+assert bool(((between >= 1) & (between < 2)).all())
 assert rng.normal(size=3).shape == (3,)
 assert rng.standard_normal(2).shape == (2,)
 assert abs(float(rng.normal(10, 2, 100_000).mean()) - 10) < 0.05
@@ -349,3 +351,26 @@ after = np.random.rand()
 random.random()
 np.random.seed(1)
 assert np.random.rand() == after
+
+# === choice with NaN probabilities, and from an empty population ===
+try:
+    np.random.choice(3, size=2, p=[0.5, np.nan, 0.5])
+    assert False, 'expected NaN probabilities to fail'
+except ValueError as exc:
+    assert str(exc) == 'probabilities contain NaN'
+assert np.random.choice(0, size=0).tolist() == []
+assert default_rng(0).choice([], size=0).tolist() == []
+assert default_rng(0).choice([], size=(2, 0)).shape == (2, 0)
+try:
+    np.random.choice(0, size=1)
+    assert False, 'expected an empty population to fail'
+except ValueError as exc:
+    assert str(exc) == 'a must be greater than 0 unless no samples are taken'
+
+# === endpoint belongs to Generator.integers only ===
+try:
+    np.random.randint(0, 5, endpoint=True)
+    assert False, 'expected endpoint to be rejected'
+except TypeError as exc:
+    assert str(exc) == "randint() got an unexpected keyword argument 'endpoint'"
+assert int(default_rng(0).integers(3, 3, endpoint=True)) == 3

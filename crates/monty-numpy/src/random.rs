@@ -135,6 +135,9 @@ fn weighted(
         return Err(NdError::value("'a' and 'p' must have same size"));
     }
     let weights = p.load_as::<f64>(p.layout(), budget)?;
+    if weights.iter().any(|weight| weight.is_nan()) {
+        return Err(NdError::value("probabilities contain NaN"));
+    }
     if weights.iter().any(|weight| *weight < 0.0) {
         return Err(NdError::value("probabilities are not non-negative"));
     }

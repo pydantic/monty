@@ -111,7 +111,7 @@ Returned to the host, a generator arrives as its `repr()` string (see [host-valu
     and `delete` with an index array of more than one dimension, `cross` of 2-component vectors, `trace` and
     `fill_diagonal` of anything but a 2-D array, `triu` and `tril` of a 1-D array, `lexsort` with keys that are not
     1-D, `histogram` with a named bin rule, `convolve` of two `bool` arrays, and `linalg.norm` with an `ord` other
-    than `None`, `1`, `2`, `inf`, `-inf` or `'fro'`, or with an `ord` and no `axis` for a matrix.
+    than `None`, `1`, `2`, `inf`, `-inf` or `'fro'`, or with an `ord` and no `axis`, or two axes, for a matrix.
     Their other keywords (`out`, `dtype`, `prepend`, `density`, `rowvar`, `ddof`, `sorter`, ...) are
     rejected with `TypeError`.
 - **`broadcast_to` returns a new array**; NumPy returns a read-only view. `diag` of a 2-D array is likewise a copy.
@@ -139,6 +139,8 @@ Returned to the host, a generator arrives as its `repr()` string (see [host-valu
     indexing with a `bool` scalar.
     A boolean mask must have the array's full shape or be 1-D over its first axis, and a full-shape
     `a[mask] = values` takes a scalar or a 1-D sequence.
+- **`amin` and `amax` are `min` and `max`**: an argument error names `min()` or `max()`.
+    `np.linalg.norm.__module__` is `'numpy'`, where NumPy reports `'numpy.linalg'`.
 - **`dot`, `matmul`, `@` and `ndarray.dot` with an operand of more than two axes** raise `NotImplementedError`.
     `@` and `matmul` are `np.dot`: they report mismatched shapes with its message and accept a scalar operand,
     which NumPy rejects.

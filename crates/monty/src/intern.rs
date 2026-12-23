@@ -2815,12 +2815,12 @@ pub enum StaticStrings {
     /// `numpy.any()` function and `ndarray.any()` method.
     #[strum(serialize = "any")]
     NumpyAny,
-    /// Module name for `import numpy.random`.
-    #[strum(serialize = "numpy.random")]
-    NumpyRandom,
     /// Module name for `import numpy.linalg`.
     #[strum(serialize = "numpy.linalg")]
     NumpyLinalg,
+    /// Module name for `import numpy.random`.
+    #[strum(serialize = "numpy.random")]
+    NumpyRandom,
     /// Kwarg name `obj` — `json.dumps(obj=...)`.
     Obj,
     /// Kwarg name `object` — `str(object=...)`, `itertools.repeat(object=...)`.

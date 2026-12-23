@@ -306,3 +306,23 @@ assert np.count_nonzero(km > 3, axis=(0, 1)) == 8
 
 assert np.argwhere(5).shape == (1, 0)
 assert np.argwhere(0.0).shape == (0, 0)
+
+# === a weighted average of large ints does not wrap ===
+assert float(np.average(np.array([2**62, 2**62]), weights=np.array([4, 4]))) == 4.611686018427388e18
+
+# === lexsort needs a key ===
+try:
+    np.lexsort([])
+    assert False, 'expected no keys to fail'
+except TypeError as exc:
+    assert str(exc) == 'need sequence of keys with len > 0 in lexsort'
+
+# === the Frobenius norm is of a matrix ===
+assert np.linalg.norm(np.ones((2, 2)), ord='fro') == 2.0
+assert np.linalg.norm(np.ones((2, 2, 2)), ord='fro', axis=(0, 2)).tolist() == [2.0, 2.0]
+for vector, axis in [(np.array([3.0, 4.0]), None), (np.ones((2, 2)), 0)]:
+    try:
+        np.linalg.norm(vector, ord='fro', axis=axis)
+        assert False, 'expected the Frobenius norm of a vector to fail'
+    except ValueError as exc:
+        assert str(exc) == "Invalid norm order 'fro' for vectors"

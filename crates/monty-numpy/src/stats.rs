@@ -96,6 +96,12 @@ pub fn weighted_average(view: ArrayView<'_>, weights: ArrayView<'_>, budget: Bud
             "Axis must be specified when shapes of a and weights differ.",
         ));
     }
+    // As floats, so that the products of large ints do not wrap.
+    let (view, weights) = (
+        view.cast(DType::Float64, budget)?,
+        weights.cast(DType::Float64, budget)?,
+    );
+    let (view, weights) = (view.view(), weights.view());
     let scale = sum(weights, budget)?.as_f64();
     if scale == 0.0 {
         return Err(NdError::ZeroDivision("Weights sum to zero, can't be normalized".into()));
@@ -458,7 +464,9 @@ fn members<T: Elem>(values: &[T], mut among: Vec<T>) -> Vec<u8> {
 
 /// `np.lexsort(keys)`: the indices that sort by the last key, then the one before it, and so on.
 pub fn lexsort(keys: &[ArrayView<'_>], budget: Budget<'_>) -> NdResult<Array> {
-    let len = keys.first().map_or(0, |key| key.size());
+    let Some(len) = keys.first().map(|key| key.size()) else {
+        return Err(NdError::type_("need sequence of keys with len > 0 in lexsort"));
+    };
     if keys.iter().any(|key| key.shape() != [len]) {
         return Err(if keys.iter().any(|key| key.shape().len() != 1) {
             NdError::unsupported("lexsort is only supported for 1-D keys")

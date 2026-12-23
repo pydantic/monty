@@ -280,6 +280,10 @@ pub fn fill_diagonal(storage: &mut Storage, layout: &Layout, value: Scalar) -> N
         return Err(NdError::unsupported("fill_diagonal is only supported for 2-D arrays"));
     };
     let value = value.cast(storage.dtype());
+    if rows == 0 || columns == 0 {
+        // An empty array's strides are of its shape alone, and need not sum.
+        return Ok(());
+    }
     let step = layout.stride(0) + layout.stride(1);
     for index in 0..rows.min(columns) {
         let position = layout.offset().cast_signed() + index.cast_signed() * step;
@@ -311,7 +315,7 @@ pub fn meshgrid(views: &[ArrayView<'_>], xy: bool, budget: Budget<'_>) -> NdResu
         let mut strides = smallvec![0; views.len()];
         strides[axis_of(input)] = 1;
         let layout = Layout::from_parts(shape.clone(), strides, 0);
-        budget.reserve::<f64>(size)?;
+        budget.reserve_bytes(size, view.dtype().itemsize())?;
         grids.push(ArrayView::new(flat.view().storage(), &layout).copy(budget)?);
     }
     Ok(grids)
@@ -320,6 +324,12 @@ pub fn meshgrid(views: &[ArrayView<'_>], xy: bool, budget: Budget<'_>) -> NdResu
 /// `np.diff(a, n, axis)`: the differences of neighbours along `axis`, taken `n` times.
 pub fn diff(view: ArrayView<'_>, n: usize, axis: usize, budget: Budget<'_>) -> NdResult<Array> {
     let mut current = view.copy(budget)?;
+    if view.size() == 0 {
+        // Nothing to subtract, and the axis may be far longer than any loop should run.
+        let mut shape = Dims::from_slice(view.shape());
+        shape[axis] = shape[axis].saturating_sub(n);
+        return Ok(Array::new(current.into_parts().0, Layout::contiguous(shape)));
+    }
     let slice = |start, stop| IndexItem::Slice {
         start,
         stop,

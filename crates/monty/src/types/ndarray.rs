@@ -1267,23 +1267,29 @@ pub(crate) fn sorted_copy<'h>(
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<Value> {
-    let sorted = sorted_along(this, args, "sort", sort, vm)?;
+    let sorted = sorted_along(this, args, "sort", sort, true, vm)?;
     Ok(NdArray::allocate(sorted, vm.heap))
 }
 
 /// Runs the engine's `sort` or `argsort` along the `axis` argument: the flattened array for `None`
-/// and for a 0-d array.
+/// and for a 0-d array. `flatten` is whether `None` is accepted, which sorting in place does not.
 fn sorted_along<'h>(
     this: &HeapObjectRead<'h, NdArray>,
     args: ArgValues,
     name: &'static str,
     sorter: fn(ArrayView<'_>, Option<usize>, Budget<'_>) -> monty_numpy::NdResult<Array>,
+    flatten: bool,
     vm: &mut VM<'h>,
 ) -> RunResult<Array> {
     let SortArgs { axis } = SortArgs::from_args(args, vm, name)?;
     defer_drop!(axis, vm);
     let view = this.get(vm.heap).view(vm.heap);
     let axis = match (axis, view.shape().len()) {
+        (Value::None, _) if !flatten => {
+            return Err(ExcType::type_error(
+                "'NoneType' object cannot be interpreted as an integer",
+            ));
+        }
         (Value::None, _) | (_, 0) => None,
         (axis, ndim) => Some(axis_index(axis, ndim, vm)?),
     };
@@ -1513,7 +1519,10 @@ pub(crate) fn nonzero_tuple(view: ArrayView<'_>, vm: &VM<'_>) -> RunResult<Value
 }
 
 /// The nested lists `ndarray.tolist()` returns.
-fn to_list(view: ArrayView<'_>, vm: &VM<'_>) -> RunResult<Value> {
+///
+/// `visited` counts rows across the whole array, so that the limits are checked however the
+/// rows nest; the rows built before an error go to `unfinished` for the caller to release.
+fn to_list(view: ArrayView<'_>, vm: &VM<'_>, visited: &mut usize, unfinished: &mut Vec<Value>) -> RunResult<Value> {
     match view.shape() {
         [] => Ok(view.first().map_or(Value::None, scalar_value)),
         [len] => {
@@ -1525,15 +1534,28 @@ fn to_list(view: ArrayView<'_>, vm: &VM<'_>) -> RunResult<Value> {
         [len, ..] => {
             vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
             let mut rows = Vec::with_capacity(*len);
-            for index in 0..*len {
+            let filled = (0..*len).try_for_each(|index| {
                 // Rows of an empty array cost no elements, so their count is not bounded by memory.
-                vm.heap.tracker().check_memory_time_every(index)?;
+                *visited += 1;
+                vm.heap.tracker().check_memory_time_every(*visited)?;
                 let index = i64::try_from(index).map_err(|_| ExcType::overflow_c_ssize_t())?;
                 let layout = view.layout().index(&[IndexItem::Int(index)]).map_err(nd_error)?;
-                rows.push(to_list(ArrayView::new(view.storage(), &layout), vm)?);
+                rows.push(to_list(
+                    ArrayView::new(view.storage(), &layout),
+                    vm,
+                    visited,
+                    unfinished,
+                )?);
+                Ok(())
+            });
+            match filled {
+                Ok(()) => Ok(List::allocate(rows, vm.heap)),
+                Err(error) => {
+                    unfinished.append(&mut rows);
+                    Err(error)
+                }
             }
-            Ok(List::allocate(rows, vm.heap))
-            // drop-lint: ignore drop std::vec::Vec<value::Value> -- only a resource error, which is terminal, leaves rows unreleased.
+            // drop-lint: ignore drop std::vec::Vec<value::Value> -- an error moves the rows to `unfinished`, leaving this vector empty.
         }
     }
 }
@@ -1730,7 +1752,7 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
     /// `a.sort(axis=-1)`: sorts along an axis, in place.
     #[pymethod(Sort)]
     fn sort<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let sorted = sorted_along(this, args, "sort", sort, vm)?;
+        let sorted = sorted_along(this, args, "sort", sort, false, vm)?;
         this.store(&sorted, vm)?;
         Ok(Value::None)
     }
@@ -1742,7 +1764,7 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
-        let indices = sorted_along(this, args, "argsort", argsort, vm)?;
+        let indices = sorted_along(this, args, "argsort", argsort, true, vm)?;
         Ok(NdArray::allocate(indices, vm.heap))
     }
 
@@ -1862,7 +1884,10 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
     #[pymethod(Tolist)]
     fn tolist<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("tolist", vm.heap)?;
-        to_list(this.get(vm.heap).view(vm.heap), vm)
+        let mut unfinished = vec![];
+        let list = to_list(this.get(vm.heap).view(vm.heap), vm, &mut 0, &mut unfinished);
+        unfinished.drop_with(vm);
+        list
     }
 
     #[pymethod(Copy)]
