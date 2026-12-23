@@ -270,7 +270,9 @@ pub fn unary(op: UnaryOp, view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<A
         (UnaryOp::Ceil, DType::Float64) => map(view, budget, f64::ceil)?,
         (UnaryOp::Trunc, DType::Float64) => map(view, budget, f64::trunc)?,
         // Rounding leaves an integer or a bool as it is.
-        (UnaryOp::Floor | UnaryOp::Ceil | UnaryOp::Trunc, _) => return view.copy(budget),
+        (UnaryOp::Floor | UnaryOp::Ceil | UnaryOp::Trunc, _)
+        | (UnaryOp::Abs, DType::Bool)
+        | (UnaryOp::Pos, DType::Int64 | DType::Float64) => return view.copy(budget),
         (UnaryOp::Neg, DType::Bool) => {
             return Err(NdError::type_(
                 "The numpy boolean negative, the `-` operator, is not supported, use the `~` operator or the logical_not function instead.",
@@ -284,19 +286,25 @@ pub fn unary(op: UnaryOp, view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<A
         (UnaryOp::Abs, DType::Float64) => map(view, budget, f64::abs)?,
         (UnaryOp::Invert, DType::Bool) => map(view, budget, |value: u8| 1 - value)?,
         (UnaryOp::Invert, DType::Int64) => map(view, budget, |value: i64| !value)?,
-        (UnaryOp::Abs, DType::Bool) => map(view, budget, |value: u8| value)?,
-        (UnaryOp::Pos, DType::Int64) => map(view, budget, |value: i64| value)?,
-        (UnaryOp::Pos, DType::Float64) => map(view, budget, |value: f64| value)?,
         _ => unreachable!("float functions are handled above"),
     };
     Ok(Array::new(storage, Layout::contiguous(view.shape().into())))
 }
 
-/// Maps every element of `view`, read as `T`, through `f`.
-fn map<T: Elem, U: Elem>(view: ArrayView<'_>, budget: Budget<'_>, f: impl Fn(T) -> U) -> NdResult<Storage> {
-    let values = view.load::<T>(budget)?;
-    budget.reserve::<U>(values.len())?;
-    Ok(U::into_storage(values.iter().map(|value| f(*value)).collect()))
+/// Maps every element of `view`, read as `T`, through `f`; a converted or gathered copy is updated where it is.
+fn map<T: Elem>(view: ArrayView<'_>, budget: Budget<'_>, f: impl Fn(T) -> T) -> NdResult<Storage> {
+    Ok(T::into_storage(match view.load::<T>(budget)? {
+        Cow::Borrowed(values) => {
+            budget.reserve::<T>(values.len())?;
+            values.iter().map(|value| f(*value)).collect()
+        }
+        Cow::Owned(mut values) => {
+            for value in &mut values {
+                *value = f(*value);
+            }
+            values
+        }
+    }))
 }
 
 /// The operands of one binary operation and the shape they broadcast to.
@@ -322,7 +330,7 @@ impl Args<'_> {
         let (lhs, rhs) = self.sides::<T>()?;
         let size = Layout::checked_size(self.shape)?;
         self.budget.reserve::<U>(size)?;
-        Ok(U::into_storage(zip_sides(&lhs, &rhs, size, f)))
+        Ok(U::into_storage(zip_sides(lhs, rhs, size, f)))
     }
 }
 
@@ -380,25 +388,34 @@ impl<'a, T: Elem> Side<'a, T> {
 
 /// The inner loops: array with array, array with scalar, scalar with array.
 #[inline]
-fn zip_sides<T: Elem, U: Elem>(lhs: &Side<'_, T>, rhs: &Side<'_, T>, size: usize, f: impl Fn(T, T) -> U) -> Vec<U> {
+fn zip_sides<T: Elem, U: Elem>(lhs: Side<'_, T>, rhs: Side<'_, T>, size: usize, f: impl Fn(T, T) -> U) -> Vec<U> {
     match (lhs, rhs) {
+        // Collecting from a converted or gathered operand reuses its buffer when `U` is as wide as `T`.
+        (Side::Many(Cow::Owned(lhs)), Side::Many(rhs)) => {
+            lhs.into_iter().zip(rhs.iter()).map(|(a, b)| f(a, *b)).collect()
+        }
+        (Side::Many(lhs), Side::Many(Cow::Owned(rhs))) => {
+            rhs.into_iter().zip(lhs.iter()).map(|(b, a)| f(*a, b)).collect()
+        }
+        (Side::Many(Cow::Owned(lhs)), Side::One(b)) => lhs.into_iter().map(|a| f(a, b)).collect(),
+        (Side::One(a), Side::Many(Cow::Owned(rhs))) => rhs.into_iter().map(|b| f(a, b)).collect(),
         (Side::Many(lhs), Side::Many(rhs)) => lhs.iter().zip(rhs.iter()).map(|(a, b)| f(*a, *b)).collect(),
-        (Side::Many(lhs), Side::One(b)) => lhs.iter().map(|a| f(*a, *b)).collect(),
-        (Side::One(a), Side::Many(rhs)) => rhs.iter().map(|b| f(*a, *b)).collect(),
-        (Side::One(a), Side::One(b)) => vec![f(*a, *b); size],
-        (Side::Stepped(lhs, step), Side::One(b)) => lhs.iter().step_by(*step).map(|a| f(*a, *b)).collect(),
-        (Side::One(a), Side::Stepped(rhs, step)) => rhs.iter().step_by(*step).map(|b| f(*a, *b)).collect(),
+        (Side::Many(lhs), Side::One(b)) => lhs.iter().map(|a| f(*a, b)).collect(),
+        (Side::One(a), Side::Many(rhs)) => rhs.iter().map(|b| f(a, *b)).collect(),
+        (Side::One(a), Side::One(b)) => vec![f(a, b); size],
+        (Side::Stepped(lhs, step), Side::One(b)) => lhs.iter().step_by(step).map(|a| f(*a, b)).collect(),
+        (Side::One(a), Side::Stepped(rhs, step)) => rhs.iter().step_by(step).map(|b| f(a, *b)).collect(),
         // Zipped, `step_by` is slow; a stepped slice ends on its last element, so each chunk starts with one.
         (Side::Stepped(lhs, step), Side::Many(rhs)) => {
-            let lhs = lhs.chunks(*step);
+            let lhs = lhs.chunks(step);
             lhs.zip(rhs.iter()).map(|(a, b)| f(a[0], *b)).collect()
         }
         (Side::Many(lhs), Side::Stepped(rhs, step)) => {
-            let rhs = rhs.chunks(*step);
+            let rhs = rhs.chunks(step);
             lhs.iter().zip(rhs).map(|(a, b)| f(*a, b[0])).collect()
         }
         (Side::Stepped(lhs, lhs_step), Side::Stepped(rhs, rhs_step)) => {
-            let (lhs, rhs) = (lhs.chunks(*lhs_step), rhs.chunks(*rhs_step));
+            let (lhs, rhs) = (lhs.chunks(lhs_step), rhs.chunks(rhs_step));
             lhs.zip(rhs).map(|(a, b)| f(a[0], b[0])).collect()
         }
     }
@@ -496,7 +513,7 @@ fn int_pow(args: Args<'_>) -> NdResult<Storage> {
     }
     let size = Layout::checked_size(args.shape)?;
     args.budget.reserve::<i64>(size)?;
-    Ok(i64::into_storage(zip_sides(&base, &exponent, size, wrapping_pow)))
+    Ok(i64::into_storage(zip_sides(base, exponent, size, wrapping_pow)))
 }
 
 /// `base ** exponent` by squaring, for a non-negative exponent.

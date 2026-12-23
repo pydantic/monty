@@ -283,3 +283,32 @@ ints = np.arange(10)
 assert (ints[::3] ** ints[:4]).tolist() == [1, 3, 36, 729]
 assert (ints[::2] + u[::2]).tolist() == [0.0, 4.0, 8.0, 12.0, 16.0]
 assert (ints[9:10] + ints[::5]).tolist() == [9, 14]
+
+# === operands converted or gathered for the operation ===
+w = np.arange(1, 7)
+x = np.array([0.5, 1.0, 1.5, 2.0, 2.5, 3.0])
+wt = w.reshape(2, 3).T
+xt = x.reshape(2, 3).T
+xs = x.reshape(3, 2)
+assert (w - x).tolist() == [0.5, 1.0, 1.5, 2.0, 2.5, 3.0]
+assert (x - w).tolist() == [-0.5, -1.0, -1.5, -2.0, -2.5, -3.0]
+assert (w / x).tolist() == [2.0, 2.0, 2.0, 2.0, 2.0, 2.0]
+assert (x // w).tolist() == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+assert (w - 0.5).tolist() == [0.5, 1.5, 2.5, 3.5, 4.5, 5.5]
+assert (0.5 - w).tolist() == [-0.5, -1.5, -2.5, -3.5, -4.5, -5.5]
+assert (w > x).tolist() == [True, True, True, True, True, True]
+assert (x >= w).tolist() == [False, False, False, False, False, False]
+assert (wt - xs).tolist() == [[0.5, 3.0], [0.5, 3.0], [0.5, 3.0]]
+assert (xt - xs).tolist() == [[0.0, 1.0], [-0.5, 0.5], [-1.0, 0.0]]
+assert (xs - xt).tolist() == [[0.0, -1.0], [0.5, -0.5], [1.0, 0.0]]
+assert (xt - 1).tolist() == [[-0.5, 1.0], [0.0, 1.5], [0.5, 2.0]]
+assert (1 - xt).tolist() == [[0.5, -1.0], [0.0, -1.5], [-0.5, -2.0]]
+assert (xt**wt).tolist() == [[0.5, 16.0], [1.0, 97.65625], [3.375, 729.0]]
+assert (wt**2).tolist() == [[1, 16], [4, 25], [9, 36]]
+assert (-xt).tolist() == [[-0.5, -2.0], [-1.0, -2.5], [-1.5, -3.0]]
+assert np.sqrt(w * w).tolist() == [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+assert np.floor(xt).tolist() == [[0.0, 2.0], [1.0, 2.0], [1.0, 3.0]]
+assert abs(-wt).tolist() == [[1, 4], [2, 5], [3, 6]]
+# the operands are unchanged
+assert w.tolist() == [1, 2, 3, 4, 5, 6]
+assert x.tolist() == [0.5, 1.0, 1.5, 2.0, 2.5, 3.0]

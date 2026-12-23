@@ -5,7 +5,7 @@
 
 use std::f64::consts::{E, PI};
 
-use monty_numpy::{BinaryOp, DType, Scalar, UnaryOp, arange, binary, filled, linspace, unary};
+use monty_numpy::{BinaryOp, DType, Reduce, Scalar, UnaryOp, arange, binary, filled, linspace, unary};
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -17,8 +17,8 @@ use crate::{
     types::{
         Module, PyTrait, Type,
         ndarray::{
-            Coerced, NdArray, Reduction, array_from_value, budget, dot_values, dtype_from_value, reduce_whole,
-            scalar_from_value, shape_from_value, unsupported,
+            Coerced, NdArray, array_from_value, budget, dot_values, dtype_from_value, reduce_whole, scalar_from_value,
+            shape_from_value, unsupported,
         },
     },
     value::Value,
@@ -395,10 +395,10 @@ macro_rules! reduction {
     };
 }
 
-reduction!(call_sum, SumArgs, "sum", Reduction::Sum);
-reduction!(call_mean, MeanArgs, "mean", Reduction::Mean);
-reduction!(call_min, MinArgs, "min", Reduction::Min);
-reduction!(call_max, MaxArgs, "max", Reduction::Max);
+reduction!(call_sum, SumArgs, "sum", Reduce::Sum);
+reduction!(call_mean, MeanArgs, "mean", Reduce::Mean);
+reduction!(call_min, MinArgs, "min", Reduce::Min);
+reduction!(call_max, MaxArgs, "max", Reduce::Max);
 
 /// `np.dot(a, b)` for 1-D operands.
 fn call_dot(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {

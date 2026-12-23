@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::{
     array::{Array, ArrayView, Elem, IntoOwnedWithin},
     dtype::{DType, Scalar},
@@ -35,8 +37,8 @@ pub fn reduce_axis(kind: Reduce, view: ArrayView<'_>, axis: usize, budget: Budge
         (Reduce::Max, DType::Bool) => u8::into_storage(fold_axis(view, axis, budget, |a: u8, b| a | b)?),
         (Reduce::Min, DType::Int64) => i64::into_storage(fold_axis(view, axis, budget, i64::min)?),
         (Reduce::Max, DType::Int64) => i64::into_storage(fold_axis(view, axis, budget, i64::max)?),
-        (Reduce::Min, DType::Float64) => f64::into_storage(fold_axis(view, axis, budget, float_minimum)?),
-        (Reduce::Max, DType::Float64) => f64::into_storage(fold_axis(view, axis, budget, float_maximum)?),
+        (Reduce::Min, DType::Float64) => f64::into_storage(float_extrema(view, axis, budget, Extremum::Min)?),
+        (Reduce::Max, DType::Float64) => f64::into_storage(float_extrema(view, axis, budget, Extremum::Max)?),
     };
     Ok(Array::new(storage, Layout::contiguous(shape)))
 }
@@ -44,9 +46,8 @@ pub fn reduce_axis(kind: Reduce, view: ArrayView<'_>, axis: usize, budget: Budge
 /// Float sums along `axis`, added in the order NumPy adds them so results match bit for bit:
 /// pairwise when its inner loop runs along the axis, slice by slice otherwise.
 fn float_sums(view: ArrayView<'_>, axis: usize, budget: Budget<'_>) -> NdResult<Vec<f64>> {
-    let len = view.shape()[axis];
-    if len > 0 && view.layout().inner_axis() == Some(axis) {
-        let rows = view.load_as::<f64>(&view.layout().axis_last(axis), budget)?;
+    if let Some(rows) = rows_along::<f64>(view, axis, budget)? {
+        let len = view.shape()[axis];
         budget.reserve::<f64>(rows.len() / len)?;
         let exact = view.dtype() == DType::Float64;
         Ok(rows.chunks_exact(len).map(|row| row_sum(row, exact)).collect())
@@ -60,6 +61,35 @@ fn float_sums(view: ArrayView<'_>, axis: usize, budget: Budget<'_>) -> NdResult<
     }
 }
 
+/// Float extrema along `axis`, a non-empty one: each run is reduced as a whole array is when
+/// the axis is the inner loop, slice by slice otherwise.
+fn float_extrema(view: ArrayView<'_>, axis: usize, budget: Budget<'_>, which: Extremum) -> NdResult<Vec<f64>> {
+    if let Some(rows) = rows_along::<f64>(view, axis, budget)? {
+        let len = view.shape()[axis];
+        budget.reserve::<f64>(rows.len() / len)?;
+        Ok(rows
+            .chunks_exact(len)
+            .filter_map(|row| float_extremum(row, which))
+            .collect())
+    } else {
+        match which {
+            Extremum::Min => fold_axis(view, axis, budget, float_minimum),
+            Extremum::Max => fold_axis(view, axis, budget, float_maximum),
+        }
+    }
+}
+
+/// The elements as one run per slice along `axis`, when NumPy's inner loop runs along that
+/// axis and it is not empty.
+fn rows_along<'a, T: Elem>(view: ArrayView<'a>, axis: usize, budget: Budget<'_>) -> NdResult<Option<Cow<'a, [T]>>> {
+    let layout = view.layout();
+    if layout.shape()[axis] > 0 && layout.inner_axis() == Some(axis) {
+        view.load_as(&layout.axis_last(axis), budget).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 /// Folds the slices along `axis` into one, in index order; zeros when the axis is empty.
 fn fold_axis<T: Elem>(
     view: ArrayView<'_>,
@@ -69,24 +99,28 @@ fn fold_axis<T: Elem>(
 ) -> NdResult<Vec<T>> {
     let layout = view.layout();
     let len = layout.shape()[axis];
-    let size = Layout::checked_size(layout.pick(axis, 0).shape())?;
+    let first = layout.pick(axis, 0);
+    let size = Layout::checked_size(first.shape())?;
     if size == 0 {
-        return Ok(Vec::new());
-    }
-    let mut totals = if len == 0 {
+        Ok(Vec::new())
+    } else if len == 0 {
         budget.reserve::<T>(size)?;
-        vec![T::default(); size]
+        Ok(vec![T::default(); size])
+    } else if let Some(rows) = rows_along::<T>(view, axis, budget)? {
+        // The elements along the axis lie together, so each run is folded where it is.
+        budget.reserve::<T>(size)?;
+        let fold_row = |row: &[T]| row[1..].iter().fold(row[0], |total, value| fold(total, *value));
+        Ok(rows.chunks_exact(len).map(fold_row).collect())
     } else {
-        view.load_as::<T>(&layout.pick(axis, 0), budget)?
-            .into_owned_within(budget)?
-    };
-    for index in 1..len {
-        let slice = view.load_as::<T>(&layout.pick(axis, index), budget)?;
-        for (total, value) in totals.iter_mut().zip(slice.iter()) {
-            *total = fold(*total, *value);
+        let mut totals = view.load_as::<T>(&first, budget)?.into_owned_within(budget)?;
+        for index in 1..len {
+            let slice = view.load_as::<T>(&layout.pick(axis, index), budget)?;
+            for (total, value) in totals.iter_mut().zip(slice.iter()) {
+                *total = fold(*total, *value);
+            }
         }
+        Ok(totals)
     }
-    Ok(totals)
 }
 
 /// The sum of one run of floats; `exact` is false for values converted from another dtype,

@@ -184,6 +184,15 @@ try:
 except ValueError as exc:
     assert str(exc) == 'axis -4 is out of bounds for array of dimension 3'
 
+# === reductions along the innermost axis of a view ===
+wt = np.arange(1, 7).reshape(2, 3).T
+xt = np.array([0.5, 1.0, 1.5, 2.0, 2.5, 3.0]).reshape(2, 3).T
+assert xt.min(axis=1).tolist() == [0.5, 1.0, 1.5]
+assert xt.max(axis=0).tolist() == [1.5, 3.0]
+assert wt.sum(axis=1).tolist() == [5, 7, 9]
+assert wt.max(axis=0).tolist() == [3, 6]
+assert wt[:, ::-1].min(axis=1).tolist() == [1, 2, 3]
+
 # === arrays with no elements and one enormous axis ===
 wide = np.zeros((10**15, 0))
 assert wide.sum(axis=0).tolist() == []

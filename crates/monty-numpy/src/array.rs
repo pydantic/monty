@@ -312,11 +312,8 @@ fn convert<T: Copy, U>(data: &[T], layout: &Layout, budget: Budget<'_>, cast: im
             if stride == 1 {
                 out.extend(data[start..start + len].iter().map(|value| cast(*value)));
             } else {
-                let mut position = start.cast_signed();
-                for _ in 0..len {
-                    out.push(cast(data[position.cast_unsigned()]));
-                    position += stride;
-                }
+                let start = start.cast_signed();
+                out.extend((0..len.cast_signed()).map(|step| cast(data[(start + step * stride).cast_unsigned()])));
             }
         });
         out

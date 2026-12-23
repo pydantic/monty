@@ -972,35 +972,16 @@ fn only_element<'h>(this: &HeapObjectRead<'h, NdArray>, vm: &VM<'h>) -> RunResul
     }
 }
 
-/// A whole-array reduction, shared by the `ndarray` methods and the module functions.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Reduction {
-    Sum,
-    Mean,
-    Min,
-    Max,
-}
-
-impl Reduction {
-    fn kind(self) -> Reduce {
-        match self {
-            Self::Sum => Reduce::Sum,
-            Self::Mean => Reduce::Mean,
-            Self::Min => Reduce::Min,
-            Self::Max => Reduce::Max,
-        }
-    }
-
-    pub(crate) fn apply(self, view: ArrayView<'_>, vm: &VM<'_>) -> RunResult<Value> {
-        budget!(vm, budget, raise);
-        let reduced = match self {
-            Self::Sum => sum(view, budget),
-            Self::Mean => mean(view, budget).map(Scalar::Float),
-            Self::Min => min(view, budget),
-            Self::Max => max(view, budget),
-        };
-        Ok(scalar_value(reduced.map_err(&raise)?))
-    }
+/// Reduces every element of `view` to one scalar.
+fn reduce_all(kind: Reduce, view: ArrayView<'_>, vm: &VM<'_>) -> RunResult<Value> {
+    budget!(vm, budget, raise);
+    let reduced = match kind {
+        Reduce::Sum => sum(view, budget),
+        Reduce::Mean => mean(view, budget).map(Scalar::Float),
+        Reduce::Min => min(view, budget),
+        Reduce::Max => max(view, budget),
+    };
+    Ok(scalar_value(reduced.map_err(&raise)?))
 }
 
 /// Declares the `FromArgs` struct of one reduction method, so an argument error names it.
@@ -1021,13 +1002,13 @@ reduction_args!(MeanArgs, "mean");
 reduction_args!(MinArgs, "min");
 reduction_args!(MaxArgs, "max");
 
-/// Applies `reduction` to the whole array, or along `axis` when it is an int.
-pub(crate) fn reduce_whole(view: ArrayView<'_>, axis: &Value, reduction: Reduction, vm: &VM<'_>) -> RunResult<Value> {
+/// Applies `kind` to the whole array, or along `axis` when it is an int.
+pub(crate) fn reduce_whole(view: ArrayView<'_>, axis: &Value, kind: Reduce, vm: &VM<'_>) -> RunResult<Value> {
     let ndim = view.shape().len();
     match axis {
-        Value::None => reduction.apply(view, vm),
+        Value::None => reduce_all(kind, view, vm),
         // A 0-d array has no axes, yet NumPy lets its only element be reduced along axis 0.
-        Value::Int(0 | -1) if ndim == 0 => reduction.apply(view, vm),
+        Value::Int(0 | -1) if ndim == 0 => reduce_all(kind, view, vm),
         Value::Int(axis) => {
             let wrapped = if *axis < 0 {
                 *axis + i64::try_from(ndim).unwrap_or(i64::MAX)
@@ -1040,7 +1021,7 @@ pub(crate) fn reduce_whole(view: ArrayView<'_>, axis: &Value, reduction: Reducti
                 )));
             };
             budget!(vm, budget, raise);
-            let reduced = reduce_axis(reduction.kind(), view, axis, budget).map_err(&raise)?;
+            let reduced = reduce_axis(kind, view, axis, budget).map_err(&raise)?;
             Ok(NdArray::finish(reduced, vm.heap))
         }
         _ if SequenceItems::from_value(axis, vm.heap).is_some() => {
@@ -1129,28 +1110,28 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
     fn sum<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let SumArgs { axis } = SumArgs::from_args(args, vm)?;
         defer_drop!(axis, vm);
-        reduce_whole(this.get(vm.heap).view(vm.heap), axis, Reduction::Sum, vm)
+        reduce_whole(this.get(vm.heap).view(vm.heap), axis, Reduce::Sum, vm)
     }
 
     #[pymethod(Mean)]
     fn mean<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let MeanArgs { axis } = MeanArgs::from_args(args, vm)?;
         defer_drop!(axis, vm);
-        reduce_whole(this.get(vm.heap).view(vm.heap), axis, Reduction::Mean, vm)
+        reduce_whole(this.get(vm.heap).view(vm.heap), axis, Reduce::Mean, vm)
     }
 
     #[pymethod(Min)]
     fn min<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let MinArgs { axis } = MinArgs::from_args(args, vm)?;
         defer_drop!(axis, vm);
-        reduce_whole(this.get(vm.heap).view(vm.heap), axis, Reduction::Min, vm)
+        reduce_whole(this.get(vm.heap).view(vm.heap), axis, Reduce::Min, vm)
     }
 
     #[pymethod(Max)]
     fn max<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let MaxArgs { axis } = MaxArgs::from_args(args, vm)?;
         defer_drop!(axis, vm);
-        reduce_whole(this.get(vm.heap).view(vm.heap), axis, Reduction::Max, vm)
+        reduce_whole(this.get(vm.heap).view(vm.heap), axis, Reduce::Max, vm)
     }
 
     #[pymethod(Tolist)]
@@ -1181,19 +1162,18 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
     fn reshape<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let dims = args.into_pos_only("reshape", vm.heap)?;
         defer_drop!(dims, vm);
-        let requested: &[Value] = match dims.as_slice() {
-            [single] => match SequenceItems::from_value(single, vm.heap) {
-                Some(_) => return reshape_to(this, single, vm),
-                None => dims.as_slice(),
-            },
-            all => all,
+        let dim = |item: &Value| match item {
+            Value::Int(dim) => Some(*dim),
+            _ => None,
         };
-        let shape = Tuple::allocate(
-            requested.iter().map(|dim| dim.clone_with_heap(vm.heap)).collect(),
-            vm.heap,
-        );
-        defer_drop!(shape, vm);
-        reshape_to(this, shape, vm)
+        let sequence = match dims.as_slice() {
+            [single] => SequenceItems::from_value(single, vm.heap),
+            _ => None,
+        };
+        match sequence {
+            Some(items) => reshape_to(this, items.map(dim), vm),
+            None => reshape_to(this, dims.as_slice().iter().map(dim), vm),
+        }
     }
 
     #[pymethod(Dot)]
@@ -1205,20 +1185,18 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
     }
 }
 
-/// Reshapes to the tuple or list `shape`, inferring one `-1` dimension.
-fn reshape_to<'h>(this: &HeapObjectRead<'h, NdArray>, shape: &Value, vm: &VM<'h>) -> RunResult<Value> {
+/// Reshapes to the `requested` dimensions, inferring one `-1`; `None` is a dimension that is not an int.
+fn reshape_to<'h>(
+    this: &HeapObjectRead<'h, NdArray>,
+    requested: impl Iterator<Item = Option<i64>>,
+    vm: &VM<'h>,
+) -> RunResult<Value> {
     let array = this.get(vm.heap);
     let size = array.layout().size();
     let mut inferred = None;
     let mut known = 1_usize;
     let mut dims = Dims::new();
-    let items = SequenceItems::from_value(shape, vm.heap)
-        .ok_or_else(|| ExcType::type_error("expected a sequence of integers"))?;
-    let dim = |item: &Value| match item {
-        Value::Int(dim) => Some(*dim),
-        _ => None,
-    };
-    for (axis, item) in items.map(dim).enumerate() {
+    for (axis, item) in requested.enumerate() {
         match item {
             Some(-1) if inferred.is_none() => inferred = Some(axis),
             Some(-1) => return Err(ExcType::value_error("can only specify one unknown dimension")),
