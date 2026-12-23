@@ -749,16 +749,19 @@ fn offset_datetime(datetime: &DateTime, delta: SignedDuration, heap: &mut HeapRe
 
 /// `datetime - datetime` returns a timedelta with the difference.
 ///
-/// Both datetimes must be either aware or naive; mixing returns `None`.
-pub(crate) fn py_sub_datetime(a: &DateTime, b: &DateTime, heap: &mut HeapReader<'_>) -> Option<Value> {
+/// Both datetimes must be either aware or naive; mixing raises CPython's `TypeError`.
+pub(crate) fn py_sub_datetime(a: &DateTime, b: &DateTime, heap: &mut HeapReader<'_>) -> RunResult<Option<Value>> {
     if is_aware(a) != is_aware(b) {
-        return None;
+        return Err(ExcType::type_error(
+            "can't subtract offset-naive and offset-aware datetimes",
+        ));
     }
 
-    let diff = i128::from(utc_micros(a)?) - i128::from(utc_micros(b)?);
-    // drop-lint: allow Result::ok RunError -- TODO: triage
-    let delta = timedelta::from_total_microseconds(diff).ok()?;
-    Some(Value::allocate(delta, heap))
+    let (Some(a), Some(b)) = (utc_micros(a), utc_micros(b)) else {
+        return Ok(None);
+    };
+    let delta = timedelta::from_total_microseconds(i128::from(a) - i128::from(b))?;
+    Ok(Some(Value::allocate(delta, heap)))
 }
 
 /// Validates a `tzinfo` argument and extracts its timezone data plus heap identity.
@@ -1124,7 +1127,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DateTime> {
             Some(HeapReadOutput::DateTime(other)) => {
                 let value = self.get(vm.heap).clone();
                 let other = other.get(vm.heap).clone();
-                Ok(py_sub_datetime(&value, &other, vm.heap))
+                py_sub_datetime(&value, &other, vm.heap)
             }
             Some(HeapReadOutput::TimeDelta(other)) => {
                 let value = self.get(vm.heap).clone();

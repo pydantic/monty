@@ -151,14 +151,18 @@ try:
 except TypeError as e:
     assert str(e) == "'>' not supported between instances of 'int' and 'str'"
 
-# TODO(datetime): restore once subtraction errors match CPython.
-# try:
-#     aware - naive
-#     assert False, 'aware - naive should raise TypeError'
-# except TypeError as e:
-#     assert str(e) == "can't subtract offset-naive and offset-aware datetimes", (
-#         'aware/naive subtraction message should match CPython'
-#     )
+for left, right in [(aware, naive), (naive, aware)]:
+    try:
+        left - right
+        assert False, 'mixing aware and naive in a subtraction should raise TypeError'
+    except TypeError as e:
+        assert str(e) == "can't subtract offset-naive and offset-aware datetimes"
+
+    try:
+        left -= right
+        assert False, 'mixing aware and naive in an in-place subtraction should raise TypeError'
+    except TypeError as e:
+        assert str(e) == "can't subtract offset-naive and offset-aware datetimes"
 
 # === astimezone between fixed offsets ===
 # conversions to an explicit zone need no local zone, so they agree on any host
@@ -300,26 +304,23 @@ try:
 except OverflowError as e:
     assert str(e) == 'Python int too large to convert to C int', f'timedelta weeks big-int: {e}'
 
-# TODO(datetime): restore once overflow paths are finalized without VM-specific binary fallback branches.
-# try:
-#     datetime.date(1, 1, 1) - datetime.timedelta(days=1)
-#     assert False, 'date underflow should raise OverflowError'
-# except OverflowError as e:
-#     assert str(e) == 'date value out of range', 'date underflow should match CPython overflow message'
-#
-# try:
-#     datetime.datetime(9999, 12, 31, 23, 59, 59, 999999) + datetime.timedelta(microseconds=1)
-#     assert False, 'datetime overflow should raise OverflowError'
-# except OverflowError as e:
-#     assert str(e) == 'date value out of range', 'datetime overflow should match CPython overflow message'
-#
-# try:
-#     datetime.timedelta(days=999999999) + datetime.timedelta(days=1)
-#     assert False, 'timedelta addition overflow should raise OverflowError'
-# except OverflowError as e:
-#     assert str(e) == 'days=1000000000; must have magnitude <= 999999999', (
-#         'timedelta overflow should report the overflowing days value'
-#     )
+try:
+    datetime.date(1, 1, 1) - datetime.timedelta(days=1)
+    assert False, 'date underflow should raise OverflowError'
+except OverflowError as e:
+    assert str(e) == 'date value out of range'
+
+try:
+    datetime.datetime(9999, 12, 31, 23, 59, 59, 999999) + datetime.timedelta(microseconds=1)
+    assert False, 'datetime overflow should raise OverflowError'
+except OverflowError as e:
+    assert str(e) == 'date value out of range'
+
+try:
+    datetime.timedelta(days=999999999) + datetime.timedelta(days=1)
+    assert False, 'timedelta addition overflow should raise OverflowError'
+except OverflowError as e:
+    assert str(e) == 'days=1000000000; must have magnitude <= 999999999'
 
 # === attribute access ===
 
