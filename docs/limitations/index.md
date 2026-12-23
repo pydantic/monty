@@ -73,7 +73,7 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 
 **Missing in other ways:**
 
-- Subclasses of non-exception native types (`int`, `list`, `dict`, etc.).
+- Subclasses of non-exception native types other than `object` and `type` (`int`, `list`, `dict`, etc.).
     Classes can inherit from classes defined in Python, built-in exception types, `object`, and `type`.
 - `compile`, `globals` and `__import__` — all raise `NameError`.
     `eval` and `exec` exist (source text only), and so does `locals()`; see [eval_exec.md](eval_exec.md).

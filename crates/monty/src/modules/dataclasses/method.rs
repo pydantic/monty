@@ -28,7 +28,7 @@ use crate::{
     types::{
         LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
         host_class::write_dataclass_repr,
-        instance::{class_dunder, class_name, instance_attr},
+        instance::{class_dunder, class_name, instance_attr, instance_class},
         key_hash::plain_hash,
         py_trait::PyObjectIdentity,
     },
@@ -584,7 +584,8 @@ fn store_fields(
                 inst.set_attr(name, value, vm)?
             };
             replaced.drop_with(vm);
-        } else if let Some(exc) = &exception {
+        } else {
+            let exc = exception.as_ref().expect("checked above");
             name.drop_with(vm);
             let name_str = vm.interns.get_str(names[i]);
             if frozen {
@@ -803,16 +804,4 @@ pub(crate) fn dataclass_repr_fmt(
     });
     heap_ids.remove(&self_id);
     result
-}
-
-/// Returns the `HeapId` of an instance's class object.
-///
-/// # Panics
-/// If `self_id` is not an `Instance` — callers check, or reached here through
-/// a dunder lookup on one.
-fn instance_class(self_id: HeapId, vm: &VM<'_>) -> HeapId {
-    match vm.heap.get(self_id) {
-        HeapData::Instance(inst) => inst.class(),
-        _ => unreachable!("dataclass dispatch on a non-instance"),
-    }
 }

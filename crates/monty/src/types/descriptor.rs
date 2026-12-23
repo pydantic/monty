@@ -113,14 +113,20 @@ pub(crate) fn attribute_helper() -> Value {
 /// Instances remain candidates even before their class defines descriptor hooks.
 pub(crate) fn may_be_descriptor(value: &Value, heap: &Heap) -> bool {
     matches!(value, Value::NativeMethod(method) if method.is_descriptor())
-        || matches!(value, Value::Ref(id) if matches!(heap.get(*id), HeapData::Instance(_) | HeapData::BuiltinDescriptor(_)))
+        || matches!(
+            value,
+            Value::Ref(id) if matches!(
+                heap.get(*id),
+                HeapData::Instance(_) | HeapData::Exception(_) | HeapData::BuiltinDescriptor(_)
+            )
+        )
 }
 
 /// User-defined members may gain setter/deleter hooks through mutations of their type.
 /// Builtin staticmethod/classmethod objects cannot gain those hooks; property is always data.
 pub(crate) fn may_be_data_descriptor(value: &Value, heap: &Heap) -> bool {
     matches!(value, Value::Ref(id) if match heap.get(*id) {
-        HeapData::Instance(_) => true,
+        HeapData::Instance(_) | HeapData::Exception(_) => true,
         HeapData::BuiltinDescriptor(d) => d.is_data(),
         _ => false,
     })

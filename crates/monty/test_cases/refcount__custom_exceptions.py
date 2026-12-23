@@ -55,3 +55,4 @@ test_custom_exception_cycles()
 test_custom_exception_cycles = None
 MyError = None
 SubError = None
+# ref-counts={}

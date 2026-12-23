@@ -20,7 +20,7 @@ use crate::{
     builtins::Builtins,
     bytecode::VM,
     defer_drop,
-    exception_private::{PyException, RunError, RunResult, SimpleException},
+    exception_private::{PyException, RunError, RunResult, SimpleException, format_custom_exc_str},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
     intern::StringId,
     modules::dataclasses,
@@ -48,7 +48,7 @@ use crate::{
 pub(crate) trait MontyObjectExt: Sized {
     /// Exports a `Value` into its own arena, taking ownership of the `Value`
     /// and dropping it via `drop_with`. Fails only with a resource limit hit
-    /// during export, where a user `__repr__` can run (see [`GraphExporter::finish`]);
+    /// during export, where a user `__repr__` or `__str__` can run (see [`GraphExporter::finish`]);
     /// callers outside the run loop wrap it in [`VM::export_on_clock`].
     fn export(value: Value, vm: &mut VM<'_>) -> RunResult<Self>;
 
@@ -156,7 +156,7 @@ impl GraphExporter {
 
     /// The finished arena, releasing the pins on the memoized objects.
     ///
-    /// Propagates resource failures from copying buffers or running user `__repr__`,
+    /// Propagates resource failures from copying buffers or running user `__repr__` or `__str__`,
     /// so a resource limit ends the run rather than becoming a repr string.
     pub(crate) fn finish(self, vm: &mut VM<'_>) -> RunResult<MontyGraph> {
         self.pinned.drop_with(vm);
@@ -391,19 +391,12 @@ impl GraphExporter {
                 } else if let OwnedTypeRef::Class(cid) = exc.get(vm.heap).class
                     && class_dunder(cid, "__str__", vm).is_some()
                 {
-                    match exc.py_str(vm) {
-                        Ok(s_val) => {
-                            let s = s_val.as_str(vm).map(str::to_owned);
-                            s_val.drop_with(vm);
-                            s
-                        }
-                        Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => {
+                    match format_custom_exc_str(exc.id(), vm) {
+                        Ok(s) => s,
+                        Err(err) => {
+                            // drop-lint: ignore drop std::option::Option<exception_private::RunError> -- self.error is None before first error
                             self.error = Some(err);
                             None
-                        }
-                        Err(RunError::Exc(e)) => {
-                            e.drop_with(vm);
-                            Some("<exception str() failed>".to_owned())
                         }
                     }
                 } else {

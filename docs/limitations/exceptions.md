@@ -57,18 +57,18 @@ A traceback printed for an exception with a `__cause__` or `__context__` shows t
 
 ## Custom subclasses
 
-User `class` definitions can subclass `BaseException` or any built-in exception type (`class MyError(Exception): ...`).
-Custom exception instances inherit standard exception attributes (`args`, `__cause__`, `__context__`, `__suppress_context__`), can define
-methods, attributes, and custom `__init__`, `__str__`, or `__repr__`, and participate in `except` matching via their MRO.
+User `class` definitions can subclass `BaseException` or any built-in exception type; see [classes.md](classes.md#inheritance)
+for shared inheritance and MRO rules.
 
-When an unhandled custom exception reaches the host boundary, its `exc_type` is reported as the nearest built-in
-exception base (e.g., `ExcType::ValueError` for `class MyValError(ValueError)`), while its class name is preserved
-in formatted traceback displays (`MyValError: message`).
+Divergences from CPython for custom exception subclasses:
 
-Multiple inheritance across different native layout groups (e.g. `class Multiple(SystemExit, ValueError): ...`)
-raises `TypeError: multiple bases have instance lay-out conflict`, matching CPython.
-Instantiating via `object.__new__(CustomError)` is rejected with
-`TypeError: object.__new__(CustomError) is not safe, use BaseException.__new__()`.
+- **Host representation**: When an unhandled custom exception reaches the host boundary, its `exc_type` is reported as
+    the nearest built-in exception base (e.g., `ExcType::ValueError` for `class MyValError(ValueError)`), while its class
+    name is preserved in formatted traceback displays (`MyValError: message`).
+- **`object.__new__(CustomError)`**: Rejected with a `TypeError` naming the MRO-dependent allocator
+    (`object.__new__(CustomError) is not safe, use <Base>.__new__()`).
+- **Bare `raise CustomError` is synchronous**: Instantiating a bare exception class inside `raise CustomError` cannot
+    suspend on external/OS calls (unlike `raise CustomError()`), raising `NotImplementedError` instead.
 
 ## Control flow in `finally`
 

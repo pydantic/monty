@@ -2,6 +2,8 @@
 
 use std::mem;
 
+use monty_types::ResourceTracker;
+
 use super::object::builtin_object_init_subclass;
 use crate::{
     args::{ArgPosIter, ArgValues, FromArgs, KwargsValues},
@@ -603,10 +605,14 @@ fn exception_layout_group(ty: Type) -> Option<Type> {
 
 /// The layout group a base brings, found from its MRO so indirect bases count
 /// (`class A(OSError)`, `class B(SyntaxError)`, `class X(A, B)` conflicts).
-fn base_layout_group(base: TypeRef, heap: &Heap) -> Option<Type> {
-    base.mro(heap)
-        .filter_map(TypeRef::native)
-        .find_map(exception_layout_group)
+fn base_layout_group(base: TypeRef, heap: &Heap, tracker: &ResourceTracker) -> RunResult<Option<Type>> {
+    for (index, ty) in base.mro(heap).enumerate() {
+        tracker.check_time_every(index)?;
+        if let Some(group) = ty.native().and_then(exception_layout_group) {
+            return Ok(Some(group));
+        }
+    }
+    Ok(None)
 }
 
 /// Validates the `bases` tuple of a new class, returning the bases it names.
@@ -635,14 +641,14 @@ fn class_bases(bases: &Tuple, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
             _ => {
                 return Err(ExcType::type_error(format!(
                     "Monty does not support subclassing '{name}': classes can only inherit from classes \
-                     defined in Python, object and type"
+                     defined in Python, built-in exception types, object and type"
                 )));
             }
         }
         if out.contains(&base) {
             return Err(ExcType::type_error(format!("duplicate base class {name}")));
         }
-        if let Some(group) = base_layout_group(base, vm.heap) {
+        if let Some(group) = base_layout_group(base, vm.heap, vm.heap.tracker())? {
             if let Some(existing) = seen_layout_group {
                 if existing != group {
                     return Err(ExcType::type_error("multiple bases have instance lay-out conflict"));

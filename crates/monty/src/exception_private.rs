@@ -22,6 +22,7 @@ use crate::{
         dataclasses, pydantic,
     },
     parse::CodeRange,
+    py_value::PyValue,
     source_map::{SourceMap, StackFrameExt},
     string_builder::StringBuilder,
     types::{
@@ -4014,12 +4015,15 @@ impl<'h> HeapObjectRead<'h, PyException> {
     fn repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         vm.heap.tracker().check_memory_time()?;
         let class = self.get(vm.heap).class;
-        if let OwnedTypeRef::Class(_) = class
-            && let Some(r) = instance_call_str_dunder(self.id(), "__repr__", vm)?
-        {
-            defer_drop!(r, vm);
-            f.write_str(r.as_str(vm).expect("py_repr returns str"))?;
-            return Ok(());
+        if let OwnedTypeRef::Class(class_id) = class {
+            if let Some(field_names) = dataclasses::generated_fields(class_id, "__repr__", vm) {
+                return dataclasses::dataclass_repr_fmt(self.id(), &field_names, f, vm, heap_ids);
+            }
+            if let Some(r) = instance_call_str_dunder(self.id(), "__repr__", vm)? {
+                defer_drop!(r, vm);
+                f.write_str(r.as_str(vm).expect("py_repr returns str"))?;
+                return Ok(());
+            }
         }
         let (type_name, args_copy, data_copy) = {
             let exc = self.get(vm.heap);
@@ -4300,9 +4304,19 @@ impl<'h> HeapObjectRead<'h, PyException> {
         self.set_attr_by_str(&name_str, value, vm)
     }
 
-    /// Sets an attribute on this exception by name string.
+    /// Sets an attribute on this exception by name string, honoring frozen checks.
     pub(crate) fn set_attr_by_str(&self, name_str: &str, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        if let OwnedTypeRef::Class(class_id) = self.get(vm.heap).class {
+        self.set_attr_with_frozen(name_str, value, true, vm)
+    }
+
+    /// Writes an attribute (including `args`, `__cause__`, `__context__`,
+    /// `__suppress_context__`, and `__class__`), bypassing frozen checks.
+    pub(crate) fn set_attr_unchecked(&self, name_str: &str, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        self.set_attr_with_frozen(name_str, value, false, vm)
+    }
+
+    fn set_attr_with_frozen(&self, name_str: &str, value: Value, check_frozen: bool, vm: &mut VM<'h>) -> RunResult<()> {
+        if check_frozen && let OwnedTypeRef::Class(class_id) = self.get(vm.heap).class {
             let name_val = Value::from_str(name_str, vm.heap);
             let frozen_err = dataclasses::frozen_assignment_error(class_id, &name_val, vm);
             name_val.drop_with(vm);
@@ -4373,37 +4387,50 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 exc.set_suppress_context(suppress);
             }
             Ok(())
+        } else if name_str == "__class__" {
+            self.assign_class(value, vm)
         } else {
-            self.set_attr_unchecked(name_str, value, vm)
-        }
-    }
-
-    /// Writes an attribute directly into `attrs` (or `__class__`), bypassing frozen checks.
-    pub(crate) fn set_attr_unchecked(&self, name_str: &str, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        if name_str == "__class__" {
-            return self.assign_class(value, vm);
-        }
-        let key = Value::from_str(name_str, vm.heap);
-        let mut attrs = {
-            let exc = self.get_mut(vm.heap);
-            exc.attrs.take().unwrap_or_default()
-        };
-        let old_val = match attrs.set(key, value, vm) {
-            Ok(old) => old,
-            Err(err) => {
+            let key = Value::from_str(name_str, vm.heap);
+            let mut attrs = {
+                let exc = self.get_mut(vm.heap);
+                exc.attrs.take().unwrap_or_default()
+            };
+            let old_val = match attrs.set(key, value, vm) {
+                Ok(old) => old,
+                Err(err) => {
+                    let exc = self.get_mut(vm.heap);
+                    exc.attrs.replace(attrs).drop_with(vm);
+                    return Err(err);
+                }
+            };
+            {
                 let exc = self.get_mut(vm.heap);
                 exc.attrs.replace(attrs).drop_with(vm);
-                return Err(err);
             }
-        };
-        {
-            let exc = self.get_mut(vm.heap);
-            exc.attrs.replace(attrs).drop_with(vm);
+            if let Some(old) = old_val {
+                old.drop_with(vm);
+            }
+            Ok(())
         }
-        if let Some(old) = old_val {
-            old.drop_with(vm);
+    }
+}
+
+/// Calls `str(exc)` on a custom exception, returning `Ok(Some("<exception str() failed>"))`
+/// on catchable Python errors and propagating terminal errors.
+pub(crate) fn format_custom_exc_str(id: HeapId, vm: &mut VM<'_>) -> RunResult<Option<String>> {
+    match PyValue::from_heap(id, vm.heap).py_str(vm) {
+        Ok(str_val) => {
+            let s = str_val.as_str(vm).map(str::to_owned);
+            str_val.drop_with(vm);
+            Ok(s)
         }
-        Ok(())
+        Err(err) => match err {
+            RunError::Exc(exc) => {
+                exc.drop_with(vm);
+                Ok(Some("<exception str() failed>".to_owned()))
+            }
+            terminal => Err(terminal),
+        },
     }
 }
 

@@ -1552,6 +1552,48 @@ try:
 except AttributeError:
     pass
 
+native_exc = ValueError('native')
+object.__setattr__(native_exc, 'x', 99)
+assert native_exc.x == 99
+
+object.__setattr__(pe, 'args', ('via_object_setattr',))
+assert pe.args == ('via_object_setattr',)
+cause_exc = KeyError('k')
+object.__setattr__(pe, '__cause__', cause_exc)
+assert pe.__cause__ is cause_exc
+
+
+@dataclass(frozen=True)
+class FrozenArgsDcErr(Exception):
+    args: tuple[str, ...]
+
+
+fa_err = FrozenArgsDcErr(('a', 'b'))
+assert fa_err.args == ('a', 'b')
+
+
+@dataclass
+class SelfRefDcErr(Exception):
+    other: object = None
+
+
+sr_err = SelfRefDcErr()
+sr_err.other = sr_err
+assert 'SelfRefDcErr(' in repr(sr_err) and '...' in repr(sr_err)
+
+
+class ExcDescriptor(Exception):
+    def __get__(self, obj, owner=None):
+        return ('from_exc_desc', obj is not None)
+
+
+class WithExcDesc:
+    d = ExcDescriptor('desc')
+
+
+assert WithExcDesc.d == ('from_exc_desc', False)
+assert WithExcDesc().d == ('from_exc_desc', True)
+
 
 # === raise BareExc from ... and __class__ reassignment on exceptions ===
 class BareErr(Exception):

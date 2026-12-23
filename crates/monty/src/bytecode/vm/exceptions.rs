@@ -12,7 +12,7 @@ use crate::{
     defer_drop,
     exception_private::{
         ExcType, ExcTypeExt, ExceptionArgs, ExceptionRaise, PyException, RawStackFrame, RunError, RunResult,
-        SimpleException,
+        SimpleException, format_custom_exc_str,
     },
     expressions::CmpOperator,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
@@ -153,9 +153,8 @@ impl VM<'_> {
             }
             _ => return Ok(None),
         };
-        PyException::to_simple_exception_from_parts(exc_type, args, data, self)
-            .map(|opt| opt.with_custom_type_name(custom_type_name))
-            .map(Some)
+        let simple = PyException::to_simple_exception_from_parts(exc_type, args, data, self)?;
+        Ok(Some(simple.with_custom_type_name(custom_type_name)))
     }
 
     /// Creates a RunError from a Value that should be an exception.
@@ -691,18 +690,11 @@ impl VM<'_> {
                                     && let OwnedTypeRef::Class(cid) = e.class
                                     && class_dunder(cid, "__str__", vm_ref).is_some()
                                 {
-                                    match exc_val.py_str(vm_ref) {
-                                        Ok(str_val) => {
-                                            simple.arg = str_val.as_str(vm_ref).map(str::to_owned);
-                                            str_val.drop_with(vm_ref);
-                                        }
-                                        Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => {
+                                    match format_custom_exc_str(id, vm_ref) {
+                                        Ok(arg) => simple.arg = arg,
+                                        Err(err) => {
                                             drop(exc_guard);
                                             return ExceptionHandlingResult::Unhandled(err);
-                                        }
-                                        Err(RunError::Exc(exc)) => {
-                                            exc.drop_with(vm_ref);
-                                            simple.arg = Some("<exception str() failed>".to_owned());
                                         }
                                     }
                                 }

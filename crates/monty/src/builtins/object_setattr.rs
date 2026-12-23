@@ -68,10 +68,9 @@ pub fn builtin_object_setattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
             Ok(CallResult::Value(Value::None))
         }
         HeapReadOutput::Exception(exc) => {
-            let OwnedTypeRef::Class(class_id) = exc.get(vm.heap).class() else {
-                return Err(no_dict_error(object, &name, vm));
-            };
-            if let Some(member) = descriptor::data_member(class_id, name.as_str(vm), vm) {
+            if let OwnedTypeRef::Class(class_id) = exc.get(vm.heap).class()
+                && let Some(member) = descriptor::data_member(class_id, name.as_str(vm), vm)
+            {
                 defer_drop!(member, vm);
                 return descriptor::mutate(member, object, Some(value.clone_with_heap(vm.heap)), vm);
             }
