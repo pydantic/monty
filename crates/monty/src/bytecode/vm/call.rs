@@ -288,7 +288,12 @@ impl<'h> VM<'h> {
         defer_drop!(callable, this);
 
         // Build kwargs directly as Vec<(StringId, Value)>
-        let kwargs_inline: Vec<(StringId, Value)> = kw_names.into_iter().zip(kw_values).collect();
+        let mut kwargs_inline = Vec::with_capacity(kw_count);
+        let mut names = kw_names.into_iter();
+        for value in kw_values {
+            let name_id = names.next().expect("one name per keyword value");
+            kwargs_inline.push((name_id, value));
+        }
 
         // Build ArgValues with both positional and keyword args
         let args = if pos_args.is_empty() && kwargs_inline.is_empty() {
@@ -1015,13 +1020,21 @@ impl<'h> VM<'h> {
                 return None;
             }
         }
-        let kw_start = callable_index + 1 + pos_count;
-        let mut kw_values: SmallVec<[Value; 8]> = self.stack.drain(kw_start..).collect();
-        self.stack.extend(
-            order
-                .iter()
-                .map(|k| mem::replace(&mut kw_values[k.expect("every slot is filled")], Value::Undefined)),
-        );
+        // Permute in place so parameter j holds keyword value order[j]: follow each cycle with swaps.
+        let kw_values = &mut self.stack[callable_index + 1 + pos_count..];
+        let mut placed: SmallVec<[bool; 8]> = smallvec![false; order.len()];
+        for start in 0..order.len() {
+            let mut slot = start;
+            while !placed[slot] {
+                placed[slot] = true;
+                let source = order[slot].expect("every slot is filled");
+                if source == start {
+                    break;
+                }
+                kw_values.swap(slot, source);
+                slot = source;
+            }
+        }
         Some(self.call_exact_sync_function(func_id, func, callable_index))
     }
 
