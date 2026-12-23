@@ -27,11 +27,14 @@ pub fn filled(shape: Dims, value: Scalar, budget: Budget<'_>) -> NdResult<Array>
 pub fn eye(rows: usize, columns: usize, k: i64, dtype: DType, budget: Budget<'_>) -> NdResult<Array> {
     let shape = Dims::from_slice(&[rows, columns]);
     let (mut storage, layout) = filled(shape, Scalar::Bool(false).cast(dtype), budget)?.into_parts();
-    for row in 0..rows {
-        let column = i64::try_from(row).ok().and_then(|row| usize::try_from(row + k).ok());
-        if let Some(column) = column.filter(|column| *column < columns) {
-            storage.set(row * columns + column, Scalar::Bool(true));
-        }
+    // The diagonal starts `k` columns right of the corner, or `-k` rows below it.
+    let (first_row, first_column) = match usize::try_from(k) {
+        Ok(right) => (0, right),
+        Err(_) => (usize::try_from(k.unsigned_abs()).unwrap_or(usize::MAX), 0),
+    };
+    let on_diagonal = rows.saturating_sub(first_row).min(columns.saturating_sub(first_column));
+    for step in 0..on_diagonal {
+        storage.set((first_row + step) * columns + first_column + step, Scalar::Bool(true));
     }
     Ok(Array::new(storage, layout))
 }
@@ -78,7 +81,8 @@ pub fn concatenate(views: &[ArrayView<'_>], axis: usize, budget: Budget<'_>) -> 
     let mut key: SmallVec<[IndexItem; 4]> = smallvec![whole; axis + 1];
     let mut start = 0_i64;
     for view in views {
-        let stop = start + i64::try_from(view.shape()[axis]).unwrap_or(i64::MAX);
+        let len = i64::try_from(view.shape()[axis]).map_err(|_| too_big())?;
+        let stop = start.checked_add(len).ok_or_else(too_big)?;
         key[axis] = IndexItem::Slice {
             start: Some(start),
             stop: Some(stop),

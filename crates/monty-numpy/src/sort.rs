@@ -24,7 +24,7 @@ pub fn sort(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Array> {
 fn sorted_rows<T: Elem>(view: ArrayView<'_>, len: usize, budget: Budget<'_>) -> NdResult<Storage> {
     let mut values = view.load::<T>(budget)?.into_owned_within(budget)?;
     // A stable sort also asks for scratch space of half a row.
-    budget.reserve::<T>(len)?;
+    budget.reserve::<T>(len.min(values.len()))?;
     for row in values.chunks_exact_mut(len) {
         row.sort_by(sort_order);
     }
@@ -45,7 +45,7 @@ pub fn argsort(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Array> {
 
 fn argsort_rows<T: Elem>(values: &[T], len: usize) -> Vec<i64> {
     let mut indices = Vec::with_capacity(values.len());
-    let mut order: Vec<usize> = Vec::with_capacity(len);
+    let mut order: Vec<usize> = Vec::with_capacity(len.min(values.len()));
     for row in values.chunks_exact(len) {
         order.clear();
         order.extend(0..len);

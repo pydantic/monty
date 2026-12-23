@@ -362,3 +362,18 @@ try:
     assert False, 'expected a float index to fail'
 except IndexError as exc:
     assert str(exc) == 'arrays used as indices must be of integer (or boolean) type'
+
+# === a value with leading axes of length one broadcasts to the selection ===
+b = v.copy()
+b[[0, 1]] = np.array([[7.0, 8.0]])
+assert b.tolist() == [7.0, 8.0, 30.0, 40.0, 50.0]
+c = grid.copy()
+c[[0, 2]] = np.array([[[1, 2, 3, 4]]])
+assert c.tolist() == [[1, 2, 3, 4], [4, 5, 6, 7], [1, 2, 3, 4]]
+try:
+    b[[0, 1]] = np.array([[7.0], [8.0]])
+    assert False, 'expected a shape mismatch'
+except ValueError as exc:
+    assert (
+        str(exc) == 'shape mismatch: value array of shape (2,1) could not be broadcast to indexing result of shape (2,)'
+    )

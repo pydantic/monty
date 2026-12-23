@@ -137,6 +137,9 @@ fn documented_differences_from_numpy() {
         "type(a.dtype).__name__",
         "np.array([2**70])",
         "np.array([[1, 2], [3]])",
+        // `empty` zero-fills.
+        "np.empty(3).tolist()",
+        "np.empty_like(a).tolist()",
         // An array crosses to the host as its repr.
         "a",
     ]), @r"
@@ -154,6 +157,8 @@ fn documented_differences_from_numpy() {
     type(a.dtype).__name__ -> dtype
     np.array([2**70]) -> OverflowError: Python int too large to convert to C long
     np.array([[1, 2], [3]]) -> ValueError: setting an array element with a sequence. The requested array has an inhomogeneous shape.
+    np.empty(3).tolist() -> [0.0, 0.0, 0.0]
+    np.empty_like(a).tolist() -> [[0, 0, 0], [0, 0, 0]]
     a -> Repr('array([[0, 1, 2],\n       [3, 4, 5]])')
     ");
 }
@@ -216,4 +221,44 @@ fn nested_list_conversion_respects_the_time_limit() {
         .unwrap_err();
     assert_eq!(exc.exc_type(), ExcType::TimeoutError);
     assert!(start.elapsed() < Duration::from_secs(2), "took {:?}", start.elapsed());
+}
+
+/// An empty array can have an axis of any length; nothing may loop or allocate by that length.
+#[test]
+fn empty_arrays_with_huge_axes_cost_nothing() {
+    assert_snapshot!(outcomes(&[
+        "np.eye(9223372036854775807, 0).shape",
+        "np.eye(0, 9223372036854775807, k=5).shape",
+        "np.zeros((0, 2**62, 4)).sum()",
+        "np.zeros((0, 2**62, 4)).T.mean(axis=0).shape",
+        "np.sort(np.zeros((0, 10**12))).shape",
+        "np.argsort(np.zeros((0, 10**12))).shape",
+        "np.concatenate([np.zeros((2**62, 0))] * 3).shape",
+    ]), @"
+    np.eye(9223372036854775807, 0).shape -> (9223372036854775807, 0)
+    np.eye(0, 9223372036854775807, k=5).shape -> (0, 9223372036854775807)
+    np.zeros((0, 2**62, 4)).sum() -> 0.0
+    np.zeros((0, 2**62, 4)).T.mean(axis=0).shape -> (4611686018427387904, 0)
+    np.sort(np.zeros((0, 10**12))).shape -> (0, 1000000000000)
+    np.argsort(np.zeros((0, 10**12))).shape -> (0, 1000000000000)
+    np.concatenate([np.zeros((2**62, 0))] * 3).shape -> ValueError: array is too big; `arr.size * arr.dtype.itemsize` is larger than the maximum possible size.
+    ");
+}
+
+/// `tolist()` of an array with no elements but many rows stops at the time limit.
+#[test]
+fn tolist_of_empty_rows_respects_the_time_limit() {
+    let code = "import numpy as np\nnp.zeros((10**12, 0)).tolist()".to_owned();
+    let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+    let limits = ResourceLimits::default().max_feed_duration(Duration::from_millis(50));
+    let started = Instant::now();
+    let error = run
+        .run(vec![], ResourceTracker::new(limits), PrintWriter::Stdout)
+        .unwrap_err();
+    assert_eq!(error.exc_type(), ExcType::TimeoutError);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "took {:?}",
+        started.elapsed()
+    );
 }

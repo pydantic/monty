@@ -256,3 +256,8 @@ except IndexError as exc:
         str(exc)
         == 'boolean index did not match indexed array along axis 0; size of axis is 3 but size of corresponding boolean axis is 2'
     )
+
+# === a 0-d index array selects one element or row ===
+assert v[np.array(1)] == 20.0
+assert np.shape(v[np.array(1)]) == ()
+assert grid[np.array(1)].tolist() == [4, 5, 6, 7]

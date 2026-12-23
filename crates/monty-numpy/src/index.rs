@@ -209,7 +209,10 @@ pub(crate) fn put_at(
     // An array source is broadcast to the selection, then written one sub-array at a time.
     let rows = match source {
         Operand::Array(view) => {
-            let rows = view.layout().broadcast_to(&shape).map_err(|_| {
+            // Leading axes of length one are dropped first, as NumPy does.
+            let extra = view.shape().len().saturating_sub(shape.len());
+            let extra = extra.min(view.shape().iter().take_while(|dim| **dim == 1).count());
+            let rows = view.layout().without_leading(extra).broadcast_to(&shape).map_err(|_| {
                 NdError::value(format!(
                     "shape mismatch: value array of shape {} could not be broadcast to indexing result of shape {}",
                     view.layout().compact_shape(),
@@ -251,8 +254,8 @@ fn positions(layout: &Layout, indices: ArrayView<'_>, budget: Budget<'_>) -> NdR
             "arrays used as indices must be of integer (or boolean) type",
         ));
     }
-    budget.reserve::<usize>(indices.size())?;
     let indices = indices.load::<i64>(budget)?;
+    budget.reserve::<usize>(indices.len())?;
     let position = |index: &i64| {
         normalize_index(*index, *len)
             .ok_or_else(|| NdError::index(format!("index {index} is out of bounds for axis 0 with size {len}")))

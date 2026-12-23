@@ -385,3 +385,9 @@ assert big.T.std() == 15789177915.019732
 assert big[5:, 3:].var() == 2.493667706259422e20
 assert (big.T.var(axis=0)[:2]).tolist() == [2.8900943168745305e20, 1.8363839479562528e20]
 assert (big.T.std(axis=1)[:2]).tolist() == [15691099760.130459, 16064900340.064657]
+
+# === a nan ddof gives nan ===
+assert str(np.array([1.0, 2.0]).var(ddof=float('nan'))) == 'nan'
+assert str(np.array([1.0, 2.0]).std(ddof=np.nan)) == 'nan'
+assert repr(np.array([[1.0, 2.0], [3.0, 4.0]]).var(axis=0, ddof=np.nan)) == 'array([nan, nan])'
+assert np.zeros((0, 5)).sum() == 0.0

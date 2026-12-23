@@ -47,15 +47,17 @@ impl DType {
     pub fn parse(name: &str) -> NdResult<Self> {
         match name {
             "bool" | "bool_" | "?" | "b1" => Ok(Self::Bool),
-            "int" | "int_" | "int64" | "i8" | "long" | "intp" | "<i8" | "=i8" | "l" | "q" | "p" => Ok(Self::Int64),
+            "int" | "int_" | "int64" | "i8" | "long" | "longlong" | "intp" | "<i8" | "=i8" | "l" | "q" | "p" => {
+                Ok(Self::Int64)
+            }
             "float" | "float64" | "f8" | "double" | "<f8" | "=f8" | "d" => Ok(Self::Float64),
             "int8" | "int16" | "int32" | "uint8" | "uint16" | "uint32" | "uint64" | "uint" | "float16" | "float32"
             | "longdouble" | "complex" | "complex64" | "complex128" | "str" | "object" | "bytes" | "i1" | "i2"
             | "i4" | "u1" | "u2" | "u4" | "u8" | "f2" | "f4" | "c8" | "c16" | "O" | "U" | "S" | "b" | "h" | "i"
             | "B" | "H" | "I" | "L" | "Q" | "P" | "e" | "f" | "g" | "F" | "D" | "G" | "M" | "m" | "V" | "half"
-            | "single" | "short" | "intc" | "byte" | "ubyte" | "ushort" | "uintc" | "uintp" | "ulong" | "longlong"
-            | "ulonglong" | "csingle" | "cdouble" | "clongdouble" | "datetime64" | "timedelta64" | "str_"
-            | "bytes_" | "object_" | "void" => Err(NdError::unsupported(format!("dtype '{name}' is not supported"))),
+            | "single" | "short" | "intc" | "byte" | "ubyte" | "ushort" | "uintc" | "uintp" | "ulong" | "ulonglong"
+            | "csingle" | "cdouble" | "clongdouble" | "datetime64" | "timedelta64" | "str_" | "bytes_" | "object_"
+            | "void" => Err(NdError::unsupported(format!("dtype '{name}' is not supported"))),
             _ => Err(NdError::type_(format!("data type '{name}' not understood"))),
         }
     }

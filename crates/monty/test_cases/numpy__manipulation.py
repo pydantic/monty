@@ -228,9 +228,9 @@ assert s1.tolist() == [-1, 0, 3, 7]
 s2 = rows[:, ::-1].copy()
 s2[1].sort()
 assert s2.tolist() == [[2, 1, 3], [7, 8, 9]]
-s3 = rows.copy()
+s3 = rows[::-1].copy()
 s3.T[0].sort()
-assert s3.tolist() == [[3, 1, 2], [9, 7, 8]]
+assert s3.tolist() == [[3, 7, 8], [9, 1, 2]]
 s4 = u.copy()
 s4.sort()
 assert repr(s4) == 'array([-2.25, -1.  ,  0.  ,  3.5 ,   inf,   nan])'
@@ -304,3 +304,20 @@ try:
     assert False, 'expected filling with a list to fail'
 except ValueError as exc:
     assert str(exc) == 'setting an array element with a sequence.'
+
+# === squeezing every axis leaves a 0-d array ===
+zero_d = np.squeeze(np.array([[7]]))
+assert zero_d.shape == ()
+assert zero_d.item() == 7
+assert repr(zero_d) == 'array(7)'
+
+# === empty arrays ===
+assert np.sort(np.zeros((0, 5))).shape == (0, 5)
+assert np.argsort(np.zeros((0, 5))).shape == (0, 5)
+assert np.zeros((3, 0)).tolist() == [[], [], []]
+assert np.concatenate([np.zeros((0, 2)), np.zeros((0, 2))]).shape == (0, 2)
+try:
+    pm.transpose([0] * 50)
+    assert False, 'expected too many axes to fail'
+except ValueError as exc:
+    assert str(exc) == "axes don't match array"

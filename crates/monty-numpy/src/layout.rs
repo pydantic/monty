@@ -80,7 +80,8 @@ impl Layout {
     /// The number of elements.
     #[must_use]
     pub fn size(&self) -> usize {
-        self.shape.iter().product()
+        // Saturating: beside an empty axis the others can be too long to multiply.
+        self.shape.iter().fold(1, |size, dim| size.saturating_mul(*dim))
     }
 
     /// The buffer position of the first element.
@@ -199,6 +200,10 @@ impl Layout {
     /// one length when the elements, in C order, are a single run.
     pub(crate) fn runs(&self) -> Dims {
         let mut runs = Dims::new();
+        // An empty layout has no runs, and its other axes can be too long to multiply.
+        if self.size() == 0 {
+            return runs;
+        }
         let mut inner: Option<(isize, usize)> = None;
         for (stride, dim) in self.strides.iter().zip(&self.shape).rev().filter(|(_, dim)| **dim != 1) {
             inner = match inner {

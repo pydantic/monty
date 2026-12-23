@@ -16,7 +16,7 @@ use monty_numpy::{
     binary_in_place, compare, cumsum, dot, filter, format_array, max, mean, min, nonzero, prod, put, reduce_axis,
     round, sort, sum, take, unary, variance,
 };
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -722,7 +722,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NdArray> {
             } else {
                 take(view, index, budget)
             };
-            Ok(NdArray::allocate(selected.map_err(&raise)?, vm.heap))
+            Ok(NdArray::finish(selected.map_err(&raise)?, vm.heap))
         } else {
             let layout = array.layout().index(&basic_key(key, vm)?).map_err(nd_error)?;
             Ok(self.view_or_scalar(layout, vm))
@@ -1226,6 +1226,8 @@ fn to_list(view: ArrayView<'_>, vm: &VM<'_>) -> RunResult<Value> {
             vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
             let mut rows = Vec::with_capacity(*len);
             for index in 0..*len {
+                // Rows of an empty array cost no elements, so their count is not bounded by memory.
+                vm.heap.tracker().check_memory_time_every(index)?;
                 let index = i64::try_from(index).map_err(|_| ExcType::overflow_c_ssize_t())?;
                 let layout = view.layout().index(&[IndexItem::Int(index)]).map_err(nd_error)?;
                 rows.push(to_list(ArrayView::new(view.storage(), &layout), vm)?);
@@ -1477,20 +1479,21 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
         let layout = this.get(vm.heap).layout();
         let ndim = layout.ndim();
         let axis = |item: &Value| axis_index(item, ndim, vm);
-        let order: SmallVec<[usize; 4]> = match axes.as_slice() {
-            [] | [Value::None] => (0..ndim).rev().collect(),
-            [single] => {
-                if let Some(items) = SequenceItems::from_value(single, vm.heap) {
-                    items.map(axis).collect::<RunResult<_>>()?
-                } else {
-                    smallvec![axis(single)?]
-                }
-            }
-            several => several.iter().map(axis).collect::<RunResult<_>>()?,
+        let sequence = match axes.as_slice() {
+            [single] => SequenceItems::from_value(single, vm.heap),
+            _ => None,
         };
-        if order.len() != ndim {
-            Err(ExcType::value_error("axes don't match array"))
-        } else if (0..ndim).any(|axis| !order.contains(&axis)) {
+        let given = sequence.map_or(axes.as_slice().len(), SequenceItems::len);
+        let reversed = matches!(axes.as_slice(), [] | [Value::None]);
+        if !reversed && given != ndim {
+            return Err(ExcType::value_error("axes don't match array"));
+        }
+        let order: SmallVec<[usize; 4]> = match sequence {
+            _ if reversed => (0..ndim).rev().collect(),
+            Some(items) => items.map(axis).collect::<RunResult<_>>()?,
+            None => axes.as_slice().iter().map(axis).collect::<RunResult<_>>()?,
+        };
+        if (0..ndim).any(|axis| !order.contains(&axis)) {
             Err(ExcType::value_error("repeated axis in transpose"))
         } else {
             Ok(this.allocate_view(layout.permuted(&order), vm))
@@ -1506,7 +1509,7 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
     ) -> RunResult<Value> {
         args.check_zero_args("squeeze", vm.heap)?;
         let layout = this.get(vm.heap).layout().squeezed();
-        Ok(this.view_or_scalar(layout, vm))
+        Ok(this.allocate_view(layout, vm))
     }
 
     #[pymethod(Tolist)]

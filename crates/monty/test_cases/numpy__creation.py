@@ -281,3 +281,16 @@ try:
     assert False, 'expected a float dimension to fail'
 except TypeError as exc:
     assert str(exc) == "'float' object cannot be interpreted as an integer"
+
+# === dtype aliases of int64 ===
+assert np.zeros(1, dtype='longlong').dtype == np.int64
+assert np.zeros(1, dtype='long').dtype == np.int64
+
+# === eye with a diagonal off the array ===
+assert np.eye(2, 1, k=2**62).tolist() == [[0.0], [0.0]]
+assert np.eye(2, 1, k=-(2**62)).tolist() == [[0.0], [0.0]]
+assert np.eye(3, 0).shape == (3, 0)
+assert np.eye(0, 3).shape == (0, 3)
+assert np.eye(2, 3, k=-1).tolist() == [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
+assert np.eye(3, 2, k=1).tolist() == [[0.0, 1.0], [0.0, 0.0], [0.0, 0.0]]
+assert np.zeros_like(a=np.arange(2)).tolist() == [0, 0]

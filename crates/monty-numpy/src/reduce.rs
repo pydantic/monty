@@ -352,7 +352,9 @@ pub fn variance(view: ArrayView<'_>, axis: Option<usize>, ddof: f64, std: bool, 
         None => Array::contiguous(f64::into_storage(vec![sum(squares, budget)?.as_f64()]), Dims::new()),
         Some(axis) => reduce_axis(Reduce::Sum, squares, axis, budget)?,
     };
-    let divisor = Scalar::Float((count as f64 - ddof).max(0.0));
+    // Not `f64::max`, which would turn a `nan` from `ddof` into zero.
+    let freedom = count as f64 - ddof;
+    let divisor = Scalar::Float(if freedom < 0.0 { 0.0 } else { freedom });
     let variance = binary(
         BinaryOp::TrueDiv,
         Operand::Array(total.view()),

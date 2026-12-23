@@ -38,8 +38,8 @@ An `ndarray` supports:
 - the in-place forms `+= -= *= /= //= %= **= &= |= ^=`;
 - indexing and item assignment with integers, slices, `...` and `None`, with a boolean mask of the array's shape or
     a 1-D one selecting rows, and with an integer array or a list of positions along the first axis;
-- views: a slice, `a.T`, `transpose`, `squeeze`, and a `reshape` or `ravel` that needs no copy share the array's
-    elements, as in NumPy;
+- views: a slice, `a.T`, `transpose`, `squeeze`, `atleast_1d` or `atleast_2d` of an array, and a `reshape` or
+    `ravel` that needs no copy share the array's elements, as in NumPy;
 - `len()`, iteration, `in`, `repr()`, `str()`, `bool()` of a one-element array, and `float()` / `int()` of a 0-d array.
 
 Everything else is missing from the namespace, so it fails type checking as well as raising `AttributeError` at runtime.
@@ -137,7 +137,7 @@ Returned to the host, a generator arrives as its `repr()` string (see [host-valu
 - **The float functions (`np.sqrt`, `np.sin`, `np.exp`, ...) of a `bool` array return `float64`**; NumPy returns `float16`.
 - **The float functions other than `sqrt`, `**` with a general exponent and float `dot` can differ from NumPy in the
     last bit**, because NumPy uses its own vectorised routines and BLAS.
-    `sum`, `mean`, `std`, `var`, `prod` and `cumsum` add in NumPy's order and match it exactly, with or without
+    `sum`, `mean`, `std`, `var`, `prod` and `cumsum` follow NumPy's order and match it exactly, with or without
     `axis`, as do `+ - * /`, `sqrt`, `floor`, `ceil`, `trunc`, `round`, `minimum` and `maximum`.
 - **`argsort` keeps equal elements in their original order**, as NumPy does with `kind='stable'`; NumPy's default
     sort may order them differently.
@@ -146,8 +146,8 @@ Returned to the host, a generator arrives as its `repr()` string (see [host-valu
 - **Indexing with a list of floats** raises `IndexError: arrays used as indices must be of integer (or boolean) type`,
     the message NumPy gives for a float array; for a list NumPy's message is `only integers, slices ...`.
 - **`np.clip(a, 1)` clips from below only**; NumPy's function requires both bounds, though `a.clip(1)` does the same.
-- **A missing argument to `array`, `asarray`, `arange`, `zeros` or `full` is reported as `(pos 1)`**, counting from one;
-    NumPy counts from zero.
+- **A missing argument to `array`, `asarray`, `arange`, `zeros` or `full` is reported by its position counting from
+    one**: `np.zeros()` names `(pos 1)` and `np.full(3)` `(pos 2)`; NumPy counts from zero.
 - **An `axis` out of range raises `ValueError`** with NumPy's message; NumPy raises `numpy.exceptions.AxisError`, a
     subclass of both `ValueError` and `IndexError`.
 - **Casting `nan`, `inf` or an out-of-range float to `int64`** gives 0 or the nearest representable integer; NumPy's

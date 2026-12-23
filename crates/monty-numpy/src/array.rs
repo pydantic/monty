@@ -28,8 +28,9 @@ impl Array {
 
     /// A C-contiguous array of `shape` over `storage`, which holds exactly its elements.
     pub(crate) fn contiguous(storage: Storage, shape: Dims) -> Self {
-        debug_assert_eq!(storage.len(), shape.iter().product::<usize>());
-        Self::new(storage, Layout::contiguous(shape))
+        let layout = Layout::contiguous(shape);
+        debug_assert_eq!(storage.len(), layout.size());
+        Self::new(storage, layout)
     }
 
     /// Borrows the array for a kernel.

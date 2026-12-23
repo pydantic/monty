@@ -789,6 +789,11 @@ fn at_least_layout(layout: &Layout, ndim: usize) -> NdResult<Layout> {
 fn array_args<'a>(arrays: &Value, vm: &'a VM<'_>) -> RunResult<Vec<ArrayArg<'a>>> {
     let items = SequenceItems::from_value(arrays, vm.heap)
         .ok_or_else(|| unsupported("the arrays to join must be given as a list or tuple"))?;
+    // One list entry can name the same array many times, and each costs a view here and in `join`.
+    let per_item = size_of::<ArrayArg<'_>>() + size_of::<Layout>() + 2 * size_of::<ArrayView<'_>>();
+    vm.heap
+        .tracker()
+        .check_allocation(items.len().saturating_mul(per_item))?;
     items.map(|item| ArrayArg::new(item, vm)).collect()
 }
 
