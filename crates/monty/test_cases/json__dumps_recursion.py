@@ -48,7 +48,7 @@ try:
     json.dumps(b)
     assert not monty, 'monty should raise RecursionError on deep named tuple'
 except RecursionError:
-    pass
+    assert monty
 
 # === Deep dict ===
 d = {'x': 1}
