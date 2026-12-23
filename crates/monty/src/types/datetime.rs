@@ -665,6 +665,45 @@ fn combine_bad_time_arg(time: &Value, vm: &VM<'_>) -> RunError {
     )
 }
 
+/// Rewrites a datetime ISO string whose time hour is 24 so the existing parser can read it.
+fn rewrite_datetime_hour_24(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    if bytes.len() <= 10 || !matches!(bytes[10], b'T' | b't' | b' ') {
+        return None;
+    }
+    let rewritten_time = time::rewrite_iso_hour_24(&s[11..])?;
+    let mut rewritten = String::with_capacity(s.len());
+    rewritten.push_str(&s[..11]);
+    rewritten.push_str(&rewritten_time);
+    Some(rewritten)
+}
+
+/// Whether a parsed datetime sits on midnight, the only clock CPython accepts with hour 24.
+fn is_midnight(dt: &DateTime) -> bool {
+    dt.naive.hour() == 0 && dt.naive.minute() == 0 && dt.naive.second() == 0 && dt.naive.subsec_nanosecond() == 0
+}
+
+/// Moves a parsed hour-24 datetime to midnight of the next day.
+fn roll_hour_24_to_next_day(dt: &mut DateTime) -> RunResult<()> {
+    let next = dt
+        .naive
+        .date()
+        .tomorrow()
+        .map_err(|_| date::year_out_of_range(10_000))?;
+    if !year_in_python_range(next.year()) {
+        return Err(date::year_out_of_range(next.year()));
+    }
+    dt.naive = next.to_datetime(dt.naive.time());
+    Ok(())
+}
+
+/// Releases a parsed datetime that will not be returned to the caller.
+fn drop_parsed_datetime(dt: &DateTime, heap: &mut HeapReader<'_>) {
+    if let Some(tzinfo_ref) = dt.tzinfo_ref {
+        heap.dec_ref(tzinfo_ref);
+    }
+}
+
 /// Parses an ISO 8601 datetime string into a `DateTime`.
 ///
 /// Uses speedate's RFC 3339 parser for Python-compatible ISO 8601 parsing (the
@@ -1548,8 +1587,20 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
             Some(date) => Some(format!("{}{}", date?, &s[date_len..])),
             None => None,
         };
-        let dt = parse_iso_datetime(rewritten.as_deref().unwrap_or(&s), heap)
+        let source = rewritten.as_deref().unwrap_or(&s);
+        let hour_24 = rewrite_datetime_hour_24(source);
+        let mut dt = parse_iso_datetime(hour_24.as_deref().unwrap_or(source), heap)
             .ok_or_else(|| SimpleException::new_msg(ExcType::ValueError, format!("Invalid isoformat string: '{s}'")))?;
+        if hour_24.is_some() {
+            if !is_midnight(&dt) {
+                drop_parsed_datetime(&dt, heap);
+                return Err(time::hour_24_not_midnight());
+            }
+            if let Err(err) = roll_hour_24_to_next_day(&mut dt) {
+                drop_parsed_datetime(&dt, heap);
+                return Err(err);
+            }
+        }
 
         Ok(CallResult::Value(Value::allocate(dt, heap)))
     }

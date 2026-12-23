@@ -40,11 +40,15 @@ narrower grammar than CPython 3.11+:
 - More than 6 fractional-second digits are rejected rather than
     truncated (`'12:30:05.1234567'`).
 
-Every rejection raises `ValueError: Invalid isoformat string: '...'`.
+Most rejections raise `ValueError: Invalid isoformat string: '...'`.
 CPython instead reports the offending component for a syntactically
 valid string with an out-of-range value: `time.fromisoformat('25:00')`
 raises `hour must be in 0..23, not 25` there, and
 `'12:30:05+99:00'` raises the `offset must be a timedelta strictly between ...` message.
+Hour 24 with a non-zero minute, second or microsecond raises
+`minute, second, and microsecond must be 0 when hour is 24` when the rest of
+the string is otherwise accepted. A field the parser itself rejects, such as
+`time.fromisoformat('24:60')`, still raises the invalid-string error.
 
 ## `date`
 
