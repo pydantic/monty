@@ -482,8 +482,7 @@ impl<'h> VM<'h> {
     /// Pops the object and arguments from the stack, calls the attribute,
     /// and returns a `CallResult` which may indicate an OS or external call.
     pub(super) fn exec_call_attr(&mut self, name_id: StringId, arg_count: usize) -> Result<CallResult, RunError> {
-        let receiver_index = self.stack.len() - arg_count - 1;
-        if let Some(result) = self.call_instance_method(name_id, receiver_index, arg_count) {
+        if let Some(result) = self.try_call_instance_attr(name_id, arg_count) {
             return result;
         }
         let args = self.pop_n_args(arg_count);
@@ -993,12 +992,8 @@ impl<'h> VM<'h> {
     /// attribute once. A plain `def` taking exactly `self` and these positional arguments runs
     /// with the receiver and arguments already on the stack as its parameters, as
     /// [`Self::try_call_exact_def_function`] does for direct calls. `None` for other receivers.
-    fn call_instance_method(
-        &mut self,
-        name_id: StringId,
-        receiver_index: usize,
-        arg_count: usize,
-    ) -> Option<Result<CallResult, RunError>> {
+    fn try_call_instance_attr(&mut self, name_id: StringId, arg_count: usize) -> Option<Result<CallResult, RunError>> {
+        let receiver_index = self.stack.len() - arg_count - 1;
         let Value::Ref(id) = self.stack[receiver_index] else {
             return None;
         };
