@@ -4,13 +4,15 @@
 # happily serializes the same input — we accept that outcome on CPython but
 # require RecursionError on Monty.
 #
-# Each container type is covered separately because the three serialization
-# branches (list, tuple, dict) hold their recursion tokens in different ways
-# (list / tuple via the live `ListIter` / `TupleIter`; dict via a token
-# acquired explicitly after `collect_dict_entries` releases the `DictIter`).
+# Each container type is covered separately because the four serialization
+# branches (list, tuple, named tuple, dict) hold their recursion tokens in different ways
+# (list / tuple / named tuple via the live `ListIter` / `TupleIter` /
+# `NamedTupleIter`; dict via a token acquired explicitly after
+# `collect_dict_entries` releases the `DictIter`).
 
 import json
 import sys
+from collections import namedtuple
 
 sys.setrecursionlimit(20)
 
@@ -36,6 +38,17 @@ try:
     assert not monty, 'monty should raise RecursionError on deep tuple'
 except RecursionError:
     pass
+
+# === Deep named tuple ===
+Box = namedtuple('Box', 'item')
+b = Box(1)
+for _ in range(50):
+    b = Box(b)
+try:
+    json.dumps(b)
+    assert not monty, 'monty should raise RecursionError on deep named tuple'
+except RecursionError:
+    assert monty
 
 # === Deep dict ===
 d = {'x': 1}

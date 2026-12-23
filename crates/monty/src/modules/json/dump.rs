@@ -292,7 +292,7 @@ fn is_container(value: &Value, vm: &VM<'_>) -> bool {
     match value {
         Value::Ref(heap_id) => matches!(
             vm.heap.get(*heap_id),
-            HeapData::List(_) | HeapData::Tuple(_) | HeapData::Dict(_)
+            HeapData::List(_) | HeapData::Tuple(_) | HeapData::NamedTuple(_) | HeapData::Dict(_)
         ),
         _ => false,
     }
@@ -537,6 +537,18 @@ impl<'h> Encoder<'_, 'h> {
                     }
                 })
             }),
+            PyValue::NamedTuple(tuple) => self.with_entered_container(tuple.id(), |enc| {
+                let iter = tuple.iter(enc.vm)?;
+                defer_drop_mut!(iter, enc);
+                enc.serialize_array(depth, |enc, depth, index| {
+                    if let Some(item) = iter.next(enc.vm)? {
+                        enc.serialize_array_item(item, depth, index)?;
+                        Ok(true)
+                    } else {
+                        Ok(false)
+                    }
+                })
+            }),
             PyValue::Dict(dict) => {
                 let sort_keys = if self.config.deferred_flags {
                     !dict.get(self.vm.heap).is_empty() && self.kwargs.sort_keys.py_bool_sync(self.vm)?
@@ -584,15 +596,16 @@ impl<'h> Encoder<'_, 'h> {
         this.serialize_value(replacement, depth)
     }
 
-    /// Streams items from a list or tuple into a JSON array, formatting
+    /// Streams items from a list, tuple or named tuple into a JSON array, formatting
     /// separators and indentation between calls to `write_next`.
     ///
     /// `write_next` is invoked once per item slot and should write the JSON
     /// for the next item, returning `Ok(true)` if it wrote one or `Ok(false)`
     /// when the underlying iterator is exhausted. This shape lets the caller
-    /// plug in either a [`ListIter`](crate::types::list::ListIter) or a
-    /// [`TupleIter`](crate::types::tuple::TupleIter) without having to unify
-    /// their lending-iterator types.
+    /// plug in a [`ListIter`](crate::types::list::ListIter),
+    /// [`TupleIter`](crate::types::tuple::TupleIter) or
+    /// [`NamedTupleIter`](crate::types::namedtuple::NamedTupleIter) without
+    /// having to unify their lending-iterator types.
     ///
     /// Circular-reference tracking still happens at the container level (via
     /// [`with_entered_container`](Self::with_entered_container)) before this

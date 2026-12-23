@@ -1,6 +1,8 @@
 import io
 import json
+import sys
 from collections import namedtuple
+from datetime import date
 
 # === indent edge cases ===
 assert json.dumps([1, 2], indent=False) == '[\n1,\n2\n]'
@@ -40,6 +42,21 @@ assert json.dumps({'a': [], 'b': {}}, indent=2) == '{\n  "a": [],\n  "b": {}\n}'
 # === deeply nested structures ===
 assert json.dumps([[[[1]]]]) == '[[[[1]]]]'
 assert json.dumps({'a': {'b': {'c': {'d': 1}}}}) == '{"a": {"b": {"c": {"d": 1}}}}'
+
+# === named tuples encode as arrays ===
+Point = namedtuple('Point', 'x y')
+Empty = namedtuple('Empty', '')
+assert json.dumps(Point(1, 'a')) == '[1, "a"]'
+assert json.dumps({'p': [Point(1, Point(2, None))]}) == '{"p": [[1, [2, null]]]}'
+assert json.dumps(Point(1, [2]), indent=1) == '[\n 1,\n [\n  2\n ]\n]'
+assert json.dumps(Empty(), indent=2) == '[]'
+# `default` sees an unencodable item, never the named tuple holding it
+assert json.dumps(Point(1, {2}), default=sorted) == '[1, [2]]'
+assert json.dumps(sys.version_info) == json.dumps(list(sys.version_info))
+assert json.dumps(date(2024, 1, 1).isocalendar()) == '[2024, 1, 1]'
+file = io.StringIO()
+json.dump([Point(1, 2)], file)
+assert file.getvalue() == '[[1, 2]]'
 
 # === sort_keys with multiple keys ===
 assert json.dumps({'c': 3, 'a': 1, 'b': 2}, sort_keys=True) == '{"a": 1, "b": 2, "c": 3}'
