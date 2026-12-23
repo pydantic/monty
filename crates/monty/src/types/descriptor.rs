@@ -6,7 +6,7 @@
 
 use super::{
     Dict, TupleVec, Type, bind_method,
-    builtin_descriptor::{self, DescriptorMethod},
+    builtin_descriptor::{self, BuiltinDescriptor, DescriptorMethod},
     instance::{class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
     str::PyStr,
 };
@@ -20,7 +20,8 @@ use crate::{
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
     intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
-    types::Tuple,
+    py_value::PyValue,
+    types::{PyTrait, Tuple, TypeRef},
     value::Value,
 };
 
@@ -388,7 +389,7 @@ pub(crate) fn call_attr<'h>(
 }
 
 /// Keep call arguments alive in Python containers while a getter suspends.
-fn pack_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Value)> {
+pub(crate) fn pack_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Value)> {
     let (pos, kwargs) = args.into_parts();
     let pos = Tuple::allocate(pos.collect(), vm.heap);
     defer_drop!(pos, vm);
@@ -412,7 +413,7 @@ pub(crate) fn bind_descriptor(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Cal
     defer_drop!(owner, vm);
     let instance = match instance {
         Value::None => None,
-        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Instance(_)) => Some(*id),
+        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Instance(_) | HeapData::Class(_)) => Some(*id),
         _ => return Err(ExcType::type_error("descriptor binding requires an instance or None")),
     };
     if let Value::Ref(owner) = owner
@@ -439,10 +440,10 @@ struct BindingArgs {
 /// Call a class-only special method, binding native functions directly and suspending getters.
 pub(crate) fn call_member(member: &Value, instance: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     if has_get(member, vm) {
-        let HeapData::Instance(object) = vm.heap.get(instance) else {
-            unreachable!("special method receiver is an instance")
+        let TypeRef::Class(owner) = PyValue::from_heap(instance, vm.heap).py_type(vm) else {
+            unreachable!("special method receiver has a Python class")
         };
-        bind_and_call(member, Some(instance), object.class(), args, vm)
+        bind_and_call(member, Some(instance), owner, args, vm)
     } else if is_method_value(member, vm) {
         vm.heap.inc_ref(instance);
         vm.call_function(member, args.prepend(Value::Ref(instance)))
@@ -487,7 +488,16 @@ pub(crate) fn discard_call(function: Value, args: TupleVec, vm: &mut VM<'_>) -> 
 }
 
 /// Descriptor writes use a continuation because Python ignores a setter's return value.
-pub(crate) fn set_attr<'h>(object: &Value, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<CallResult> {
+///
+/// `in_statement` is true for `obj.name = value`, whose `StoreAttr` drops the setter's result
+/// itself, so a plain function setter can be called directly (see [`call_setter_direct`]).
+pub(crate) fn set_attr<'h>(
+    object: &Value,
+    name: &PyStr<'h>,
+    value: Value,
+    in_statement: bool,
+    vm: &mut VM<'h>,
+) -> RunResult<CallResult> {
     defer_drop!(value, vm);
     if let Some(class) = descriptor_class(object, vm) {
         let key = name.clone_value(vm.heap);
@@ -500,10 +510,74 @@ pub(crate) fn set_attr<'h>(object: &Value, name: &PyStr<'h>, value: Value, vm: &
         && let Some(member) = data_member_attr(class, name, vm)
     {
         defer_drop!(member, vm);
-        return mutate(member, object, Some(value.clone_with_heap(vm.heap)), vm);
+        let value = value.clone_with_heap(vm.heap);
+        return if in_statement {
+            call_setter_direct(member, object, value, vm)
+        } else {
+            mutate(member, object, Some(value), vm)
+        };
     }
     object.py_set_attr(name, value.clone_with_heap(vm.heap), vm)?;
     Ok(CallResult::Value(Value::None))
+}
+
+/// [`mutate`] for a statement assignment, whose `StoreAttr` drops the setter's result.
+///
+/// A plain function setter (a property's `fset`, or a user descriptor's `__set__` called with the
+/// descriptor) runs directly instead of through the frozen helpers, which exist only to discard the
+/// result where an expression needs `None`. Any other setter, such as a class or a host function,
+/// whose call can produce a result `StoreAttr` cannot handle, keeps the helpers.
+fn call_setter_direct(descriptor: &Value, object: &Value, value: Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    match direct_setter(descriptor, vm) {
+        Some((setter, receiver)) => {
+            defer_drop!(setter, vm);
+            let object = object.clone_with_heap(vm.heap);
+            let args = match receiver {
+                Some(receiver) => ArgValues::ArgsKargs {
+                    args: vec![receiver, object, value],
+                    kwargs: KwargsValues::Empty,
+                },
+                None => ArgValues::Two(object, value),
+            };
+            vm.call_function(setter, args)
+        }
+        None => mutate(descriptor, object, Some(value), vm),
+    }
+}
+
+/// The setter [`call_setter_direct`] can call directly, and the descriptor a user `__set__` binds.
+fn direct_setter(descriptor: &Value, vm: &VM<'_>) -> Option<(Value, Option<Value>)> {
+    let Value::Ref(id) = descriptor else {
+        return None;
+    };
+    let (setter, receiver) = match vm.heap.get(*id) {
+        HeapData::BuiltinDescriptor(d) => match &**d {
+            BuiltinDescriptor::Property { fset, .. } if is_unbound_function(fset, vm) => {
+                (fset.clone_with_heap(vm.heap), None)
+            }
+            _ => return None,
+        },
+        HeapData::Instance(instance) => {
+            let setter = class_dunder(instance.class(), "__set__", vm).filter(|f| is_unbound_function(f, vm))?;
+            (
+                setter.clone_with_heap(vm.heap),
+                Some(descriptor.clone_with_heap(vm.heap)),
+            )
+        }
+        _ => return None,
+    };
+    Some((setter, receiver))
+}
+
+/// A Python function whose call pushes a frame or returns a value (a generator or coroutine),
+/// never a host call or a constructor's initializer frame. Unlike `is_plain_sync_function`,
+/// bound methods are excluded: the caller supplies the receiver itself.
+fn is_unbound_function(value: &Value, vm: &VM<'_>) -> bool {
+    match value {
+        Value::DefFunction(_) => true,
+        Value::Ref(id) => matches!(vm.heap.get(*id), HeapData::Closure(_) | HeapData::FunctionDefaults(_)),
+        _ => false,
+    }
 }
 
 /// Resolve a data descriptor's mutation hook on its type and discard the hook's result.

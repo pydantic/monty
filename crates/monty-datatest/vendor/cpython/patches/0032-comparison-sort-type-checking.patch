@@ -20,17 +20,6 @@ Declare comparison fixture attributes and suppress deliberate invalid calls and 
  
          # Same types.
          i1 = 1001
-@@ -468,8 +470,8 @@
-         self.assert_total_order(bs1, bs1, 0)
-         self.assert_total_order(bs1, bs2, -1)
- 
--        ba1 = bytearray(b'a1')
--        ba2 = bytearray(b'b2')
-+        ba1 = bytearray(b'a1')  # ty: ignore[unresolved-reference]
-+        ba2 = bytearray(b'b2')  # ty: ignore[unresolved-reference]
-         self.assert_total_order(ba1, ba1,  0)
-         self.assert_total_order(ba1, ba2, -1)
- 
 --- a/test/test_sort.py
 +++ b/test/test_sort.py
 @@ -14,7 +14,7 @@

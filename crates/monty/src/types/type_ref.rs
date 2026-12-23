@@ -248,6 +248,19 @@ impl OwnedTypeRef {
         }
     }
 
+    /// Clones this owned type reference, incrementing the refcount if it is a class.
+    #[inline]
+    #[must_use]
+    pub(crate) fn clone_with_heap(&self, heap: &Heap) -> Self {
+        match *self {
+            Self::Native(ty) => Self::Native(ty),
+            Self::Class(id) => {
+                heap.inc_ref(id);
+                Self::Class(id)
+            }
+        }
+    }
+
     /// The owned class id, if any, for refcount release and GC tracing.
     #[inline]
     #[must_use]

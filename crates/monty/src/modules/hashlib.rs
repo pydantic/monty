@@ -18,7 +18,7 @@ use num_bigint::Sign;
 use num_traits::ToPrimitive;
 
 use crate::{
-    args::{ArgValues, FromArgs, KwargsValues, LaxBool, StrArg},
+    args::{ArgValues, FromArgs, KwargsValues, StrArg},
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -26,7 +26,7 @@ use crate::{
     intern::StaticStrings,
     modules::ModuleFunctions,
     types::{
-        Bytes, Module, Set, Type,
+        Bytes, Module, PyTrait, Set, Type,
         hashlib::{Blake2Params, Blake2b, Blake2s, DigestBytes, HashAlgorithm, HashObject, hash_input},
     },
     value::Value,
@@ -200,8 +200,7 @@ fn construct(algorithm: HashAlgorithm, args: ConstructorArgs, vm: &mut VM<'_>) -
     defer_drop!(args, vm);
     let mut hash = HashObject::new(algorithm);
     if let Some(input) = initial_data(args.data.as_ref(), args.string.as_ref())? {
-        let input = input.py_value(vm);
-        hash.update(hash_input(&input, vm)?, vm.heap.tracker())?;
+        hash.update(hash_input(input, vm)?, vm.heap.tracker())?;
     }
     Ok(hash.allocate(vm.heap))
 }
@@ -272,8 +271,9 @@ fn call_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(usedforsecurity, vm);
     defer_drop!(string, vm);
     // The data is checked before the name is resolved, as `_hashlib.new` does.
-    let input = initial_data(data.as_ref(), string.as_ref())?.map(|input| input.py_value(vm));
-    let input_bytes = input.as_ref().map(|input| hash_input(input, vm)).transpose()?;
+    let input_bytes = initial_data(data.as_ref(), string.as_ref())?
+        .map(|input| hash_input(input, vm))
+        .transpose()?;
     let name = name.as_str(vm);
     let algorithm = HashAlgorithm::from_name(name).ok_or_else(|| unsupported_hash_type(name))?;
     let mut hash = HashObject::new(algorithm);
@@ -355,13 +355,14 @@ struct Blake2RawArgs {
     node_offset: Option<Value>,
     node_depth: Option<Value>,
     inner_size: Option<Value>,
-    last_node: bool,
+    last_node: Value,
     usedforsecurity: Value,
     string: Option<Value>,
 }
 
 impl<C: ContainsHeap> DropWithContext<C> for Blake2RawArgs {
     fn drop_with(self, ctx: &mut C) {
+        self.last_node.drop_with(ctx);
         self.usedforsecurity.drop_with(ctx);
         for value in [
             self.data,
@@ -411,8 +412,8 @@ macro_rules! blake2_constructor_args {
             node_depth: Option<Value>,
             #[from_args(kw_only, default)]
             inner_size: Option<Value>,
-            #[from_args(kw_only, default = LaxBool::new(false))]
-            last_node: LaxBool,
+            #[from_args(kw_only, default = Value::Bool(false))]
+            last_node: Value,
             #[from_args(kw_only, default = Value::Bool(true))]
             usedforsecurity: Value,
             #[from_args(kw_only, default, static_string = "StringAttr")]
@@ -449,7 +450,7 @@ macro_rules! blake2_constructor_args {
                     node_offset,
                     node_depth,
                     inner_size,
-                    last_node: last_node.bool(),
+                    last_node,
                     usedforsecurity,
                     string,
                 }
@@ -486,12 +487,22 @@ pub(crate) fn blake2_init(kind: Blake2Kind, vm: &mut VM<'_>, args: ArgValues) ->
         .digest_size
         .as_ref()
         .map_or(Ok(i32::from(max_digest)), |v| c_int(v, vm))?;
-    // drop-lint: allow Option::map_or std::result::Result<&[u8], exception_private::RunError> -- TODO: triage
-    let key = args.key.as_ref().map_or(Ok(&[][..]), |v| v.try_as_bytes(vm))?;
-    // drop-lint: allow Option::map_or std::result::Result<&[u8], exception_private::RunError> -- TODO: triage
-    let salt = args.salt.as_ref().map_or(Ok(&[][..]), |v| v.try_as_bytes(vm))?;
-    // drop-lint: allow Option::map_or std::result::Result<&[u8], exception_private::RunError> -- TODO: triage
-    let person = args.person.as_ref().map_or(Ok(&[][..]), |v| v.try_as_bytes(vm))?;
+    // CPython holds these exports across flag conversions, which can run Python.
+    let key_export = match &args.key {
+        Some(value) => value.export_buffer(vm)?,
+        None => None,
+    };
+    defer_drop!(key_export, vm);
+    let salt_export = match &args.salt {
+        Some(value) => value.export_buffer(vm)?,
+        None => None,
+    };
+    defer_drop!(salt_export, vm);
+    let person_export = match &args.person {
+        Some(value) => value.export_buffer(vm)?,
+        None => None,
+    };
+    defer_drop!(person_export, vm);
     // drop-lint: allow Option::map_or std::result::Result<i32, exception_private::RunError> -- TODO: triage
     let fanout = args.fanout.as_ref().map_or(Ok(1), |v| c_int(v, vm))?;
     // drop-lint: allow Option::map_or std::result::Result<i32, exception_private::RunError> -- TODO: triage
@@ -510,6 +521,8 @@ pub(crate) fn blake2_init(kind: Blake2Kind, vm: &mut VM<'_>, args: ArgValues) ->
     let node_depth = args.node_depth.as_ref().map_or(Ok(0), |v| c_int(v, vm))?;
     // drop-lint: allow Option::map_or std::result::Result<i32, exception_private::RunError> -- TODO: triage
     let inner_size = args.inner_size.as_ref().map_or(Ok(0), |v| c_int(v, vm))?;
+    let last_node = args.last_node.py_bool_sync(vm)?;
+    args.usedforsecurity.py_bool_sync(vm)?;
     let input = initial_data(args.data.as_ref(), args.string.as_ref())?;
 
     let digest_size = u8::try_from(digest_size)
@@ -521,6 +534,14 @@ pub(crate) fn blake2_init(kind: Blake2Kind, vm: &mut VM<'_>, args: ArgValues) ->
                 kind.display_name()
             ))
         })?;
+    // Exports prevent resizing, but in-place changes made by a callback are visible.
+    let buffer = |value: &Option<Value>| match value {
+        Some(value) => value.try_as_buffer(vm),
+        None => Ok(&[][..]),
+    };
+    let key = buffer(&args.key)?;
+    let salt = buffer(&args.salt)?;
+    let person = buffer(&args.person)?;
     if key.len() > usize::from(max_digest) {
         return Err(ExcType::value_error(format!(
             "maximum key length is {max_digest} bytes, got {}",
@@ -555,8 +576,7 @@ pub(crate) fn blake2_init(kind: Blake2Kind, vm: &mut VM<'_>, args: ArgValues) ->
     if node_offset > kind.max_node_offset() {
         return Err(overflow_error("'node_offset' is too large"));
     }
-    let py_input = input.map(|input| input.py_value(vm));
-    let input = py_input.as_ref().map(|input| hash_input(input, vm)).transpose()?;
+    let input = input.map(|input| hash_input(input, vm)).transpose()?;
 
     let params = Blake2Params {
         digest_size,
@@ -569,7 +589,7 @@ pub(crate) fn blake2_init(kind: Blake2Kind, vm: &mut VM<'_>, args: ArgValues) ->
         node_offset,
         node_depth,
         inner_size,
-        last_node: args.last_node,
+        last_node,
     };
     let mut hash = match kind {
         Blake2Kind::Blake2b => HashObject::blake2b(params),
@@ -658,8 +678,8 @@ fn call_pbkdf2_hmac(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(salt, vm);
     defer_drop!(iterations, vm);
     defer_drop!(dklen, vm);
-    let password = password.try_as_bytes(vm)?;
-    let salt = salt.try_as_bytes(vm)?;
+    let password = password.try_as_buffer(vm)?;
+    let salt = salt.try_as_buffer(vm)?;
     let iterations = c_long(iterations, vm)?;
     let name = hash_name.as_str(vm);
     let algorithm = HashAlgorithm::from_name(name).ok_or_else(|| unsupported_hash_type(name))?;

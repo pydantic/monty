@@ -44,7 +44,7 @@ use crate::{
         random::RandomRetry,
         time::ClockReading,
     },
-    types::{Path, Type, dir_scan::ScanEffect, file::FileName, random::RandomTarget},
+    types::{Path, Type, bytes::copy_buffer, dir_scan::ScanEffect, file::FileName, random::RandomTarget},
     value::Value,
     virtual_path::posix_join,
 };
@@ -670,12 +670,8 @@ pub(crate) fn build_path_os_call(
         StaticStrings::AppendText => {
             OsFunctionCall::AppendText(extract_str_data("append_text", path, args, vm.heap, vm.interns)?)
         }
-        StaticStrings::WriteBytes => {
-            OsFunctionCall::WriteBytes(extract_bytes_data("write_bytes", path, args, vm.heap, vm.interns)?)
-        }
-        StaticStrings::AppendBytes => {
-            OsFunctionCall::AppendBytes(extract_bytes_data("append_bytes", path, args, vm.heap, vm.interns)?)
-        }
+        StaticStrings::WriteBytes => OsFunctionCall::WriteBytes(extract_bytes_data("write_bytes", path, args, vm)?),
+        StaticStrings::AppendBytes => OsFunctionCall::AppendBytes(extract_bytes_data("append_bytes", path, args, vm)?),
         StaticStrings::Mkdir => OsFunctionCall::Mkdir(extract_mkdir_args(path, args, vm)?),
         StaticStrings::Rename | StaticStrings::Replace => {
             let args = extract_rename_args(path, args, method == StaticStrings::Replace, vm)?;
@@ -734,21 +730,20 @@ fn extract_bytes_data(
     method: &'static str,
     path: MontyPath,
     args: ArgValues,
-    heap: &mut HeapReader<'_>,
-    interns: &Interns,
+    vm: &mut VM<'_>,
 ) -> RunResult<PathBytesDataArgs> {
-    let data = arg_or_missing_data(method, args, heap)?;
-    let bytes = data.as_bytes_heap(heap, interns).map(<[u8]>::to_vec);
-
-    let py_type = data.py_type_name_heap(heap, interns);
-    data.drop_with(heap);
-
-    match bytes {
-        Some(data) => Ok(PathBytesDataArgs { path, data }),
-        None => Err(ExcType::type_error(format!(
-            "memoryview: a bytes-like object is required, not '{py_type}'"
-        ))),
-    }
+    let data = arg_or_missing_data(method, args, vm.heap)?;
+    defer_drop!(data, vm);
+    let bytes = data.as_buffer(vm).ok_or_else(|| {
+        ExcType::type_error(format!(
+            "memoryview: a bytes-like object is required, not '{}'",
+            data.py_type_name(vm)
+        ))
+    })?;
+    Ok(PathBytesDataArgs {
+        path,
+        data: copy_buffer(bytes, vm.heap)?,
+    })
 }
 
 /// Path.mkdir binds a receiver slot so arity errors include self.

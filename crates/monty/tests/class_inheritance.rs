@@ -21,64 +21,44 @@ fn run_err(code: &str, expected: &str) {
 }
 
 #[test]
-fn metaclass_hooks_fail_at_the_call_site() {
-    run(r"
-events = []
-class Prepare(type):
-    def __prepare__(name, bases): pass
-class Inherited(Prepare): pass
-try:
-    class C(metaclass=Inherited):
-        field = events.append(1)
-except NotImplementedError: pass
-else: assert False
-assert events == []
-class Allocate(type):
-    def __new__(cls, name, bases, ns): pass
-try:
-    class C(metaclass=Allocate):
-        field = events.append(2)
-except NotImplementedError: pass
-else: assert False
-assert events == [2]
-class Call(type):
-    def __call__(cls): pass
-class C(metaclass=Call): pass
-try:
-    C()
-except NotImplementedError: pass
-else: assert False
-");
-}
-
-#[test]
 #[cfg(not(feature = "memory-model-checks"))]
-fn selected_metaclass_survives_suspended_body() {
+fn metaclass_hooks_survive_suspension_during_class_creation() {
     let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
-    let progress = repl
+    let mut progress = repl
         .feed_start(
             r"
 events = []
 def choose():
-    class M(type): pass
+    class M(type):
+        @classmethod
+        def __prepare__(mcls, name, bases):
+            ns = {'seed': ext_fn()}
+            events.append(ns)
+            return ns
+        def __new__(mcls, name, bases, ns):
+            ns['field'] += ext_fn()
+            return super().__new__(mcls, name, bases, ns)
     events.append(M)
     return M
 class C(metaclass=choose()):
-    field = ext_fn()
-assert type(C) is events[0] and len(events) == 1
+    field = seed + ext_fn()
+    namespace = locals()
+assert type(C) is events[0] and C.namespace is events[1] and len(events) == 2
 C.field
 ",
             vec![],
             PrintWriter::Stdout,
         )
         .unwrap();
-    let bytes = dump("test.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
-    let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
-        panic!("expected suspended class body");
-    };
-    let call = restored.into_function_call().expect("expected external call");
-    let completed = call.resume(MontyObject::int(42), PrintWriter::Stdout).unwrap();
-    let (repl, output) = completed.into_complete().unwrap();
+    for value in [37, 2, 3] {
+        let bytes = dump("test.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+        let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
+            panic!("expected suspended class definition");
+        };
+        let call = restored.into_function_call().expect("expected external call");
+        progress = call.resume(MontyObject::int(value), PrintWriter::Stdout).unwrap();
+    }
+    let (repl, output) = progress.into_complete().unwrap();
     assert_eq!(output, MontyObject::int(42));
     let bytes = dump("test.py", None, &[], SessionRef::Idle(&repl)).unwrap();
     let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
@@ -87,6 +67,42 @@ C.field
     restored
         .feed_run("assert type(C) is events[0]", vec![], PrintWriter::Stdout)
         .unwrap();
+}
+
+#[test]
+#[cfg(not(feature = "memory-model-checks"))]
+fn metaclass_call_resumes_after_descriptor_binding() {
+    let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    let progress = repl
+        .feed_start(
+            r"
+events = []
+class Hook:
+    def __get__(self, cls, owner):
+        events.append((cls, owner))
+        factor = ext_fn()
+        return lambda value: type.__call__(cls, value * factor)
+class Meta(type):
+    __call__ = Hook()
+class C(metaclass=Meta):
+    def __init__(self, n):
+        self.n = n
+obj = C(value=6)
+assert events == [(C, Meta)] and type(obj) is C
+obj.n
+",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+    let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected suspended descriptor getter");
+    };
+    let call = restored.into_function_call().expect("expected external call");
+    let completed = call.resume(MontyObject::int(7), PrintWriter::Stdout).unwrap();
+    let (_, output) = completed.into_complete().unwrap();
+    assert_eq!(output, MontyObject::int(42));
 }
 
 #[test]

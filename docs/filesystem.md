@@ -431,6 +431,9 @@ The marker canonicalizes `mode` and exposes `path`, `mode`, `position`, `binary`
 Paths are virtual POSIX paths; `position` defaults to zero.
 Returning a handle answers only `open`; reads and writes are separate callbacks, never operations on a live host descriptor.
 
+For JavaScript `Path.stat` callbacks, return `StatResult.fileStat(size, { mode, mtime })`, `StatResult.dirStat({ mode, mtime })`, `StatResult.symlinkStat({ mode, mtime })`, or `new StatResult({ st_mode, ... })` from `@pydantic/monty`.
+Integer fields accept `number` or `bigint` (such as values from `fs.statSync(path, { bigint: true })`), and `StatResult` supplies the named tuple shape expected by `os.stat()`, `os.path.getsize()`, `os.path.getmtime()`, `os.path.samefile()`, `os.chdir()`, and `file.seek(..., SEEK_END)`.
+
 Text appends through `OSAccess` preserve the file's storage type: `str` stays `str`, and `bytes` stays `bytes`.
 For bytes-backed files, only the appended text is UTF-8 encoded; existing bytes are not decoded.
 For `CallbackFile`, a text append calls the read callback first.

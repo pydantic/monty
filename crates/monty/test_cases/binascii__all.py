@@ -17,6 +17,11 @@ assert binascii.hexlify(b'abcde', b'-', -3) == b'616263-6465'
 assert binascii.hexlify(b'abcde', b'-', 99) == b'6162636465'
 assert binascii.hexlify(b'abcd', b'-', 0) == b'61626364'
 assert binascii.hexlify(b'', b'-') == b''
+
+data = bytearray(b'abcD')
+for width in [2**31, -(2**63)]:
+    assert data.hex(':', width) == '61626344'
+    assert binascii.hexlify(data, b':', width) == b'61626344'
 assert binascii.hexlify(b'ab', sep=b'-') == b'61-62'
 assert binascii.hexlify(b'ab', b'-', bytes_per_sep=2) == b'6162'
 # the separator is a byte, not a character, so it need not be ASCII

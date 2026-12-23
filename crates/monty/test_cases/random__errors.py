@@ -23,6 +23,17 @@ for bad in ([1], {}, (1,), range(3)):
     except TypeError as exc:
         assert str(exc) == 'The only supported seed types are:\nNone, int, float, str, bytes, and bytearray.'
 
+# Only version 2 converts a bytearray seed before hashing.
+for generator in (random, rng):
+    before = generator.getstate()
+    for version in (1, 3):
+        try:
+            generator.seed(bytearray(b'abc'), version=version)
+            assert False, 'expected TypeError'
+        except TypeError as exc:
+            assert str(exc) == "unhashable type: 'bytearray'"
+        assert generator.getstate() == before
+
 # === getrandbits() / randbytes() ===
 assert random.getrandbits(0) == 0
 assert random.getrandbits(True) in (0, 1)

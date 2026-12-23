@@ -24,9 +24,9 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 - `def`, `async def`, nested functions, closures, `lambda`
 - Generator functions and expressions, `yield`, `yield from` and `send()`; see [generators.md](generators.md)
 - `object()` and `object.__new__(object)` for creating sentinels
-- Python-defined metaclasses with default construction.
-    Custom `__prepare__`, `__new__`, `__init__`, `mro`, and `__call__` hooks and callable factory metaclasses raise
-    `NotImplementedError`. See [class limitations](classes.md#inheritance).
+- Python-defined metaclasses with default class creation and custom `__prepare__`, `__new__` and `__call__`.
+    Monty does not support custom metaclass `__init__` or `mro` hooks or callable factory metaclasses.
+    See [class limitations](classes.md#inheritance).
 - Decorators on functions and classes
 - Native descriptors on [`complex`](complex.md#members) and [`decimal.Context`](decimal.md#contexts)
 - Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, all six rich comparison dunders, `__hash__`,
@@ -83,6 +83,8 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 
 ## Standard library
 
+By default, pool sessions start with a lazy import of some of these modules; see the
+[import prelude](modules.md#import-prelude).
 The following modules are present.
 `pydantic` is not part of CPython's standard library: Monty implements a subset of it natively.
 

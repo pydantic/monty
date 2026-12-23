@@ -226,6 +226,7 @@ macro_rules! forward_py_value {
             Self::TimeDelta($value) => $body,
             Self::TimeZone($value) => $body,
             Self::Closure($value) => $body,
+            Self::Exception($value) => $body,
             Self::FunctionDefaults($value) => $body,
             Self::ExtFunction($value) => $body,
             Self::Decimal($value) => $body,
@@ -294,8 +295,10 @@ impl<'h> PyValue<'h> {
             Err(error) => Err(error),
         };
         match result {
-            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
-            Err(error) if error.is_stop_iteration() => Ok(None),
+            Err(error) if error.is_stop_iteration() => {
+                error.drop_with(vm);
+                Ok(None)
+            }
             result => result.map(Some),
         }
     }
@@ -417,7 +420,6 @@ impl<'h> PyValue<'h> {
             Self::Marker(value) => Ok(value.py_repr_fmt(f)?),
             Self::Property(value) => Ok(write!(f, "<property {value:?}>")?),
             Self::Cell(cell) => Ok(write!(f, "<cell: {} object>", cell.get(vm.heap).0.py_type_name(vm))?),
-            Self::Exception(e) => e.py_repr_fmt(f, vm, heap_ids),
             Self::Module(m) => Ok(f.write_str(&m.get(vm.heap).repr(vm.interns))?),
             Self::Coroutine(coro) => {
                 let func = vm.interns.get_function(coro.get(vm.heap).func_id);
@@ -576,7 +578,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             else {
                 match self {
                     Self::Module(m) => m.py_getattr(attr, vm),
-                    Self::Exception(e) => Ok(e.py_getattr(attr, vm)),
+                    Self::Exception(e) => e.py_getattr(attr, vm),
                     // `bool` inherits `int`'s numeric members.
                     Self::Bool(value) => PyInt::Small(i64::from(*value)).py_getattr(attr, vm),
                     Self::Float(value) => Ok(match attr.static_string(vm) {
@@ -644,7 +646,6 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             Self::Marker(value) => value.py_type().into(),
             Self::Property(_) => Type::Property.into(),
             Self::Cell(_) => Type::Cell.into(),
-            Self::Exception(e) => e.py_type(vm),
             Self::Module(_) => Type::Module.into(),
             Self::Coroutine(_) | Self::GatherFuture(_) | Self::ExternalFuture(_) => Type::Coroutine.into(),
             Self::Task(_) => Type::Task.into(),
@@ -681,8 +682,9 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
                     Self::Dict(_) => "{...}",
                     _ => "...",
                 })?)
-            } else if matches!(self, Self::Instance(_)) {
-                // Dataclass reprs track cycles; user __repr__ recurses until the VM's guard raises.
+            } else if matches!(self, Self::Instance(_) | Self::Exception(_)) {
+                // Dataclass/Exception reprs recurse until the VM's guard raises RecursionError,
+                // while container cycles (e.g. list containing exc) are caught by heap_ids.
                 self.repr_inner(f, vm, heap_ids)
             } else {
                 heap_ids.insert(id);
@@ -696,10 +698,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
     }
 
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        forward_py_value!(self, |value| value.py_str(vm), {
-            Self::Exception(value) => value.py_str(vm),
-            _ => self.py_repr(vm),
-        })
+        forward_py_value!(self, |value| value.py_str(vm), else self.py_repr(vm))
     }
 
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -959,6 +958,8 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
 
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         let ty = match self {
+            // Class objects resolve members in their own namespace before metaclass methods.
+            Self::Class(_) | Self::HostClassType(_) | Self::Builtin(Builtins::Type(_)) => None,
             // These markers report TextIOWrapper for type(), but carry no file methods.
             Self::Marker(Marker(StaticStrings::Stdout | StaticStrings::Stderr)) => None,
             // Namedtuple instances report their class in TypeRef but share native tuple storage.
@@ -1033,7 +1034,7 @@ mod tests {
     use crate::{
         builtins::BuiltinsFunctions,
         defer_drop_mut,
-        exception_private::ExceptionValue,
+        exception_private::PyException,
         heap::{DropGuard, HeapData, TrackedHeap},
         heap_data::CellValue,
         intern::{BytesId, CompileInterns, LongIntId, StringId},
@@ -1120,7 +1121,7 @@ mod tests {
             defer_drop!(cell, vm);
             assert_eq!(cell.py_value(vm).py_hash(vm).unwrap(), Some(identity_hash(cell_id)));
 
-            let exception = ExceptionValue::allocate(SimpleException::new(ExcType::ValueError, None), vm.heap);
+            let exception = Value::allocate(PyException::new(ExcType::ValueError, None), vm.heap);
             defer_drop!(exception, vm);
             assert_eq!(exception.py_value(vm).py_hash(vm).unwrap(), None);
         });

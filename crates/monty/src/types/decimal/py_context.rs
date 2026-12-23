@@ -21,7 +21,7 @@ use crate::{
     builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut},
     py_attrs::PyAttrs,
@@ -688,6 +688,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SignalDict> {
             HeapData::Dict(dict) if dict.is_empty() => return Err(ExcType::value_error("invalid signal dict")),
             HeapData::Dict(_) => match signal_dict_arg(other, vm) {
                 Ok(set) => set,
+                Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => return Err(err),
                 Err(error) => {
                     error.drop_with(vm);
                     return Ok(Some(false));

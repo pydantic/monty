@@ -25,7 +25,7 @@ use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, PyException, RunError, RunResult, SimpleException},
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     identity::Identity,
@@ -364,11 +364,15 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                 if matches!(onerror, Value::None) {
                     error.drop_with(vm);
                 } else {
-                    let RunError::Exc(raise) = error else {
+                    let RunError::Exc(mut raise) = error else {
                         return Err(error);
                     };
-                    let result =
-                        vm.evaluate_function(onerror, ArgValues::One(ExceptionValue::allocate(raise.exc, vm.heap)))?;
+                    let exc = raise.take_instance().unwrap_or_else(|| {
+                        let py_exc = PyException::from_simple_exception(&raise.exc, vm);
+                        Value::allocate(py_exc, vm.heap)
+                    });
+                    raise.drop_with(vm);
+                    let result = vm.evaluate_function(onerror, ArgValues::One(exc))?;
                     result.drop_with(vm);
                 }
             }
@@ -716,16 +720,22 @@ impl ScanEffect {
                     return Err(SimpleException::new_msg(ExcType::RuntimeError, message).into());
                 }
             },
-            Err(RunError::Exc(raise)) => Err(raise.exc),
+            Err(RunError::Exc(mut raise)) => {
+                if let Err(err) = vm.resolve_exception_instance(&mut raise) {
+                    raise.drop_with(vm);
+                    self.release(vm.heap);
+                    return Err(err);
+                }
+                let res = raise.exc.clone();
+                raise.drop_with(vm);
+                Err(res)
+            }
             Err(other) => {
                 self.release(vm.heap);
                 return Err(other);
             }
         };
         if let Err(err) = vm.heap.tracker().check_time() {
-            if let Err(exc) = reply {
-                exc.drop_with(vm);
-            }
             self.release(vm.heap);
             return Err(err.into());
         }
@@ -777,10 +787,7 @@ impl ScanEffect {
             Self::Glob(setup) => {
                 let matches = match reply {
                     Ok(reply) => setup.matches(reply, vm.heap.tracker())?,
-                    Err(exc) => {
-                        exc.drop_with(vm);
-                        Vec::new()
-                    }
+                    Err(_exc) => Vec::new(),
                 };
                 vm.heap.tracker().check_time()?;
                 let total: usize = matches.iter().map(|path| path.len() + size_of::<Value>()).sum();

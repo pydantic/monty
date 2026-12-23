@@ -1,7 +1,9 @@
 use std::{collections::BTreeMap, thread};
 
 use insta::assert_snapshot;
-use monty_type_checking::{ImportedModule, SnippetImports, SourceFile, TypeCheckContext, TypeChecker, scan_imports};
+use monty_type_checking::{
+    ImportedModule, SnippetImports, SourceFile, TypeCheckContext, TypeChecker, scan_imports, top_level_names,
+};
 use monty_types::{
     CHECKER_MODULE_NAMES, ModuleFile, ModuleStub, ModuleStubError, SANDBOX_MODULE_NAMES, TypeCheckingConfig,
     TypeCheckingFormat,
@@ -213,6 +215,61 @@ raise ImportCycleError()
     unsupported.py:47:1: error[unresolved-reference] Name `sentinel` used when not defined
     unsupported.py:48:7: error[unresolved-reference] Name `ImportCycleError` used when not defined
     ");
+}
+
+#[test]
+fn bytearray_construction_and_buffers() {
+    let code = r"
+from typing import assert_type
+from pathlib import Path
+import base64
+import binascii
+import hashlib
+import random
+import re
+
+data = bytearray()
+data = bytearray(b'abc')
+data = bytearray([97, 98])
+data = bytearray('abc', 'utf-8')
+data = bytearray(source=b'abc')
+assert_type(data < bytearray(), bool)
+assert_type(data.center(4, bytearray(b' ')), bytearray)
+assert_type(b'cat'.center(4, bytearray(b'c')), bytes)
+binary = re.search(b'a', data)
+assert binary is not None
+assert_type(binary.string, bytes | bytearray)
+assert_type(binary.group(), bytes)
+text = re.search('a', 'abc')
+assert text is not None
+assert_type(text.string, str)
+assert_type(base64.b64encode(data), bytes)
+assert_type(base64.b64encode(data, altchars=bytearray(b'-_')), bytes)
+assert_type(base64.b64decode(data), bytes)
+assert_type(binascii.hexlify(data), bytes)
+digest = hashlib.sha256(data)
+digest.update(data)
+random.Random(data).seed(data)
+random.seed(data)
+random.Random(1).shuffle(data)
+random.shuffle(data)
+data[0] = 120
+data[1:] = b'yz'
+data += b'!'
+assert_type(data.copy(), bytearray)
+assert_type(data.split(b','), list[bytearray])
+assert_type(data.replace(b'a', b'b', count=1), bytearray)
+assert_type(b'abc'.partition(data)[1], bytes | bytearray)
+assert_type(b'abc'.rpartition(b'a')[1], bytes)
+data.translate(bytearray.maketrans(b'a', b'z'))
+assert_type(b','.join([data]), bytes)
+assert_type(Path('/data').write_bytes(data), int)
+with open('/data', 'wb') as f:
+    assert_type(f.write(data), int)
+";
+    assert_eq!(check(code, "bytearray.py"), None);
+    let diagnostics = check("float.fromhex(bytearray(b'1a'))", "bytearray.py").expect("float.fromhex takes str");
+    assert!(diagnostics.contains("invalid-argument-type"), "{diagnostics}");
 }
 
 #[test]
@@ -695,6 +752,58 @@ fn an_unresolved_import_in_the_prelude_is_not_reported_again() {
     // The snippet's own unresolved imports must still be reported.
     let wrong = render_with(&mut checker, "x = 1\nimport requests\n", &context);
     assert_snapshot!(wrong.unwrap(), @"main.py:2:8: error[import-not-found] Cannot resolve imported module `requests`");
+}
+
+/// The injected lines must not push a snippet's leading `__future__` imports off the top of the file.
+#[test]
+fn leading_future_imports_stay_first_behind_the_prelude() {
+    let context = TypeCheckContext {
+        stubs: None,
+        module_stubs: &[],
+        prelude: "import math\n",
+    };
+    let mut checker = TypeChecker::default();
+    let future = "from __future__ import annotations  # ty: ignore[import-not-found]\n";
+    let ok = render_with(
+        &mut checker,
+        &format!("\"\"\"doc\"\"\"\n{future}math.sqrt(4)\n"),
+        &context,
+    );
+    assert!(ok.is_none(), "a leading directive is still first: {ok:#?}");
+    // Diagnostics keep the snippet's own positions.
+    let wrong = render_with(&mut checker, &format!("{future}math.sqrt('4')\n"), &context);
+    assert_snapshot!(wrong.unwrap(), @r#"main.py:2:11: error[invalid-argument-type] Argument to function `sqrt` is incorrect: Expected `SupportsFloat | SupportsIndex`, found `Literal["4"]`"#);
+    // A directive after other code is still an error, as it is at runtime.
+    let late = render_with(&mut checker, &format!("x = 1\n{future}"), &context);
+    assert_snapshot!(late.unwrap(), @"main.py:2:1: error[invalid-syntax] __future__ imports must be at the top of the file");
+    // A relative `.__future__` is an ordinary import, so a directive after it is late.
+    let relative = render_with(
+        &mut checker,
+        &format!("from .__future__ import annotations  # ty: ignore[import-not-found]\n{future}"),
+        &context,
+    );
+    assert_snapshot!(relative.unwrap(), @"main.py:2:1: error[invalid-syntax] __future__ imports must be at the top of the file");
+}
+
+#[test]
+fn top_level_names_lists_what_stubs_bind() {
+    let source = "\
+import os.path, json as j
+from tools import add, sub as minus
+def time() -> int: ...
+class Clock: ...
+limit: int
+zone = 'UTC'
+type Pair = tuple[int, int]
+if limit:
+    hidden = 1
+";
+    let names: Vec<String> = top_level_names(source).into_iter().collect();
+    assert_eq!(
+        names,
+        ["Clock", "Pair", "add", "j", "limit", "minus", "os", "time", "zone"]
+    );
+    assert!(top_level_names("def (").is_empty());
 }
 
 /// Module-level branches may bind globals; function and class imports only bind locally.

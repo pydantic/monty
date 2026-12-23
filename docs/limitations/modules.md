@@ -12,6 +12,39 @@ Native, vendored and file modules are cached for the session; [`sys.modules`](sy
 Assigning a native module's attributes raises `AttributeError`, as in `sys.x = 1`.
 [Host modules](#host-modules) are not cached.
 
+## Import prelude
+
+Before its first feed, a pool session runs a prelude with one `lazy import` statement for each of these modules:
+
+`asyncio`, `base64`, `bisect`, `collections`, `copy`, `csv`, `dataclasses`, `datetime`, `decimal`, `functools`,
+`hashlib`, `heapq`, `io`, `itertools`, `json`, `math`, `os`, `random`, `re`, `statistics`, `textwrap`, `time`, `typing`.
+
+CPython raises `NameError` for `json.loads(s)` with no `import json`; in such a session the first read of `json` loads
+the module.
+`checkout(import_prelude=False)` (`importPrelude` in JavaScript, `ReplConfig::import_prelude` in Rust) skips the
+prelude.
+
+- **The names are ordinary session globals.**
+    They follow the [lazy import](language.md#lazy-imports) rules: a module is loaded at the first read of its name,
+    and until then it is listed in [`sys.lazy_modules`](sys.md) and absent from `sys.modules`.
+    Assignments and `inputs` rebind a name, and `del json` unbinds it.
+- **The host's name lookup is not asked for these names.**
+    [Name lookup](../host-functions.md#inputs-versus-external_lookup) only runs for undefined names, so a host value
+    or function offered as `time` through `external_lookup` is never read while the prelude's binding stands.
+- **Type-check stubs take a name out of the prelude.**
+    In a session with `type_check`, a prelude module whose name the top level of `type_check_stubs` declares is not
+    bound, so `external_lookup` or `inputs` can supply that name as the stubs describe it.
+    Without type checking the stubs are not read and the prelude binds every name.
+- **Imported file modules get none.**
+    A [module from a file](#modules-from-files) has its own globals, so reading `json` there without importing it
+    raises `NameError`.
+- **`datetime` is the module.**
+    `datetime.now()` raises `AttributeError`; write `datetime.datetime.now()`.
+
+The CLI and the in-process Rust interpreter run no prelude.
+A restored session has the bindings of its dump, whatever the restoring checkout asks for.
+A worker older than the option ignores it, so its sessions raise `NameError`.
+
 ## Modules available
 
 | Module          | See                                   |

@@ -148,6 +148,12 @@ Field access, indexing, equality, `repr`, `_fields`, `_asdict()`, `_replace()` a
 - Each instance carries a `__dict__`, so it costs more memory than a `collections.namedtuple` instance, and field
     access goes through `__getattr__` rather than a C accessor, so it is slower.
 
+JavaScript hosts receive sandbox named tuples as `__tuple__`-marked arrays (positional access only, for backward
+compatibility). Going the other way, host-to-sandbox inputs accept `StatResult` or a `MontyNamedTupleInput` marker
+(`{ __monty_type__: 'NamedTuple', typeName, fieldNames, values }`) to construct a Python named tuple inside the sandbox.
+`typeName` and every entry in `fieldNames` must be non-empty strings, `fieldNames` must not contain duplicates, and
+`fieldNames` and `values` must have the same length.
+
 ## Message size
 
 A value and its message envelope must fit within 256 MiB.

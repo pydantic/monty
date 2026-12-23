@@ -179,6 +179,10 @@ fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
                 let settings = *context.get(vm.heap);
                 Ok(Value::allocate(settings, vm.heap))
             }
+            HeapReadOutput::Exception(exc) => {
+                let new_exc = exc.shallow_copy(vm)?;
+                Ok(Value::allocate(new_exc, vm.heap))
+            }
             // A new adapter over the same validators, as pydantic's copy is.
             HeapReadOutput::TypeAdapter(adapter) => adapter.allocate_like(vm),
             _ => unreachable!("`classify` said this type is rebuilt, so `shallow_copy` must rebuild it"),
@@ -250,6 +254,7 @@ pub(crate) fn deep_copy(source: &Value, memo: &mut Memo, vm: &mut VM<'_>) -> Run
             }
             HeapReadOutput::Partial(partial) => partial.py_deep_copy(source, memo, vm),
             HeapReadOutput::Random(random) => random.py_deep_copy(source, memo, vm),
+            HeapReadOutput::Exception(exc) => exc.py_deep_copy(source, memo, vm),
             // A stream holds no references, so its deep copy is its shallow one.
             HeapReadOutput::StringIo(_) | HeapReadOutput::BytesIo(_) => shallow_copy(source, vm),
             HeapReadOutput::ByteArray(bytes) => bytes.allocate_copy(vm),
@@ -328,7 +333,8 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
         | HeapReadOutput::StringIo(_)
         | HeapReadOutput::BytesIo(_)
         | HeapReadOutput::TypeAdapter(_)
-        | HeapReadOutput::DecimalContext(_) => Copyability::Rebuilt,
+        | HeapReadOutput::DecimalContext(_)
+        | HeapReadOutput::Exception(_) => Copyability::Rebuilt,
         HeapReadOutput::Tuple(_) | HeapReadOutput::FrozenSet(_) | HeapReadOutput::Super(_) => Copyability::ShallowShared,
         // CPython's cache wrappers share their state through both copy operations.
         HeapReadOutput::LruCache(_) => Copyability::Shared,
@@ -346,7 +352,6 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
         | HeapReadOutput::Slice(_)
         | HeapReadOutput::RePattern(_)
         | HeapReadOutput::ReMatch(_)
-        | HeapReadOutput::Exception(_)
         | HeapReadOutput::Date(_)
         | HeapReadOutput::Time(_)
         | HeapReadOutput::DateTime(_)
@@ -523,7 +528,7 @@ pub(crate) struct Memo {
 impl Memo {
     /// `None` allocates a fresh dict; a caller's dict is adopted, so they see
     /// what the pass recorded.
-    fn new(memo: Value, vm: &mut VM<'_>) -> RunResult<Self> {
+    pub(crate) fn new(memo: Value, vm: &mut VM<'_>) -> RunResult<Self> {
         let dict = match memo {
             Value::None => Value::allocate(Dict::new(), vm.heap),
             Value::Ref(id) if matches!(vm.heap.read(id), HeapReadOutput::Dict(_)) => memo,
