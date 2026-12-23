@@ -298,3 +298,14 @@ assert np.eye(0, 3).shape == (0, 3)
 assert np.eye(2, 3, k=-1).tolist() == [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
 assert np.eye(3, 2, k=1).tolist() == [[0.0, 1.0], [0.0, 0.0], [0.0, 0.0]]
 assert np.zeros_like(a=np.arange(2)).tolist() == [0, 0]
+
+# === np.int64 of an int outside its range ===
+try:
+    np.int64(2**70)
+    assert False, 'expected an int too large for int64 to fail'
+except OverflowError as exc:
+    if sys.platform == 'win32':
+        assert str(exc) == 'int too big to convert'
+    else:
+        assert str(exc) == 'Python int too large to convert to C long'
+assert np.int64(2**62) == 2**62

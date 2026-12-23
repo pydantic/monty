@@ -16,7 +16,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{DropWithContext, HeapObjectRead},
+    heap::{DropGuard, DropWithContext, HeapObjectRead},
     intern::StaticStrings,
     modules::ModuleFunctions,
     py_attrs::take_receiver,
@@ -799,13 +799,10 @@ fn on_array(vm: &mut VM<'_>, args: ArgValues, name: &str, method: ArrayMethod) -
         }
     };
     defer_drop!(first, vm);
-    let array = match as_array(first, vm) {
-        Ok(array) => array,
-        Err(error) => {
-            rest.drop_with(vm);
-            return Err(error);
-        }
-    };
+    // The guard releases the other arguments when the first is not array-like.
+    let mut rest = DropGuard::new(rest, vm);
+    let array = as_array(first, rest.ctx())?;
+    let (rest, vm) = rest.into_parts();
     defer_drop!(array, vm);
     match array.read_as::<NdArray>(vm.heap) {
         Some(this) => method(&this, rest, vm),

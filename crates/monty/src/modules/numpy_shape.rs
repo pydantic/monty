@@ -389,8 +389,8 @@ fn pad_widths(pad_width: &Value, ndim: usize, vm: &VM<'_>) -> RunResult<Vec<(usi
     }
 }
 
-/// The positions along an axis of length `len` that `view` names: ints or, with `mask`, a boolean mask.
-fn positions(view: ArrayView<'_>, len: usize, mask: bool, vm: &VM<'_>) -> RunResult<Vec<usize>> {
+/// The positions along `axis`, of length `len`, that `view` names: ints or, with `mask`, a boolean mask.
+fn positions(view: ArrayView<'_>, axis: Option<usize>, len: usize, mask: bool, vm: &VM<'_>) -> RunResult<Vec<usize>> {
     vm.heap
         .tracker()
         .check_allocation(view.size().saturating_mul(size_of::<usize>()))?;
@@ -434,7 +434,8 @@ fn positions(view: ArrayView<'_>, len: usize, mask: bool, vm: &VM<'_>) -> RunRes
     });
     match error {
         Some(index) => Err(ExcType::index_error(format_args!(
-            "index {index} is out of bounds for axis 0 with size {len}"
+            "index {index} is out of bounds for axis {} with size {len}",
+            axis.unwrap_or(0)
         ))),
         None => Ok(positions),
     }
@@ -452,7 +453,7 @@ pub(super) fn call_delete(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     let view = array.view();
     let axis = optional_axis(axis, view.shape().len(), vm)?;
     let len = axis.map_or(view.size(), |axis| view.shape()[axis]);
-    let positions = positions(ArrayArg::new(obj, vm)?.view(), len, true, vm)?;
+    let positions = positions(ArrayArg::new(obj, vm)?.view(), axis, len, true, vm)?;
     budget!(vm, budget, raise);
     Ok(NdArray::allocate(
         delete(view, &positions, axis, budget).map_err(&raise)?,
@@ -529,7 +530,7 @@ pub(crate) fn taken(view: ArrayView<'_>, indices: &Value, axis: &Value, vm: &VM<
     let len = axis.map_or(view.size(), |axis| view.shape()[axis]);
     let indices = ArrayArg::new(indices, vm)?;
     let single = indices.view().shape().is_empty();
-    let positions = positions(indices.view(), len, false, vm)?;
+    let positions = positions(indices.view(), axis, len, false, vm)?;
     budget!(vm, budget, raise);
     let taken = take_along(view, positions, axis, budget).map_err(&raise)?;
     if single {

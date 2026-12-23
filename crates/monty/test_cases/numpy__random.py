@@ -379,3 +379,10 @@ try:
 except TypeError as exc:
     assert str(exc) == "randint() got an unexpected keyword argument 'endpoint'"
 assert int(default_rng(0).integers(3, 3, endpoint=True)) == 3
+
+# === one draw from a nested list is refused like any other ===
+try:
+    np.random.choice([[1, 2], [3, 4]])
+    assert False, 'expected a nested population to fail'
+except ValueError as exc:
+    assert str(exc) == 'a must be 1-dimensional'

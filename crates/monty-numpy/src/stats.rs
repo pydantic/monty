@@ -7,7 +7,7 @@ use smallvec::smallvec;
 
 use crate::{
     array::{Array, ArrayView, Elem, IntoOwnedWithin},
-    create::{concatenate, linspace},
+    create::{concatenate, filled, linspace},
     dtype::{DType, Scalar},
     elementwise::{BinaryOp, CompareOp, Operand, UnaryOp, binary, compare, select, unary},
     error::{Budget, NdError, NdResult},
@@ -201,11 +201,16 @@ pub fn histogram(
     if first == last {
         (first, last) = (first - 0.5, last + 0.5);
     }
+    let width = last - first;
+    if !width.is_finite() {
+        return Err(NdError::value(format!(
+            "Too many bins for data range. Cannot create {bins} finite-sized bins."
+        )));
+    }
     let edges = linspace(first, last, bins + 1, true, budget)?;
     let bounds = edges.view().load::<f64>(budget)?;
     budget.reserve::<i64>(bins)?;
     let mut counts = vec![0_i64; bins];
-    let width = last - first;
     for value in values.iter().filter(|value| **value >= first && **value <= last) {
         // The bin by arithmetic, then moved if rounding put the value across an edge.
         #[expect(
@@ -247,16 +252,13 @@ pub fn histogram_edges(view: ArrayView<'_>, edges: ArrayView<'_>, budget: Budget
     if bounds.windows(2).any(|pair| pair[0] > pair[1]) {
         return Err(NdError::value("`bins` must increase monotonically, when an array"));
     }
-    let Some((last, _)) = bounds.split_last() else {
-        return Err(NdError::value("`bins` must be positive, when an integer"));
-    };
-    let bins = bounds.len() - 1;
+    let bins = bounds.len().saturating_sub(1);
     budget.reserve::<i64>(bins)?;
     let mut counts = vec![0_i64; bins];
     let values = view.load::<f64>(budget)?;
     for value in values
         .iter()
-        .filter(|value| bins > 0 && **value >= bounds[0] && **value <= *last)
+        .filter(|value| bins > 0 && **value >= bounds[0] && **value <= bounds[bins])
     {
         let above = bounds.partition_point(|edge| edge <= value);
         counts[(above - 1).min(bins - 1)] += 1;
@@ -420,7 +422,7 @@ pub fn digitize(x: ArrayView<'_>, bins: ArrayView<'_>, right: bool, budget: Budg
         let mut reversed = edges.into_owned_within(budget)?;
         reversed.reverse();
         let len = i64::try_from(reversed.len()).unwrap_or(i64::MAX);
-        places(&reversed, &values, right)
+        places(&reversed, &values, !right)
             .iter()
             .map(|place| len - place)
             .collect()
@@ -696,6 +698,12 @@ pub fn norm(view: ArrayView<'_>, ord: Norm, axis: Option<usize>, budget: Budget<
         (Norm::Default | Norm::Two, axis) => {
             let squares = binary(BinaryOp::Mul, Operand::Array(floats), Operand::Array(floats), budget)?;
             root(reduce(Reduce::Sum, squares.view(), axis, budget)?)
+        }
+        // NumPy starts the largest absolute value from zero, so that of no elements is zero.
+        (Norm::Max, axis) if axis.map_or(floats.size(), |axis| floats.shape()[axis]) == 0 => {
+            let kept = (0..floats.shape().len()).filter(|kept| axis.is_some_and(|axis| axis != *kept));
+            let shape = kept.map(|kept| floats.shape()[kept]).collect();
+            filled(shape, Scalar::Float(0.0), budget)
         }
         (ord, axis) => {
             let sizes = unary(UnaryOp::Abs, floats, budget)?;

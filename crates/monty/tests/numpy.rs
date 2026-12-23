@@ -62,7 +62,7 @@ fn edge_case_arguments_fail_cleanly() {
     np.pad(a, [[]]) -> ValueError: pad_width must have one pair of widths for each axis
     np.diff(a, 2**62).shape -> (2, 0)
     np.cov(a[::-1, ::2]).shape -> (2, 2)
-    a[[], [5]] -> IndexError: index 5 is out of bounds for axis 0 with size 3
+    a[[], [5]] -> IndexError: index 5 is out of bounds for axis 1 with size 3
     np.zeros((0, 2**40, 2**40)).sum(axis=(1, 2)) -> Repr('array([], dtype=float64)')
     np.diff(np.zeros((0, 2**62)), 2**62, axis=1).shape -> (0, 0)
     np.random.permutation(-1).tolist() -> []

@@ -327,3 +327,26 @@ for vector, axis in [(np.array([3.0, 4.0]), None), (np.ones((2, 2)), 0)]:
         assert False, 'expected the Frobenius norm of a vector to fail'
     except ValueError as exc:
         assert str(exc) == "Invalid norm order 'fro' for vectors"
+
+# === digitize with decreasing bins, on the edges ===
+assert np.digitize([1, 5, 2.5, 2], [3, 2, 1]).tolist() == [2, 0, 1, 1]
+assert np.digitize([1, 5, 2.5, 2], [3, 2, 1], right=True).tolist() == [3, 0, 1, 2]
+
+# === histogram with no edges, and with a range too wide for its bins ===
+assert [part.tolist() for part in np.histogram([1, 2, 3], bins=[])] == [[], []]
+assert [part.tolist() for part in np.histogram([1, 2, 3], bins=[2])] == [[], [2]]
+try:
+    np.histogram([1e308, -1e308])
+    assert False, 'expected an infinite range to fail'
+except ValueError as exc:
+    assert str(exc) == 'Too many bins for data range. Cannot create 10 finite-sized bins.'
+
+# === the largest absolute value of no elements is zero ===
+assert np.linalg.norm([], np.inf) == 0.0
+assert np.linalg.norm(np.zeros((3, 0)), np.inf, axis=1).tolist() == [0.0, 0.0, 0.0]
+assert np.linalg.norm(np.zeros((0, 3)), np.inf, axis=1).tolist() == []
+try:
+    np.linalg.norm([], -np.inf)
+    assert False, 'expected the smallest absolute value of no elements to fail'
+except ValueError as exc:
+    assert str(exc) == 'zero-size array to reduction operation minimum which has no identity'

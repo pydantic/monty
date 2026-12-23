@@ -174,7 +174,6 @@ impl<'h> HeapObjectRead<'h, NdArray> {
         }
     }
 
-    /// The array that owns these elements: this one or its base.
     /// Overwrites the elements with those of `source`, which has this array's shape.
     pub(crate) fn store(&self, source: &Array, vm: &mut VM<'h>) -> RunResult<()> {
         let layout = self.get(vm.heap).layout().clone();
@@ -184,6 +183,7 @@ impl<'h> HeapObjectRead<'h, NdArray> {
         })
     }
 
+    /// The array that owns these elements: this one or its base.
     fn owner(&self, vm: &VM<'h>) -> HeapId {
         self.get(vm.heap).base_id().unwrap_or(self.id())
     }
@@ -1429,6 +1429,21 @@ pub(crate) fn reduce_whole(
     }
 }
 
+/// A method taking `axis` and `keepdims`, which `apply` gets with the array's elements.
+fn axis_method<'h>(
+    this: &HeapObjectRead<'h, NdArray>,
+    args: ArgValues,
+    name: &'static str,
+    vm: &mut VM<'h>,
+    apply: impl FnOnce(ArrayView<'_>, &Value, bool, &VM<'h>) -> RunResult<Value>,
+) -> RunResult<Value> {
+    let ReduceArgs { axis, keepdims } = ReduceArgs::from_args(args, vm, name)?;
+    defer_drop!(axis, vm);
+    defer_drop!(keepdims, vm);
+    let keepdims = keepdims.py_bool_sync(vm)?;
+    apply(this.get(vm.heap).view(vm.heap), axis, keepdims, vm)
+}
+
 /// A reduction method taking `axis` and `keepdims`.
 fn reduce_method<'h>(
     this: &HeapObjectRead<'h, NdArray>,
@@ -1437,11 +1452,9 @@ fn reduce_method<'h>(
     kind: Reduce,
     vm: &mut VM<'h>,
 ) -> RunResult<Value> {
-    let ReduceArgs { axis, keepdims } = ReduceArgs::from_args(args, vm, name)?;
-    defer_drop!(axis, vm);
-    defer_drop!(keepdims, vm);
-    let keepdims = keepdims.py_bool_sync(vm)?;
-    reduce_whole(this.get(vm.heap).view(vm.heap), axis, keepdims, kind, vm)
+    axis_method(this, args, name, vm, |view, axis, keepdims, vm| {
+        reduce_whole(view, axis, keepdims, kind, vm)
+    })
 }
 
 /// `a.std()` or `a.var()`.
@@ -1472,13 +1485,10 @@ fn arg_method<'h>(
     name: &'static str,
     vm: &mut VM<'h>,
 ) -> RunResult<Value> {
-    let ReduceArgs { axis, keepdims } = ReduceArgs::from_args(args, vm, name)?;
-    defer_drop!(axis, vm);
-    defer_drop!(keepdims, vm);
-    let keepdims = keepdims.py_bool_sync(vm)?;
-    let view = this.get(vm.heap).view(vm.heap);
-    reduced(view, axis, keepdims, vm, |view, axis, budget| {
-        arg_extremum(view, axis, name == "argmax", budget)
+    axis_method(this, args, name, vm, |view, axis, keepdims, vm| {
+        reduced(view, axis, keepdims, vm, |view, axis, budget| {
+            arg_extremum(view, axis, name == "argmax", budget)
+        })
     })
 }
 
@@ -2075,12 +2085,18 @@ pub(crate) fn scalar_type_init(ty: Type, vm: &mut VM<'_>, args: ArgValues) -> Ru
         Type::NpInt64 => Type::Int,
         _ => Type::Bool,
     };
-    match builtin.def().ctor {
+    let value = match builtin.def().ctor {
         Constructor::Value(ctor) => ctor(vm, args),
         Constructor::Typed(ctor) => ctor(builtin, vm, args),
         _ => {
             args.drop_with(vm);
             Err(ExcType::type_error("cannot create a numpy scalar"))
         }
+    }?;
+    if value.as_long_int(vm).is_some() {
+        value.drop_with(vm);
+        Err(ExcType::overflow_error("Python int too large to convert to C long"))
+    } else {
+        Ok(value)
     }
 }

@@ -109,33 +109,7 @@ impl Layout {
 
     /// Calls `run(start, stride, len)` for each run along the last axis, in C order.
     pub(crate) fn for_each_run(&self, mut run: impl FnMut(usize, isize, usize)) {
-        if self.size() == 0 {
-            return;
-        }
-        let Some((inner_len, outer_shape)) = self.shape.split_last() else {
-            run(self.offset, 1, 1);
-            return;
-        };
-        let inner_stride = self.strides[outer_shape.len()];
-        let mut index: Dims = smallvec![0; outer_shape.len()];
-        let mut start = self.offset.cast_signed();
-        loop {
-            run(start.cast_unsigned(), inner_stride, *inner_len);
-            let mut axis = outer_shape.len();
-            loop {
-                if axis == 0 {
-                    return;
-                }
-                axis -= 1;
-                index[axis] += 1;
-                start += self.strides[axis];
-                if index[axis] < outer_shape[axis] {
-                    break;
-                }
-                start -= self.strides[axis] * outer_shape[axis].cast_signed();
-                index[axis] = 0;
-            }
-        }
+        self.for_each_run_with(self, |(start, stride), _, len| run(start, stride, len));
     }
 
     /// Like [`Self::for_each_run`] for two layouts of one shape at once: `run` gets the start and

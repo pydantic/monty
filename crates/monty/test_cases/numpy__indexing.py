@@ -335,3 +335,10 @@ try:
     assert False, 'expected too many indices to fail'
 except IndexError as exc:
     assert str(exc) == 'too many indices for array: array is 2-dimensional, but 3 were indexed'
+
+# === an index array out of range names its axis ===
+try:
+    pg[:, [5]]
+    assert False, 'expected a column out of range to fail'
+except IndexError as exc:
+    assert str(exc) == f'index 5 is out of bounds for axis 1 with size {pg.shape[1]}'

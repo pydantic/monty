@@ -253,15 +253,15 @@ pub(crate) fn put_at(
 /// The positions along the first axis of `layout` that the index array `indices` names.
 fn positions(layout: &Layout, indices: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Vec<usize>> {
     match layout.shape().first() {
-        Some(len) => axis_positions(*len, indices, budget),
+        Some(len) => axis_positions(*len, 0, indices, budget),
         None => Err(NdError::index(
             "too many indices for array: array is 0-dimensional, but 1 were indexed",
         )),
     }
 }
 
-/// The positions along an axis of `len` that the index array `indices` names.
-fn axis_positions(len: usize, indices: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Vec<usize>> {
+/// The positions along axis number `axis`, of length `len`, that the index array `indices` names.
+fn axis_positions(len: usize, axis: usize, indices: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Vec<usize>> {
     // An empty list arrives as an empty float array and selects nothing.
     if indices.dtype() == DType::Float64 && indices.size() > 0 {
         return Err(NdError::index(
@@ -273,7 +273,7 @@ fn axis_positions(len: usize, indices: ArrayView<'_>, budget: Budget<'_>) -> NdR
     // Checked first, so that the conversion is a loop without an exit.
     if let Some(index) = indices.iter().find(|index| normalize_index(**index, len).is_none()) {
         return Err(NdError::index(format!(
-            "index {index} is out of bounds for axis 0 with size {len}"
+            "index {index} is out of bounds for axis {axis} with size {len}"
         )));
     }
     let wrap = i64::try_from(len).unwrap_or(i64::MAX);
@@ -286,9 +286,16 @@ fn axis_positions(len: usize, indices: ArrayView<'_>, budget: Budget<'_>) -> NdR
 
 /// The position along each axis of `dims` of every point the 1-D `indices` select together, and
 /// how many points there are; an index of one element applies to them all.
-fn points(dims: &[usize], indices: &[ArrayView<'_>], budget: Budget<'_>) -> NdResult<(Vec<Vec<usize>>, usize)> {
+///
+/// `first` is the array's axis number of `dims[0]`, for error messages.
+fn points(
+    dims: &[usize],
+    first: usize,
+    indices: &[ArrayView<'_>],
+    budget: Budget<'_>,
+) -> NdResult<(Vec<Vec<usize>>, usize)> {
     let mut lists = Vec::with_capacity(indices.len());
-    for (len, index) in dims.iter().zip(indices) {
+    for (at, (len, index)) in dims.iter().zip(indices).enumerate() {
         lists.push(match (index.shape(), index.dtype()) {
             ([mask], DType::Bool) if mask == len => {
                 let flags = index.load::<u8>(budget)?;
@@ -301,7 +308,7 @@ fn points(dims: &[usize], indices: &[ArrayView<'_>], budget: Budget<'_>) -> NdRe
                     "boolean index did not match indexed array; size of axis is {len} but size of corresponding boolean axis is {mask}"
                 )));
             }
-            ([_], _) => axis_positions(*len, *index, budget)?,
+            ([_], _) => axis_positions(*len, first + at, *index, budget)?,
             _ => {
                 return Err(NdError::unsupported(
                     "an index array inside a tuple must have one dimension",
@@ -325,7 +332,7 @@ fn points(dims: &[usize], indices: &[ArrayView<'_>], budget: Budget<'_>) -> NdRe
 pub fn take_points(view: ArrayView<'_>, indices: &[ArrayView<'_>], axis: usize, budget: Budget<'_>) -> NdResult<Array> {
     let ndim = view.shape().len();
     let dims = &view.shape()[axis..axis + indices.len()];
-    let (lists, count) = points(dims, indices, budget)?;
+    let (lists, count) = points(dims, axis, indices, budget)?;
     budget.reserve::<usize>(count)?;
     let flat = |point: usize| {
         let along = |flat: usize, (list, dim): (&Vec<usize>, &usize)| flat * dim + list[point % list.len()];
@@ -382,7 +389,7 @@ pub fn put_points(
 ) -> NdResult<()> {
     let (before, rest) = layout.shape().split_at(axis);
     let (dims, after) = rest.split_at(indices.len());
-    let (lists, count) = points(dims, indices, budget)?;
+    let (lists, count) = points(dims, axis, indices, budget)?;
     let mut shape = Dims::from_slice(before);
     shape.push(count);
     shape.extend_from_slice(after);

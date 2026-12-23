@@ -422,8 +422,14 @@ fn call_choice(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunRes
     let shape = shape_of(size, vm)?;
     // An empty population is fine when a size asks for no samples.
     let no_samples = shape.contains(&0);
-    let items = SequenceItems::from_value(a, vm.heap).filter(|_| shape.is_empty());
-    let one_item = items.is_some();
+    // A nested population goes the array's way, which refuses it.
+    let flat = |items: &SequenceItems<'_>| {
+        items.len() == 0
+            || items.map_item(0, |first| {
+                SequenceItems::from_value(first, vm.heap).is_none() && first.get_as::<NdArray>(vm.heap).is_none()
+            })
+    };
+    let one_item = shape.is_empty() && SequenceItems::from_value(a, vm.heap).is_some_and(|items| flat(&items));
     let chosen = target.with_generator(vm, |random, vm| {
         let vm = &*vm;
         let population = match a {

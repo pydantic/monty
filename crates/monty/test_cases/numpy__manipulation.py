@@ -667,3 +667,11 @@ for unsorted in [np.array([3, 1, 2]), np.array([[3, 1], [2, 0]])]:
         assert False, 'expected sort in place to reject None'
     except TypeError as exc:
         assert str(exc) == "'NoneType' object cannot be interpreted as an integer"
+
+# === delete and take out of range name their axis ===
+for remove in [np.delete, np.take]:
+    try:
+        remove(np.zeros((2, 3)), 10, axis=1)
+        assert False, 'expected an index out of range to fail'
+    except IndexError as exc:
+        assert str(exc) == 'index 10 is out of bounds for axis 1 with size 3'

@@ -60,7 +60,7 @@ Returned to the host, a generator arrives as its `repr()` string (see [host-valu
     `keepdims` is taken by keyword only.
 - **`percentile` and `quantile` along an axis**, and a weighted `average` along an axis of an array with several,
     raise `NotImplementedError`. They interpolate linearly; `method` is not accepted.
-- **The new functions take a narrower set of arguments.** These raise `NotImplementedError`:
+- **Some functions take a narrower set of arguments.** These raise `NotImplementedError`:
     `repeat` with a count for each element, `roll` and `expand_dims` with several axes, `pad` with a mode other
     than `'constant'` or `'edge'`, `insert` before anything but one int index of a flattened or 1-D array, `take`
     and `delete` with an index array of more than one dimension, `cross` of 2-component vectors, `trace` and
@@ -101,6 +101,8 @@ Returned to the host, a generator arrives as its `repr()` string (see [host-valu
 - **`dot`, `matmul`, `@` and `ndarray.dot` with an operand of more than two axes** raise `NotImplementedError`.
     `@` and `matmul` are `np.dot`: they report mismatched shapes with its message and accept a scalar operand,
     which NumPy rejects.
+    `a @= b` is `a = a @ b`, so with two 1-D arrays it rebinds `a` to a number, where NumPy raises `ValueError`.
+- **`<<`, `>>` and `divmod()` on arrays** raise `TypeError`, as for any type without the operator.
 - **`//`, `%` and `**` between two `bool` arrays** raise `NotImplementedError`; NumPy returns `int8`.
 - **`np.array` arguments other than `object` and `dtype`** (`copy`, `order`, `ndmin`, ...), and `np.asarray` always
     copies.
@@ -133,6 +135,15 @@ Returned to the host, a generator arrives as its `repr()` string (see [host-valu
 - **`argsort` keeps equal elements in their original order**, as NumPy does with `kind='stable'`; NumPy's default
     sort may order them differently.
 - **`np.empty` and `np.empty_like` return zeros**; NumPy leaves the elements uninitialised.
+- **An empty array may have an axis of any length**: `np.zeros((0, 2**62))` succeeds, where NumPy raises
+    `ValueError: array is too big`.
+    Reshaping to a shape too large to hold raises that error too, where NumPy says `cannot reshape array`.
+- **`np.linspace` takes no `dtype`, `retstep` or `axis`.**
+- **Some argument errors are worded differently**: `np.zeros(2.5)` raises
+    `TypeError: 'float' object cannot be interpreted as an integer`, `np.arange('a')` reports unsupported operand
+    types, and `a.fill('x')` raises `ValueError: setting an array element with a sequence.`
+- **An index array out of range inside a tuple names its axis among those the ints before it leave**:
+    `a[0, [9]]` reports axis 0, where NumPy reports axis 1.
 - **`np.round` of a `bool` array returns it unchanged**; NumPy returns `float16`.
 - **Indexing with a list of floats** raises `IndexError: arrays used as indices must be of integer (or boolean) type`,
     the message NumPy gives for a float array; for a list NumPy's message is `only integers, slices ...`.
