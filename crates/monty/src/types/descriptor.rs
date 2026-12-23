@@ -449,7 +449,7 @@ pub(crate) fn discard_call(function: Value, args: TupleVec, vm: &mut VM<'_>) -> 
 /// Descriptor writes use a continuation because Python ignores a setter's return value.
 ///
 /// `in_statement` is true for `obj.name = value`, whose `StoreAttr` drops the setter's result
-/// itself, so a plain function setter can be called directly (see [`mutate_in_statement`]).
+/// itself, so a plain function setter can be called directly (see [`call_setter_direct`]).
 pub(crate) fn set_attr<'h>(
     object: &Value,
     name: &PyStr<'h>,
@@ -471,7 +471,7 @@ pub(crate) fn set_attr<'h>(
         defer_drop!(member, vm);
         let value = value.clone_with_heap(vm.heap);
         return if in_statement {
-            mutate_in_statement(member, object, value, vm)
+            call_setter_direct(member, object, value, vm)
         } else {
             mutate(member, object, Some(value), vm)
         };
@@ -486,12 +486,7 @@ pub(crate) fn set_attr<'h>(
 /// descriptor) runs directly instead of through the frozen helpers, which exist only to discard the
 /// result where an expression needs `None`. Any other setter, such as a class or a host function,
 /// whose call can produce a result `StoreAttr` cannot handle, keeps the helpers.
-pub(crate) fn mutate_in_statement(
-    descriptor: &Value,
-    object: &Value,
-    value: Value,
-    vm: &mut VM<'_>,
-) -> RunResult<CallResult> {
+fn call_setter_direct(descriptor: &Value, object: &Value, value: Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
     match direct_setter(descriptor, vm) {
         Some((setter, receiver)) => {
             defer_drop!(setter, vm);
@@ -509,20 +504,20 @@ pub(crate) fn mutate_in_statement(
     }
 }
 
-/// The setter [`mutate_in_statement`] can call directly, and the descriptor a user `__set__` binds.
+/// The setter [`call_setter_direct`] can call directly, and the descriptor a user `__set__` binds.
 fn direct_setter(descriptor: &Value, vm: &VM<'_>) -> Option<(Value, Option<Value>)> {
     let Value::Ref(id) = descriptor else {
         return None;
     };
     let (setter, receiver) = match vm.heap.get(*id) {
         HeapData::BuiltinDescriptor(d) => match &**d {
-            BuiltinDescriptor::Property { fset, .. } if is_plain_function(fset, vm) => {
+            BuiltinDescriptor::Property { fset, .. } if is_unbound_function(fset, vm) => {
                 (fset.clone_with_heap(vm.heap), None)
             }
             _ => return None,
         },
         HeapData::Instance(instance) => {
-            let setter = class_dunder(instance.class(), "__set__", vm).filter(|f| is_plain_function(f, vm))?;
+            let setter = class_dunder(instance.class(), "__set__", vm).filter(|f| is_unbound_function(f, vm))?;
             (
                 setter.clone_with_heap(vm.heap),
                 Some(descriptor.clone_with_heap(vm.heap)),
@@ -534,8 +529,9 @@ fn direct_setter(descriptor: &Value, vm: &VM<'_>) -> Option<(Value, Option<Value
 }
 
 /// A Python function whose call pushes a frame or returns a value (a generator or coroutine),
-/// never a host call or a constructor's initializer frame.
-fn is_plain_function(value: &Value, vm: &VM<'_>) -> bool {
+/// never a host call or a constructor's initializer frame. Unlike `is_plain_sync_function`,
+/// bound methods are excluded: the caller supplies the receiver itself.
+fn is_unbound_function(value: &Value, vm: &VM<'_>) -> bool {
     match value {
         Value::DefFunction(_) => true,
         Value::Ref(id) => matches!(vm.heap.get(*id), HeapData::Closure(_) | HeapData::FunctionDefaults(_)),
