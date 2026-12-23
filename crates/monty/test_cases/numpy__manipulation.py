@@ -587,3 +587,14 @@ try:
     assert False, 'expected an index out of bounds to fail'
 except ValueError as exc:
     assert str(exc) == 'index 12 is out of bounds for array with size 12'
+
+# === roll of views and empty arrays ===
+assert np.roll(sg.T, 2).tolist() == [[7, 11, 0], [4, 8, 1], [5, 9, 2], [6, 10, 3]]
+assert np.roll(sg.T, 1, axis=0).tolist() == [[3, 7, 11], [0, 4, 8], [1, 5, 9], [2, 6, 10]]
+assert np.roll(sg[::-1, ::2], 1, axis=1).tolist() == [[10, 8], [6, 4], [2, 0]]
+assert np.roll(sg[:, ::2], 3).tolist() == [[6, 8], [10, 0], [2, 4]]
+assert np.roll(sa, 6).tolist() == [0, 1, 2, 3, 4, 5]
+assert np.roll(np.zeros((0, 3)), 2).shape == (0, 3)
+assert np.roll(np.array([]), 1).tolist() == []
+assert np.roll(5, 1).tolist() == 5
+assert np.roll(sa > 2, 1).tolist() == [True, False, False, False, True, True]

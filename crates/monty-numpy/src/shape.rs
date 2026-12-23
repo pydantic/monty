@@ -4,6 +4,7 @@ use smallvec::smallvec;
 
 use crate::{
     array::{Array, ArrayView, Elem},
+    create::concatenate,
     dtype::{DType, Scalar},
     elementwise::{BinaryOp, CompareOp, Operand, binary, compare},
     error::{Budget, NdError, NdResult, too_big},
@@ -118,16 +119,39 @@ pub fn tile(view: ArrayView<'_>, reps: &[usize], budget: Budget<'_>) -> NdResult
 /// `np.roll(a, shift, axis)`: the elements moved `shift` places, wrapping round; flattened for no axis.
 pub fn roll(view: ArrayView<'_>, shift: i64, axis: Option<usize>, budget: Budget<'_>) -> NdResult<Array> {
     let (shape, axis) = flat_or(view, axis);
-    let dim = shape[axis];
-    budget.reserve::<usize>(dim)?;
-    let back = i64::try_from(dim).map_or(0, |dim| shift.rem_euclid(dim.max(1)));
-    let back = usize::try_from(back).unwrap_or(0);
-    let indices = (0..dim).map(|index| (index + dim - back) % dim).collect();
-    let rolled = rearrange(
-        view,
-        &shape,
-        &along(&shape, axis, indices, budget)?,
-        Scalar::Bool(false),
+    // The flattened array is rolled where it lies when that needs no copy.
+    let in_place = view.layout().reshaped(shape.clone());
+    let copy = match in_place {
+        Some(_) => None,
+        None => Some(view.reshape(shape.clone(), budget)?),
+    };
+    let (storage, layout) = match &copy {
+        Some(copy) => (copy.view().storage(), copy.layout()),
+        None => (view.storage(), in_place.as_ref().unwrap_or(view.layout())),
+    };
+    let dim = i64::try_from(shape[axis]).unwrap_or(i64::MAX);
+    let split = dim - shift.rem_euclid(dim.max(1));
+    // The last `shift` elements come first, then the rest: two block copies.
+    let part = |start, stop| {
+        let mut key = vec![
+            IndexItem::Slice {
+                start: None,
+                stop: None,
+                step: None
+            };
+            axis
+        ];
+        key.push(IndexItem::Slice {
+            start,
+            stop,
+            step: None,
+        });
+        layout.index(&key)
+    };
+    let (tail, head) = (part(Some(split), None)?, part(None, Some(split))?);
+    let rolled = concatenate(
+        &[ArrayView::new(storage, &tail), ArrayView::new(storage, &head)],
+        axis,
         budget,
     )?;
     let (storage, _) = rolled.into_parts();
