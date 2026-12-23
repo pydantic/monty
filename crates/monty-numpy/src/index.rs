@@ -98,9 +98,7 @@ impl Layout {
             if empty { self.offset() } else { offset.cast_unsigned() },
         ))
     }
-}
 
-impl Layout {
     /// The buffer position of element `index` of a 1-D layout; `None` for any other number of axes.
     pub fn element(&self, index: i64) -> NdResult<Option<usize>> {
         let &[len] = self.shape() else {

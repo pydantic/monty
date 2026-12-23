@@ -155,7 +155,7 @@ pub fn binary(op: BinaryOp, lhs: Operand<'_>, rhs: Operand<'_>, budget: Budget<'
             DType::Bool => bool_binary(op, args)?,
         }
     };
-    Ok(Array::new(storage, Layout::contiguous(shape)))
+    Ok(Array::contiguous(storage, shape))
 }
 
 /// Computes `target op= rhs` in the target's own elements, which `layout` addresses in `storage`.
@@ -251,21 +251,14 @@ pub fn compare(op: CompareOp, lhs: Operand<'_>, rhs: Operand<'_>, budget: Budget
         DType::Int64 => compare_as::<i64>(op, args)?,
         DType::Bool => compare_as::<u8>(op, args)?,
     };
-    Ok(Array::new(storage, Layout::contiguous(shape)))
+    Ok(Array::contiguous(storage, shape))
 }
 
 /// Applies `op` to every element.
 pub fn unary(op: UnaryOp, view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Array> {
-    // `sqrt` is one instruction, so it is mapped directly and vectorises; the rest call into libm.
-    let float = match (op, op.float_function()) {
-        (UnaryOp::Sqrt, _) => Some(map(view, budget, f64::sqrt)?),
-        (_, Some(function)) => Some(map(view, budget, function)?),
-        (_, None) => None,
-    };
-    if let Some(storage) = float {
-        return Ok(Array::new(storage, Layout::contiguous(view.shape().into())));
-    }
     let storage = match (op, view.dtype()) {
+        // `sqrt` is one instruction, so it is mapped directly and vectorises.
+        (UnaryOp::Sqrt, _) => map(view, budget, f64::sqrt)?,
         (UnaryOp::Floor, DType::Float64) => map(view, budget, f64::floor)?,
         (UnaryOp::Ceil, DType::Float64) => map(view, budget, f64::ceil)?,
         (UnaryOp::Trunc, DType::Float64) => map(view, budget, f64::trunc)?,
@@ -286,9 +279,13 @@ pub fn unary(op: UnaryOp, view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<A
         (UnaryOp::Abs, DType::Float64) => map(view, budget, f64::abs)?,
         (UnaryOp::Invert, DType::Bool) => map(view, budget, |value: u8| 1 - value)?,
         (UnaryOp::Invert, DType::Int64) => map(view, budget, |value: i64| !value)?,
-        _ => unreachable!("float functions are handled above"),
+        // The rest call into libm.
+        _ => match op.float_function() {
+            Some(function) => map(view, budget, function)?,
+            None => unreachable!("every other operator is matched above"),
+        },
     };
-    Ok(Array::new(storage, Layout::contiguous(view.shape().into())))
+    Ok(Array::contiguous(storage, view.shape().into()))
 }
 
 /// Maps every element of `view`, read as `T`, through `f`; a converted or gathered copy is updated where it is.
@@ -371,9 +368,7 @@ impl<'a, T: Elem> Side<'a, T> {
             },
         }
     }
-}
 
-impl<'a, T: Elem> Side<'a, T> {
     /// A 1-D view with a forward step over elements already stored as `T`, read in place.
     fn stepped(view: ArrayView<'a>) -> Option<Self> {
         let layout = view.layout();
@@ -513,7 +508,11 @@ fn int_pow(args: Args<'_>) -> NdResult<Storage> {
     }
     let size = Layout::checked_size(args.shape)?;
     args.budget.reserve::<i64>(size)?;
-    Ok(i64::into_storage(zip_sides(base, exponent, size, wrapping_pow)))
+    Ok(i64::into_storage(match exponent {
+        // Squaring by a scalar is the common power, and one multiplication vectorises.
+        Side::One(2) => zip_sides(base, exponent, size, |a, _| a.wrapping_mul(a)),
+        exponent => zip_sides(base, exponent, size, wrapping_pow),
+    }))
 }
 
 /// `base ** exponent` by squaring, for a non-negative exponent.

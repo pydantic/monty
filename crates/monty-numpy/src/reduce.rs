@@ -40,7 +40,7 @@ pub fn reduce_axis(kind: Reduce, view: ArrayView<'_>, axis: usize, budget: Budge
         (Reduce::Min, DType::Float64) => f64::into_storage(float_extrema(view, axis, budget, Extremum::Min)?),
         (Reduce::Max, DType::Float64) => f64::into_storage(float_extrema(view, axis, budget, Extremum::Max)?),
     };
-    Ok(Array::new(storage, Layout::contiguous(shape)))
+    Ok(Array::contiguous(storage, shape))
 }
 
 /// Float sums along `axis`, added in the order NumPy adds them so results match bit for bit:
@@ -178,35 +178,19 @@ enum Extremum {
 }
 
 impl Extremum {
-    /// Whichever of `best` and `value` this extremum keeps.
-    #[inline]
-    fn pick<T: PartialOrd>(self, best: T, value: T) -> T {
-        let replace = match self {
-            Self::Min => value < best,
-            Self::Max => value > best,
-        };
-        if replace { value } else { best }
+    /// This extremum of `values`; `None` when there are none.
+    fn of<T: Copy + Ord>(self, values: &[T]) -> Option<T> {
+        match self {
+            Self::Min => values.iter().copied().min(),
+            Self::Max => values.iter().copied().max(),
+        }
     }
 }
 
 fn extremum(view: ArrayView<'_>, budget: Budget<'_>, which: Extremum) -> NdResult<Scalar> {
     let best = match view.dtype() {
-        DType::Bool => {
-            let values = view.load::<u8>(budget)?;
-            values
-                .iter()
-                .copied()
-                .reduce(|best, value| which.pick(best, value))
-                .map(|best| Scalar::Bool(best != 0))
-        }
-        DType::Int64 => {
-            let values = view.load::<i64>(budget)?;
-            values
-                .iter()
-                .copied()
-                .reduce(|best, value| which.pick(best, value))
-                .map(Scalar::Int)
-        }
+        DType::Bool => which.of(&view.load::<u8>(budget)?).map(|best| Scalar::Bool(best != 0)),
+        DType::Int64 => which.of(&view.load::<i64>(budget)?).map(Scalar::Int),
         DType::Float64 => float_extremum(&view.load::<f64>(budget)?, which).map(Scalar::Float),
     };
     best.ok_or_else(|| no_identity(which == Extremum::Min))

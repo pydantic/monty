@@ -97,7 +97,12 @@ fn shown_elements(view: ArrayView<'_>, summarize: bool, budget: Budget<'_>) -> N
 /// The indices printed along an axis of `len`.
 fn shown_indices(len: usize, summarize: bool) -> impl Iterator<Item = usize> {
     let cut = summarize && len > 2 * EDGE_ITEMS;
-    (0..len).filter(move |index| !cut || *index < EDGE_ITEMS || *index >= len - EDGE_ITEMS)
+    let (head, tail) = if cut {
+        (EDGE_ITEMS, len - EDGE_ITEMS)
+    } else {
+        (len, len)
+    };
+    (0..head).chain(tail..len)
 }
 
 fn collect_edges(view: ArrayView<'_>, axis: usize, position: isize, shown: &mut Vec<Scalar>) {
