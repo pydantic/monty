@@ -325,12 +325,33 @@ for microseconds, message in [
     (2147483648 * 24 * 3600 * 1000000, 'Python int too large to convert to C int'),
     (10**30, 'Python int too large to convert to C int'),
     (-(10**30), 'Python int too large to convert to C int'),
+    (2**127 - 1, 'Python int too large to convert to C int'),
+    (2**127, 'Python int too large to convert to C int'),
+    (-(2**127) - 1, 'Python int too large to convert to C int'),
 ]:
     try:
         datetime.timedelta(microseconds=microseconds)
         assert False, f'timedelta microseconds={microseconds} should raise OverflowError'
     except OverflowError as e:
         assert str(e) == message, f'timedelta microseconds={microseconds}: {e}'
+
+assert datetime.timedelta(microseconds=True) == datetime.timedelta(microseconds=1)
+assert datetime.timedelta(microseconds=False) == datetime.timedelta(0)
+
+try:
+    datetime.timedelta(microseconds='1')
+    assert False, 'timedelta(microseconds=str) should raise TypeError'
+except TypeError as e:
+    if _monty:
+        assert str(e) == "'str' object cannot be interpreted as an integer", f'td non-int us: {e}'
+    else:
+        assert str(e) == 'unsupported type for timedelta microseconds component: str', f'td non-int us: {e}'
+
+try:
+    datetime.timedelta(days=1, microseconds=2**127 - 1)
+    assert False, 'timedelta days plus huge microseconds should raise OverflowError'
+except OverflowError as e:
+    assert str(e) == 'Python int too large to convert to C int'
 
 # TODO(datetime): restore once overflow paths are finalized without VM-specific binary fallback branches.
 # try:
