@@ -50,9 +50,13 @@ assert np.random.randint(0, 10, 8).tolist() == [6, 3, 7, 4, 6, 9, 2, 6]
 assert np.random.randint(-5, 100, size=(2, 3)).tolist() == [[69, 69, 82], [94, 98, 18]]
 assert np.random.randint(7, size=4).tolist() == [2, 5, 4, 1]
 assert np.random.randint(3, 1000) == 346
-assert np.random.randint(0, 2**40, 3).tolist() == [1013348367773, 158917134721, 824600269755]
-assert np.random.randint(0, 2**32, 3).tolist() == [787716372, 2652062880, 1306710475]
-assert np.random.randint(-(2**63), 2**63 - 1, 2).tolist() == [2059637314054156309, -9093021650171727125]
+# int64 is named: on Windows the default is a C long, which is 32 bits
+assert np.random.randint(0, 2**40, 3, dtype=np.int64).tolist() == [1013348367773, 158917134721, 824600269755]
+assert np.random.randint(0, 2**32, 3, dtype=np.int64).tolist() == [787716372, 2652062880, 1306710475]
+assert np.random.randint(-(2**63), 2**63 - 1, 2, dtype=np.int64).tolist() == [
+    2059637314054156309,
+    -9093021650171727125,
+]
 assert np.random.randint(5, 6, 3).tolist() == [5, 5, 5]
 assert np.random.randint(low=1, high=3, size=4).tolist() == [1, 1, 1, 1]
 assert np.random.randint(10, dtype=int) == 9

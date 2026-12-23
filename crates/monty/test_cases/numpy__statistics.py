@@ -223,20 +223,21 @@ assert np.nan_to_num(np.array([np.nan, np.inf, -np.inf, 1.5])).tolist() == [
 assert np.nan_to_num(np.array([np.nan, np.inf, -np.inf]), nan=-1, posinf=9, neginf=-9).tolist() == [-1.0, 9.0, -9.0]
 assert np.nan_to_num(ta).tolist() == [0, 1, 2, 3, 4, 5]
 assert np.nan_to_num(np.nan) == 0.0
-assert np.cov(tx, ty).tolist() == [[7.0, 8.75], [8.75, 11.729166666666666]]
-assert np.cov(tx) == 7.0
-assert np.cov(np.array([[1.0, 2.0, 4.0], [0.5, 0.1, 0.9]])).tolist() == [
-    [2.333333333333333, 0.4],
-    [0.4, 0.16000000000000003],
-]
-assert np.cov([1, 2, 3], [1, 2, 4]).tolist() == [[1.0, 1.5], [1.5, 2.333333333333333]]
-assert np.corrcoef(tx, tx * 2).tolist() == [
-    [0.9999999999999998, 0.9999999999999998],
-    [0.9999999999999998, 0.9999999999999998],
-]
-assert np.corrcoef(tx, -tx)[0, 1] == -0.9999999999999998
+
+
+# These go through a matrix product, whose last bit depends on NumPy's build.
+def near(actual, expected):
+    return bool(np.allclose(actual, expected, rtol=1e-14, atol=0.0))
+
+
+assert near(np.cov(tx, ty), [[7.0, 8.75], [8.75, 11.729166666666666]])
+assert near(np.cov(tx), 7.0)
+assert near(np.cov(np.array([[1.0, 2.0, 4.0], [0.5, 0.1, 0.9]])), [[2.333333333333333, 0.4], [0.4, 0.16]])
+assert near(np.cov([1, 2, 3], [1, 2, 4]), [[1.0, 1.5], [1.5, 2.333333333333333]])
+assert near(np.corrcoef(tx, tx * 2), [[1.0, 1.0], [1.0, 1.0]])
+assert near(np.corrcoef(tx, -tx)[0, 1], -1.0)
 assert np.corrcoef(np.array([[1.0, 2.0, 4.0], [1.0, 2.0, 4.0], [3.0, 2.0, 0.0]])).shape == (3, 3)
-assert np.corrcoef(tx) == 1.0
+assert near(np.corrcoef(tx), 1.0)
 
 # === unique with its optional results ===
 assert np.unique([3, 1, 3, 2, 1]).tolist() == [1, 2, 3]
@@ -258,7 +259,7 @@ assert (np.unique([], return_counts=True)[1]).tolist() == []
 
 # === linalg.norm ===
 assert np.linalg.norm([3.0, 4.0]) == 5.0
-assert np.linalg.norm(tg) == 22.494443758403985
+assert near(np.linalg.norm(tg), 22.494443758403985)
 assert np.linalg.norm(tg, axis=1).tolist() == [3.7416573867739413, 11.224972160321824, 19.131126469708992]
 assert np.linalg.norm(tg * 0.5, axis=0).tolist() == [
     4.47213595499958,
@@ -270,7 +271,7 @@ assert np.linalg.norm([3.0, -4.0], 1) == 7.0
 assert np.linalg.norm([3.0, -4.0], np.inf) == 4.0
 assert np.linalg.norm([3.0, -4.0], -np.inf) == 3.0
 assert np.linalg.norm([3.0, -4.0], ord=2) == 5.0
-assert np.linalg.norm(tg, 'fro') == 22.494443758403985
+assert near(np.linalg.norm(tg, 'fro'), 22.494443758403985)
 assert np.linalg.norm(tg, ord=1, axis=0).tolist() == [12.0, 15.0, 18.0, 21.0]
 assert np.linalg.norm([]) == 0.0
 assert np.linalg.norm(5) == 5.0
