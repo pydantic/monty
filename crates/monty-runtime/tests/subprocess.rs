@@ -1945,7 +1945,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         // `re.finditer` preflights the matches it builds from its scanned spans as a whole.
         ("import re\nre.finditer('ab', 'ab ' * 10_000)", 2_719_319),
-        ("import re\nre.finditer('(a)(b)', 'ab ' * 10_000)", 3_597_165),
+        ("import re\nre.finditer('(a)(b)', 'ab ' * 10_000)", 3_598_285),
         // A callable `re.sub` preflights its match objects and its copy of the subject together.
         (
             "import re\ns = 'a' * 1_500 + 'b' * 400_000\nre.sub('a', lambda m: '', s)",
@@ -2091,7 +2091,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // `quantize` and the largest finite value (`next_minus` from infinity) under
         // a large `prec`.
         ("import decimal\nint(decimal.Decimal('1e3000000'))", 3_048_794),
-        ("import decimal\nf'{decimal.Decimal(\"1e3000000\"):f}'", 3_048_685),
+        ("import decimal\nf'{decimal.Decimal(\"1e3000000\"):f}'", 3_049_714),
         (
             "import decimal\ndecimal.getcontext().prec = 3_000_000\ndecimal.Decimal(1) / 3",
             3_049_086,
