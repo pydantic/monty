@@ -300,6 +300,38 @@ try:
 except OverflowError as e:
     assert str(e) == 'Python int too large to convert to C int', f'timedelta weeks big-int: {e}'
 
+# microseconds is accumulated as a Python int, so values past i64 are legal when
+# the resulting day count still fits. Other components overflow earlier because
+# they are scaled up before the day-count conversion.
+assert datetime.timedelta(microseconds=2**63) == datetime.timedelta(days=106751991, seconds=14454, microseconds=775808)
+assert datetime.timedelta(microseconds=-(2**63) - 1) == datetime.timedelta(
+    days=-106751992, seconds=71945, microseconds=224191
+)
+assert datetime.timedelta(microseconds=10**19) == datetime.timedelta(days=115740740, seconds=64000)
+assert datetime.timedelta(0, 0, 2**63) == datetime.timedelta(microseconds=2**63)
+assert datetime.timedelta(days=1, microseconds=2**63) == datetime.timedelta(
+    days=106751992, seconds=14454, microseconds=775808
+)
+assert datetime.timedelta(microseconds=999999999 * 24 * 3600 * 1000000) == datetime.timedelta(days=999999999)
+assert datetime.timedelta(microseconds=999999999 * 24 * 3600 * 1000000 + 999999) == datetime.timedelta(
+    days=999999999, microseconds=999999
+)
+
+for microseconds, message in [
+    (10**20, 'days=1157407407; must have magnitude <= 999999999'),
+    (-(10**20), 'days=-1157407408; must have magnitude <= 999999999'),
+    (999999999 * 24 * 3600 * 1000000 + 24 * 3600 * 1000000, 'days=1000000000; must have magnitude <= 999999999'),
+    (2147483647 * 24 * 3600 * 1000000, 'days=2147483647; must have magnitude <= 999999999'),
+    (2147483648 * 24 * 3600 * 1000000, 'Python int too large to convert to C int'),
+    (10**30, 'Python int too large to convert to C int'),
+    (-(10**30), 'Python int too large to convert to C int'),
+]:
+    try:
+        datetime.timedelta(microseconds=microseconds)
+        assert False, f'timedelta microseconds={microseconds} should raise OverflowError'
+    except OverflowError as e:
+        assert str(e) == message, f'timedelta microseconds={microseconds}: {e}'
+
 # TODO(datetime): restore once overflow paths are finalized without VM-specific binary fallback branches.
 # try:
 #     datetime.date(1, 1, 1) - datetime.timedelta(days=1)
