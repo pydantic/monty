@@ -32,7 +32,9 @@ use crate::{
             arena::{Arena, DataclassValidator, Validator, ValidatorId},
             input::SeqKind,
             iso,
-            json_writer::{InfNan, JsonWriter, RECURSION_LIMIT, Surface, bool_text, complex_text, float_key},
+            json_writer::{
+                InfNan, JsonDocument, JsonWriter, RECURSION_LIMIT, Surface, bool_text, complex_text, float_key,
+            },
         },
     },
     string_builder::StringBuilder,
@@ -98,13 +100,11 @@ pub(crate) fn dump_json(
     ensure_ascii: bool,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
-    let text = {
-        let mut sink = JsonSink {
-            writer: JsonWriter::new(indent, InfNan::Null, vm.heap.tracker()).with_ensure_ascii(ensure_ascii),
-        };
-        Serializer::new(arena, options, Surface::DumpJson).value(root, value, &mut sink, vm)?;
-        sink.writer.finish()?
-    };
+    let document = JsonDocument::new(indent, vm.heap.tracker()).with_ensure_ascii(ensure_ascii);
+    let text = document.write(InfNan::Null, |writer| {
+        let mut sink = JsonSink { writer };
+        Serializer::new(arena, options, Surface::DumpJson).value(root, value, &mut sink, vm)
+    })?;
     Ok(Bytes::allocate(text.into_bytes(), vm.heap))
 }
 
@@ -1066,11 +1066,11 @@ impl Sink for PySink {
 }
 
 /// Writes the JSON document.
-struct JsonSink<'t> {
-    writer: JsonWriter<'t>,
+struct JsonSink<'w, 'a, 't> {
+    writer: &'w mut JsonWriter<'a, 't>,
 }
 
-impl Sink for JsonSink<'_> {
+impl Sink for JsonSink<'_, '_, '_> {
     fn none(&mut self) -> RunResult<()> {
         self.writer.null()
     }
@@ -1112,7 +1112,8 @@ impl Sink for JsonSink<'_> {
     }
 
     fn element(&mut self) -> RunResult<()> {
-        self.writer.element()
+        // The writer separates the elements.
+        Ok(())
     }
 
     fn end_seq(&mut self) -> RunResult<()> {
