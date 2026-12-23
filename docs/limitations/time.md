@@ -63,7 +63,7 @@ eleven attributes.
 It differs from CPython's structseq in two ways:
 
 - **`tm_gmtoff` and `tm_zone` are tuple items**, so `len(t)` is 11 rather than 9, `t == (1970, 1, 1, ...)` against a
-    9-tuple is `False`, and nine-way unpacking raises `ValueError`.
+    9-tuple is `False`, nine-way unpacking raises `ValueError`, and `json.dumps(t)` writes eleven items.
     `t[:9]` and the named attributes behave as in CPython.
 - **`time.struct_time` is not a name in the module**, so `isinstance(t, time.struct_time)` raises `AttributeError`
     and `type(t)` is Monty's named-tuple type.

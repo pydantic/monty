@@ -1,4 +1,5 @@
 import json
+from collections import namedtuple
 from decimal import Decimal
 
 # === loads basics ===
@@ -114,5 +115,14 @@ circular.append(circular)
 try:
     json.dumps(circular)
     assert False, 'circular reference should raise ValueError'
+except ValueError as exc:
+    assert str(exc) == 'Circular reference detected'
+
+Box = namedtuple('Box', 'items')
+boxed = Box([])
+boxed.items.append(boxed)
+try:
+    json.dumps(boxed)
+    assert False, 'circular reference through a named tuple should raise ValueError'
 except ValueError as exc:
     assert str(exc) == 'Circular reference detected'
