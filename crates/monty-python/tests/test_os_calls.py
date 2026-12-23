@@ -11,14 +11,33 @@ import datetime
 import random
 import time
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, get_args
 from zoneinfo import ZoneInfo
 
 import pytest
 from conftest import CALL_HOST, RunMonty
 from inline_snapshot import snapshot
 
-from pydantic_monty import NOT_HANDLED, Monty, MontyFileHandle, MontyRuntimeError, OSAccess, StatResult, TimeCaller
+import pydantic_monty._monty as native
+from pydantic_monty import (
+    NOT_HANDLED,
+    Monty,
+    MontyFileHandle,
+    MontyRuntimeError,
+    OSAccess,
+    OsFunction,
+    StatResult,
+    TimeCaller,
+)
+
+# =============================================================================
+# The OsFunction type
+# =============================================================================
+
+
+def test_os_function_lists_every_call():
+    assert sorted(get_args(OsFunction)) == sorted(native.__dict__['_os_function_names']())
+
 
 # =============================================================================
 # Basic os= callback dispatch

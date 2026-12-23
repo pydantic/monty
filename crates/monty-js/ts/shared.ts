@@ -33,6 +33,8 @@ export {
   type FutureResolution,
   type LoadSnapshotOptions,
   type OsCallback,
+  type OsHandlerResult,
+  type OsHandlers,
   type PrintCallback,
   type PrintTargetInput,
   type Snapshot,
@@ -71,3 +73,4 @@ export {
   type StatResultFields,
   type StatResultOptions,
 } from './types.js'
+export type { OsCallArgs, OsCallReplies, OsFunctionName } from './osCalls.js'

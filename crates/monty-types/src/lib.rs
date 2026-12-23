@@ -14,6 +14,7 @@ mod io;
 mod object;
 mod os;
 mod os_policy;
+mod os_signature;
 mod resource;
 mod results;
 mod run_options;
@@ -43,7 +44,7 @@ pub use crate::{
     },
     os::{
         CreateExclusiveCallArgs, GET_TYPE_HINTS_CALL, GetenvArgs, IMPORT_CALL, IMPORT_STUBS_CALL, IMPORT_STUBS_CALL_ID,
-        MAX_SLEEP_SECONDS, MkdirCallArgs, MontyPath, OpenCallArgs, OsFunctionCall, PathBytesDataArgs,
+        MAX_SLEEP_SECONDS, MkdirCallArgs, MontyPath, OpenCallArgs, OsFunctionCall, OsFunctionKind, PathBytesDataArgs,
         PathStringDataArgs, RenameCallArgs, SleepError, TimeCaller, TypeHintsTarget, UrandomArgs, WriteBytesAtArgs,
         dir_stat, file_stat, sleep_duration, sleep_duration_saturating, stat_result, symlink_stat,
     },
@@ -51,6 +52,7 @@ pub use crate::{
         DateTimeSource, NamedZone, OsPolicy, ProcessTime, RandomSeed, RandomStart, SandboxTimeZone, SleepMode,
         UnknownTimeZone, ZoneConstants, local_wall_clock, unix_seconds,
     },
+    os_signature::OsDelivery,
     resource::{
         BASELINE_MEMORY, DEFAULT_GC_INTERVAL, DEFAULT_MAX_RECURSION_DEPTH, DEFAULT_MAX_SUSPENSIONS, ExecutionClock,
         LARGE_RESULT_THRESHOLD, LIVE_MEMORY, OOM_EXIT_CODE, ResourceError, ResourceLimits, ResourceTracker,

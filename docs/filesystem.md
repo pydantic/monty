@@ -338,9 +338,13 @@ Returning the [`NOT_HANDLED`][pydantic_monty.NOT_HANDLED] sentinel declines the 
 handler at all.
 
 The operations that can arrive are a fixed set: `Path.exists`, `Path.is_file`, `Path.is_dir`, `Path.is_symlink`, `open`,
-`Path.read_text`, `Path.read_bytes`, `Path.write_text`, `Path.write_bytes`, `Path.append_text`, `Path.append_bytes`,
-`Path.mkdir`, `Path.unlink`, `Path.rmdir`, `Path.iterdir`, `Path.scan`, `Path.stat`, `Path.rename`, `Path.resolve`,
-`Path.absolute`, `os.getenv`, `os.environ` and `os.urandom`.
+`Path.create_exclusive`, `Path.read_text`, `Path.read_bytes`, `Path.write_text`, `Path.write_bytes`, `Path.append_text`,
+`Path.append_bytes`, `Path.write_bytes_at`, `Path.mkdir`, `Path.unlink`, `Path.rmdir`, `Path.iterdir`, `Path.scan`,
+`Path.stat`, `Path.rename`, `Path.resolve`, `Path.absolute`, `os.getenv`, `os.environ` and `os.urandom`, plus the clock
+and sleep calls described below.
+[`OsFunction`][pydantic_monty.OsFunction] in Python and `OsFunctionName` in TypeScript name every one.
+`OsFunction` also names `system.sleep` and `system.async_sleep`, which never reach the handler; see
+[waiting](security/architecture.md#waiting).
 
 `Path.scan` answers `os.scandir`, `os.walk`, `Path.walk`, `Path.glob` and `Path.rglob` with one call for a whole subtree.
 Its keyword arguments are `max_depth` (`None` for the whole tree), `follow_symlinks`, and a glob's `pattern` parts,
@@ -433,6 +437,12 @@ Returning a handle answers only `open`; reads and writes are separate callbacks,
 
 For JavaScript `Path.stat` callbacks, return `StatResult.fileStat(size, { mode, mtime })`, `StatResult.dirStat({ mode, mtime })`, `StatResult.symlinkStat({ mode, mtime })`, or `new StatResult({ st_mode, ... })` from `@pydantic/monty`.
 Integer fields accept `number` or `bigint` (such as values from `fs.statSync(path, { bigint: true })`), and `StatResult` supplies the named tuple shape expected by `os.stat()`, `os.path.getsize()`, `os.path.getmtime()`, `os.path.samefile()`, `os.chdir()`, and `file.seek(..., SEEK_END)`.
+
+In TypeScript, `os` also accepts an `OsHandlers` object with one handler per operation in place of a single function.
+Each handler receives that operation's typed `args` and `kwargs` (`OsCallArgs`) and must return its reply type
+(`OsCallReplies`), such as `StatResult` for `Path.stat`, so a mistyped reply fails to compile.
+The sandbox does not check every reply at runtime, so a reply that bypasses the types can reach sandbox code unchanged.
+An operation without a handler is declined as if it returned `NOT_HANDLED`.
 
 Text appends through `OSAccess` preserve the file's storage type: `str` stays `str`, and `bytes` stays `bytes`.
 For bytes-backed files, only the appended text is UTF-8 encoded; existing bytes are not decoded.

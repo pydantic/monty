@@ -44,6 +44,7 @@ pub use exceptions::{
     MontyError, MontyRefusedError, MontyRuntimeError, MontyShutdown, MontySyntaxError, MontyTypingError, PyFrame,
     PySourceRange,
 };
+use monty_types::{OsDelivery, OsFunctionKind};
 pub use mount::PyMountDir;
 pub use pool::{PyAsyncMonty, PyAsyncMontyRemote, PyAsyncMontySession, PyMonty, PyMontySession};
 pub use print_target::{PyCollectStreams, PyCollectString};
@@ -88,6 +89,17 @@ pub(crate) fn get_not_handled(py: Python<'_>) -> PyResult<&Py<PyAny>> {
     static NOT_HANDLED: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 
     NOT_HANDLED.get_or_try_init(py, || Py::new(py, NotHandledSentinel).map(Py::into_any))
+}
+
+/// The names `OsFunction` must list, so a test can check that handwritten type.
+/// Includes the system sleeps, which `feed_start` snapshots surface.
+#[pyfunction]
+#[pyo3(name = "_os_function_names")]
+fn os_function_names() -> Vec<&'static str> {
+    OsFunctionKind::all()
+        .filter(|kind| kind.delivery() != OsDelivery::Binding)
+        .map(OsFunctionKind::name)
+        .collect()
 }
 
 /// Monty - a secure Python sandbox written in Rust.
@@ -170,6 +182,8 @@ mod _monty {
     use super::PyNameLookupSnapshot as NameLookupSnapshot;
     #[pymodule_export]
     use super::PySourceRange as SourceRange;
+    #[pymodule_export]
+    use super::os_function_names;
     #[pymodule_export]
     use super::telemetry::install_telemetry;
     use super::{get_not_handled, get_version, pool::binary_finder};

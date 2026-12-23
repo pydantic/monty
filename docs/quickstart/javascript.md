@@ -389,6 +389,26 @@ The sandbox's working directory is the first mount's virtual path, so `open('new
 `cwd` feed option picks another.
 See [filesystem access](../filesystem.md).
 
+Operations no mount covers go to the `os` option.
+Passing `OsHandlers`, one handler per operation, type-checks each handler's arguments and reply:
+
+```ts
+import { Monty, NOT_HANDLED, StatResult, type OsHandlers } from '@pydantic/monty'
+
+const files = new Map([['/data/report.csv', 'name,total\nada,42\n']])
+const os: OsHandlers = {
+  'Path.read_text': ([path]) => files.get(path) ?? NOT_HANDLED,
+  'Path.stat': ([path]) => StatResult.fileStat(files.get(path)?.length ?? 0),
+}
+
+await using pool = await Monty.create()
+await using session = await pool.checkout()
+console.log(await session.feedRun("import os\nos.path.getsize('/data/report.csv')", { os })) // 18
+```
+
+Returning a plain object from `'Path.stat'` would not compile, because the reply type there is `StatResult`.
+An operation without a handler is declined, so the sandbox raises what it would with no `os` option.
+
 ## Configuring the pool
 
 ```ts
@@ -557,6 +577,7 @@ The package includes declarations with option and method documentation, maintain
 [remote pools](https://github.com/pydantic/monty/blob/main/crates/monty-js/ts/remote.ts),
 [sessions and snapshots](https://github.com/pydantic/monty/blob/main/crates/monty-js/ts/session.ts),
 [host objects](https://github.com/pydantic/monty/blob/main/crates/monty-js/ts/classInstance.ts),
-[OS policies](https://github.com/pydantic/monty/blob/main/crates/monty-js/ts/options.ts) and
+[OS policies](https://github.com/pydantic/monty/blob/main/crates/monty-js/ts/options.ts),
+[OS-call signatures](https://github.com/pydantic/monty/blob/main/crates/monty-js/ts/osCalls.ts) and
 [value markers](https://github.com/pydantic/monty/blob/main/crates/monty-js/ts/types.ts).
 Worker pools, channels and transports are internal; the WASM-specific public functions are `loadModule` and `createWorkerPool`.

@@ -23,6 +23,7 @@ from .os_access import OsFunction
 __all__ = [
     '__version__',
     '_install_telemetry',
+    '_os_function_names',
     'NOT_HANDLED',
     'AsyncMonty',
     'AsyncMontySession',
@@ -64,6 +65,9 @@ __version__: str
 
 # Private native hook behind pydantic_monty.instrument_telemetry.
 def _install_telemetry(tracer: Any | None, meter: Any | None, logger: Any | None) -> None: ...
+
+# Private hook for the test that checks `OsFunction` against the Rust OS calls.
+def _os_function_names() -> list[str]: ...
 
 NOT_HANDLED = object()
 

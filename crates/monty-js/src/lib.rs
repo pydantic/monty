@@ -18,6 +18,7 @@ mod telemetry;
 
 pub use exceptions::{ExceptionInfo, Frame, JsMontyException};
 pub use limits::JsResourceLimits;
+use monty_types::{OsDelivery, OsFunctionKind};
 pub use pool::{NativeCheckoutOptions, NativeMount, NativePool, NativePoolOptions, NativeSession};
 pub use telemetry::{flush_telemetry, install_telemetry, set_telemetry_metrics_enabled};
 
@@ -27,6 +28,17 @@ pub use telemetry::{flush_telemetry, install_telemetry, set_telemetry_metrics_en
 #[must_use]
 pub const fn default_max_checkouts_per_worker() -> u32 {
     monty_pool::DEFAULT_MAX_CHECKOUTS_PER_WORKER
+}
+
+/// The OS calls an `os` handler can receive, so a test can check
+/// `OS_FUNCTION_NAMES` in `ts/osCalls.ts` against them.
+#[napi_derive::napi(js_name = "_osFunctionNames")]
+#[must_use]
+pub fn os_function_names() -> Vec<&'static str> {
+    OsFunctionKind::all()
+        .filter(|kind| kind.delivery() == OsDelivery::OsHandler)
+        .map(OsFunctionKind::name)
+        .collect()
 }
 
 /// Returns the package version used for the OpenTelemetry instrumentation scope.

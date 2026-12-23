@@ -66,6 +66,7 @@ import {
   type ShutdownTurn,
   osCallAcceptsFuture,
 } from './native.js'
+import type { OsCallArgs, OsCallReplies, OsFunctionName } from './osCalls.js'
 import { CollectString, CollectStreams } from './print.js'
 
 /**
@@ -81,8 +82,25 @@ export type ExternalFunction = (...args: never[]) => unknown
 /**
  * Handler for OS calls (e.g. `Path.read_text`, `os.getenv`) that no mount
  * covered. Return a value, a promise, or [`NOT_HANDLED`].
+ *
+ * Its arguments and return are untyped; [`OsHandlers`] checks both per call.
  */
-export type OsCallback = (name: string, args: unknown[], kwargs: Record<string, unknown>) => unknown
+export type OsCallback = (name: OsFunctionName, args: unknown[], kwargs: Record<string, unknown>) => unknown
+
+/**
+ * One handler per OS call, checked against the interpreter's OS-call signatures:
+ * each receives that call's [`OsCallArgs`] and must return its [`OsCallReplies`]
+ * type. A call with no handler is declined, as if it returned [`NOT_HANDLED`].
+ */
+export type OsHandlers = {
+  [K in OsFunctionName]?: (
+    args: OsCallArgs[K]['args'],
+    kwargs: OsCallArgs[K]['kwargs'],
+  ) => OsHandlerResult<OsCallReplies[K]>
+}
+
+/** What an [`OsHandlers`] entry returns: the reply or [`NOT_HANDLED`], possibly as a promise. */
+export type OsHandlerResult<T> = T | typeof NOT_HANDLED | PromiseLike<T | typeof NOT_HANDLED>
 
 /** Receives sandbox `print()` output in batched chunks. */
 export type PrintCallback = (stream: 'stdout' | 'stderr', text: string) => void
@@ -120,8 +138,8 @@ export interface FeedOptions {
    * against it before reaching a mount or the `os` handler.
    */
   cwd?: string
-  /** Handler for OS calls not covered by mounts. */
-  os?: OsCallback
+  /** Handler for OS calls not covered by mounts: one callback, or typed [`OsHandlers`]. */
+  os?: OsCallback | OsHandlers
   /** Skip type checking for this feed even when the session enables it. */
   skipTypeCheck?: boolean
 }
@@ -147,9 +165,9 @@ export interface FeedStartOptions {
   /** Switches the sandbox's working directory before the feed, as in
    *  [`FeedOptions.cwd`]; a dump taken mid-feed carries it. */
   cwd?: string
-  /** Handler for OS calls not covered by mounts. Consulted only by
+  /** Handler for OS calls not covered by mounts, as in [`FeedOptions.os`]. Consulted only by
    *  `resumeAuto()` — `feedStart` always surfaces OS calls as snapshots. */
-  os?: OsCallback
+  os?: OsCallback | OsHandlers
   /** Skip type checking for this feed even when the session enables it. */
   skipTypeCheck?: boolean
 }
@@ -169,7 +187,7 @@ export interface LoadSnapshotOptions {
    */
   externalLookup?: Record<string, unknown>
   /** Handler for OS calls, consulted by `resumeAuto()` as in `feedStart`. */
-  os?: OsCallback
+  os?: OsCallback | OsHandlers
 }
 
 /** What [`MontySession.feedStart`] / `resume` / `loadSnapshot` yield. */
@@ -616,13 +634,17 @@ export class MontySession {
 class TurnAnswerer {
   /** Pending async external calls, by call id. */
   readonly futures = new Map<number, PendingFuture>()
+  /** The feed's `os` option as one callback. */
+  readonly os: OsCallback | undefined
   constructor(
     private readonly native: NativeSession,
     private readonly instances: InstanceStore,
     readonly externalLookup: Record<string, unknown> | undefined,
     readonly modules: HostModules,
-    readonly os: OsCallback | undefined,
-  ) {}
+    os: OsCallback | OsHandlers | undefined,
+  ) {
+    this.os = osCallback(os)
+  }
 
   /** Answers one suspension turn and returns the resume turn it produces. */
   answer(
@@ -1047,7 +1069,8 @@ class TurnAnswerer {
     let returned: unknown
     try {
       const [args, kwargs] = restoreCallArgs(call, this.instances)
-      returned = this.os(call.functionName, args, kwargsToRecord(kwargs))
+      // imports, stubs and type hints were answered above, so this is a handler call
+      returned = this.os(call.functionName as OsFunctionName, args, kwargsToRecord(kwargs))
       if (isThenable(returned)) {
         if (osCallAcceptsFuture(call.functionName)) {
           return await this.answerAwaitedCall(call, returned, onPrint)
@@ -1837,6 +1860,21 @@ function jsErrorParts(err: unknown): { excType: string; message: string } {
 
 /** The OS call an import's candidate file is read with, as `open()`'s handler sees it. */
 const READ_TEXT_CALL = 'Path.read_text'
+
+/**
+ * Adapts the `os` option to the one callback [`TurnAnswerer`] calls: a call
+ * without an [`OsHandlers`] entry is declined with [`NOT_HANDLED`].
+ */
+function osCallback(os: OsCallback | OsHandlers | undefined): OsCallback | undefined {
+  if (os === undefined || typeof os === 'function') {
+    return os
+  }
+  return (name, args, kwargs) => {
+    // a union-keyed entry is not callable as typed, so check it as a plain function
+    const handler: unknown = os[name]
+    return typeof handler === 'function' ? handler.call(os, args, kwargs) : NOT_HANDLED
+  }
+}
 
 /** The most search-path directories an import searches, as `MAX_SEARCH_DIRS` in monty-types. */
 const MAX_SEARCH_DIRS = 32

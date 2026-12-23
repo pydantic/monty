@@ -14,10 +14,11 @@
 //!
 //! Add a variant carrying a struct in `monty-types` (reuse
 //! [`PathStringDataArgs`] etc. if the shape matches, derive `ToArgs` on the
-//! struct, update [`OsFunctionCall::name`] and the other inherent methods),
-//! add a matching typed arm to `monty.proto`'s `OsCall` and `monty-proto`'s
-//! conversions, then wire the new variant into the fs/ dispatcher and any
-//! host backends.
+//! struct, name it with `strum_discriminants` and update the other inherent
+//! methods), describe it in `OsFunctionKind` (`os_signature.rs`), add it to the
+//! bindings' types (`osCalls.ts`, Python's `OsFunction`), add a matching typed arm to
+//! `monty.proto`'s `OsCall` and `monty-proto`'s conversions, then wire the new
+//! variant into the fs/ dispatcher and any host backends.
 
 use std::{mem, sync::Arc};
 
@@ -162,6 +163,9 @@ pub(crate) enum PreConversionEffect {
     },
     /// Rebuild directory entries beneath the caller's original `Path`.
     IterdirPaths { path: String },
+    /// `Path.resolve` / `Path.absolute`: hosts may answer with a `str`, but the
+    /// methods return a `Path`.
+    PathReply { method: PathReplyMethod },
     /// `os.urandom(size)`: the reply must be `bytes` of exactly `size`, so a
     /// handler cannot hand the sandbox more than it asked (and preflighted) for.
     UrandomLength { size: usize },
@@ -219,6 +223,7 @@ impl PreConversionEffect {
             Self::RenamePath { target } | Self::ReplacePath { target } => Ok(MontyObject::path(target)),
             Self::Unlink { .. } => Ok(MontyObject::none()),
             Self::IterdirPaths { path } => iterdir_paths(value, &path, vm.heap.tracker()),
+            Self::PathReply { method } => path_reply(value, method),
             Self::UrandomLength { size } => urandom_reply(value, size),
             Self::Chdir { path, spelled } => {
                 check_chdir_stat(&value, &spelled)?;
@@ -250,6 +255,7 @@ impl PreConversionEffect {
             Self::Unlink { .. } => "Path.unlink",
             Self::Chdir { .. } => "os.chdir",
             Self::IterdirPaths { .. } => "Path.iterdir",
+            Self::PathReply { method } => method.operation_name(),
             Self::UrandomLength { .. } => "os.urandom",
             Self::StatField(field) => field.function(),
             Self::ResolvedPath { .. } | Self::RealpathStrict { .. } => "os.path.realpath",
@@ -257,6 +263,23 @@ impl PreConversionEffect {
             Self::SamefileFirst { .. } | Self::SamefileSecond { .. } => "os.path.samefile",
             Self::ExpandUser { .. } => "os.path.expanduser",
             Self::ExpandVars { .. } => "os.path.expandvars",
+        }
+    }
+}
+
+/// The method a [`PreConversionEffect::PathReply`] completes.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) enum PathReplyMethod {
+    Resolve,
+    Absolute,
+}
+
+impl PathReplyMethod {
+    /// The Python operation, for error messages.
+    fn operation_name(self) -> &'static str {
+        match self {
+            Self::Resolve => "Path.resolve",
+            Self::Absolute => "Path.absolute",
         }
     }
 }
@@ -525,6 +548,15 @@ pub(crate) fn listdir_names(value: MontyObject) -> Result<MontyObject, RunError>
     directory_entries(value, None)
 }
 
+/// Turns a `Path.resolve` / `Path.absolute` reply into a path, refusing anything but a path or `str`.
+fn path_reply(value: MontyObject, method: PathReplyMethod) -> Result<MontyObject, RunError> {
+    match unstable::root_node(&value) {
+        MontyNode::Path(_) => Ok(value),
+        MontyNode::String(path) => Ok(MontyObject::path(path.clone())),
+        _ => Err(invalid_reply(method.operation_name(), "a path", &value)),
+    }
+}
+
 /// Accepts an `os.urandom` reply only as `bytes` of the requested length.
 fn urandom_reply(value: MontyObject, size: usize) -> Result<MontyObject, RunError> {
     match unstable::root_node(&value) {
@@ -661,8 +693,26 @@ pub(crate) fn build_path_os_call(
             });
         }
         StaticStrings::Unlink => return build_path_unlink(path, args, vm),
-        StaticStrings::Resolve => path_only!("resolve", Resolve),
-        StaticStrings::Absolute => path_only!("absolute", Absolute),
+        StaticStrings::Resolve => {
+            args.check_zero_args("resolve", vm.heap)?;
+            return Ok(CallResult::OsCallWithEffect {
+                call: OsFunctionCall::Resolve(path),
+                effect: PreConversionEffect::PathReply {
+                    method: PathReplyMethod::Resolve,
+                }
+                .into(),
+            });
+        }
+        StaticStrings::Absolute => {
+            args.check_zero_args("absolute", vm.heap)?;
+            return Ok(CallResult::OsCallWithEffect {
+                call: OsFunctionCall::Absolute(path),
+                effect: PreConversionEffect::PathReply {
+                    method: PathReplyMethod::Absolute,
+                }
+                .into(),
+            });
+        }
         StaticStrings::Rmdir => path_only!("rmdir", Rmdir),
         StaticStrings::WriteText => {
             OsFunctionCall::WriteText(extract_str_data("write_text", path, args, vm.heap, vm.interns)?)
