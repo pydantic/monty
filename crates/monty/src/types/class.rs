@@ -243,9 +243,10 @@ impl<'h> HeapReadMut<'h, Class> {
                 [name, value].drop_with(vm);
                 Err(ExcType::type_error("type controls __class__ and __bases__"))
             }
-            Some("__mro__") => {
+            Some(attr @ ("__mro__" | "__dict__")) => {
+                let error = ExcType::attribute_error_not_writable(attr, "type");
                 [name, value].drop_with(vm);
-                Err(ExcType::attribute_error_not_writable("__mro__", "type"))
+                Err(error)
             }
             Some("__qualname__") if !value.is_str(vm.heap) => {
                 let class_name = self.get(vm.heap).name.as_str(vm.heap, vm.interns).to_owned();
