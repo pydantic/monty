@@ -7,52 +7,7 @@ Array memory counts towards `max_memory`.
 
 ## Names defined
 
-- Creation: `array`, `asarray`, `arange`, `linspace`, `zeros`, `ones`, `empty`, `full`, `zeros_like`, `ones_like`,
-    `empty_like`, `full_like`, `eye`, `identity`.
-- Elementwise functions: `sqrt`, `exp`, `expm1`, `log`, `log2`, `log10`, `log1p`, `sin`, `cos`, `tan`, `arcsin`, `arccos`,
-    `arctan`, `arctan2`, `sinh`, `cosh`, `tanh`, `deg2rad`, `radians`, `rad2deg`, `degrees`, `floor`, `ceil`, `trunc`,
-    `round`, `around`, `abs`, `absolute`, `sign`, `square`, `minimum`, `maximum`, `clip`, `where`, `isnan`, `isinf`,
-    `isfinite`, `isclose`, `logical_and`, `logical_or`, `logical_not`, `hypot`, `nan_to_num`, `interp`.
-- The operators as functions: `add`, `subtract`, `multiply`, `divide`, `true_divide`, `floor_divide`, `mod`, `remainder`,
-    `power`.
-- Reductions: `sum`, `mean`, `min`, `max`, `amin`, `amax`, `prod`, `std`, `var`, `all`, `any`, `argmax`, `argmin`, `median`,
-    `nansum`, `nanmean`, `nanmin`, `nanmax` and `count_nonzero`, over the whole array, along one `axis` or over a
-    tuple of axes, with `keepdims`; `cumsum`, `cumprod` and `average`, flattened or along one `axis`; `percentile`, `quantile`, `allclose`,
-    `array_equal` and `trace` over the whole array.
-- Products: `dot` and `matmul` for operands with up to two axes, `outer`, `cross`, `convolve`.
-- Statistics: `bincount`, `histogram`, `cov`, `corrcoef`.
-- Joining and reshaping: `concatenate`, `vstack`, `hstack`, `stack`, `column_stack`, `dstack`, `append`, `insert`,
-    `delete`, `split`, `array_split`, `reshape`, `ravel`, `transpose`, `swapaxes`, `squeeze`, `expand_dims`,
-    `atleast_1d`, `atleast_2d`, `broadcast_to`, `copy`.
-- Rearranging: `flip`, `flipud`, `fliplr`, `roll`, `repeat`, `tile`, `pad`, `take`, `diag`, `triu`, `tril`,
-    `fill_diagonal`, `meshgrid`, `diff`.
-- More creation: `logspace`.
-- Sorting and searching: `sort`, `argsort`, `lexsort`, `unique`, `nonzero`, `flatnonzero`, `argwhere`,
-    `searchsorted`, `digitize`, `isin`, `unravel_index`, and `where` with one argument.
-- Linear algebra, in the `numpy.linalg` submodule: `norm`.
-- Inspection: `shape`, `size`, `ndim`.
-- Random numbers, in the `numpy.random` submodule: `seed`, `rand`, `randn`, `randint`, `random`, `random_sample`,
-    `uniform`, `normal`, `standard_normal`, `choice`, `shuffle`, `permutation`, `default_rng`, and the classes
-    `RandomState` and `Generator` (see [random numbers](#random-numbers)).
-- Types: `ndarray`, `dtype`, `float64`, `int64`, `bool_`.
-- Constants: `pi`, `e`, `inf`, `nan`, `newaxis`.
-
-An `ndarray` supports:
-
-- the attributes `shape`, `ndim`, `size`, `dtype`, `itemsize`, `nbytes` and `T`;
-- the methods `sum`, `mean`, `min`, `max`, `prod`, `std`, `var`, `all`, `any`, `argmax`, `argmin`, `cumsum`, `cumprod`, `clip`, `round`,
-    `dot`, `tolist`, `item`, `fill`, `copy`, `astype`, `reshape`, `ravel`, `flatten`, `transpose`, `swapaxes`, `squeeze`, `sort`,
-    `argsort`, `nonzero`, `repeat`, `take`, `searchsorted` and `trace`;
-- `+ - * / // % **`, `& | ^ ~`, unary `-`, `+` and `abs()`, the six comparisons, and `@` between arrays of one or two axes, with
-    broadcasting, between arrays and with Python numbers, lists and tuples;
-- the in-place forms `+= -= *= /= //= %= **= &= |= ^=`;
-- indexing and item assignment with integers, slices, `...` and `None`, with a boolean mask of the array's shape or
-    a 1-D one selecting rows, with an integer array or a list of positions along the first axis, and with 1-D
-    index arrays inside a tuple (`a[rows, columns]`, `a[:, columns]`, `a[mask, 1]`);
-- views: a slice, `a.T`, `transpose`, `swapaxes`, `squeeze`, `expand_dims`, `flip`, `flipud`, `fliplr`, the parts
-    of a `split`, `atleast_1d` or `atleast_2d` of an array, and a `reshape` or `ravel` that needs no copy share
-    the array's elements, as in NumPy;
-- `len()`, iteration, `in`, `repr()`, `str()`, `bool()` of a one-element array, and `float()` / `int()` of a 0-d array.
+[NumPy](../numpy.md) lists the functions, array methods, operators and indexing forms that exist.
 
 Everything else is missing from the namespace, so it fails type checking as well as raising `AttributeError` at runtime.
 That includes `numpy.fft`, `numpy.testing`, the rest of `numpy.linalg` (`solve`, `inv`, `det`, ...), other
@@ -139,6 +94,8 @@ Returned to the host, a generator arrives as its `repr()` string (see [host-valu
     indexing with a `bool` scalar.
     A boolean mask must have the array's full shape or be 1-D over its first axis, and a full-shape
     `a[mask] = values` takes a scalar or a 1-D sequence.
+- **`min` and `max` of an array holding both `0.0` and `-0.0`** return whichever comes first; NumPy's choice
+    depends on its build.
 - **`amin` and `amax` are `min` and `max`**: an argument error names `min()` or `max()`.
     `np.linalg.norm.__module__` is `'numpy'`, where NumPy reports `'numpy.linalg'`.
 - **`dot`, `matmul`, `@` and `ndarray.dot` with an operand of more than two axes** raise `NotImplementedError`.

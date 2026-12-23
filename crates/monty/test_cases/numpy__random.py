@@ -62,7 +62,8 @@ assert np.random.randint(low=1, high=3, size=4).tolist() == [1, 1, 1, 1]
 assert np.random.randint(10, dtype=int) == 9
 assert np.random.randint(10, dtype=np.int64) == 2
 assert np.random.randint(3, size=0).tolist() == []
-assert np.random.randint(3, size=2).dtype == np.int64
+# without a dtype NumPy's legacy randint gives a C long, which is int32 on Windows
+assert np.random.randint(3, size=2, dtype=np.int64).dtype == np.int64
 assert (type(np.random.randint(3)) is int) == True
 try:
     np.random.randint(5, 5)

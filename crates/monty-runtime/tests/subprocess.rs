@@ -1052,6 +1052,16 @@ fn small_memory_limit_leaves_normal_work_alone() {
     child.shutdown();
 }
 
+/// `np.array_equal` compares views where they lie: a copy of either would not fit the limit.
+#[test]
+fn array_equal_of_views_needs_no_copy() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(1024 * 1024));
+    let code = "import numpy as np\na = np.zeros((300, 300))\nint(np.array_equal(a.T, a[::-1].T))";
+    assert_eq!(child.feed_complete(code), MontyObject::int(1));
+    child.shutdown();
+}
+
 /// Building the indent must reject oversized allocations even for an empty document.
 #[test]
 fn json_large_indent_preserves_the_worker() {

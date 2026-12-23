@@ -264,3 +264,17 @@ try:
     assert False, 'expected a broadcast error'
 except ValueError as exc:
     assert str(exc) == 'operands could not be broadcast together with shapes (4,) (3,) '
+
+# === array_equal of views, compared where they lie ===
+ae = np.arange(12).reshape(3, 4)
+assert np.array_equal(ae.T, ae.T.copy()) == True
+assert np.array_equal(ae.T, ae.copy().T) == True
+assert np.array_equal(ae[::-1, ::2], np.array([[8, 10], [4, 6], [0, 2]])) == True
+assert np.array_equal(ae[::2], ae[::-2]) == False
+assert np.array_equal(ae.T, ae.T.astype(float)) == True
+assert np.array_equal(ae[:, 1] > 4, [False, True, True]) == True
+assert np.array_equal(ae[:, 0], [0.0, 4.0, 8.5]) == False
+assert np.array_equal(np.array([1.0, np.nan])[::-1], np.array([np.nan, 1.0])) == False
+assert np.array_equal(np.array(3), np.array(3.0)) == True
+assert np.array_equal(np.zeros((0, 3)).T, np.zeros((3, 0))) == True
+assert np.array_equal(np.array([True, False])[::-1], [0, 1]) == True

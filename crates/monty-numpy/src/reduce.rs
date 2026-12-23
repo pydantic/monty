@@ -306,13 +306,41 @@ pub fn prod(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Scalar> {
 }
 
 /// `np.array_equal`: whether two arrays have the same shape and equal elements.
+#[expect(clippy::float_cmp, reason = "exact equality is part of NumPy's definition")]
 pub fn equal(lhs: ArrayView<'_>, rhs: ArrayView<'_>, budget: Budget<'_>) -> NdResult<bool> {
-    Ok(lhs.shape() == rhs.shape()
-        && match lhs.dtype().promote(rhs.dtype()) {
+    if lhs.shape() != rhs.shape() {
+        return Ok(false);
+    }
+    let contiguous = |view: ArrayView<'_>| view.layout().contiguous_range().is_some();
+    if lhs.dtype() == rhs.dtype() && contiguous(lhs) && contiguous(rhs) {
+        // Both are borrowed as they are stored, and compared as slices.
+        return Ok(match lhs.dtype() {
             DType::Bool => lhs.load::<u8>(budget)? == rhs.load::<u8>(budget)?,
             DType::Int64 => lhs.load::<i64>(budget)? == rhs.load::<i64>(budget)?,
             DType::Float64 => lhs.load::<f64>(budget)? == rhs.load::<f64>(budget)?,
-        })
+        });
+    }
+    // Otherwise element by element where they lie, so that a view is not copied to be compared.
+    budget.checkpoint()?;
+    let float = lhs.dtype().promote(rhs.dtype()) == DType::Float64;
+    let mut equal = true;
+    lhs.layout().for_each_run_with(rhs.layout(), |left, right, len| {
+        let (mut left_at, mut right_at) = (left.0.cast_signed(), right.0.cast_signed());
+        for _ in 0..len {
+            let (a, b) = (
+                lhs.scalar_at(left_at.cast_unsigned()),
+                rhs.scalar_at(right_at.cast_unsigned()),
+            );
+            equal &= if float {
+                a.as_f64() == b.as_f64()
+            } else {
+                a.as_i64() == b.as_i64()
+            };
+            left_at += left.1;
+            right_at += right.1;
+        }
+    });
+    Ok(equal)
 }
 
 /// How many truth values `all` and `any` test before they may stop.

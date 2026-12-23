@@ -138,6 +138,45 @@ impl Layout {
         }
     }
 
+    /// Like [`Self::for_each_run`] for two layouts of one shape at once: `run` gets the start and
+    /// stride of each layout's run, then the length they share.
+    pub(crate) fn for_each_run_with(&self, other: &Self, mut run: impl FnMut((usize, isize), (usize, isize), usize)) {
+        debug_assert_eq!(self.shape, other.shape);
+        if self.size() == 0 {
+            return;
+        }
+        let Some((inner_len, outer_shape)) = self.shape.split_last() else {
+            run((self.offset, 1), (other.offset, 1), 1);
+            return;
+        };
+        let inner = outer_shape.len();
+        let mut index: Dims = smallvec![0; inner];
+        let (mut left, mut right) = (self.offset.cast_signed(), other.offset.cast_signed());
+        loop {
+            let (left_run, right_run) = (
+                (left.cast_unsigned(), self.strides[inner]),
+                (right.cast_unsigned(), other.strides[inner]),
+            );
+            run(left_run, right_run, *inner_len);
+            let mut axis = inner;
+            loop {
+                if axis == 0 {
+                    return;
+                }
+                axis -= 1;
+                index[axis] += 1;
+                left += self.strides[axis];
+                right += other.strides[axis];
+                if index[axis] < outer_shape[axis] {
+                    break;
+                }
+                left -= self.strides[axis] * outer_shape[axis].cast_signed();
+                right -= other.strides[axis] * outer_shape[axis].cast_signed();
+                index[axis] = 0;
+            }
+        }
+    }
+
     /// Calls `visit` with the buffer position of every element, in C order.
     pub(crate) fn for_each_position(&self, mut visit: impl FnMut(usize)) {
         self.for_each_run(|start, stride, len| {
