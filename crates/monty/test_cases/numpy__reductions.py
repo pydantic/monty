@@ -391,3 +391,37 @@ assert str(np.array([1.0, 2.0]).var(ddof=float('nan'))) == 'nan'
 assert str(np.array([1.0, 2.0]).std(ddof=np.nan)) == 'nan'
 assert repr(np.array([[1.0, 2.0], [3.0, 4.0]]).var(axis=0, ddof=np.nan)) == 'array([nan, nan])'
 assert np.zeros((0, 5)).sum() == 0.0
+
+# === median of odd, even and special values ===
+assert np.median(np.array([5.0, 1.0, 3.0])) == 3.0
+assert np.median(np.array([4.0, 1.0, 3.0, 2.0])) == 2.5
+assert np.median(np.array([3.0])) == 3.0
+assert np.median(np.array([1.0, float('inf'), -float('inf'), 2.0])) == 1.5
+assert str(np.median(np.array([1e308, 1e308]))) == 'inf'
+assert np.median(np.arange(12).reshape(3, 4)[:, ::2]) == 5.0
+
+# === any and all past the first block ===
+flags = np.zeros(10000, dtype=bool)
+assert flags.any() == False
+flags[9999] = True
+assert flags.any() == True
+assert flags[::3].any() == True
+assert flags[:9999].any() == False
+assert (~flags).all() == False
+assert (~flags)[:9999].all() == True
+
+# === argmax and argmin keep the first of equal values and the first nan ===
+assert np.argmax(np.array([1.0, 3.0, 3.0])) == 1
+assert np.argmin(np.array([1.0, 3.0, 1.0])) == 0
+assert np.argmax(np.array([1.0, np.nan, 5.0, np.nan])) == 1
+assert np.argmin(np.array([1.0, np.nan, 0.0])) == 1
+assert np.argmax(np.array([2, 9, 9, 1])) == 1
+assert np.argmax(np.array([False, True, True])) == 1
+
+# === array_equal across dtypes ===
+assert np.array_equal(np.arange(3), np.array([0.0, 1.0, 2.0])) == True
+assert np.array_equal(np.array([True, False]), np.array([1, 0])) == True
+assert np.array_equal(np.array([np.nan]), np.array([np.nan])) == False
+assert np.array_equal(np.array([0.0]), np.array([-0.0])) == True
+assert np.array_equal(np.arange(4), np.arange(2)) == False
+assert np.array_equal(np.arange(6).reshape(2, 3).T, np.arange(6).reshape(2, 3).T.copy()) == True

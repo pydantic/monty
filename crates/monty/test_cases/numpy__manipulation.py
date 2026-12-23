@@ -321,3 +321,8 @@ try:
     assert False, 'expected too many axes to fail'
 except ValueError as exc:
     assert str(exc) == "axes don't match array"
+
+# === append flattens arrays with more than one axis ===
+assert np.append(pm, pm.T).tolist() == pm.ravel().tolist() + pm.T.ravel().tolist()
+assert np.append(np.arange(3), 7).tolist() == [0, 1, 2, 7]
+assert np.concatenate([pm, np.arange(2)], axis=None).tolist() == pm.ravel().tolist() + [0, 1]

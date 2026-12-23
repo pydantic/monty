@@ -6,9 +6,8 @@
 use std::f64::consts::{E, PI};
 
 use monty_numpy::{
-    Array, ArrayView, BinaryOp, Budget, CompareOp, DType, Dims, IndexItem, Layout, NdResult, Operand, Reduce, Scalar,
-    UnaryOp, all, arange, binary, compare, concatenate, eye, filled, isclose, linspace, median, nonzero, select, sort,
-    unary, unique,
+    Array, ArrayView, BinaryOp, Budget, DType, Dims, IndexItem, Layout, NdResult, Reduce, Scalar, UnaryOp, all, arange,
+    binary, concatenate, equal, eye, filled, isclose, linspace, median, nonzero, select, sort, unary, unique,
 };
 
 use crate::{
@@ -739,18 +738,19 @@ enum Join {
 /// Joins `arrays` into a new array.
 fn join(arrays: &[ArrayArg<'_>], how: Join, vm: &VM<'_>) -> RunResult<Value> {
     budget!(vm, budget, raise);
-    let flat: Vec<Array> = match how {
-        Join::Flat => arrays
-            .iter()
-            .map(|array| array.view().reshape(Dims::from_slice(&[array.view().size()]), budget))
-            .collect::<NdResult<_>>()
-            .map_err(&raise)?,
-        _ => Vec::new(),
+    // Flattening copies only the arrays with more than one axis.
+    let flatten = |array: &ArrayArg<'_>| {
+        let view = array.view();
+        (matches!(how, Join::Flat) && view.shape().len() != 1)
+            .then(|| view.reshape(Dims::from_slice(&[view.size()]), budget))
+            .transpose()
     };
-    let views: Vec<ArrayView<'_>> = match how {
-        Join::Flat => flat.iter().map(Array::view).collect(),
-        _ => arrays.iter().map(ArrayArg::view).collect(),
-    };
+    let flat: Vec<Option<Array>> = arrays.iter().map(flatten).collect::<NdResult<_>>().map_err(&raise)?;
+    let views: Vec<ArrayView<'_>> = arrays
+        .iter()
+        .zip(&flat)
+        .map(|(array, flat)| flat.as_ref().map_or(array.view(), Array::view))
+        .collect();
     // `vstack` and `hstack` give every array at least two axes or one.
     let least = match how {
         Join::Vertical => 2,
@@ -1003,11 +1003,7 @@ fn call_array_equal(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (a, b) = (ArrayArg::new(a, vm)?, ArrayArg::new(b, vm)?);
     let (a, b) = (a.view(), b.view());
     budget!(vm, budget, raise);
-    let equal = a.shape() == b.shape() && {
-        let equal = compare(CompareOp::Eq, Operand::Array(a), Operand::Array(b), budget).map_err(&raise)?;
-        all(equal.view(), budget).map_err(&raise)?
-    };
-    Ok(Value::Bool(equal))
+    Ok(Value::Bool(equal(a, b, budget).map_err(&raise)?))
 }
 
 /// The arguments of `numpy.isclose(a, b, rtol=1e-05, atol=1e-08, equal_nan=False)` and `numpy.allclose`.

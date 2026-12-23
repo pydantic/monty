@@ -453,7 +453,21 @@ fn choose<T: Elem>(
             y.get(index)
         }
     };
-    Ok(T::into_storage((0..size).map(pick).collect()))
+    // The usual pairings get a loop without a lookup per element.
+    Ok(T::into_storage(match (&condition, &x, &y) {
+        (Side::Many(c), Side::Many(x), Side::One(y)) => c
+            .iter()
+            .zip(x.iter())
+            .map(|(c, x)| if *c != 0 { *x } else { *y })
+            .collect(),
+        (Side::Many(c), Side::One(x), Side::Many(y)) => c
+            .iter()
+            .zip(y.iter())
+            .map(|(c, y)| if *c != 0 { *x } else { *y })
+            .collect(),
+        (Side::Many(c), Side::One(x), Side::One(y)) => c.iter().map(|c| if *c != 0 { *x } else { *y }).collect(),
+        _ => (0..size).map(pick).collect(),
+    }))
 }
 
 /// The operands of one binary operation and the shape they broadcast to.

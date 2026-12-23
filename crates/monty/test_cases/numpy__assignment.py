@@ -377,3 +377,23 @@ except ValueError as exc:
     assert (
         str(exc) == 'shape mismatch: value array of shape (2,1) could not be broadcast to indexing result of shape (2,)'
     )
+
+# === a scalar through an index array is cast to the array's dtype ===
+d = np.arange(5)
+d[[0, -1]] = 2.7
+assert d.tolist() == [2, 1, 2, 3, 2]
+d[np.array([1])] = True
+assert d.tolist() == [2, 1, 2, 3, 2]
+e = np.zeros(3, dtype=bool)
+e[[1]] = 5
+assert e.tolist() == [False, True, False]
+f = v.copy()
+f[::-1][[0, 1]] = 0.0
+assert f.tolist() == [10.0, 20.0, 30.0, 0.0, 0.0]
+f[[1, 1, 0]] = 7
+assert f.tolist() == [7.0, 7.0, 30.0, 0.0, 0.0]
+try:
+    f[[9]] = 1.0
+    assert False, 'expected an index out of bounds to fail'
+except IndexError as exc:
+    assert str(exc) == 'index 9 is out of bounds for axis 0 with size 5'

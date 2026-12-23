@@ -304,14 +304,32 @@ pub fn prod(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Scalar> {
     })
 }
 
+/// `np.array_equal`: whether two arrays have the same shape and equal elements.
+pub fn equal(lhs: ArrayView<'_>, rhs: ArrayView<'_>, budget: Budget<'_>) -> NdResult<bool> {
+    Ok(lhs.shape() == rhs.shape()
+        && match lhs.dtype().promote(rhs.dtype()) {
+            DType::Bool => lhs.load::<u8>(budget)? == rhs.load::<u8>(budget)?,
+            DType::Int64 => lhs.load::<i64>(budget)? == rhs.load::<i64>(budget)?,
+            DType::Float64 => lhs.load::<f64>(budget)? == rhs.load::<f64>(budget)?,
+        })
+}
+
+/// How many truth values `all` and `any` test before they may stop.
+const TRUTHS: usize = 4096;
+
 /// Whether every element is true; true for an empty array.
 pub fn all(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<bool> {
-    Ok(view.load::<u8>(budget)?.iter().all(|truth| *truth != 0))
+    let truths = view.load::<u8>(budget)?;
+    Ok(truths.chunks(TRUTHS).all(|block| block.iter().all(|truth| *truth != 0)))
 }
 
 /// Whether any element is true.
 pub fn any(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<bool> {
-    Ok(view.load::<u8>(budget)?.iter().any(|truth| *truth != 0))
+    let truths = view.load::<u8>(budget)?;
+    // A block is folded whole, which vectorises; the search still stops at the first true one.
+    Ok(truths
+        .chunks(TRUTHS)
+        .any(|block| block.iter().fold(0, |seen, truth| seen | truth) != 0))
 }
 
 /// `np.var` or, with `std`, `np.std`: over the whole array or along `axis`, dividing by `N - ddof`.
@@ -401,12 +419,15 @@ pub fn median(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<f64> {
     Ok(if values.is_empty() || values.iter().any(|value| value.is_nan()) {
         f64::NAN
     } else {
-        values.sort_unstable_by(f64::total_cmp);
-        let middle = values.len() / 2;
-        if values.len() % 2 == 1 {
-            values[middle]
+        // Only the middle is put in place: everything before it is no larger.
+        let (middle, even) = (values.len() / 2, values.len() % 2 == 0);
+        let (below, upper, _) = values.select_nth_unstable_by(middle, f64::total_cmp);
+        if even {
+            // The lower of the two middle values is the largest of those below.
+            let lower = below.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            (lower + *upper) / 2.0
         } else {
-            (values[middle - 1] + values[middle]) / 2.0
+            *upper
         }
     })
 }
@@ -438,18 +459,14 @@ pub fn arg_extremum(view: ArrayView<'_>, axis: Option<usize>, largest: bool, bud
 /// The index of the extremum of each run of `len` values.
 fn arg_rows<T: Elem>(values: &[T], len: usize, largest: bool) -> Vec<i64> {
     let arg = |row: &[T]| {
-        let mut best = 0;
+        let (mut best, mut top) = (0, row[0]);
         for (index, value) in row.iter().enumerate() {
-            if is_nan(&row[best]) {
+            if is_nan(&top) {
                 break;
             }
-            let better = if largest {
-                *value > row[best]
-            } else {
-                *value < row[best]
-            };
+            let better = if largest { *value > top } else { *value < top };
             if better || is_nan(value) {
-                best = index;
+                (best, top) = (index, *value);
             }
         }
         i64::try_from(best).unwrap_or(i64::MAX)

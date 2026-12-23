@@ -261,3 +261,28 @@ except IndexError as exc:
 assert v[np.array(1)] == 20.0
 assert np.shape(v[np.array(1)]) == ()
 assert grid[np.array(1)].tolist() == [4, 5, 6, 7]
+
+# === negative and repeated indices in an index array ===
+assert v[np.array([0, -1, 2, -5])].tolist() == [10.0, 50.0, 30.0, 10.0]
+assert v[::-1][[0, 1]].tolist() == [50.0, 40.0]
+assert v[np.array([[0, 1], [-1, -2]])].tolist() == [[10.0, 20.0], [50.0, 40.0]]
+try:
+    v[np.array([0, -6])]
+    assert False, 'expected a negative index out of bounds to fail'
+except IndexError as exc:
+    assert str(exc) == 'index -6 is out of bounds for axis 0 with size 5'
+
+# === nonzero of one and two axes ===
+assert [axis.tolist() for axis in np.nonzero(v > 25)] == [[2, 3, 4]]
+assert [axis.tolist() for axis in np.nonzero(grid % 3 == 0)] == [[0, 0, 1, 2], [0, 3, 2, 1]]
+assert [axis.tolist() for axis in np.nonzero(np.zeros(3))] == [[]]
+
+# === where with scalars on either side ===
+keep = v > 25
+assert np.where(keep, v, 0.0).tolist() == [0.0, 0.0, 30.0, 40.0, 50.0]
+assert np.where(keep, -1.0, v).tolist() == [10.0, 20.0, -1.0, -1.0, -1.0]
+assert np.where(keep, 1, 0).tolist() == [0, 0, 1, 1, 1]
+assert np.where(keep, v, v * 2).tolist() == [20.0, 40.0, 30.0, 40.0, 50.0]
+assert np.where(keep, np.arange(5), 0.5).tolist() == [0.5, 0.5, 2.0, 3.0, 4.0]
+assert np.where(keep[::2], v[::2], 0.0).tolist() == [0.0, 30.0, 50.0]
+assert np.where(True, v, 0.0).tolist() == [10.0, 20.0, 30.0, 40.0, 50.0]

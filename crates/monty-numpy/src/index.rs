@@ -221,6 +221,15 @@ pub(crate) fn put_at(
             })?;
             Some((view, rows))
         }
+        // One scalar per position needs no sub-array.
+        Operand::Scalar(scalar) if layout.ndim() == 1 => {
+            let (offset, stride) = (layout.offset().cast_signed(), layout.stride(0));
+            let scalar = scalar.cast(storage.dtype());
+            for position in positions {
+                storage.set((offset + position.cast_signed() * stride).cast_unsigned(), scalar);
+            }
+            return Ok(());
+        }
         Operand::Scalar(_) => None,
     };
     for (row, position) in positions.iter().enumerate() {
@@ -256,11 +265,18 @@ fn positions(layout: &Layout, indices: ArrayView<'_>, budget: Budget<'_>) -> NdR
     }
     let indices = indices.load::<i64>(budget)?;
     budget.reserve::<usize>(indices.len())?;
+    // Checked first, so that the conversion is a loop without an exit.
+    if let Some(index) = indices.iter().find(|index| normalize_index(**index, *len).is_none()) {
+        return Err(NdError::index(format!(
+            "index {index} is out of bounds for axis 0 with size {len}"
+        )));
+    }
+    let wrap = i64::try_from(*len).unwrap_or(i64::MAX);
     let position = |index: &i64| {
-        normalize_index(*index, *len)
-            .ok_or_else(|| NdError::index(format!("index {index} is out of bounds for axis 0 with size {len}")))
+        let index = if *index < 0 { *index + wrap } else { *index };
+        usize::try_from(index).unwrap_or(usize::MAX)
     };
-    indices.iter().map(position).collect()
+    Ok(indices.iter().map(position).collect())
 }
 
 /// The rows a 1-D boolean `mask` selects from an array of `shape` with more axes (`a[a[:, 0] > 1]`);
@@ -325,11 +341,17 @@ pub fn nonzero(view: ArrayView<'_>, budget: Budget<'_>) -> NdResult<Vec<Array>> 
     let count = flags.iter().filter(|flag| **flag != 0).count();
     budget.reserve::<i64>(count.saturating_mul(shape.len()))?;
     let mut axes = vec![Vec::with_capacity(count); shape.len()];
-    for (flat, _) in flags.iter().enumerate().filter(|(_, flag)| **flag != 0) {
-        let mut rest = flat;
-        for (indices, dim) in axes.iter_mut().zip(shape).rev() {
-            indices.push(i64::try_from(rest % dim).unwrap_or(i64::MAX));
-            rest /= dim;
+    let set = flags.iter().enumerate().filter(|(_, flag)| **flag != 0);
+    if let [indices] = axes.as_mut_slice() {
+        // One axis needs no division.
+        indices.extend(set.map(|(flat, _)| flat.cast_signed() as i64));
+    } else {
+        for (flat, _) in set {
+            let mut rest = flat;
+            for (indices, dim) in axes.iter_mut().zip(shape).rev() {
+                indices.push(i64::try_from(rest % dim).unwrap_or(i64::MAX));
+                rest /= dim;
+            }
         }
     }
     Ok(axes
