@@ -9,7 +9,7 @@ use crate::{
     asyncio::{Awaiter, Coroutine, ExternalFuture, ExternalFutureState, TaskFuture, TaskFutureState, WaitFuture},
     bytecode::VM,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, PyException, RunError, RunResult, SimpleException},
     heap::{HEAP_ENTRY_SIZE, HeapData, HeapId, HeapObjectRead, HeapReadOutput},
     heap_traits::{DropGuard, DropWithContext},
     py_attrs::PyAttrs,
@@ -248,10 +248,12 @@ fn exception_value_allocation_size(error: &RunError) -> usize {
 /// surface as a `RuntimeError` carrying the internal message.
 fn exception_value(error: &RunError, vm: &mut VM<'_>) -> Value {
     let exception = match error {
-        RunError::Exc(raise) | RunError::UncatchableExc(raise) => raise.exc.clone(),
-        RunError::Internal(message) => SimpleException::new_msg(ExcType::RuntimeError, message),
+        RunError::Exc(raise) | RunError::UncatchableExc(raise) => PyException::from_simple_exception(&raise.exc, vm),
+        RunError::Internal(message) => {
+            PyException::from_simple_exception(&SimpleException::new_msg(ExcType::RuntimeError, message), vm)
+        }
     };
-    ExceptionValue::allocate(exception, vm.heap)
+    Value::allocate(exception, vm.heap)
 }
 
 /// Renders a value with `str()` and extracts the resulting text.

@@ -17,18 +17,27 @@
 pub(crate) mod names;
 
 use ahash::AHashMap;
+use monty_types::ResourceTracker;
 use ruff_python_parser::parse_module;
 
 use crate::{
-    heap::Heap,
-    intern::{Interns, StringId},
+    exception_private::ExceptionArgs,
+    heap::{Heap, HeapData, HeapReadOutput, HeapReader},
+    heap_traits::{ContainsHeap, DropWithContext},
+    intern::{Interns, StaticStrings, StringId},
     modules::dataclasses,
     parse::CodeRange,
+    types::Type,
+    value::Value,
 };
 
 /// The last dump version whose `eval()` positions count from after the source's
 /// leading whitespace, which those builds stripped with `str::trim_start`.
 const LEGACY_EVAL_OFFSETS_VERSION: u16 = 14;
+
+/// The last dump version whose `StopIteration` and `SystemExit` instances lacked
+/// `attrs["value"]` / `attrs["code"]`, deriving them from `args` instead.
+const LEGACY_EXCEPTIONS_VERSION: u16 = 18;
 
 /// Runs every upgrade a dump written at `version` needs over its decoded heap.
 pub(crate) fn upgrade(version: u16, heap: &mut Heap, interns: &mut Interns) {
@@ -38,6 +47,77 @@ pub(crate) fn upgrade(version: u16, heap: &mut Heap, interns: &mut Interns) {
     if version <= LEGACY_EVAL_OFFSETS_VERSION {
         rebase_legacy_eval_offsets(interns);
     }
+    if version <= LEGACY_EXCEPTIONS_VERSION {
+        upgrade_legacy_exceptions(heap, interns);
+    }
+}
+
+/// Populates `attrs["value"]` on legacy `StopIteration` instances and
+/// `attrs["code"]` on legacy `SystemExit` instances from their decoded `args`.
+fn upgrade_legacy_exceptions(heap: &mut Heap, interns: &mut Interns) {
+    let exc_ids = heap.ids_where(|data| matches!(data, HeapData::Exception(_)));
+    if exc_ids.is_empty() {
+        return;
+    }
+    let value_key = interns.intern_static(StaticStrings::Value);
+    let code_key = interns.intern_static(StaticStrings::Code);
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
+        for id in exc_ids {
+            let (attr_key, attr_val) = {
+                let HeapReadOutput::Exception(exc_read) = heap.read(id) else {
+                    unreachable!("filtered to exceptions")
+                };
+                let exc = exc_read.get(heap);
+                let ty = Type::from(exc.exc_type);
+                if ty.is_subclass_of(Type::StopIteration) {
+                    let val = match &exc.args {
+                        ExceptionArgs::Empty => Value::None,
+                        ExceptionArgs::OneStr(s) => Value::from_str(s.clone(), heap.heap()),
+                        ExceptionArgs::OneValue(v) => v.clone_with_heap(heap),
+                        ExceptionArgs::Tuple(tid) => match heap.heap().get(*tid) {
+                            HeapData::Tuple(t) => t.as_slice().first().map_or(Value::None, |v| v.clone_with_heap(heap)),
+                            _ => Value::None,
+                        },
+                    };
+                    (value_key, val)
+                } else if ty.is_subclass_of(Type::SystemExit) {
+                    let code = match &exc.args {
+                        ExceptionArgs::Empty => Value::None,
+                        ExceptionArgs::OneStr(s) => Value::from_str(s.clone(), heap.heap()),
+                        ExceptionArgs::OneValue(v) => v.clone_with_heap(heap),
+                        ExceptionArgs::Tuple(tid) => match heap.heap().get(*tid) {
+                            HeapData::Tuple(t) => match t.as_slice() {
+                                [] => Value::None,
+                                [single] => single.clone_with_heap(heap),
+                                _ => {
+                                    heap.heap().inc_ref(*tid);
+                                    Value::Ref(*tid)
+                                }
+                            },
+                            _ => Value::None,
+                        },
+                    };
+                    (code_key, code)
+                } else {
+                    continue;
+                }
+            };
+            let mut dict = {
+                let HeapReadOutput::Exception(exc_read) = heap.read(id) else {
+                    unreachable!("filtered to exceptions")
+                };
+                exc_read.get_mut(heap).attrs.take().unwrap_or_default()
+            };
+            let replaced = heap
+                .protect_mut(&mut dict)
+                .set_interned_str(attr_key, attr_val, heap, interns);
+            replaced.drop_with(heap);
+            let HeapReadOutput::Exception(exc_read) = heap.read(id) else {
+                unreachable!("filtered to exceptions")
+            };
+            exc_read.get_mut(heap).attrs.replace(dict).drop_with(heap);
+        }
+    });
 }
 
 /// Shifts every position in `eval()` code past the leading whitespace the old

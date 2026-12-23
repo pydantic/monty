@@ -816,17 +816,14 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             tracker.check_time_every(i)?;
             let key = Value::Int(i64::from(u32::from(c)));
             // `None` is a lookup miss, which keeps the character.
+            // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> -- inner value/error consumed in every arm
             let mapped = match table.py_getitem(&key, vm) {
                 Ok(mapped) => Some(mapped),
-                Err(error) => {
-                    if matches!(&error, RunError::Exc(raise) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::LookupError))
-                    {
-                        error.drop_with(vm);
-                        None
-                    } else {
-                        return Err(error);
-                    }
+                Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::LookupError) => {
+                    raise.drop_with(vm);
+                    None
                 }
+                Err(error) => return Err(error),
             };
             defer_drop!(mapped, vm);
             match mapped {
@@ -835,6 +832,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             }
         }
         builder.finish(vm.heap)
+        // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> -- inner value/error consumed in every arm
     }
 
     #[pystaticmethod(Maketrans)]

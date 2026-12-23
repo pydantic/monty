@@ -25,6 +25,7 @@ use crate::{
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, hash_python_bytes},
     heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, HeapReader, heap_read_ref_as_field},
+    heap_traits::DropWithContext,
     identity::Identity,
     intern::{BytesId, StaticStrings},
     modules::ModuleFunctions,
@@ -266,8 +267,10 @@ pub(super) fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<
             let index = match source.py_index_impl_sync(vm) {
                 Ok(Some(index)) => index,
                 Ok(None) => return Ok(None),
-                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
-                Err(e) if e.is_catchable(ExcType::TypeError) => return Ok(None),
+                Err(e) if e.is_catchable(ExcType::TypeError) => {
+                    e.drop_with(vm);
+                    return Ok(None);
+                }
                 Err(e) => return Err(e),
             };
             defer_drop!(index, vm);

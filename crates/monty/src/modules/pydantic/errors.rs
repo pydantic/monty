@@ -29,7 +29,7 @@ use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, PyException, RunError, RunResult, SimpleException},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapObjectRead},
     intern::StaticStrings,
     modules::pydantic::{
@@ -458,7 +458,7 @@ pub(crate) struct PyValidationErrorImpl;
 
 #[monty_macros::pyattrs]
 impl<'heap> PyAttrs<'heap> for PyValidationErrorImpl {
-    type Receiver = HeapObjectRead<'heap, ExceptionValue>;
+    type Receiver = HeapObjectRead<'heap, PyException>;
 
     #[pyclassmethod(FromExceptionData)]
     fn from_data(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
@@ -466,7 +466,7 @@ impl<'heap> PyAttrs<'heap> for PyValidationErrorImpl {
     }
 
     #[pymethod(Errors)]
-    fn errors<'h>(exc: &HeapObjectRead<'h, ExceptionValue>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+    fn errors<'h>(exc: &HeapObjectRead<'h, PyException>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let (data, args) = exc.validation_data("errors", args, vm)?;
         let ErrorsArgs {
             include_url,
@@ -478,7 +478,7 @@ impl<'heap> PyAttrs<'heap> for PyValidationErrorImpl {
     }
 
     #[pymethod(ErrorCount)]
-    fn error_count<'h>(exc: &HeapObjectRead<'h, ExceptionValue>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+    fn error_count<'h>(exc: &HeapObjectRead<'h, PyException>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let (data, args) = exc.validation_data("error_count", args, vm)?;
         args.check_zero_args("ValidationError.error_count", vm.heap)?;
         let count = i64::try_from(data.line_errors.len()).unwrap_or(i64::MAX);
@@ -486,7 +486,7 @@ impl<'heap> PyAttrs<'heap> for PyValidationErrorImpl {
     }
 
     #[pymethod(Json)]
-    fn json<'h>(exc: &HeapObjectRead<'h, ExceptionValue>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+    fn json<'h>(exc: &HeapObjectRead<'h, PyException>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let (data, args) = exc.validation_data("json", args, vm)?;
         let JsonArgs {
             indent,
@@ -727,8 +727,9 @@ fn from_exception_data(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult
     };
     let (lines, vm) = lines.into_parts();
     let exc = build(&title, input_type, lines, hide_input, vm)?;
-    Ok(CallResult::Value(Value::Ref(
-        vm.heap.allocate(HeapData::Exception(exc.into())),
+    Ok(CallResult::Value(Value::allocate(
+        PyException::from_simple_exception(&exc, vm),
+        vm.heap,
     )))
 }
 

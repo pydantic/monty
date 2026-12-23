@@ -79,6 +79,7 @@ pub fn builtin_hasattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult
             value.drop_with(vm);
             true
         }
+
         Ok(CallResult::AttrLookup {
             name,
             class_name,
