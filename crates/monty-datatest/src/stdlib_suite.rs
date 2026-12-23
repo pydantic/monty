@@ -16,8 +16,8 @@ use monty_pool::{
 };
 use monty_type_checking::{SourceFile, TypeCheckContext, TypeChecker, resolve_import_files};
 use monty_types::{
-    ExtFunctionResult, IMPORT_CALL, ImportArgs, ModuleFile, ModuleRead, ModuleStub, MontyObject, PrintStream,
-    SOURCE_SCAN_THRESHOLD, TypeCheckingConfig, find_module_type_file,
+    IMPORT_CALL, ImportArgs, ModuleFile, ModuleRead, ModuleStub, MontyObject, PrintStream, SOURCE_SCAN_THRESHOLD,
+    TypeCheckingConfig, find_module_type_file,
 };
 use pyo3::prelude::*;
 use serde::Deserialize;
@@ -27,8 +27,8 @@ use tokio::{
 };
 
 use crate::{
-    CPYTHON_TEST_LOCK, CpythonWatchdog, TEST_TIMEOUT, default_test_limits, dispatch_os_call,
-    ensure_python_modules_imported, format_cpython_exception, import_script, reset_mutable_vfs,
+    CPYTHON_TEST_LOCK, CpythonWatchdog, TEST_TIMEOUT, default_test_limits, ensure_python_modules_imported,
+    format_cpython_exception, import_script,
 };
 
 pub(crate) const STDLIB_TESTS_DIR: &str =
@@ -167,7 +167,6 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
 }
 
 async fn run_capped_suite(suite: &Suite, snippets: Vec<(Option<String>, String)>) -> Result<(), Box<dyn Error>> {
-    reset_mutable_vfs();
     let binary = match env::var_os("MONTY_TEST_BIN") {
         Some(path) => PathBuf::from(path),
         None => env::current_exe()?.with_file_name(format!("monty{}", env::consts::EXE_SUFFIX)),
@@ -236,23 +235,10 @@ async fn run_snippet(session: &mut Checkout, code: &str, mount: MountSpec) -> Re
                     .resume(ResumeValue::Return(MontyObject::none()), &mut on_print)
                     .await?
             }
-            TurnEvent::OsCall { .. } => {
-                if let Some(event) = session.resume_from_mounts(&mut on_print).await? {
-                    event
-                } else {
-                    let call = session
-                        .pending_os_call()
-                        .ok_or_else(|| PoolError::Protocol("missing OS call after a mount miss".into()))?;
-                    let answer = match dispatch_os_call(call) {
-                        ExtFunctionResult::Return(value) => ResumeValue::Return(value),
-                        ExtFunctionResult::Error(error) => ResumeValue::Error(error),
-                        ExtFunctionResult::Future(_) => ResumeValue::Future,
-                        ExtFunctionResult::NotFound(_) => ResumeValue::NotFound,
-                        ExtFunctionResult::ModuleFile(file) => ResumeValue::ModuleFile(file),
-                    };
-                    session.resume(answer, &mut on_print).await?
-                }
-            }
+            TurnEvent::OsCall { .. } => match session.resume_from_mounts(&mut on_print).await? {
+                Some(event) => event,
+                None => session.resume(ResumeValue::NotHandled, &mut on_print).await?,
+            },
             TurnEvent::NameLookup { .. } => session.resume_name_lookup(None, &mut on_print).await?,
             other => {
                 return Err(PoolError::Protocol(

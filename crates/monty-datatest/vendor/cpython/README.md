@@ -22,6 +22,7 @@ CPython discovers and runs the suite with its own `unittest` and resolves `test.
 Monty uses that discovery to select methods, then imports the suite and the patched [`unittest` package](patches/0003-unittest-package.patch) from a read-only mount of `work/generated/Lib`.
 Monty runs the methods in ordinary workers with a 256 MiB memory limit per session.
 The cap matches wheel training; the CPython reference run does not use it.
+Calls outside the test mount use the worker's default OS behavior, not the mock OS used by Monty's own fixture tests.
 The patched [`test.support` package](patches/0016-test-support.patch) loads portable helpers such as `NEVER_EQ` on
 both interpreters, but does not initialize CPython-only helpers on Monty.
 Neither package is bundled with the runtime.
