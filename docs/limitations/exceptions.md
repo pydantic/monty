@@ -68,8 +68,11 @@ Divergences from CPython for custom exception subclasses:
     wire protocol (`monty-proto` / `pydantic_monty` / `@pydantic/monty` / `monty-pool`).
 - **Unsupported dunder protocols**: Custom exception instances support `__init__`, `__new__`, `__str__`, `__repr__`,
     `__eq__`/`__ne__` (and comparison dunders), `__hash__`, `__copy__`/`__deepcopy__`, and descriptor
-    `__get__`/`__set__`/`__delete__`. Other class dunders (`__bool__`, `__len__`, `__call__`, `__getitem__`, `__iter__`,
-    arithmetic, `__enter__`/`__exit__`) are not dispatched on exception instances.
+    `__get__`/`__set__`/`__delete__`. Other class dunders (`__bool__`, `__len__`, `__call__`, `__getitem__`,
+    `__contains__`, `__iter__`, `__int__`, arithmetic, `__enter__`/`__exit__`) are not dispatched on exception
+    instances.
+- **Unhandled `KeyError` quoting**: Unhandled `KeyError` (and custom subclasses) tracebacks omit string quotes around
+    the message (`KeyError: missing` instead of `KeyError: 'missing'`).
 - **`asyncio.create_task` exception flattening**: When a spawned `asyncio` task fails with an unhandled custom
     exception, awaiting the task re-raises the nearest built-in exception type without the custom class or custom
     attributes.

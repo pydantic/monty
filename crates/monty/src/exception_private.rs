@@ -3306,7 +3306,7 @@ impl<'de> serde::Deserialize<'de> for SimpleException {
         });
         Ok(Self {
             exc_type: raw.exc_type,
-            arg: raw.arg.map(std::borrow::Cow::into_owned),
+            arg: raw.arg.map(Cow::into_owned),
             data: raw.data.into_owned(),
             names,
         })

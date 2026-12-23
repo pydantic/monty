@@ -152,18 +152,12 @@ impl VM<'_> {
                     }
                     OwnedTypeRef::Native(_) => (None, false),
                 };
-                (
-                    e.exc_type,
-                    e.args.clone_with_heap(self.heap),
-                    e.data.clone(),
-                    name,
-                    has_custom_str,
-                )
+                let args = (!has_custom_str).then(|| e.args.clone_with_heap(self.heap));
+                (e.exc_type, args, e.data.clone(), name, has_custom_str)
             }
             _ => return Ok(None),
         };
         if has_custom_str {
-            args.drop_with(self);
             let arg = format_custom_exc_str(id, self)?;
             return Ok(Some(
                 SimpleException::new(exc_type, arg)
@@ -171,6 +165,7 @@ impl VM<'_> {
                     .with_custom_type_name(custom_type_name),
             ));
         }
+        let args = args.expect("args cloned when no custom __str__");
         let simple = PyException::to_simple_exception_from_parts(exc_type, args, data, self)?;
         Ok(Some(simple.with_custom_type_name(custom_type_name)))
     }
