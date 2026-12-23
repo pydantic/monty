@@ -405,9 +405,36 @@ fn format_mismatch(input: &str, format: &str) -> RunError {
     ))
 }
 
+/// Rejects incomplete or conflicting ISO week directives in CPython's order.
+fn check_iso_week(parsed: &BrokenDownTime) -> RunResult<()> {
+    let has_week = parsed.iso_week().is_some();
+    let has_weekday = parsed.weekday().is_some();
+    let message = if parsed.iso_week_year().is_some() {
+        if parsed.day_of_year().is_some() {
+            "Day of the year directive '%j' is not compatible with ISO year directive '%G'. Use '%Y' instead."
+        } else if !has_week || !has_weekday {
+            "ISO year directive '%G' must be used with the ISO week directive '%V' and a weekday directive \
+             ('%A', '%a', '%w', or '%u')."
+        } else {
+            return Ok(());
+        }
+    } else if !has_week {
+        return Ok(());
+    } else if parsed.year().is_none() || !has_weekday {
+        "ISO week directive '%V' must be used with the ISO year directive '%G' and a weekday directive \
+         ('%A', '%a', '%w', or '%u')."
+    } else {
+        "ISO week directive '%V' is incompatible with the year directive '%Y'. Use the ISO year '%G' instead."
+    };
+    Err(ExcType::value_error(message))
+}
+
 /// Supplies missing date fields without masking ordinal or week dates.
 /// As in CPython, `%j` wins over month and day and counts on past the year's end.
 fn parsed_date(mut parsed: BrokenDownTime) -> Option<RunResult<CivilDate>> {
+    if let Err(err) = check_iso_week(&parsed) {
+        return Some(Err(err));
+    }
     let year = parsed.year().unwrap_or(1900);
     let has_week_date = parsed.iso_week_year().is_some()
         || (parsed.weekday().is_some()
