@@ -103,6 +103,45 @@ pub(crate) type SharedPool = Arc<Mutex<Option<Arc<Pool>>>>;
 /// of that turn's awaits, which serializes turns on the session.
 pub(crate) type SharedCheckout = Arc<AsyncMutex<Option<Checkout>>>;
 
+/// Each entry gets a fresh slot. Snapshots and queued turns keep the slot
+/// they started with, which stays empty once the session exits.
+#[derive(Default)]
+struct SessionCheckout(Mutex<Option<SharedCheckout>>);
+
+impl SessionCheckout {
+    /// Publish the locked slot before waiting for a worker so concurrent
+    /// entries cannot both acquire one. Cancellation leaves the slot empty.
+    async fn enter(&self, pool: &Pool, config: &ReplConfig, options: CheckoutOptions) -> PyResult<()> {
+        let slot = SharedCheckout::default();
+        let mut guard = slot.lock().await;
+        {
+            let mut current = lock(&self.0);
+            if let Some(previous) = current.as_ref()
+                && !previous.try_lock().is_ok_and(|checkout| checkout.is_none())
+            {
+                return Err(PyRuntimeError::new_err("session is already entered"));
+            }
+            *current = Some(Arc::clone(&slot));
+        }
+        let checkout = pool
+            .checkout_with(config, options)
+            .await
+            .map_err(|e| Python::attach(|py| pool_err_to_py(py, e)))?;
+        *guard = Some(checkout);
+        Ok(())
+    }
+
+    /// Calls outside a session see an empty slot and report `PoolError::Finished`.
+    fn current(&self) -> SharedCheckout {
+        lock(&self.0).clone().unwrap_or_default()
+    }
+
+    /// A running turn can need the GIL for a print callback, so never wait for it here.
+    fn worker_pid(&self) -> Option<u32> {
+        self.current().try_lock().ok()?.as_ref().and_then(Checkout::pid)
+    }
+}
+
 /// The boxed turn future a [`turn_fn`] closure returns: one protocol turn
 /// borrowing the locked checkout and the per-turn print callback.
 pub(crate) type TurnFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, PoolError>> + Send + 'a>>;
@@ -249,7 +288,7 @@ impl PyMonty {
             )?,
             instances: InstanceStore::new(py),
             modules: external_modules.map(|m| HostModules::capture(py, m)).transpose()?,
-            checkout: Arc::new(AsyncMutex::new(None)),
+            checkout: SessionCheckout::default(),
             used: AtomicBool::new(false),
         })
     }
@@ -264,7 +303,7 @@ pub struct PyMontySession {
     instances: InstanceStore,
     /// `external_modules=`: the modules every feed of the session may import.
     modules: Option<HostModules>,
-    checkout: SharedCheckout,
+    checkout: SessionCheckout,
     /// Set once the session has been fed or restored. `load_session` /
     /// `load_snapshot` are valid only while this is unset (a fresh, undriven
     /// session).
@@ -275,23 +314,11 @@ pub struct PyMontySession {
 impl PyMontySession {
     /// Checks a worker out of the pool (spawning one if needed) and creates
     /// the REPL session in it.
-    ///
-    /// The checkout slot is locked with the GIL released: a turn in flight on
-    /// another thread holds that lock and may block on the GIL for print
-    /// callbacks, so locking it while attached can deadlock.
     fn __enter__(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<Self>> {
         let this = slf.get();
         let pool = active_pool(&this.pool)?;
-        let repl_config = this.repl_config.clone();
-        let slot = Arc::clone(&this.checkout);
         let options = CheckoutOptions::default().with_telemetry(capture_telemetry_context(py));
-        py.detach(move || {
-            block_on_sync(async move {
-                *slot.lock().await = Some(pool.checkout_with(&repl_config, options).await?);
-                Ok(())
-            })
-        })?
-        .map_err(|e: PoolError| pool_err_to_py(py, e))?;
+        py.detach(|| block_on_sync(this.checkout.enter(&pool, &this.repl_config, options)))??;
         Ok(slf)
     }
 
@@ -300,7 +327,7 @@ impl PyMontySession {
     /// released, like [`__enter__`](Self::__enter__).
     #[pyo3(signature = (*_args))]
     fn __exit__(&self, py: Python<'_>, _args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let slot = Arc::clone(&self.checkout);
+        let slot = self.checkout.current();
         py.detach(move || block_on_sync(finish_checkout(&slot)))
     }
 
@@ -327,7 +354,7 @@ impl PyMontySession {
         self.used.store(true, Ordering::Relaxed);
         let args = FeedArgs::extract(
             py,
-            &self.checkout,
+            self.checkout.current(),
             &self.instances,
             code,
             inputs,
@@ -374,7 +401,7 @@ impl PyMontySession {
         self.used.store(true, Ordering::Relaxed);
         let args = FeedArgs::extract(
             py,
-            &self.checkout,
+            self.checkout.current(),
             &self.instances,
             code,
             inputs,
@@ -400,8 +427,9 @@ impl PyMontySession {
     /// snapshot.
     fn load_session(&self, py: Python<'_>, state: Vec<u8>) -> PyResult<()> {
         // an idle session has no snapshot, so the restored script name is unused
-        if self.restore_turn(py, state, Vec::new())?.0.is_some() {
-            discard_checkout_sync(py, &self.checkout);
+        let checkout = self.checkout.current();
+        if self.restore_turn(py, &checkout, state, Vec::new())?.0.is_some() {
+            discard_checkout_sync(py, &checkout);
             return Err(PyRuntimeError::new_err(
                 "this dump is a suspended snapshot — use load_snapshot() to resume it",
             ));
@@ -444,15 +472,16 @@ impl PyMontySession {
         let print_target = PrintTarget::from_py(print_callback)?;
         let names = HostNames::capture(py, external_lookup, self.modules.as_ref());
         let trace_context = capture_otel_context(py);
-        let (event, script_name) = self.restore_turn(py, state, mounts)?;
+        let checkout = self.checkout.current();
+        let (event, script_name) = self.restore_turn(py, &checkout, state, mounts)?;
         let Some(event) = event else {
-            discard_checkout_sync(py, &self.checkout);
+            discard_checkout_sync(py, &checkout);
             return Err(PyRuntimeError::new_err(
                 "this dump is an idle session — use load_session() to restore it",
             ));
         };
         let ctx = DriveContext::new(
-            Arc::clone(&self.checkout),
+            checkout,
             self.instances.clone_ref(py),
             print_target,
             // the dump's own script name, falling back to the session config
@@ -468,7 +497,8 @@ impl PyMontySession {
     /// Serializes the worker's session state (idle or suspended) into opaque
     /// bytes via monty's existing dump format. The session stays usable.
     fn dump<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        let dump = dump_checkout(&self.checkout, capture_turn_options(py));
+        let checkout = self.checkout.current();
+        let dump = dump_checkout(&checkout, capture_turn_options(py));
         let state = py.detach(|| block_on_sync(dump))?.map_err(|e| pool_err_to_py(py, e))?;
         Ok(PyBytes::new(py, &state))
     }
@@ -483,19 +513,16 @@ impl PyMontySession {
     /// thread with the GIL released, bounded by the pool's `request_timeout`.
     fn install_dependencies(&self, py: Python<'_>, requirements: Vec<String>) -> PyResult<()> {
         self.used.store(true, Ordering::Relaxed);
-        py.detach(|| block_on_sync(install_deps_checkout(&self.checkout, requirements)))?
+        let checkout = self.checkout.current();
+        py.detach(|| block_on_sync(install_deps_checkout(&checkout, requirements)))?
             .map_err(|e| pool_err_to_py(py, e))
     }
 
     /// OS process id of this session's worker, or `None` when no worker is
     /// attached or a turn is in flight (diagnostics/tests).
-    ///
-    /// Must not block on the checkout lock: this getter runs with the GIL
-    /// held, and the task driving a turn holds the lock while needing the
-    /// GIL for print callbacks — blocking here can deadlock.
     #[getter]
     fn worker_pid(&self) -> Option<u32> {
-        self.checkout.try_lock().ok()?.as_ref().and_then(Checkout::pid)
+        self.checkout.worker_pid()
     }
 }
 
@@ -510,6 +537,7 @@ impl PyMontySession {
     fn restore_turn(
         &self,
         py: Python<'_>,
+        checkout: &SharedCheckout,
         state: Vec<u8>,
         mounts: Vec<MountSpec>,
     ) -> PyResult<(Option<TurnEvent>, Option<String>)> {
@@ -517,9 +545,8 @@ impl PyMontySession {
             // non-destructive: an already-running session keeps its worker
             return Err(session_used_err());
         }
-        let checkout = Arc::clone(&self.checkout);
         let turn = capture_turn_options(py);
-        let result = py.detach(|| block_on_sync(restore_turn(&checkout, state, mounts, turn)))?;
+        let result = py.detach(|| block_on_sync(restore_turn(checkout, state, mounts, turn)))?;
         result.map_err(|e| pool_err_to_py(py, e))
     }
 }
@@ -666,7 +693,7 @@ impl PyAsyncMonty {
             )?,
             instances: InstanceStore::new(py),
             modules: external_modules.map(|m| HostModules::capture(py, m)).transpose()?,
-            checkout: Arc::new(AsyncMutex::new(None)),
+            checkout: SessionCheckout::default(),
             metadata: None,
             used: AtomicBool::new(false),
             drive_abandoned: Arc::new(AtomicBool::new(false)),
@@ -886,7 +913,7 @@ impl PyAsyncMontyRemote {
             )?,
             instances: InstanceStore::new(py),
             modules: external_modules.map(|m| HostModules::capture(py, m)).transpose()?,
-            checkout: Arc::new(AsyncMutex::new(None)),
+            checkout: SessionCheckout::default(),
             metadata: self.metadata.as_ref().map(|cb| cb.clone_ref(py)),
             used: AtomicBool::new(false),
             drive_abandoned: Arc::new(AtomicBool::new(false)),
@@ -905,7 +932,7 @@ pub struct PyAsyncMontySession {
     instances: InstanceStore,
     /// `external_modules=`: the modules every feed of the session may import.
     modules: Option<HostModules>,
-    checkout: SharedCheckout,
+    checkout: SessionCheckout,
     /// A remote pool's `metadata` callback, called by `__aenter__`;
     /// `None` for subprocess pools, which make no request.
     metadata: Option<Py<PyAny>>,
@@ -934,8 +961,6 @@ impl PyAsyncMontySession {
     fn __aenter__(slf: Py<Self>, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
         let this = slf.get();
         let pool = active_pool(&this.pool)?;
-        let repl_config = this.repl_config.clone();
-        let slot = Arc::clone(&this.checkout);
         let metadata = this
             .metadata
             .as_ref()
@@ -946,12 +971,9 @@ impl PyAsyncMontySession {
             .with_telemetry(capture_telemetry_context(py))
             .with_metadata(metadata);
         future_into_py(py, async move {
-            let checkout = pool
-                .checkout_with(&repl_config, options)
-                .await
-                .map_err(|e| Python::attach(|py| pool_err_to_py(py, e)))?;
-            *slot.lock().await = Some(checkout);
-            slf.get().entered.store(true, Ordering::Relaxed);
+            let this = slf.get();
+            this.checkout.enter(&pool, &this.repl_config, options).await?;
+            this.entered.store(true, Ordering::Relaxed);
             Ok(slf)
         })
     }
@@ -962,7 +984,7 @@ impl PyAsyncMontySession {
     /// discards the worker instead of returning it.
     #[pyo3(signature = (*_args))]
     fn __aexit__<'py>(&self, py: Python<'py>, _args: &Bound<'_, PyTuple>) -> PyResult<Bound<'py, PyAny>> {
-        let slot = Arc::clone(&self.checkout);
+        let slot = self.checkout.current();
         let session_id = Arc::clone(&self.session_id);
         future_into_py(py, async move {
             // the getter reads the cache once the checkout is gone: keep the ID
@@ -995,7 +1017,7 @@ impl PyAsyncMontySession {
         self.used.store(true, Ordering::Relaxed);
         let args = FeedArgs::extract(
             py,
-            &self.checkout,
+            self.checkout.current(),
             &self.instances,
             code,
             inputs,
@@ -1032,7 +1054,7 @@ impl PyAsyncMontySession {
         self.used.store(true, Ordering::Relaxed);
         let args = FeedArgs::extract(
             py,
-            &self.checkout,
+            self.checkout.current(),
             &self.instances,
             code,
             inputs,
@@ -1056,7 +1078,7 @@ impl PyAsyncMontySession {
         if self.used.swap(true, Ordering::Relaxed) {
             return Err(session_used_err());
         }
-        let checkout = Arc::clone(&self.checkout);
+        let checkout = self.checkout.current();
         let session_id = Arc::clone(&self.session_id);
         let turn = capture_turn_options(py);
         future_into_py(py, async move {
@@ -1099,7 +1121,7 @@ impl PyAsyncMontySession {
         if self.used.swap(true, Ordering::Relaxed) {
             return Err(session_used_err());
         }
-        let checkout = Arc::clone(&self.checkout);
+        let checkout = self.checkout.current();
         let instances = self.instances.clone_ref(py);
         let config_script_name = self.repl_config.script_name.clone();
         let trace_context = capture_otel_context(py);
@@ -1128,7 +1150,7 @@ impl PyAsyncMontySession {
     /// Serializes the worker's session state (idle or suspended) into opaque
     /// bytes via monty's existing dump format. The session stays usable.
     fn dump<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let checkout = Arc::clone(&self.checkout);
+        let checkout = self.checkout.current();
         let turn = capture_turn_options(py);
         future_into_py(py, async move {
             let state = dump_checkout(&checkout, turn)
@@ -1144,7 +1166,7 @@ impl PyAsyncMontySession {
     /// install failure; the session stays usable.
     fn install_dependencies<'py>(&self, py: Python<'py>, requirements: Vec<String>) -> PyResult<Bound<'py, PyAny>> {
         self.used.store(true, Ordering::Relaxed);
-        let checkout = Arc::clone(&self.checkout);
+        let checkout = self.checkout.current();
         future_into_py(py, async move {
             install_deps_checkout(&checkout, requirements)
                 .await
@@ -1156,11 +1178,10 @@ impl PyAsyncMontySession {
     }
 
     /// OS process id of this session's worker, or `None` when no worker is
-    /// attached or a turn is in flight (diagnostics/tests). Non-blocking for
-    /// the same reason as the sync getter.
+    /// attached or a turn is in flight (diagnostics/tests).
     #[getter]
     fn worker_pid(&self) -> Option<u32> {
-        self.checkout.try_lock().ok()?.as_ref().and_then(Checkout::pid)
+        self.checkout.worker_pid()
     }
 
     /// Resolves to the opaque ID a storing `monty-server` minted for this
@@ -1172,7 +1193,7 @@ impl PyAsyncMontySession {
                 "get_session_id() needs an entered session: use `async with pool.checkout() as session`",
             ));
         }
-        let checkout = Arc::clone(&self.checkout);
+        let checkout = self.checkout.current();
         let cache = Arc::clone(&self.session_id);
         future_into_py(py, async move {
             if let Some(checkout) = checkout.lock().await.as_mut() {
@@ -1203,7 +1224,7 @@ impl PyAsyncMontySession {
             1,
         )?;
         let mut cache = lock(&self.session_id);
-        if let Ok(checkout) = self.checkout.try_lock()
+        if let Ok(checkout) = self.checkout.current().try_lock()
             && let Some(checkout) = checkout.as_ref()
         {
             *cache = checkout.session_id().map(<[u8]>::to_vec);
@@ -1596,7 +1617,7 @@ impl FeedArgs {
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn extract(
         py: Python<'_>,
-        checkout: &SharedCheckout,
+        checkout: SharedCheckout,
         instances: &InstanceStore,
         code: &Bound<'_, PyString>,
         inputs: Option<&Bound<'_, PyDict>>,
@@ -1616,7 +1637,7 @@ impl FeedArgs {
             skip_type_check,
             os,
             print_target: PrintTarget::from_py(print_callback)?,
-            checkout: Arc::clone(checkout),
+            checkout,
             instances: instances.clone_ref(py),
         })
     }
@@ -2579,9 +2600,7 @@ pub(crate) fn duration_from_secs(name: &str, secs: f64) -> PyResult<Duration> {
     Duration::try_from_secs_f64(secs).map_err(|err| PyValueError::new_err(format!("invalid {name}: {err}")))
 }
 
-/// Locks the shared *pool* slot, ignoring poisoning (a panic elsewhere must
-/// not wedge the pool). Only ever held to clone/take the `Arc<Pool>` — the
-/// per-session checkout slot is a tokio mutex locked with `.lock().await`.
+/// Locks a short-lived shared slot, ignoring poisoning. Never hold it across an await.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

@@ -36,7 +36,8 @@ the reply. The first request's duration backstop also covers a freshly spawned w
 the process is spawned before the checkout, but it may still be loading when the request goes out.
 
 Use `Checkout::abort_feed` at any suspension to end the snippet and keep the session.
-Changes made before the suspension remain visible to later feeds.
+Changes made before the suspension persist at runtime.
+The type checker omits the aborted snippet from later checks.
 Aborting skips sandbox exception handlers and cleanup blocks.
 Host work already started can still finish.
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -167,6 +168,22 @@ def test_abort_and_resume_are_mutually_exclusive(session: MontySession):
     with pytest.raises(RuntimeError) as exc_info:
         second.abort()
     assert str(exc_info.value) == snapshot('snapshot has already been resumed')
+
+
+def test_snapshot_cannot_abort_a_new_checkout(pool: Monty):
+    session = pool.checkout()
+    with session:
+        stale = session.feed_start('old()')
+        assert isinstance(stale, FunctionSnapshot)
+    with session:
+        current = session.feed_start('current()')
+        assert isinstance(current, FunctionSnapshot)
+        with pytest.raises(RuntimeError) as exc_info:
+            stale.abort()
+        assert str(exc_info.value) == snapshot('this checkout has already been finished')
+        done = current.resume({'return_value': 42})
+        assert isinstance(done, MontyComplete)
+        assert done.output == snapshot(42)
 
 
 def test_double_resume_raises(session: MontySession):
@@ -612,6 +629,42 @@ async def test_async_abort_restored_snapshot(expression: str):
         async with pool.checkout() as session:
             await session.load_session(saved)
             assert await session.feed_run('x + 1') == snapshot(42)
+
+
+async def test_async_snapshot_cannot_abort_a_new_checkout():
+    async with AsyncMonty() as pool:
+        session = pool.checkout()
+        async with session:
+            stale = await session.feed_start('old()')
+            assert isinstance(stale, AsyncFunctionSnapshot)
+            abort = stale.abort()
+        async with session:
+            current = await session.feed_start('current()')
+            assert isinstance(current, AsyncFunctionSnapshot)
+            with pytest.raises(RuntimeError) as exc_info:
+                await abort
+            assert str(exc_info.value) == snapshot('this checkout has already been finished')
+            done = await current.resume({'return_value': 42})
+            assert isinstance(done, MontyComplete)
+            assert done.output == snapshot(42)
+
+
+async def test_snapshot_dump_does_not_wait_for_async_abort():
+    async with AsyncMonty() as pool, pool.checkout() as session:
+        snap = await session.feed_start('x = 41\nx = f()')
+        assert isinstance(snap, AsyncFunctionSnapshot)
+        abort = asyncio.create_task(snap.abort())
+        await asyncio.sleep(0)
+        # Keep the event loop from polling the abort while dump runs. A thread
+        # lets the test time out and release the checkout if dump blocks.
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            try:
+                with pytest.raises(RuntimeError) as exc_info:
+                    executor.submit(snap.dump).result(timeout=5)
+                assert str(exc_info.value) == snapshot('cannot dump a snapshot that has already been aborted')
+            finally:
+                await abort
+        assert await session.feed_run('x + 1') == snapshot(42)
 
 
 async def test_async_function_call_suspends_then_completes():

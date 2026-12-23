@@ -73,6 +73,8 @@ with Monty() as pool:
 ```
 
 When the `with` block on the session exits, the worker goes back to the pool and the session state is gone.
+Entering an active session a second time raises `RuntimeError`.
+If you reuse the context manager after exit, earlier snapshots cannot resume or abort the new feed.
 
 ## Import prelude
 

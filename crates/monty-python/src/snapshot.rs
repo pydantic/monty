@@ -26,10 +26,7 @@
 //! suspended feed with `load_snapshot` re-establishes those mounts — the caller
 //! re-supplies them, as they are never part of the dump.
 
-use std::{
-    convert::Infallible,
-    sync::{Arc, OnceLock},
-};
+use std::{convert::Infallible, sync::Arc};
 
 use monty_pool::{Checkout, OnPrint, PoolError, ResumeValue, TurnEvent};
 use monty_proto::python::{InstanceStore, exc_py_to_monty, py_to_monty_value, uuid_to_py};
@@ -42,7 +39,7 @@ use pyo3::{
     sync::PyOnceLock,
     types::{PyBytes, PyDict, PyTuple},
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard, TryLockError};
 
 #[cfg(test)]
 mod tests;
@@ -339,28 +336,25 @@ pub(crate) fn build_snapshot(
 /// single-use latch shared by resume and abort.
 struct SnapshotState {
     ctx: DriveContext,
-    consumed: OnceLock<&'static str>,
+    /// An abort holds this lock while queued. Cancellation releases the
+    /// reservation without consuming the snapshot or dropping host answers.
+    consumed: Mutex<Option<&'static str>>,
 }
 
 impl SnapshotState {
     fn new(ctx: DriveContext) -> Self {
         Self {
             ctx,
-            consumed: OnceLock::new(),
+            consumed: Mutex::new(None),
         }
     }
 
     /// Returns the suspension's OTel context without activating it or consuming the snapshot.
     fn trace_context(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.ensure_live()?;
         let native = {
+            let _claim = self.lock_live()?;
             // Never block an event loop on a turn running in another task.
-            let checkout = self
-                .ctx
-                .checkout
-                .try_lock()
-                .map_err(|_| PyRuntimeError::new_err("snapshot session is busy"))?;
-            self.ensure_live()?;
+            let checkout = self.ctx.checkout.try_lock().map_err(snapshot_busy)?;
             checkout
                 .as_ref()
                 .ok_or_else(|| PyRuntimeError::new_err("snapshot session is closed"))?
@@ -369,28 +363,27 @@ impl SnapshotState {
         snapshot_trace_context(py, &native, self.ctx.trace_context.as_ref())
     }
 
-    fn ensure_live(&self) -> PyResult<()> {
-        if let Some(action) = self.consumed.get() {
+    /// Reserve the snapshot without waiting for a competing resume or abort.
+    fn lock_live(&self) -> PyResult<MutexGuard<'_, Option<&'static str>>> {
+        let claim = self.consumed.try_lock().map_err(snapshot_busy)?;
+        if let Some(action) = *claim {
             return Err(PyRuntimeError::new_err(format!("snapshot has already been {action}")));
         }
-        Ok(())
-    }
-
-    /// Only one caller may advance the worker past this suspension.
-    fn consume(&self, action: &'static str) -> PyResult<()> {
-        if self.consumed.set(action).is_err() {
-            return self.ensure_live();
-        }
-        Ok(())
+        Ok(claim)
     }
 
     /// End the feed and release the driver's handles to any outstanding host answers.
     async fn abort(&self) -> PyResult<()> {
-        self.consume("aborted")?;
-        self.ctx.pending_futures.lock().await.clear();
-        let result = match self.ctx.checkout.lock().await.as_mut() {
-            Some(checkout) => checkout.abort_feed().await,
-            None => Err(PoolError::Finished),
+        let result = {
+            let mut claim = self.lock_live()?;
+            let mut checkout = self.ctx.checkout.lock().await;
+            self.ctx.pending_futures.lock().await.clear();
+            *claim = Some("aborted");
+            drop(claim);
+            match checkout.as_mut() {
+                Some(checkout) => checkout.abort_feed().await,
+                None => Err(PoolError::Finished),
+            }
         };
         result.map_err(|e| Python::attach(|py| pool_err_to_py(py, e)))
     }
@@ -405,37 +398,43 @@ impl SnapshotState {
         py: Python<'_>,
         prepare: impl FnOnce(&DriveContext) -> PyResult<T>,
     ) -> PyResult<(DriveContext, T)> {
-        self.ensure_live()?;
+        drop(self.lock_live()?);
         let ctx = self.ctx.clone_ref(py);
         let prepared = prepare(&ctx)?;
         // Preparation can release Python or re-enter it, so another caller may have claimed meanwhile.
-        self.consume("resumed")?;
+        *self.lock_live()? = Some("resumed");
         Ok((ctx, prepared))
     }
 
     fn dump(&self, py: Python<'_>) -> PyResult<Py<PyBytes>> {
-        // Check the claim under the checkout lock so we never dump a later feed.
-        let checkout = SharedCheckout::clone(&self.ctx.checkout);
-        let consumed = &self.consumed;
         let turn = capture_turn_options(py);
+        // An async turn needs the calling event loop to release the checkout.
+        // Hold the claim until we have the checkout so we cannot dump a later feed.
+        let mut checkout = {
+            let claim = self.consumed.try_lock().map_err(snapshot_busy)?;
+            if let Some(action) = *claim {
+                return Err(PyRuntimeError::new_err(format!(
+                    "cannot dump a snapshot that has already been {action}"
+                )));
+            }
+            self.ctx.checkout.try_lock().map_err(snapshot_busy)?
+        };
         let state = py
             .detach(|| {
-                block_on_sync(async {
-                    let mut guard = checkout.lock().await;
-                    if let Some(action) = consumed.get() {
-                        return Err(PyRuntimeError::new_err(format!(
-                            "cannot dump a snapshot that has already been {action}"
-                        )));
-                    }
-                    Ok(match guard.as_mut() {
+                block_on_sync(async move {
+                    match checkout.as_mut() {
                         Some(checkout) => checkout.dump_with(turn).await,
                         None => Err(PoolError::Finished),
-                    })
+                    }
                 })
-            })??
+            })?
             .map_err(|e| pool_err_to_py(py, e))?;
         Ok(PyBytes::new(py, &state).unbind())
     }
+}
+
+fn snapshot_busy(_: TryLockError) -> PyErr {
+    PyRuntimeError::new_err("snapshot session is busy")
 }
 
 /// An optional receiver uuid as a Python `uuid.UUID | None`.
@@ -1208,7 +1207,7 @@ impl PyAsyncFutureSnapshot {
                 slf.get().0.snapshot.claim_with(py, |ctx| {
                     let join_set = Arc::clone(&ctx.pending_futures)
                         .try_lock_owned()
-                        .map_err(|_| PyRuntimeError::new_err("snapshot session is busy"))?;
+                        .map_err(snapshot_busy)?;
                     if join_set.is_empty() {
                         Err(PyRuntimeError::new_err(
                             "No pending async tasks but ResolveFutures requested",

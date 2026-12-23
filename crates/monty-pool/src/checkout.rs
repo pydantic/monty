@@ -1464,6 +1464,7 @@ impl Checkout {
 
     /// Ends the suspended feed without running any more sandbox code, including exception handlers.
     /// The session keeps changes made before the suspension. Host work already started may still finish.
+    /// The type checker omits the aborted snippet from later checks.
     pub async fn abort_feed(&mut self) -> Result<(), PoolError> {
         self.ensure_ready()?;
         if self.pending.is_none() {

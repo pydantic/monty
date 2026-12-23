@@ -892,7 +892,7 @@ class MontySession:
 
     Obtained from `Monty.checkout()` and used as a context manager. Session
     state (globals, functions) persists across `feed_run` calls within the
-    session.
+    session. Entering an active session a second time raises `RuntimeError`.
     """
 
     def __enter__(self) -> Self: ...
@@ -1387,7 +1387,7 @@ class AsyncMontySession:
 
     Obtained from `AsyncMonty.checkout()` or `AsyncMontyRemote.checkout()`
     and used as an async context manager. Session state (globals, functions) persists across
-    `feed_run` calls within the session.
+    `feed_run` calls within the session. Entering an active session a second time raises `RuntimeError`.
     """
 
     async def __aenter__(self) -> Self: ...
@@ -1691,12 +1691,13 @@ class FunctionSnapshot:
     def abort(self) -> None:
         """End the feed at this suspension. The session keeps changes made so far.
 
+        The type checker omits the aborted snippet from later checks.
         No more sandbox code runs, including `except` and `finally` blocks.
         This consumes the snapshot. Host operations already started may still finish.
         """
 
     def dump(self) -> bytes:
-        """Serialize the suspended worker; restore via `MontySession.load_snapshot`."""
+        """Serialize the suspended worker for `MontySession.load_snapshot`. Raises `RuntimeError` if the session is busy."""
 
     def __repr__(self) -> str: ...
 
@@ -1740,7 +1741,7 @@ class NameLookupSnapshot:
         """End the feed and keep session changes, as for `FunctionSnapshot.abort`."""
 
     def dump(self) -> bytes:
-        """Serialize the suspended worker; restore via `MontySession.load_snapshot`."""
+        """Serialize the suspended worker as for `FunctionSnapshot.dump`."""
 
     def __repr__(self) -> str: ...
 
@@ -1771,7 +1772,7 @@ class FutureSnapshot:
         """End the feed and keep session changes, as for `FunctionSnapshot.abort`."""
 
     def dump(self) -> bytes:
-        """Serialize the suspended worker; restore via `MontySession.load_snapshot`."""
+        """Serialize the suspended worker as for `FunctionSnapshot.dump`."""
 
     def __repr__(self) -> str: ...
 
@@ -1812,9 +1813,14 @@ class AsyncFunctionSnapshot:
         and later settled by `AsyncFutureSnapshot.resume_auto`."""
 
     async def abort(self) -> None:
-        """End the feed as `FunctionSnapshot.abort` does. The coroutine claims the snapshot when it starts."""
+        """End the feed as `FunctionSnapshot.abort` does. The coroutine claims the snapshot when it starts.
 
-    def dump(self) -> bytes: ...
+        Cancelling while waiting for the session releases the claim.
+        """
+
+    def dump(self) -> bytes:
+        """Serialize the suspended worker. Raises `RuntimeError` if the session is busy."""
+
     def __repr__(self) -> str: ...
 
 @final
@@ -1840,9 +1846,11 @@ class AsyncNameLookupSnapshot:
         """Async sibling of `NameLookupSnapshot.resume_auto`."""
 
     async def abort(self) -> None:
-        """End the feed as `FunctionSnapshot.abort` does. The coroutine claims the snapshot when it starts."""
+        """End the feed as for `AsyncFunctionSnapshot.abort`."""
 
-    def dump(self) -> bytes: ...
+    def dump(self) -> bytes:
+        """Serialize the suspended worker as for `AsyncFunctionSnapshot.dump`."""
+
     def __repr__(self) -> str: ...
 
 @final
@@ -1868,7 +1876,9 @@ class AsyncFutureSnapshot:
         resolve it manually with `resume({call_id: ...})`."""
 
     async def abort(self) -> None:
-        """End the feed as `FunctionSnapshot.abort` does. The coroutine claims the snapshot when it starts."""
+        """End the feed as for `AsyncFunctionSnapshot.abort`."""
 
-    def dump(self) -> bytes: ...
+    def dump(self) -> bytes:
+        """Serialize the suspended worker as for `AsyncFunctionSnapshot.dump`."""
+
     def __repr__(self) -> str: ...

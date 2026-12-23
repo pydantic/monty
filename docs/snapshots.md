@@ -153,6 +153,12 @@ Aborting consumes the snapshot just as resuming does.
 You can run another snippet in the same session or save it with [`session.dump()`][pydantic_monty.MontySession.dump].
 This also works for a suspension restored with [`load_snapshot()`][pydantic_monty.MontySession.load_snapshot].
 
+The [type checker](type-checking.md#sessions-accumulate) omits the aborted snippet from later checks.
+In the example above, `a` exists at runtime, but a later check can report it as undefined.
+
+Cancelling an abort while it waits for another session operation leaves the snapshot available to resume or abort.
+[Cancelling an in-flight abort ends the session](quickstart/python.md#async).
+
 ### Tracing manual handlers
 
 Python snapshots expose [`trace_context()`][pydantic_monty.FunctionSnapshot.trace_context]; JavaScript snapshots expose
@@ -261,6 +267,7 @@ along the way:
 ## Storing and restoring
 
 `snapshot.dump()` serializes the paused worker.
+In Python, `snapshot.dump()` is synchronous even on async snapshots and raises `RuntimeError` if the session is busy.
 If the serialized state exceeds the 256 MiB message cap, `dump()` raises `RuntimeError` without changing the session;
 a suspended session remains resumable.
 A fresh session's `load_snapshot` restores it and returns the snapshot to resume:
