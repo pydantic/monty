@@ -1964,4 +1964,12 @@ except ExplicitInitErr:
             assert ctx_inner.__context__ is None
 
 
+class ObjInitExc(Exception):
+    __init__ = object.__init__
+
+
+oie = ObjInitExc(1)
+assert isinstance(oie, ObjInitExc) and oie.args == (1,)
+
+
 print('success')

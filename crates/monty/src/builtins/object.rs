@@ -17,7 +17,7 @@ use crate::{
     py_attrs::PyAttrs,
     types::{
         BoundMethod, Dict, Instance, PyTrait, Type, TypeRef,
-        instance::{class_defines, namespace_member},
+        instance::{class_defines, class_lookup, namespace_member},
         str::PyStr,
         r#type::bind_init_subclass,
     },
@@ -254,7 +254,14 @@ pub(crate) fn builtin_object_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult
     }
     match instance.py_type(vm) {
         TypeRef::Class(class_id) if matches!(vm.heap.get(class_id), HeapData::Class(_)) => {
-            if class_defines(class_id, "__init__", vm) {
+            if TypeRef::Class(class_id).nearest_exc_type(vm.heap).is_some()
+                && matches!(
+                    class_lookup(class_id, "__init__", vm.heap, vm.interns),
+                    Some(Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInit)))
+                )
+            {
+                Ok(Value::None)
+            } else if class_defines(class_id, "__init__", vm) {
                 Err(init_takes_one_argument("object"))
             } else if class_defines(class_id, "__new__", vm) {
                 Ok(Value::None)
