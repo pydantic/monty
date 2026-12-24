@@ -456,6 +456,22 @@ fn exception_without_traceback_round_trips() {
 }
 
 #[test]
+fn key_error_exception_value_marker_round_trips() {
+    let mut graph = MontyGraph::new();
+    graph.push(MontyNode::Exception {
+        exc_type: ExcType::KeyError,
+        arg: Some("missing".to_owned()),
+        key_error_string: true,
+    });
+    graph.push(MontyNode::Exception {
+        exc_type: ExcType::KeyError,
+        arg: Some("1".to_owned()),
+        key_error_string: false,
+    });
+    assert_graph_round_trip(&graph);
+}
+
+#[test]
 fn key_error_string_arg_round_trips() {
     let quoted =
         MontyException::with_traceback(ExcType::KeyError, Some("missing".to_owned()), vec![]).with_key_error_string();

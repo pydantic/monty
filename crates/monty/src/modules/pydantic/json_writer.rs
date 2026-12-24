@@ -318,8 +318,19 @@ fn node_text(value: ObjectRef<'_>, node: &MontyNode) -> String {
         MontyNode::DateTime(dt) => iso::datetime(dt),
         MontyNode::Time(t) => iso::time(t),
         MontyNode::TimeDelta(td) => iso::timedelta(td),
-        MontyNode::Exception { exc_type, arg } => match arg {
-            Some(arg) => SimpleException::new_msg(*exc_type, arg),
+        MontyNode::Exception {
+            exc_type,
+            arg,
+            key_error_string,
+        } => match arg {
+            Some(arg) => {
+                let exc = SimpleException::new_msg(*exc_type, arg);
+                if *key_error_string {
+                    exc.with_key_error_string()
+                } else {
+                    exc
+                }
+            }
             None => SimpleException::new_none(*exc_type),
         }
         .py_str(),

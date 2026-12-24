@@ -479,6 +479,17 @@ def test_str_returns_msg(monty_run: RunMonty):
     assert str(exc_info.value) == snapshot('ValueError: test message')
 
 
+def test_str_empty_message(monty_run: RunMonty):
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("raise ValueError('')")
+    assert str(exc_info.value) == snapshot('ValueError')
+
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("raise KeyError('')")
+    assert str(exc_info.value) == snapshot("KeyError: ''")
+    assert exc_info.value.display('type-msg') == snapshot("KeyError: ''")
+
+
 def test_syntax_error_display(monty_run: RunMonty):
     with pytest.raises(MontySyntaxError) as exc_info:
         monty_run('def')

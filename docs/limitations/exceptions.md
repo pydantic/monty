@@ -44,7 +44,7 @@ under CPython's defining-module name, `asyncio.exceptions.InvalidStateError`.
 Sandbox-side instances of `OSError` (`errno`, `strerror`, `filename`), `SyntaxError` (`msg`, `filename`, `lineno`, `offset`, `text`), `UnicodeDecodeError`/`UnicodeEncodeError` (`encoding`, `object`, `start`, `end`, `reason`), and `JSONDecodeError`/`TOMLDecodeError` (`msg`, `doc`, `pos`, `lineno`, `colno`) do not validate CPython's specific constructor signatures or expose those per-type attributes inside the sandbox.
 VM-raised `AttributeError` leaves `.name` and `.obj` as `None`, and VM-raised `ImportError` / `ModuleNotFoundError` leave `.path` as `None` (though `.name` is populated).
 
-`KeyError` carries the missing key's `str()` text rather than the key itself, so `str(exc)` and `repr(exc)` quote non-string keys: `{}[1]` gives `KeyError('1')` where CPython gives `KeyError(1)`, and a `bytes` key gives `KeyError("b'a'")`.
+`KeyError` carries the missing key's `str()` text rather than the key itself. `str(exc)` renders that text directly, matching CPython when the key's `str()` is its `repr()` (as for `int` and `bytes`); `repr(exc)` wraps the stored text as a string, so `{}[1]` gives `KeyError('1')` where CPython gives `KeyError(1)`, and a `bytes` key gives `KeyError("b'a'")`. Keys whose `str()` differs from `repr()` also differ from CPython in `str(exc)`.
 The key's `__str__` runs when the `KeyError` is raised, which CPython never does.
 An exception from it is replaced by the type name (`KeyError('<K>')`), but a resource limit hit inside it ends the run with `MemoryError` or `TimeoutError` where CPython raises a plain `KeyError`.
 

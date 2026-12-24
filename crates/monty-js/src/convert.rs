@@ -141,7 +141,11 @@ fn decode_node<'e>(
         MontyNode::NamedTuple { values, .. } => create_js_tuple(&children(values), env),
         MontyNode::Dict(pairs) => create_js_map(pairs.iter().map(|(k, v)| (child(k), child(v))), budget, env),
         MontyNode::Set(items) | MontyNode::FrozenSet(items) => create_js_set(&children(items), budget, env),
-        MontyNode::Exception { exc_type, arg } => create_js_exception(*exc_type, arg.as_deref(), env),
+        MontyNode::Exception {
+            exc_type,
+            arg,
+            key_error_string,
+        } => create_js_exception(*exc_type, arg.as_deref(), *key_error_string, env),
         MontyNode::Date(date) => create_js_date(date, env),
         MontyNode::DateTime(datetime) => create_js_datetime(datetime, env),
         MontyNode::Time(time) => create_js_time(time, env),
@@ -425,11 +429,19 @@ fn create_js_not_implemented(env: &Env) -> Result<Unknown<'_>> {
 }
 
 /// Creates a JS object representing an exception.
-fn create_js_exception<'e>(exc_type: ExcType, arg: Option<&str>, env: &'e Env) -> Result<Unknown<'e>> {
+fn create_js_exception<'e>(
+    exc_type: ExcType,
+    arg: Option<&str>,
+    key_error_string: bool,
+    env: &'e Env,
+) -> Result<Unknown<'e>> {
     let mut obj = Object::new(env)?;
     obj.set_named_property("__monty_type__", "Exception")?;
     obj.set_named_property("excType", exc_type.to_string())?;
     obj.set_named_property("message", arg.unwrap_or(""))?;
+    if key_error_string {
+        obj.set_named_property("keyErrorString", true)?;
+    }
     obj.into_unknown(env)
 }
 
@@ -843,7 +855,15 @@ impl<'e> GraphEncoder<'e> {
                     .parse()
                     .map_err(|_| Error::from_reason(format!("Unknown exception type: {exc_type_str}")))?;
                 let arg = if message.is_empty() { None } else { Some(message) };
-                MontyNode::Exception { exc_type, arg }
+                let has_arg = arg.is_some();
+                let key_error_string: bool = obj
+                    .get_named_property::<Option<bool>>("keyErrorString")?
+                    .unwrap_or(false);
+                MontyNode::Exception {
+                    exc_type,
+                    arg,
+                    key_error_string: key_error_string && exc_type == ExcType::KeyError && has_arg,
+                }
             }
             "Date" => MontyNode::Date(MontyDate {
                 year: obj.get_named_property::<i32>("year")?,

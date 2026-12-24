@@ -315,7 +315,7 @@ impl MontyRuntimeError {
     #[expect(clippy::needless_pass_by_value, reason = "required by macro")]
     fn __str__(slf: PyRef<'_, Self>) -> String {
         let parent = slf.as_super();
-        if parent.message().is_some() {
+        if parent.message().is_some_and(|msg| !msg.is_empty()) || parent.exc.is_key_error_string() {
             parent.exc.summary()
         } else {
             parent.exc_type().to_string()

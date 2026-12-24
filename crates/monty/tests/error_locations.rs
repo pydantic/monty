@@ -107,6 +107,7 @@ fn unhandled_key_error_traceback_summary() {
         ("raise KeyError('a', 'b')", "KeyError: ('a', 'b')"),
         ("{}.popitem()", "KeyError: 'popitem(): dictionary is empty'"),
         ("set().pop()", "KeyError: 'pop from an empty set'"),
+        ("d = {}; d[10**5000]", "KeyError: <int>"),
     ];
 
     for (code, expected) in cases {

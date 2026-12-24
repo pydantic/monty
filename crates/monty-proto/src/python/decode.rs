@@ -192,8 +192,18 @@ impl<'a> Decoder<'a, '_> {
                 Ok(PyFrozenSet::new(py, self.children(items))?.into_any().unbind())
             }
             // the exception instance as a value (not raised)
-            MontyNode::Exception { exc_type, arg } => {
-                let exc = exc_monty_to_py(py, MontyException::new(*exc_type, arg.clone()));
+            MontyNode::Exception {
+                exc_type,
+                arg,
+                key_error_string,
+            } => {
+                let exception = MontyException::with_traceback(*exc_type, arg.clone(), Vec::new());
+                let exception = if *key_error_string {
+                    exception.with_key_error_string()
+                } else {
+                    exception
+                };
+                let exc = exc_monty_to_py(py, exception);
                 Ok(exc.into_value(py).into_any())
             }
             MontyNode::Date(date) => PyDate::new(py, date.year, date.month, date.day)

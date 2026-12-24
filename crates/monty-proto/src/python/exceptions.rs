@@ -347,23 +347,23 @@ pub fn exc_py_to_monty(py: Python<'_>, py_err: &PyErr) -> MontyException {
     }
 }
 
-/// The lone `str` argument of a host exception, if it has exactly one.
+/// The lone exact `str` argument of a host exception, if it has exactly one.
+///
+/// A `str` subclass may override `__repr__`, so its representation is not the
+/// generic quoted string `StringRepr` would produce; leave those to the
+/// fallback `str(exc)`.
 fn single_string_arg(exc: &Bound<'_, exceptions::PyBaseException>) -> Option<String> {
     let args = exc.getattr("args").ok()?.cast_into::<PyTuple>().ok()?;
     if args.len() == 1 {
-        args.get_item(0).ok()?.extract::<String>().ok()
+        let item = args.get_item(0).ok()?;
+        if item.is_exact_instance_of::<PyString>() {
+            item.extract::<String>().ok()
+        } else {
+            None
+        }
     } else {
         None
     }
-}
-
-/// The single argument the sandbox exception is raised with.
-///
-/// A lone `str` argument is taken as-is so the sandbox's own `__str__` applies
-/// (`KeyError('k')` must read `'k'`, not `"'k'"`); anything else falls back to
-/// `str(exc)`, the only rendering Monty's single-string exceptions can carry.
-fn exception_arg(exc: &Bound<'_, exceptions::PyBaseException>) -> Option<String> {
-    single_string_arg(exc).or_else(|| exc.str().ok().map(|s| s.to_string_lossy().into_owned()))
 }
 
 /// Reads the structured `msg`/`doc`/`pos`/`lineno`/`colno` attributes off a
@@ -401,9 +401,16 @@ fn json_data_from_py(exc: &Bound<'_, exceptions::PyBaseException>) -> ExcData {
 #[must_use]
 pub fn exc_to_monty_node(exc: &Bound<'_, exceptions::PyBaseException>) -> MontyNode {
     let exc_type = py_err_to_exc_type(exc);
-    let arg = exception_arg(exc);
+    let single_str = single_string_arg(exc);
+    let arg = single_str
+        .clone()
+        .or_else(|| exc.str().ok().map(|s| s.to_string_lossy().into_owned()));
 
-    MontyNode::Exception { exc_type, arg }
+    MontyNode::Exception {
+        exc_type,
+        arg,
+        key_error_string: exc_type == ExcType::KeyError && single_str.is_some(),
+    }
 }
 
 /// Maps a Python exception type to Monty's `ExcType` enum.

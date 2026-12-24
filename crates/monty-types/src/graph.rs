@@ -97,6 +97,10 @@ pub enum MontyNode {
         exc_type: ExcType,
         /// Optional string argument passed to the exception constructor.
         arg: Option<String>,
+        /// Whether `arg` is a `KeyError`'s single string argument, which Python
+        /// renders with `repr()` quoting.
+        #[serde(default, skip_serializing_if = "is_false")]
+        key_error_string: bool,
     },
     /// A builtin type object; a non-builtin class is a [`ClassType`](Self::ClassType) node.
     Type(MontyType),
@@ -411,12 +415,14 @@ impl PartialEq for MontyNode {
                 Self::Exception {
                     exc_type: a_type,
                     arg: a_arg,
+                    key_error_string: a_key_error_string,
                 },
                 Self::Exception {
                     exc_type: b_type,
                     arg: b_arg,
+                    key_error_string: b_key_error_string,
                 },
-            ) => a_type == b_type && a_arg == b_arg,
+            ) => a_type == b_type && a_arg == b_arg && a_key_error_string == b_key_error_string,
             (Self::Type(a), Self::Type(b)) => a == b,
             (Self::BuiltinFunction(a), Self::BuiltinFunction(b)) => a == b,
             (Self::FileHandle(a), Self::FileHandle(b)) => {
@@ -485,6 +491,14 @@ impl Eq for MontyNode {}
 
 /// A post-order node arena.
 ///
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "signature required by serde's skip_serializing_if"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// [`push`](Self::push) and [`from_nodes`](Self::from_nodes) check the
 /// invariants (see [`validate`](Self::validate)) and [`merge`](Self::merge)
 /// preserves them, so readers index without re-checking. Roots are held by

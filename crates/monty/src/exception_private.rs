@@ -408,9 +408,7 @@ pub(crate) trait ExcTypeExt: Sized {
                 if string_key { exc.with_key_error_string() } else { exc }.into()
             }
             Err(err @ RunError::UncatchableExc(_)) => err,
-            Err(_) => SimpleException::new_msg(ExcType::KeyError, format!("<{}>", key.py_type_name(vm)))
-                .with_key_error_string()
-                .into(),
+            Err(_) => SimpleException::new_msg(ExcType::KeyError, format!("<{}>", key.py_type_name(vm))).into(),
             // drop-lint: ignore drop exception_private::RunError -- TODO: triage RunError discard
         }
     }
@@ -3389,8 +3387,9 @@ impl SimpleException {
     #[must_use]
     pub fn py_str(&self) -> String {
         match (self.exc_type, &self.arg) {
-            // KeyError expecificaly uses repr of the key for str(exc)
-            (ExcType::KeyError, Some(exc)) => StringRepr(exc).to_string(),
+            // KeyError uses repr of its single string argument for str(exc); a
+            // non-string key's stored text is already the rendered message.
+            (ExcType::KeyError, Some(exc)) if self.key_error_string => StringRepr(exc).to_string(),
             (_, Some(arg)) => arg.to_owned(),
             (_, None) => String::new(),
         }
@@ -3942,15 +3941,15 @@ impl<'h> HeapObjectRead<'h, PyException> {
     /// Computes `str(exc)` as a Python `str` `Value`.
     fn py_str_value(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         vm.heap.tracker().check_memory_time()?;
-        let (exc_type, args_copy) = {
+        let (exc_type, args_copy, key_error_string) = {
             let exc = self.get(vm.heap);
-            (exc.exc_type, exc.args.clone_with_heap(vm.heap))
+            (exc.exc_type, exc.args.clone_with_heap(vm.heap), exc.key_error_string)
         };
         defer_drop!(args_copy, vm);
         match args_copy {
             ExceptionArgs::Empty => Ok(Value::from_str("", vm.heap)),
             ExceptionArgs::OneStr(s) => {
-                if exc_type == ExcType::KeyError {
+                if exc_type == ExcType::KeyError && key_error_string {
                     let repr_str = StringRepr(s).to_string();
                     vm.heap.tracker().check_allocation(repr_str.len())?;
                     Ok(Value::from_str(repr_str, vm.heap))
@@ -4410,17 +4409,19 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, PyException> {
             )
         };
         vm.heap.tracker().check_allocation(extra_bytes)?;
-        let (class, args_to_copy, data) = {
+        let (class, args_to_copy, data, key_error_string) = {
             let exc_ref = self.get(vm.heap);
             (
                 exc_ref.class.clone_with_heap(vm.heap),
                 exc_ref.args.clone_with_heap(vm.heap),
                 exc_ref.data.clone(),
+                exc_ref.key_error_string,
             )
         };
         defer_drop!(args_to_copy, vm);
 
-        let shell = PyException::from_parts(class, exc_type, ExceptionArgs::Empty);
+        let mut shell = PyException::from_parts(class, exc_type, ExceptionArgs::Empty);
+        shell.key_error_string = key_error_string;
         let copy_id = vm.heap.allocate(HeapData::Exception(Box::new(shell)));
         let mut guard = DropGuard::new(Value::Ref(copy_id), vm);
         let (copy, vm) = guard.as_parts_mut();

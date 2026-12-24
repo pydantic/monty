@@ -21,3 +21,16 @@ try:
 except KeyError as e:
     assert str(e) == "'missing'"
     assert e.args == ('missing',)
+
+# === non-string key errors render their stored text once ===
+try:
+    {}[1]
+    assert False, 'expected KeyError'
+except KeyError as e:
+    assert str(e) == '1'
+
+try:
+    {}[b'a']
+    assert False, 'expected KeyError'
+except KeyError as e:
+    assert str(e) == "b'a'"

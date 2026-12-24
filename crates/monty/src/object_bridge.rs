@@ -20,7 +20,7 @@ use crate::{
     builtins::Builtins,
     bytecode::VM,
     defer_drop,
-    exception_private::{ExcType, PyException, RunError, RunResult, SimpleException},
+    exception_private::{PyException, RunError, RunResult, SimpleException},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
     intern::StringId,
     modules::dataclasses,
@@ -391,24 +391,28 @@ impl GraphExporter {
                     (exc_ref.exc_type(), args, exc_ref.key_error_string)
                 };
                 let args = args_copy;
-                let arg = if self.error.is_some() {
-                    None
+                let (arg, key_error_string) = if self.error.is_some() {
+                    (None, false)
                 } else {
                     match args.format_arg(exc_type, key_error_string, vm) {
-                        Ok((s, _)) => s,
+                        Ok((s, key_error_string)) => (s, key_error_string),
                         Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => {
                             // drop-lint: ignore drop std::option::Option<exception_private::RunError> -- self.error is None before first error
                             self.error = Some(err);
-                            None
+                            (None, false)
                         }
                         Err(RunError::Exc(exc)) => {
                             exc.drop_with(vm);
-                            Some("<exception str() failed>".to_owned())
+                            (Some("<exception str() failed>".to_owned()), false)
                         }
                     }
                 };
                 args.drop_with(vm);
-                MontyNode::Exception { exc_type, arg }
+                MontyNode::Exception {
+                    exc_type,
+                    arg,
+                    key_error_string,
+                }
             }
             HeapReadOutput::HostClass(hc) => {
                 let (class_id, instance_id) = {
@@ -1102,9 +1106,13 @@ fn import_node(
                 Ok(Value::allocate(tz, vm.heap))
             }
         }
-        MontyNode::Exception { exc_type, arg } => {
+        MontyNode::Exception {
+            exc_type,
+            arg,
+            key_error_string,
+        } => {
             let simple = SimpleException::new(exc_type, arg);
-            let simple = if exc_type == ExcType::KeyError && simple.arg.is_some() {
+            let simple = if key_error_string {
                 simple.with_key_error_string()
             } else {
                 simple

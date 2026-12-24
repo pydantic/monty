@@ -240,6 +240,11 @@ pub struct Exception {
     pub exc_type: crate::budgeted_prost::alloc::string::String,
     #[prost(string, optional, tag = "2")]
     pub arg: ::core::option::Option<crate::budgeted_prost::alloc::string::String>,
+    /// Whether `arg` is a `KeyError`'s single string argument, which Python
+    /// renders with repr() quoting. A rendering hint: older peers ignore it and
+    /// keep their previous formatting, so it needs no protocol version change.
+    #[prost(bool, tag = "3")]
+    pub key_error_string: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, crate::budgeted_prost::Message)]
 #[prost(prost_path = "crate::budgeted_prost")]
@@ -394,7 +399,9 @@ pub mod exc_data {
         #[prost(message, tag = "2")]
         Json(super::JsonErrorData),
         /// A `KeyError` whose message is its single string argument, which Python
-        /// renders with repr() quoting. Carries no other payload.
+        /// renders with repr() quoting. Carries no other payload. A rendering hint:
+        /// older peers ignore it and keep their previous formatting, so it needs no
+        /// protocol version change.
         #[prost(message, tag = "3")]
         KeyErrorString(super::Unit),
     }
