@@ -44,7 +44,10 @@ use crate::{
         random::RandomRetry,
         time::ClockReading,
     },
-    types::{Path, Type, bytes::copy_buffer, dir_scan::ScanEffect, file::FileName, random::RandomTarget},
+    types::{
+        Path, Type, bytes::copy_buffer, dir_scan::ScanEffect, file::FileName, io::translate_newlines,
+        random::RandomTarget,
+    },
     value::Value,
     virtual_path::posix_join,
 };
@@ -207,6 +210,8 @@ pub(crate) enum PreConversionEffect {
         /// Whether the argument was `bytes`, so the result is too.
         is_bytes: bool,
     },
+    /// `Path.read_text`: universal newlines, as `open()` applies on read.
+    ReadTextNewlines,
 }
 
 impl PreConversionEffect {
@@ -219,6 +224,7 @@ impl PreConversionEffect {
             Self::RenamePath { target } | Self::ReplacePath { target } => Ok(MontyObject::path(target)),
             Self::Unlink { .. } => Ok(MontyObject::none()),
             Self::IterdirPaths { path } => iterdir_paths(value, &path, vm.heap.tracker()),
+            Self::ReadTextNewlines => Ok(read_text_reply(value)),
             Self::UrandomLength { size } => urandom_reply(value, size),
             Self::Chdir { path, spelled } => {
                 check_chdir_stat(&value, &spelled)?;
@@ -250,6 +256,7 @@ impl PreConversionEffect {
             Self::Unlink { .. } => "Path.unlink",
             Self::Chdir { .. } => "os.chdir",
             Self::IterdirPaths { .. } => "Path.iterdir",
+            Self::ReadTextNewlines => "Path.read_text",
             Self::UrandomLength { .. } => "os.urandom",
             Self::StatField(field) => field.function(),
             Self::ResolvedPath { .. } | Self::RealpathStrict { .. } => "os.path.realpath",
@@ -525,6 +532,16 @@ pub(crate) fn listdir_names(value: MontyObject) -> Result<MontyObject, RunError>
     directory_entries(value, None)
 }
 
+/// Translates `\r\n` and lone `\r` in a `Path.read_text` reply to `\n`, like
+/// `open()` with the default `newline=None`. Any other reply is left for the
+/// normal conversion to handle.
+fn read_text_reply(value: MontyObject) -> MontyObject {
+    match unstable::root_node(&value) {
+        MontyNode::String(text) if text.contains('\r') => MontyObject::string(translate_newlines(text)),
+        _ => value,
+    }
+}
+
 /// Accepts an `os.urandom` reply only as `bytes` of the requested length.
 fn urandom_reply(value: MontyObject, size: usize) -> Result<MontyObject, RunError> {
     match unstable::root_node(&value) {
@@ -637,7 +654,13 @@ pub(crate) fn build_path_os_call(
         StaticStrings::IsFile => path_only!("is_file", IsFile),
         StaticStrings::IsDir => path_only!("is_dir", IsDir),
         StaticStrings::IsSymlink => path_only!("is_symlink", IsSymlink),
-        StaticStrings::ReadText => path_only!("read_text", ReadText),
+        StaticStrings::ReadText => {
+            args.check_zero_args("read_text", vm.heap)?;
+            return Ok(CallResult::OsCallWithEffect {
+                effect: PreConversionEffect::ReadTextNewlines.into(),
+                call: OsFunctionCall::ReadText(path),
+            });
+        }
         StaticStrings::ReadBytes => path_only!("read_bytes", ReadBytes),
         StaticStrings::StatMethod => {
             let PathStatArgs {
