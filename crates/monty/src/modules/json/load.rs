@@ -550,10 +550,14 @@ fn error_message(error: &JiterError, bytes: &[u8]) -> (Cow<'static, str>, usize)
             };
             (Cow::Borrowed(message), comma_index)
         }
-        JsonErrorType::EofWhileParsingString => (
-            Cow::Borrowed("Unterminated string starting at"),
-            find_unterminated_string_start(bytes, error.index).unwrap_or(error.index),
-        ),
+        // `jiter` also says this when input ends too soon after `\u` for four hex digits.
+        JsonErrorType::EofWhileParsingString => match find_truncated_unicode_escape(bytes) {
+            Some(index) => (Cow::Borrowed("Invalid \\uXXXX escape"), index),
+            None => (
+                Cow::Borrowed("Unterminated string starting at"),
+                find_unterminated_string_start(bytes, error.index).unwrap_or(error.index),
+            ),
+        },
         JsonErrorType::EofWhileParsingValue
         | JsonErrorType::EofWhileParsingList
         | JsonErrorType::EofWhileParsingObject => at(eof_message(bytes, error.index)),
@@ -792,6 +796,15 @@ fn find_unterminated_string_start(bytes: &[u8], end_index: usize) -> Option<usiz
     }
 
     if in_string { string_start } else { None }
+}
+
+/// Finds the `u` of a `\u` escape with fewer than four bytes after it, where
+/// CPython reports the error. Call only when the input ended inside a string.
+fn find_truncated_unicode_escape(bytes: &[u8]) -> Option<usize> {
+    (bytes.len().saturating_sub(4)..bytes.len()).find(|&index| {
+        // an odd run of backslashes escapes the `u`; an even run is literal backslashes
+        bytes[index] == b'u' && bytes[..index].iter().rev().take_while(|&&byte| byte == b'\\').count() % 2 == 1
+    })
 }
 
 /// Finds the comma that triggered a trailing-comma error.
