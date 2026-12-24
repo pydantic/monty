@@ -21,7 +21,7 @@ use crate::{
     hash::HashValue,
     heap::{HeapId, HeapItem, HeapObjectRead},
     intern::FunctionId,
-    types::{LazyHeapSet, LongInt, OwnedTypeRef, PyTrait, Type, TypeRef, str::PyStr},
+    types::{LazyHeapSet, LongInt, PyTrait, Type, TypeRef, str::PyStr},
     value::Value,
 };
 
@@ -406,7 +406,7 @@ impl HeapData {
             Self::Cell(_) => Type::Cell,
             Self::Range(_) => Type::Range,
             Self::Slice(_) => Type::Slice,
-            Self::Exception(e) => return e.class().borrow(),
+            Self::Exception(e) => Type::from(e.exc_type()),
             // An instance's type is its class object.
             Self::HostClass(instance) => return TypeRef::Class(instance.class_id()),
             Self::Instance(instance) => return TypeRef::Class(instance.class()),
@@ -687,9 +687,6 @@ fn hash_func_id(func_id: FunctionId) -> HashValue {
 
 impl HeapItem for PyException {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
-        if let OwnedTypeRef::Class(id) = self.class {
-            stack.push(id);
-        }
         match &mut self.args {
             ExceptionArgs::OneValue(val) => val.py_dec_ref_ids(stack),
             ExceptionArgs::Tuple(id) => stack.push(*id),

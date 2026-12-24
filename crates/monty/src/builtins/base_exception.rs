@@ -12,7 +12,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, ExceptionArgs, PyException, RunResult},
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapReadOutput},
     py_attrs::PyAttrs,
-    types::{OwnedTypeRef, Type, TypeRef},
+    types::{Type, TypeRef},
     value::Value,
 };
 
@@ -49,25 +49,16 @@ pub(crate) fn init_exception_instance(
     kwargs: KwargsValues,
     vm: &mut VM<'_>,
 ) -> RunResult<()> {
-    let (exc_type, type_name) = match vm.heap.get(heap_id) {
-        HeapData::Exception(e) => {
-            let name = match e.class {
-                OwnedTypeRef::Native(ty) => ty.name().to_owned(),
-                OwnedTypeRef::Class(id) => match vm.heap.get(id) {
-                    HeapData::Class(c) => c.name().as_str(vm.heap, vm.interns).to_owned(),
-                    _ => "Exception".to_owned(),
-                },
-            };
-            (e.exc_type, name)
-        }
-        _ => unreachable!(),
+    let HeapData::Exception(exc) = vm.heap.get(heap_id) else {
+        unreachable!()
     };
-
-    let is_attr_err = Type::from(exc_type).is_subclass_of(Type::AttributeError);
-    let is_name_err = Type::from(exc_type).is_subclass_of(Type::NameError);
-    let is_import_err = Type::from(exc_type).is_subclass_of(Type::ImportError);
-    let is_stop_iter = Type::from(exc_type).is_subclass_of(Type::StopIteration);
-    let is_sys_exit = Type::from(exc_type).is_subclass_of(Type::SystemExit);
+    let ty = Type::from(exc.exc_type);
+    let type_name = ty.name();
+    let is_attr_err = ty.is_subclass_of(Type::AttributeError);
+    let is_name_err = ty.is_subclass_of(Type::NameError);
+    let is_import_err = ty.is_subclass_of(Type::ImportError);
+    let is_stop_iter = ty.is_subclass_of(Type::StopIteration);
+    let is_sys_exit = ty.is_subclass_of(Type::SystemExit);
 
     let mut iter = kwargs.into_iter();
     let mut name_val: Option<Value> = None;
@@ -109,9 +100,9 @@ pub(crate) fn init_exception_instance(
             obj_val.drop_with(vm);
             path_val.drop_with(vm);
             if is_attr_err || is_name_err || is_import_err {
-                return Err(ExcType::type_error_unexpected_keyword(&type_name, &key_str));
+                return Err(ExcType::type_error_unexpected_keyword(type_name, &key_str));
             }
-            return Err(ExcType::type_error_no_kwargs(&type_name));
+            return Err(ExcType::type_error_no_kwargs(type_name));
         }
     }
     iter.drop_with(vm);
@@ -222,26 +213,14 @@ pub(crate) fn builtin_base_exception_new(vm: &mut VM<'_>, args: ArgValues) -> Ru
         return Err(ExcType::type_error_base_exception_new_not_type(&actual));
     };
 
-    let is_subclass = type_ref
-        .mro(vm.heap)
-        .any(|base| matches!(base, TypeRef::Native(Type::BaseException)));
-
-    if !is_subclass {
-        let name = type_ref.name(vm.heap, vm.interns).into_owned();
+    let Some(exc_type) = type_ref.native().and_then(Type::exc_type) else {
+        let name = type_ref.name(vm.heap, vm.interns);
         pos_vec.drop_with(vm);
         return Err(ExcType::type_error_base_exception_new_not_subtype(&name));
-    }
-
-    let exc_type = type_ref
-        .mro(vm.heap)
-        .find_map(|t| match t {
-            TypeRef::Native(ty) => ty.exc_type(),
-            TypeRef::Class(_) => None,
-        })
-        .unwrap_or(ExcType::BaseException);
+    };
 
     let exc_args = ExceptionArgs::from_values(pos_vec, vm);
-    let exc = PyException::from_parts(type_ref.to_owned_ref(vm.heap), exc_type, exc_args);
+    let exc = PyException::from_parts(exc_type, exc_args);
     let heap_id = vm.heap.allocate(HeapData::Exception(Box::new(exc)));
     Ok(Value::Ref(heap_id))
 }
