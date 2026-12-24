@@ -7,6 +7,7 @@
 use std::mem;
 
 use monty_types::{MontyUuid, OsFunctionCall};
+use smallvec::{SmallVec, smallvec};
 
 use super::{
     CallFrame, FrameGlobals, FrameNamespace, MissingNames, VM, attr::PendingLookupEffect, function_namespace,
@@ -268,6 +269,17 @@ impl<'h> VM<'h> {
     /// pops the keyword values, positional args, and callable from the stack,
     /// builds the appropriate `ArgValues`, and calls the function.
     pub(super) fn exec_call_function_kw(&mut self, pos_count: usize, kw_count: usize) -> Result<CallResult, RunError> {
+        // The keyword names follow the instruction inline; read them all before choosing a path.
+        let kw_names: SmallVec<[StringId; 8]> = (0..kw_count)
+            .map(|_| StringId::from_index(self.current_frame.fetch_u16()))
+            .collect();
+        let callable_index = self.stack.len() - kw_count - pos_count - 1;
+        if let Value::DefFunction(func_id) = self.stack[callable_index]
+            && let Some(result) = self.try_call_exact_keyword_function(func_id, callable_index, pos_count, &kw_names)
+        {
+            return result;
+        }
+
         // Pop keyword values (TOS is last kwarg value)
         let kw_values = self.pop_n(kw_count);
 
@@ -281,8 +293,9 @@ impl<'h> VM<'h> {
 
         // Build kwargs directly as Vec<(StringId, Value)>
         let mut kwargs_inline = Vec::with_capacity(kw_count);
+        let mut names = kw_names.into_iter();
         for value in kw_values {
-            let name_id = StringId::from_index(this.current_frame.fetch_u16());
+            let name_id = names.next().expect("one name per keyword value");
             kwargs_inline.push((name_id, value));
         }
 
@@ -990,6 +1003,49 @@ impl<'h> VM<'h> {
             }
             _ => None,
         }
+    }
+
+    /// `f(a, b=x, c=y)` to a plain `def` whose keyword arguments name distinct parameters
+    /// that the positional arguments left unfilled, so every parameter is supplied exactly
+    /// once. Reorders the keyword values on the stack into parameter order and pushes the
+    /// frame like a positional call. `None` leaves the stack untouched for the general binder,
+    /// which also reports every argument error.
+    fn try_call_exact_keyword_function(
+        &mut self,
+        func_id: FunctionId,
+        callable_index: usize,
+        pos_count: usize,
+        kw_names: &[StringId],
+    ) -> Option<Result<CallResult, RunError>> {
+        let func = self.interns.get_function(func_id);
+        if func.exact_positional_call() != Some(ExactPositionalCall::Sync(pos_count + kw_names.len())) {
+            return None;
+        }
+        // order[j] is the keyword index that fills parameter `pos_count + j`.
+        let mut order: SmallVec<[Option<usize>; 8]> = smallvec![None; kw_names.len()];
+        for (k, &name) in kw_names.iter().enumerate() {
+            let slot = func.signature.keyword_slot(name)?.checked_sub(pos_count)?;
+            let entry = order.get_mut(slot)?;
+            if entry.replace(k).is_some() {
+                return None;
+            }
+        }
+        // Permute in place so parameter j holds keyword value order[j]: follow each cycle with swaps.
+        let kw_values = &mut self.stack[callable_index + 1 + pos_count..];
+        let mut placed: SmallVec<[bool; 8]> = smallvec![false; order.len()];
+        for start in 0..order.len() {
+            let mut slot = start;
+            while !placed[slot] {
+                placed[slot] = true;
+                let source = order[slot].expect("every slot is filled");
+                if source == start {
+                    break;
+                }
+                kw_values.swap(slot, source);
+                slot = source;
+            }
+        }
+        Some(self.call_exact_sync_function(func_id, func, callable_index))
     }
 
     /// `obj.name(...)` on an instance: the general path for an instance receiver, resolving the
