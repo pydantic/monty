@@ -73,8 +73,14 @@ exception_allocators!(
     UnicodeEncodeError,
 );
 
+/// Implements `owner.__new__(cls, /, *args, **kwargs)` for built-in exceptions.
+///
+/// `owner` defines the allocator and restricts which classes it accepts.
+/// For example, `LookupError.__new__(KeyError, key)` allocates a `KeyError`
+/// with `args == (key,)` without running `__init__`.
 fn exception_new(owner: Type, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let name = owner.name();
+    // Static methods receive the explicit class as the first positional argument.
     let (cls, args) = py_attrs::take_receiver(args).map_err(|args| {
         args.drop_with(vm);
         ExcType::type_error(format!("{name}.__new__(): not enough arguments"))
@@ -94,10 +100,12 @@ fn exception_new(owner: Type, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Val
             "{name}.__new__({actual}): {actual} is not a subtype of {name}"
         )));
     }
+    // Exception matching uses the nearest built-in exception type in cls's MRO.
     let ty = class
         .mro(vm.heap)
         .find_map(|base| base.native()?.exc_type())
         .expect("validated exception class");
+    // Only positional arguments populate .args. Each __init__ handles its own keywords.
     let (pos, kwargs) = args.into_parts();
     kwargs.drop_with(vm);
     let args = ExceptionArgs::from_values(pos, vm);
