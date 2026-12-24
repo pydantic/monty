@@ -34,7 +34,7 @@ use crate::{
     py_value::PyValue,
     resource_checks::{check_repeat_size, try_vec_with_capacity},
     string_builder::BytesBuilder,
-    types::{iter::checked_preallocation_hint, py_trait::PyObjectIdentity},
+    types::{iter::checked_preallocation_hint, ndarray::buffer_bytes, py_trait::PyObjectIdentity},
     value::{Value, eq_bytes},
 };
 
@@ -190,6 +190,9 @@ impl Bytes {
         }
 
         if let Some(data) = try_bytes_from_size(source, vm)? {
+            return Ok(Some(Self::allocate(data, vm.heap)));
+        }
+        if let Some(data) = buffer_bytes(source, vm)? {
             return Ok(Some(Self::allocate(data, vm.heap)));
         }
         if source.py_type(vm).is_sync_iterable() {

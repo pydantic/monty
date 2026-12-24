@@ -45,6 +45,8 @@ Returned to the host, a generator arrives as its `repr()` string (see [host-valu
 - **`shuffle` reorders a list or an array**; another mutable sequence raises `TypeError`.
 - **`np.random.seed` with a value that is not an int** raises
     `TypeError: seed must be an int or None, not '<type>'`; NumPy's message describes a failed cast.
+- **Integer results are always `int64`.**
+    On Windows NumPy's legacy `randint`, `permutation` and `choice` return `int32`, their default being a C long.
 - **`copy.copy` of a `RandomState` is independent of the original**; in NumPy the two share one stream.
 - **`type(rs)` reads `numpy.random.RandomState`** and `type(rng)` `numpy.random.Generator`, without NumPy's private
     module names (`numpy.random.mtrand.RandomState`).
@@ -142,6 +144,10 @@ Returned to the host, a generator arrives as its `repr()` string (see [host-valu
 - **Some argument errors are worded differently**: `np.zeros(2.5)` raises
     `TypeError: 'float' object cannot be interpreted as an integer`, `np.arange('a')` reports unsupported operand
     types, and `a.fill('x')` raises `ValueError: setting an array element with a sequence.`
+- **An array has no buffer protocol.**
+    `bytes(a)` and `bytearray(a)` copy the elements' memory as NumPy lays it out, little-endian, but `memoryview`
+    is missing, a 0-d array raises `TypeError` where NumPy reads it as a size, and nothing else reads an array
+    as a buffer.
 - **When a call is wrong in two ways, the error reported can be the other one**: `q += np.linspace(0, 1, 5)` on six
     ints raises the broadcast `ValueError`, where NumPy raises the casting `TypeError` first.
 - **`nan` among the bins or sample points**: `np.digitize` raises `ValueError` for bins holding a `nan`, which

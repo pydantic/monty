@@ -684,3 +684,16 @@ try:
     assert False, 'expected two unknown dimensions to fail'
 except ValueError as exc:
     assert str(exc) == 'can only specify one unknown dimension'
+
+# === np.insert of values with more than one axis ===
+try:
+    np.insert(np.arange(6), 1, np.arange(12).reshape(3, 4))
+    assert False, 'expected 2-D values to fail'
+except ValueError as exc:
+    assert str(exc) == 'could not broadcast input array from shape (3,4) into shape (3,)'
+try:
+    np.insert(np.arange(3), 1, [[9, 8]])
+    assert False, 'expected a row of values to fail'
+except ValueError as exc:
+    assert str(exc) == 'could not broadcast input array from shape (2,) into shape (1,)'
+assert np.insert(np.arange(3), 1, [[9]]).tolist() == [0, 9, 1, 2]

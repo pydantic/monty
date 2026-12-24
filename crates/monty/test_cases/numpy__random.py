@@ -1,4 +1,5 @@
 import random
+import sys
 
 import numpy as np
 import numpy.random
@@ -102,7 +103,11 @@ assert np.random.permutation(np.array([1.5, 2.5, 3.5, 4.5])).tolist() == [3.5, 1
 assert np.random.permutation([[1, 2], [3, 4], [5, 6]]).tolist() == [[3, 4], [5, 6], [1, 2]]
 assert np.random.permutation(0).tolist() == []
 assert np.random.permutation(1).tolist() == [0]
-assert np.random.permutation(4).dtype == np.int64
+# the legacy generator's default integer is a C long, which is 32 bits on Windows
+if sys.platform == 'win32':
+    assert np.random.permutation(4).dtype == np.int32
+else:
+    assert np.random.permutation(4).dtype == np.int64
 one = [5]
 np.random.shuffle(one)
 assert one == [5]
@@ -147,7 +152,10 @@ assert np.random.choice([1.5, 2.5], 3, p=np.array([0.5, 0.5])).tolist() == [2.5,
 assert np.random.choice(3, 4, p=[0, 1, 0]).tolist() == [1, 1, 1, 1]
 assert np.random.choice(a=3, size=2, replace=True).tolist() == [1, 1]
 assert np.random.choice(3, size=0).tolist() == []
-assert np.random.choice(3, 2).dtype == np.int64
+if sys.platform == 'win32':
+    assert np.random.choice(3, 2).dtype == np.int32
+else:
+    assert np.random.choice(3, 2).dtype == np.int64
 assert (type(np.random.choice(3)) is int) == True
 try:
     np.random.choice(5, 6, replace=False)

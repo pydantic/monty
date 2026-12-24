@@ -494,6 +494,16 @@ pub(super) fn call_insert(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     budget!(vm, budget, raise);
     let flat = view.reshape(Dims::from_slice(&[view.size()]), budget).map_err(&raise)?;
     let values = values.view();
+    if values.shape().len() > 1 && values.size() != 1 {
+        // NumPy inserts as many elements as the first axis is long, which the other axes cannot fill.
+        let kept = values.shape().iter().skip_while(|dim| **dim == 1);
+        let kept = Layout::contiguous(kept.copied().collect());
+        return Err(ExcType::value_error(format_args!(
+            "could not broadcast input array from shape {} into shape ({},)",
+            kept.compact_shape(),
+            values.shape()[0]
+        )));
+    }
     // The new values take the array's dtype.
     let values = values.cast(view.dtype(), budget).map_err(&raise)?;
     let values = values

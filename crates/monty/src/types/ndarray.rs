@@ -317,6 +317,40 @@ impl<'a> ArrayArg<'a> {
     }
 }
 
+/// What a format spec applies to when `value` is an array: the element of a 0-d array, as NumPy formats it.
+pub(crate) fn format_operand(value: &Value, vm: &VM<'_>) -> RunResult<Option<Scalar>> {
+    match value.get_as::<NdArray>(vm.heap).map(|array| array.view(vm.heap)) {
+        Some(view) if view.shape().is_empty() => {
+            let mut element = None;
+            view.for_each(|scalar| element = Some(scalar));
+            Ok(element)
+        }
+        Some(_) => Err(ExcType::type_error(
+            "unsupported format string passed to numpy.ndarray.__format__",
+        )),
+        None => Ok(None),
+    }
+}
+
+/// The elements of an array of one axis or more as `bytes(a)` reads them: in C order, little-endian.
+pub(crate) fn buffer_bytes(value: &Value, vm: &VM<'_>) -> RunResult<Option<Vec<u8>>> {
+    let Some(view) = value.get_as::<NdArray>(vm.heap).map(|array| array.view(vm.heap)) else {
+        return Ok(None);
+    };
+    if view.shape().is_empty() {
+        return Ok(None);
+    }
+    let len = view.size().saturating_mul(view.dtype().itemsize());
+    vm.heap.tracker().check_allocation(len)?;
+    let mut bytes = Vec::with_capacity(len);
+    view.for_each(|scalar| match scalar {
+        Scalar::Bool(value) => bytes.push(u8::from(value)),
+        Scalar::Int(value) => bytes.extend_from_slice(&value.to_le_bytes()),
+        Scalar::Float(value) => bytes.extend_from_slice(&value.to_le_bytes()),
+    });
+    Ok(Some(bytes))
+}
+
 /// Whether `value` is a list, a tuple or a range: what an operator converts to an array.
 fn is_sequence(value: &Value, vm: &VM<'_>) -> bool {
     SequenceItems::from_value(value, vm.heap).is_some() || value.get_as::<Range>(vm.heap).is_some()
@@ -350,6 +384,9 @@ pub(crate) fn array_from_value(value: &Value, dtype: Option<DType>, vm: &VM<'_>)
     }
     let mut shape = Dims::new();
     discover_shape(value, &mut shape, vm)?;
+    if dtype == Some(DType::Int64) {
+        check_int_elements(value, shape.len(), &mut 0, vm)?;
+    }
     let mut builder = ArrayBuilder::default();
     collect_elements(value, &shape, &mut builder, &mut 0, budget, &raise, vm)?;
     builder.finish(shape, dtype, budget).map_err(&raise)
@@ -366,17 +403,26 @@ fn discover_shape(value: &Value, shape: &mut Dims, vm: &VM<'_>) -> RunResult<()>
         } else {
             Ok(())
         }
+    } else if let Some(range) = value.get_as::<Range>(vm.heap) {
+        push_axis(shape, range.len())
     } else if let Some(items) = SequenceItems::from_value(value, vm.heap) {
-        if shape.len() == MAX_DIMS {
-            return Err(ExcType::value_error("too many dimensions 'array'"));
-        }
-        shape.push(items.len());
+        push_axis(shape, items.len())?;
         if items.len() == 0 {
             Ok(())
         } else {
             items.map_item(0, |first| discover_shape(first, shape, vm))
         }
     } else {
+        Ok(())
+    }
+}
+
+/// Adds an axis of `len` elements to a shape being discovered.
+fn push_axis(shape: &mut Dims, len: usize) -> RunResult<()> {
+    if shape.len() == MAX_DIMS {
+        Err(ExcType::value_error("too many dimensions 'array'"))
+    } else {
+        shape.push(len);
         Ok(())
     }
 }
@@ -402,6 +448,20 @@ fn collect_elements(
             }
         });
         result.map_err(raise)
+    } else if let Some(range) = value.get_as::<Range>(vm.heap) {
+        if shape == [range.len()] {
+            let mut element = range.start;
+            (0..range.len())
+                .try_for_each(|_| {
+                    let pushed = builder.push(Scalar::Int(element), budget);
+                    // Wrapping: the step past the last element can leave `i64`.
+                    element = element.wrapping_add(range.step);
+                    pushed
+                })
+                .map_err(raise)
+        } else {
+            Err(inhomogeneous())
+        }
     } else if let Some(items) = SequenceItems::from_value(value, vm.heap) {
         let Some((len, rest)) = shape.split_first() else {
             return Err(inhomogeneous());
@@ -1010,22 +1070,37 @@ fn set_item<'h>(this: &HeapObjectRead<'h, NdArray>, key: &Value, value: &Value, 
     }
 }
 
-/// Refuses a float with no `int64` value as an element of an int array, as NumPy does for a Python float.
+/// Refuses a value holding a Python float with no `int64` value as elements of an int array.
 fn check_storable<'h>(this: &HeapObjectRead<'h, NdArray>, value: &Value, vm: &VM<'h>) -> RunResult<()> {
+    let checked = matches!(value, Value::Float(_)) || SequenceItems::from_value(value, vm.heap).is_some();
+    if checked && this.get(vm.heap).view(vm.heap).dtype() == DType::Int64 {
+        check_int_elements(value, MAX_DIMS, &mut 0, vm)
+    } else {
+        Ok(())
+    }
+}
+
+/// Refuses a Python float with no `int64` value among the numbers at most `depth` sequences under `value`,
+/// as NumPy does when it converts them one by one; `visited` counts sequences.
+fn check_int_elements(value: &Value, depth: usize, visited: &mut usize, vm: &VM<'_>) -> RunResult<()> {
     const LIMIT: f64 = 9_223_372_036_854_775_808.0;
     match value {
-        Value::Float(float)
-            if !(-LIMIT..LIMIT).contains(float) && this.get(vm.heap).view(vm.heap).dtype() == DType::Int64 =>
-        {
-            Err(if float.is_nan() {
-                ExcType::value_error("cannot convert float NaN to integer")
-            } else if float.is_infinite() {
-                ExcType::overflow_error("cannot convert float infinity to integer")
-            } else {
-                ExcType::overflow_error("Python int too large to convert to C long")
-            })
+        Value::Float(float) if (-LIMIT..LIMIT).contains(float) => Ok(()),
+        Value::Float(float) if float.is_nan() => Err(ExcType::value_error("cannot convert float NaN to integer")),
+        Value::Float(float) if float.is_infinite() => {
+            Err(ExcType::overflow_error("cannot convert float infinity to integer"))
         }
-        _ => Ok(()),
+        Value::Float(_) => Err(ExcType::overflow_error("Python int too large to convert to C long")),
+        _ => match SequenceItems::from_value(value, vm.heap).filter(|_| depth > 0) {
+            Some(items) => {
+                *visited += 1;
+                vm.heap.tracker().check_time_every(*visited)?;
+                (0..items.len()).try_for_each(|index| {
+                    items.map_item(index, |item| check_int_elements(item, depth - 1, visited, vm))
+                })
+            }
+            None => Ok(()),
+        },
     }
 }
 
@@ -2010,7 +2085,8 @@ fn reshape_to<'h>(
             Some(..0) if inferred.is_none() => inferred = Some(axis),
             Some(..0) => return Err(ExcType::value_error("can only specify one unknown dimension")),
             Some(dim) => {
-                let dim = usize::try_from(dim).unwrap_or_default();
+                // A dimension past `usize` (on 32-bit targets) can match no array.
+                let dim = usize::try_from(dim).unwrap_or(usize::MAX);
                 known = known.saturating_mul(dim);
                 dims.push(dim);
                 continue;

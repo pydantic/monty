@@ -342,3 +342,31 @@ assert np.sum(range(4)) == 6
 filled = np.zeros(3, dtype=int)
 filled[:] = range(3)
 assert filled.tolist() == [0, 1, 2]
+assert np.array([range(3)]).tolist() == [[0, 1, 2]]
+assert np.array([range(3), [1, 2, 3]]).tolist() == [[0, 1, 2], [1, 2, 3]]
+assert np.array([[range(2)], [range(2)]]).shape == (2, 1, 2)
+assert np.array([range(0)]).shape == (1, 0)
+
+# === np.array with dtype=int checks each float of a sequence ===
+for build, error, message in [
+    (lambda: np.array([np.inf], dtype=int), OverflowError, 'cannot convert float infinity to integer'),
+    (lambda: np.array([[1.5, np.nan]], dtype=int), ValueError, 'cannot convert float NaN to integer'),
+    (lambda: np.asarray((1, -np.inf), dtype=np.int64), OverflowError, 'cannot convert float infinity to integer'),
+]:
+    try:
+        build()
+        assert False, 'expected the conversion to fail'
+    except error as exc:
+        assert str(exc) == message
+assert np.array([1.5, -2.5], dtype=int).tolist() == [1, -2]
+
+# === bytes of an array is its elements' memory ===
+assert bytes(np.array([1.0, 2.0])) == b'\x00\x00\x00\x00\x00\x00\xf0?\x00\x00\x00\x00\x00\x00\x00@'
+assert bytes(np.array([[1, -2]])) == b'\x01' + b'\x00' * 7 + b'\xfe' + b'\xff' * 7
+assert bytes(np.array([True, False])) == b'\x01\x00'
+assert bytes(np.arange(4)[::-2]) == b'\x03' + b'\x00' * 7 + b'\x01' + b'\x00' * 7
+assert bytes(np.array([])) == b''
+assert bytearray(np.array([1, 2])) == bytearray(b'\x01' + b'\x00' * 7 + b'\x02' + b'\x00' * 7)
+grown = bytearray(b'ab')
+grown.extend(np.array([True, False]))
+assert grown == bytearray(b'ab\x01\x00')

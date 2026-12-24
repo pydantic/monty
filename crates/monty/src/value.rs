@@ -34,6 +34,7 @@ use crate::{
         bytes::PyBytes,
         instance::{class_defines, instance_getattr, instance_str, subclass_overrides},
         long_int::{PyInt, bigint_divmod_tuple, bigint_eq_f64, bigint_eq_i64, i64_cmp_f64},
+        ndarray::NdArray,
         random::RandomKind,
         str::{InlineStr, PyStr},
     },
@@ -431,7 +432,7 @@ impl<'h> PyTrait<'h> for Value {
             Some(Type::List | Type::Deque | Type::ByteArray)
         );
         if sequence
-            && other.is_instance(vm.heap)
+            && (other.is_instance(vm.heap) || other.get_as::<NdArray>(vm.heap).is_some())
             && let Some(result) = other.py_radd_impl(self, vm)?
         {
             let old = mem::replace(self, result);
@@ -458,7 +459,7 @@ impl<'h> PyTrait<'h> for Value {
             Some(Type::List | Type::Deque | Type::ByteArray)
         );
         if sequence
-            && other.is_instance(vm.heap)
+            && (other.is_instance(vm.heap) || other.get_as::<NdArray>(vm.heap).is_some())
             && let Some(result) = other.py_rmul_impl(self, vm)?
         {
             let old = mem::replace(self, result);

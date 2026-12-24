@@ -494,3 +494,39 @@ except ValueError as exc:
         str(exc)
         == 'shape mismatch: value array of shape (2,1,2) could not be broadcast to indexing result of shape (2,)'
     )
+
+# === a list of floats stored into an int array is checked element by element ===
+si = np.zeros(3, dtype=int)
+for store, error, message in [
+    ('si[:2] = [np.inf, 2]', OverflowError, 'cannot convert float infinity to integer'),
+    ('si[[0, 1]] = [2, -np.inf]', OverflowError, 'cannot convert float infinity to integer'),
+    ('si[:2] = (np.nan, 2)', ValueError, 'cannot convert float NaN to integer'),
+    ('si[si == 0] = [1, 2, np.nan]', ValueError, 'cannot convert float NaN to integer'),
+]:
+    try:
+        exec(store)
+        assert False, 'expected the store to fail'
+    except error as exc:
+        assert str(exc) == message
+assert si.tolist() == [0, 0, 0]
+sg = np.zeros((2, 2), dtype=int)
+try:
+    sg[:] = [[1.5, 2], (3, np.nan)]
+    assert False, 'expected a nested nan to fail'
+except ValueError as exc:
+    assert str(exc) == 'cannot convert float NaN to integer'
+si[:2] = [1.9, -2.9]
+assert si.tolist() == [1, -2, 0]
+sb = np.zeros(2, dtype=bool)
+sb[:] = [np.nan, 0.0]
+assert sb.tolist() == [True, False]
+
+# === a list and an array: the array's operator wins, in place too ===
+rows = [1, 2]
+alias = rows
+rows += np.array([3, 4])
+assert rows.tolist() == [4, 6]
+assert alias == [1, 2]
+rows = [1, 2]
+rows *= np.array([3, 4])
+assert rows.tolist() == [3, 8]

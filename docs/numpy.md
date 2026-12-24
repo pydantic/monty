@@ -3,7 +3,7 @@
 Monty bundles a native subset of [NumPy](https://numpy.org/), written in Rust: `import numpy` needs no host package and
 no host call.
 It follows NumPy 2 semantics: NEP 50 promotion, and NumPy 2 reprs and error messages.
-Arrays hold `bool`, `int64` or `float64` elements in any number of dimensions, and their memory counts towards
+Arrays hold `bool`, `int64` or `float64` elements in up to 64 dimensions, and their memory counts towards
 `max_memory` (see [resource limits](resource-limits.md)).
 
 === "Python"

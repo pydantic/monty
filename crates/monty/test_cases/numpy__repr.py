@@ -142,3 +142,19 @@ assert str([np.array([1, 2])]) == '[array([1, 2])]'
 assert f'{np.array([1.5, 2.5])}' == '[1.5 2.5]'
 assert f'{np.array([1, 2])!r}' == 'array([1, 2])'
 assert '%s' % np.array([1, 2]) == '[1 2]'
+
+# === a format spec applies to a 0-d array's element, and to no other array ===
+assert f'{np.array(1.5):.1f}' == '1.5'
+assert f'{np.array(3):5d}' == '    3'
+assert '{:.2f}'.format(np.array(2.0)) == '2.00'
+assert f'{np.array([1, 2]):}' == '[1 2]'
+for render in (
+    lambda: f'{np.array([0.0]):<6}',
+    lambda: format(np.array([1, 2]), '>9'),
+    lambda: '{:>9}'.format(np.zeros((1, 1))),
+):
+    try:
+        render()
+        assert False, 'expected a format spec on an array to fail'
+    except TypeError as exc:
+        assert str(exc) == 'unsupported format string passed to numpy.ndarray.__format__'
