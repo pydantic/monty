@@ -16,6 +16,8 @@
 
 pub(crate) mod names;
 
+use std::mem;
+
 use ahash::AHashMap;
 use monty_types::ResourceTracker;
 use ruff_python_parser::parse_module;
@@ -27,7 +29,7 @@ use crate::{
     intern::{Interns, StaticStrings, StringId},
     modules::dataclasses,
     parse::CodeRange,
-    types::Type,
+    types::{Tuple, Type},
     value::Value,
 };
 
@@ -52,70 +54,41 @@ pub(crate) fn upgrade(version: u16, heap: &mut Heap, interns: &mut Interns) {
     }
 }
 
-/// Populates `attrs["value"]` on legacy `StopIteration` instances and
-/// `attrs["code"]` on legacy `SystemExit` instances from their decoded `args`.
+/// Dumps through v18 stored zero or one argument inline. A StopIteration
+/// value can itself be a tuple and is still a single argument.
 fn upgrade_legacy_exceptions(heap: &mut Heap, interns: &mut Interns) {
-    let exc_ids = heap.ids_where(|data| matches!(data, HeapData::Exception(_)));
-    if exc_ids.is_empty() {
-        return;
-    }
-    let value_key = interns.intern_static(StaticStrings::Value);
-    let code_key = interns.intern_static(StaticStrings::Code);
+    let ids = heap.ids_where(|data| matches!(data, HeapData::Exception(_)));
     HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
-        for id in exc_ids {
-            let (attr_key, attr_val) = {
-                let HeapReadOutput::Exception(exc_read) = heap.read(id) else {
-                    unreachable!("filtered to exceptions")
-                };
-                let exc = exc_read.get(heap);
-                let ty = Type::from(exc.exc_type);
-                if ty.is_subclass_of(Type::StopIteration) {
-                    let val = match &exc.args {
-                        ExceptionArgs::Empty => Value::None,
-                        ExceptionArgs::OneStr(s) => Value::from_str(s.clone(), heap.heap()),
-                        ExceptionArgs::OneValue(v) => v.clone_with_heap(heap),
-                        ExceptionArgs::Tuple(tid) => match heap.heap().get(*tid) {
-                            HeapData::Tuple(t) => t.as_slice().first().map_or(Value::None, |v| v.clone_with_heap(heap)),
-                            _ => Value::None,
-                        },
-                    };
-                    (value_key, val)
-                } else if ty.is_subclass_of(Type::SystemExit) {
-                    let code = match &exc.args {
-                        ExceptionArgs::Empty => Value::None,
-                        ExceptionArgs::OneStr(s) => Value::from_str(s.clone(), heap.heap()),
-                        ExceptionArgs::OneValue(v) => v.clone_with_heap(heap),
-                        ExceptionArgs::Tuple(tid) => match heap.heap().get(*tid) {
-                            HeapData::Tuple(t) => match t.as_slice() {
-                                [] => Value::None,
-                                [single] => single.clone_with_heap(heap),
-                                _ => {
-                                    heap.heap().inc_ref(*tid);
-                                    Value::Ref(*tid)
-                                }
-                            },
-                            _ => Value::None,
-                        },
-                    };
-                    (code_key, code)
-                } else {
-                    continue;
-                }
+        for id in ids {
+            let HeapReadOutput::Exception(exc) = heap.read(id) else {
+                unreachable!()
             };
-            let mut dict = {
-                let HeapReadOutput::Exception(exc_read) = heap.read(id) else {
-                    unreachable!("filtered to exceptions")
-                };
-                exc_read.get_mut(heap).attrs.take().unwrap_or_default()
+            let ExceptionArgs::Legacy(legacy) = &mut exc.get_mut(heap).args else {
+                unreachable!()
             };
-            let replaced = heap
-                .protect_mut(&mut dict)
-                .set_interned_str(attr_key, attr_val, heap, interns);
-            replaced.drop_with(heap);
-            let HeapReadOutput::Exception(exc_read) = heap.read(id) else {
-                unreachable!("filtered to exceptions")
+            let (arg, value) = mem::take(legacy.as_mut());
+            let item = value.or_else(|| arg.map(|s| Value::from_str(s, heap.heap())));
+            let ty = Type::from(exc.get(heap).exc_type);
+            let field = if ty.is_subclass_of(Type::StopIteration) {
+                Some(StaticStrings::Value)
+            } else if ty.is_subclass_of(Type::SystemExit) {
+                Some(StaticStrings::Code)
+            } else {
+                None
             };
-            exc_read.get_mut(heap).attrs.replace(dict).drop_with(heap);
+            if let Some(field) = field {
+                let value = item.as_ref().map_or(Value::None, |v| v.clone_with_heap(heap));
+                let mut dict = exc.get_mut(heap).attrs.take().unwrap_or_default();
+                heap.protect_mut(&mut dict)
+                    .set_interned_str(interns.intern_static(field), value, heap, interns)
+                    .drop_with(heap);
+                exc.get_mut(heap).attrs = Some(dict);
+            }
+            let tuple = match item {
+                None => heap.heap().get_empty_tuple(),
+                Some(v) => Tuple::one(v, heap.heap()),
+            };
+            exc.get_mut(heap).args = ExceptionArgs::tuple(tuple);
         }
     });
 }

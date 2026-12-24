@@ -17,7 +17,7 @@ use crate::{
     },
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcTypeExt, ExceptionArgs, PyException, RunResult},
+    exception_private::{ExcTypeExt, PyException, RunResult},
     hash::HashValue,
     heap::{HeapId, HeapItem, HeapObjectRead},
     intern::FunctionId,
@@ -309,8 +309,8 @@ impl HeapData {
             | Self::ForwardRef(_)
             | Self::TypeAdapter(_)
             | Self::LruCache(_)
+            | Self::Exception(_)
             | Self::Csv(_) => true,
-            Self::Exception(exc) => exc.is_gc_tracked(),
             // Leaf types, plus iterators whose heap refs only point at leaves and so
             // cannot close a cycle. Move one up if it gains a container-valued field.
             Self::Str(_)
@@ -690,11 +690,7 @@ impl HeapItem for PyException {
         if let OwnedTypeRef::Class(id) = self.class {
             stack.push(id);
         }
-        match &mut self.args {
-            ExceptionArgs::OneValue(val) => val.py_dec_ref_ids(stack),
-            ExceptionArgs::Tuple(id) => stack.push(*id),
-            _ => {}
-        }
+        stack.push(self.args.id());
         if let Some(chain) = &self.chain {
             if let Some(cause) = chain.cause {
                 stack.push(cause);

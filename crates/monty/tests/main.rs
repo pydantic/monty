@@ -1082,7 +1082,7 @@ p = functools.partial(len, Mutator())
 }
 
 /// `SystemExit.code` attribute resolution when uninitialized or constructed via `__new__`
-/// must preserve its value across reading `.args` (which mutates `ExceptionArgs` representation).
+/// must preserve its value across reading `.args`.
 #[test]
 fn system_exit_code_after_args_access() {
     let code = "

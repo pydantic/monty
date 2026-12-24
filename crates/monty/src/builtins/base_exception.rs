@@ -5,14 +5,14 @@ use std::mem;
 use monty_macros::pyattrs;
 
 use crate::{
-    args::{ArgValues, KwargsValues},
+    args::{ArgPosIter, ArgValues, KwargsValues},
     builtins::{Builtins, BuiltinsFunctions},
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, ExceptionArgs, PyException, RunResult},
-    heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapReadOutput},
+    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapReadOutput},
     py_attrs::PyAttrs,
-    types::{OwnedTypeRef, Type, TypeRef},
+    types::{Type, TypeRef},
     value::Value,
 };
 
@@ -34,7 +34,27 @@ impl<'h> PyAttrs<'h> for PyBaseExceptionImpl {
     }
 }
 
-/// Initializes an exception instance with positional and keyword arguments.
+/// Reinitialization replaces the tuple only after keyword validation succeeds.
+pub(crate) fn init_exception_instance(
+    heap_id: HeapId,
+    args: ArgPosIter,
+    kwargs: KwargsValues,
+    vm: &mut VM<'_>,
+) -> RunResult<()> {
+    let tuple = args.into_tuple(vm.heap);
+    let mut pending = DropGuard::new(tuple, vm);
+    let (tuple, vm) = pending.as_parts();
+    init_exception_fields(heap_id, tuple.ref_id().unwrap(), kwargs, vm)?;
+    let (tuple, vm) = pending.into_parts();
+    let HeapReadOutput::Exception(exc) = vm.heap.read(heap_id) else {
+        unreachable!()
+    };
+    let old = mem::replace(&mut exc.get_mut(vm.heap).args, ExceptionArgs::tuple(tuple));
+    vm.heap.dec_ref(old.id());
+    Ok(())
+}
+
+/// Initializes the specialized fields from the argument tuple.
 ///
 /// Matches CPython's per-type `__init__` rules:
 /// - Subclasses of `AttributeError` accept keyword arguments `name` and `obj`.
@@ -43,26 +63,17 @@ impl<'h> PyAttrs<'h> for PyBaseExceptionImpl {
 /// - Subclasses of `StopIteration` populate `value = args[0]` (or `None`).
 /// - Subclasses of `SystemExit` populate `code = args[0]` for 1 arg, or the `args` tuple for 2+ args.
 /// - Other exception types reject keyword arguments.
-pub(crate) fn init_exception_instance(
+pub(crate) fn init_exception_fields(
     heap_id: HeapId,
-    args: Vec<Value>,
+    args: HeapId,
     kwargs: KwargsValues,
     vm: &mut VM<'_>,
 ) -> RunResult<()> {
-    let (exc_type, type_name) = match vm.heap.get(heap_id) {
-        HeapData::Exception(e) => {
-            let name = match e.class {
-                OwnedTypeRef::Native(ty) => ty.name().to_owned(),
-                OwnedTypeRef::Class(id) => match vm.heap.get(id) {
-                    HeapData::Class(c) => c.name().as_str(vm.heap, vm.interns).to_owned(),
-                    _ => "Exception".to_owned(),
-                },
-            };
-            (e.exc_type, name)
-        }
-        _ => unreachable!(),
+    let HeapData::Exception(exc) = vm.heap.get(heap_id) else {
+        unreachable!()
     };
-
+    let exc_type = exc.exc_type;
+    let class = exc.class.borrow();
     let is_attr_err = Type::from(exc_type).is_subclass_of(Type::AttributeError);
     let is_name_err = Type::from(exc_type).is_subclass_of(Type::NameError);
     let is_import_err = Type::from(exc_type).is_subclass_of(Type::ImportError);
@@ -79,7 +90,6 @@ pub(crate) fn init_exception_instance(
             key.drop_with(vm);
             val.drop_with(vm);
             iter.drop_with(vm);
-            args.drop_with(vm);
             if let Some(n) = name_val {
                 n.drop_with(vm);
             }
@@ -104,10 +114,10 @@ pub(crate) fn init_exception_instance(
         } else {
             val.drop_with(vm);
             iter.drop_with(vm);
-            args.drop_with(vm);
             name_val.drop_with(vm);
             obj_val.drop_with(vm);
             path_val.drop_with(vm);
+            let type_name = class.name(vm.heap, vm.interns);
             if is_attr_err || is_name_err || is_import_err {
                 return Err(ExcType::type_error_unexpected_keyword(&type_name, &key_str));
             }
@@ -116,7 +126,6 @@ pub(crate) fn init_exception_instance(
     }
     iter.drop_with(vm);
 
-    let new_args = ExceptionArgs::from_values(args, vm);
     let mut attrs_to_set: Vec<(&str, Value)> = Vec::new();
     if is_attr_err {
         attrs_to_set.push(("name", name_val.take().unwrap_or(Value::None)));
@@ -130,24 +139,20 @@ pub(crate) fn init_exception_instance(
     name_val.drop_with(vm);
     obj_val.drop_with(vm);
     path_val.drop_with(vm);
+    let HeapData::Tuple(tuple) = vm.heap.get(args) else {
+        unreachable!()
+    };
+    let items = tuple.as_slice();
     if is_stop_iter {
-        let first = match &new_args {
-            ExceptionArgs::OneValue(v) => Some(v.clone_with_heap(vm.heap)),
-            ExceptionArgs::Tuple(id) => match vm.heap.get(*id) {
-                HeapData::Tuple(t) => t.as_slice().first().map(|v| v.clone_with_heap(vm.heap)),
-                _ => None,
-            },
-            _ => None,
-        };
-        attrs_to_set.push(("value", first.unwrap_or(Value::None)));
+        let first = items.first().map_or(Value::None, |v| v.clone_with_heap(vm.heap));
+        attrs_to_set.push(("value", first));
     } else if is_sys_exit {
-        let code = match &new_args {
-            ExceptionArgs::Empty => None,
-            ExceptionArgs::OneValue(v) => Some(v.clone_with_heap(vm.heap)),
-            ExceptionArgs::OneStr(s) => Some(Value::from_str(s.as_str(), vm.heap)),
-            ExceptionArgs::Tuple(id) => {
-                vm.heap.inc_ref(*id);
-                Some(Value::Ref(*id))
+        let code = match items {
+            [] => None,
+            [value] => Some(value.clone_with_heap(vm.heap)),
+            _ => {
+                vm.heap.inc_ref(args);
+                Some(Value::Ref(args))
             }
         };
         if let Some(v) = code {
@@ -189,17 +194,10 @@ pub(crate) fn init_exception_instance(
                 for (_, v) in attrs_to_set {
                     v.drop_with(vm);
                 }
-                new_args.drop_with(vm);
                 return Err(err);
             }
         }
     }
-
-    let old_args = match vm.heap.read(heap_id) {
-        HeapReadOutput::Exception(exc) => mem::replace(&mut exc.get_mut(vm.heap).args, new_args),
-        _ => unreachable!(),
-    };
-    old_args.drop_with(vm);
 
     Ok(())
     // drop-lint: ignore 3 drop std::option::Option<value::Value> -- consumed via take() and dropped above
@@ -207,18 +205,17 @@ pub(crate) fn init_exception_instance(
 
 /// `BaseException.__new__(cls, /, *args, **kwargs)`
 pub(crate) fn builtin_base_exception_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let (mut pos_vec, kwargs) = args.into_vec_parts();
+    let (mut pos, kwargs) = args.into_parts();
     kwargs.drop_with(vm);
 
-    if pos_vec.is_empty() {
+    let Some(cls) = pos.next() else {
         return Err(ExcType::type_error_base_exception_new_not_enough_args());
-    }
-    let cls = pos_vec.remove(0);
+    };
     defer_drop!(cls, vm);
 
     let Some(type_ref) = TypeRef::from_value(cls, vm.heap) else {
         let actual = cls.py_type_name(vm).into_owned();
-        pos_vec.drop_with(vm);
+        pos.drop_with(vm);
         return Err(ExcType::type_error_base_exception_new_not_type(&actual));
     };
 
@@ -228,7 +225,7 @@ pub(crate) fn builtin_base_exception_new(vm: &mut VM<'_>, args: ArgValues) -> Ru
 
     if !is_subclass {
         let name = type_ref.name(vm.heap, vm.interns).into_owned();
-        pos_vec.drop_with(vm);
+        pos.drop_with(vm);
         return Err(ExcType::type_error_base_exception_new_not_subtype(&name));
     }
 
@@ -240,7 +237,7 @@ pub(crate) fn builtin_base_exception_new(vm: &mut VM<'_>, args: ArgValues) -> Ru
         })
         .unwrap_or(ExcType::BaseException);
 
-    let exc_args = ExceptionArgs::from_values(pos_vec, vm);
+    let exc_args = ExceptionArgs::tuple(pos.into_tuple(vm.heap));
     let exc = PyException::from_parts(type_ref.to_owned_ref(vm.heap), exc_type, exc_args);
     let heap_id = vm.heap.allocate(HeapData::Exception(Box::new(exc)));
     Ok(Value::Ref(heap_id))
@@ -248,19 +245,18 @@ pub(crate) fn builtin_base_exception_new(vm: &mut VM<'_>, args: ArgValues) -> Ru
 
 /// `BaseException.__init__(self, /, *args, **kwargs)`
 pub(crate) fn builtin_base_exception_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let (mut pos_vec, kwargs) = args.into_vec_parts();
+    let (mut pos, kwargs) = args.into_parts();
 
-    if pos_vec.is_empty() {
+    let Some(instance) = pos.next() else {
         kwargs.drop_with(vm);
         return Err(ExcType::type_error_descriptor_needs_arg("__init__", "BaseException"));
-    }
-    let instance = pos_vec.remove(0);
+    };
     defer_drop!(instance, vm);
 
     let heap_id = match *instance {
         Value::Ref(id) if matches!(vm.heap.get(id), HeapData::Exception(_)) => id,
         _ => {
-            pos_vec.drop_with(vm);
+            pos.drop_with(vm);
             kwargs.drop_with(vm);
             let actual = instance.py_type_name(vm).into_owned();
             return Err(ExcType::type_error_descriptor_requires(
@@ -271,6 +267,6 @@ pub(crate) fn builtin_base_exception_init(vm: &mut VM<'_>, args: ArgValues) -> R
         }
     };
 
-    init_exception_instance(heap_id, pos_vec, kwargs, vm)?;
+    init_exception_instance(heap_id, pos, kwargs, vm)?;
     Ok(Value::None)
 }
