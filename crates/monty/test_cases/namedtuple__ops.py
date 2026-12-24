@@ -1,4 +1,5 @@
 import sys
+from collections import namedtuple
 
 vi = sys.version_info
 
@@ -100,3 +101,55 @@ assert vi * 0 == (), 'repetition by zero'
 # the values one level deeper than a namedtuple's (which returns them flat).
 assert vi.__getnewargs__() == (t,), '__getnewargs__ wraps the values in a 1-tuple'
 assert len(vi.__getnewargs__()) == 1, '__getnewargs__ has exactly one element'
+
+# === Accepted wherever a tuple of alternatives is ===
+Pair = namedtuple('Pair', 'first second')
+
+assert 'abc'.startswith(Pair('x', 'a'))
+assert not 'abc'.startswith(Pair('x', 'y'))
+# a match skips later invalid items
+assert 'abc'.endswith(Pair('c', 1))
+try:
+    'abc'.endswith(Pair('x', 1))
+    assert False, 'expected a non-str suffix to raise'
+except TypeError as e:
+    assert str(e) == 'tuple for endswith must only contain str, not int'
+
+assert isinstance(1, Pair(str, int))
+assert not isinstance(1.5, Pair(str, int))
+assert isinstance(1, Pair(str, (bytes, Pair(float, int))))
+assert isinstance(1, (str, Pair(float, int)))
+assert isinstance(1, Pair(str, int | None))
+try:
+    isinstance(1, Pair(str, 5))
+    assert False, 'expected a non-type entry to raise'
+except TypeError as e:
+    assert str(e) == 'isinstance() arg 2 must be a type, a tuple of types, or a union'
+
+assert issubclass(bool, Pair(str, int))
+assert not issubclass(float, Pair(str, int))
+assert issubclass(int, (str, Pair(float, Pair(bytes, int))))
+try:
+    issubclass(int, Pair(str, 5))
+    assert False, 'expected a non-class entry to raise'
+except TypeError as e:
+    assert str(e) == 'issubclass() arg 2 must be a class, a tuple of classes, or a union'
+
+try:
+    raise KeyError('k')
+except Pair(ValueError, LookupError) as e:
+    assert repr(e) == "KeyError('k')"
+
+# entries are validated even after a match, and nested tuples are not searched
+for handlers in [
+    Pair(ValueError, 5),
+    Pair(TypeError, Pair(ValueError, KeyError)),
+    (TypeError, Pair(ValueError, KeyError)),
+]:
+    try:
+        try:
+            raise ValueError('v')
+        except handlers:
+            assert False, 'expected the handler to be rejected'
+    except TypeError as e:
+        assert str(e) == 'catching classes that do not inherit from BaseException is not allowed'
