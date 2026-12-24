@@ -107,7 +107,6 @@ fn heap_delattr_has_dict(data: &HeapData) -> bool {
         | HeapData::NamedTupleClass(_)
         | HeapData::Cell(_)
         | HeapData::OpenFile(_)
-        | HeapData::Coroutine(_)
         | HeapData::GatherFuture(_)
         | HeapData::ExternalFuture(_)
         | HeapData::Task(_)
@@ -117,19 +116,15 @@ fn heap_delattr_has_dict(data: &HeapData) -> bool {
         | HeapData::DataclassParams(_)
         | HeapData::DecimalContext(_)
         | HeapData::DecimalSignalDict(_)
-        | HeapData::DecimalContextManager(_)
-        | HeapData::DirScan(_)
         | HeapData::ForwardRef(_)
-        | HeapData::TypeAdapter(_)
-        | HeapData::Itertools(_) => true,
-        HeapData::BuiltinDescriptor(desc) => matches!(
-            &**desc,
-            BuiltinDescriptor::ClassMethod(_) | BuiltinDescriptor::StaticMethod(_) | BuiltinDescriptor::Accessor { .. }
-        ),
-        HeapData::Csv(csv) => matches!(
-            &**csv,
-            CsvObject::DictReader(_) | CsvObject::DictWriter(_) | CsvObject::Dialect(_)
-        ),
+        | HeapData::TypeAdapter(_) => true,
+        HeapData::BuiltinDescriptor(desc) => {
+            matches!(
+                &**desc,
+                BuiltinDescriptor::ClassMethod(_) | BuiltinDescriptor::StaticMethod(_)
+            )
+        }
+        HeapData::Csv(csv) => matches!(&**csv, CsvObject::DictReader(_) | CsvObject::DictWriter(_)),
         HeapData::Str(_)
         | HeapData::Bytes(_)
         | HeapData::ByteArray(_)
@@ -175,7 +170,11 @@ fn heap_delattr_has_dict(data: &HeapData) -> bool {
         | HeapData::Union(_)
         | HeapData::HashObject(_)
         | HeapData::Decimal(_)
-        | HeapData::Super(_) => false,
+        | HeapData::Super(_)
+        | HeapData::Coroutine(_)
+        | HeapData::DirScan(_)
+        | HeapData::DecimalContextManager(_)
+        | HeapData::Itertools(_) => false,
     }
 }
 

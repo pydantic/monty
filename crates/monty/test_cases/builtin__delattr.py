@@ -1,3 +1,8 @@
+# /// monty
+# run-async = true
+# ///
+import csv
+import itertools
 import math
 
 # === delattr / del on objects without a __dict__ ===
@@ -61,6 +66,40 @@ try:
     assert False, 'expected AttributeError'
 except AttributeError as e:
     assert str(e) == "'ValueError' object has no attribute 'y'"
+
+# === more objects without a __dict__ ===
+try:
+    delattr(itertools.count(), 'x')
+    assert False, 'expected AttributeError'
+except AttributeError as e:
+    assert str(e) == "'itertools.count' object has no attribute 'x' and no __dict__ for setting new attributes"
+
+try:
+    delattr(csv.get_dialect('excel'), 'x')
+    assert False, 'expected AttributeError'
+except AttributeError as e:
+    assert str(e) == "'_csv.Dialect' object has no attribute 'x' and no __dict__ for setting new attributes"
+
+# `int.real` is a getset descriptor in CPython, but Monty does not expose it.
+# `complex.real` is the accessor descriptor Monty does have.
+try:
+    delattr(complex.real, 'x')
+    assert False, 'expected AttributeError'
+except AttributeError as e:
+    assert str(e) == "'member_descriptor' object has no attribute 'x' and no __dict__ for setting new attributes"
+
+
+async def _coro():
+    return 1
+
+
+coro = _coro()
+try:
+    delattr(coro, 'x')
+    assert False, 'expected AttributeError'
+except AttributeError as e:
+    assert str(e) == "'coroutine' object has no attribute 'x' and no __dict__ for setting new attributes"
+await coro  # pyright: ignore
 
 # === successful deletion still works ===
 c = C()
