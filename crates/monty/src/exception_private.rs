@@ -3597,7 +3597,10 @@ impl PyException {
     /// Creates a new exception with an optional message string.
     #[must_use]
     pub(crate) fn new(exc_type: ExcType, arg: Option<String>) -> Self {
-        let args = arg.map_or_else(|| ExceptionArgs::Empty, ExceptionArgs::OneStr);
+        let args = match arg {
+            Some(message) => ExceptionArgs::OneStr(message),
+            None => ExceptionArgs::Empty,
+        };
         Self::from_parts(exc_type, args)
     }
 
