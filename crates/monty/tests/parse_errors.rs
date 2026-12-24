@@ -54,6 +54,46 @@ fn misplaced_yield_returns_syntax_error() {
     ");
 }
 
+/// `return` outside a function is rejected like CPython, including in a class body
+/// or a nested block while the function still accepts its own `return`.
+#[test]
+fn misplaced_return_returns_syntax_error() {
+    let mut messages = String::new();
+    for code in [
+        "return",
+        "return 1",
+        "x = 1\nreturn x",
+        "if True:\n    return 1",
+        "class C:\n    return 1",
+        "def f():\n    class C:\n        return 1",
+    ] {
+        let err = get_parse_err(code);
+        assert_eq!(err.exc_type(), ExcType::SyntaxError, "{code}");
+        writeln!(messages, "{}", err.message().unwrap()).unwrap();
+    }
+    assert_snapshot!(messages, @"
+    'return' outside function
+    'return' outside function
+    'return' outside function
+    'return' outside function
+    'return' outside function
+    'return' outside function
+    ");
+}
+
+/// `return` inside a function, including a nested block, remains valid.
+#[test]
+fn return_in_function_compiles() {
+    for code in [
+        "def f():\n    return",
+        "def f():\n    return 1",
+        "def f():\n    if True:\n        return 1",
+        "def f():\n    def g():\n        return 1\n    return g()",
+    ] {
+        MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    }
+}
+
 /// Yields CPython accepts: a comprehension's first iterable and a lambda body.
 #[test]
 fn yield_in_enclosing_scopes_compiles() {

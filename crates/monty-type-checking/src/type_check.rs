@@ -441,14 +441,19 @@ fn starts_in_prefix(diagnostic: &Diagnostic, main_file: File, offset: TextSize) 
     })
 }
 
-/// Filter out diagnostics we want to ignore.
+/// Whether a diagnostic is passed on to the caller.
 ///
-/// Should only be necessary until <https://github.com/astral-sh/ty/issues/2599> is fixed.
+/// `await` placement and `return` outside a function are rejected by Monty's own
+/// parser with CPython's `SyntaxError`s, so ty's syntax diagnostics for them are
+/// dropped here instead of surfacing as typing errors. Should only be necessary
+/// until <https://github.com/astral-sh/ty/issues/2599> is fixed.
 fn filter_diagnostics(d: &Diagnostic) -> bool {
     !(matches!(d.id(), DiagnosticId::InvalidSyntax)
         && matches!(
             d.headline_message(),
-            "`await` statement outside of a function" | "`await` outside of an asynchronous function"
+            "`await` statement outside of a function"
+                | "`await` outside of an asynchronous function"
+                | "`return` statement outside of a function"
         ))
 }
 

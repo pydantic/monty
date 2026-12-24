@@ -332,6 +332,13 @@ def test_syntax_error_invalid_syntax(monty_run: RunMonty):
     assert isinstance(exc_info.value.exception(), SyntaxError)
 
 
+def test_module_level_return_is_a_syntax_error(monty_run: RunMonty):
+    with pytest.raises(MontySyntaxError) as exc_info:
+        monty_run('return 1\nx = 2\nx')
+    assert str(exc_info.value) == snapshot("'return' outside function")
+    assert isinstance(exc_info.value.exception(), SyntaxError)
+
+
 def test_syntax_error_lone_surrogate(monty_run: RunMonty):
     # Lone surrogates cannot be encoded as UTF-8, so they are not valid Python
     # source. feed_run reports this as MontySyntaxError rather than letting
