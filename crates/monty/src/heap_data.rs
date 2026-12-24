@@ -250,12 +250,10 @@ const _: () = assert!(mem::size_of::<HeapData>() <= MAX_HEAP_DATA_SIZE);
 impl HeapData {
     /// Returns whether this heap data type can participate in reference cycles.
     ///
-    /// Only container types that can hold references to other heap objects need to be
-    /// tracked for GC purposes. Leaf types like Str, Bytes, Range, and simple exceptions
-    /// cannot form cycles and should not count toward the GC allocation threshold.
-    ///
-    /// This optimization allows programs that allocate many leaf objects (like strings)
-    /// to avoid triggering unnecessary GC cycles.
+    /// Every exception owns an argument tuple that can refer back to the exception,
+    /// so the GC tracks all exceptions, even those created with no arguments.
+    /// Leaf types like Str, Bytes, and Range cannot form cycles and do not count
+    /// toward the GC allocation threshold.
     ///
     /// Matched exhaustively so new variants must choose.
     #[inline]
