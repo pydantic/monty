@@ -25,7 +25,10 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
-    heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
+    heap::{
+        ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput,
+        HeapReader,
+    },
     intern::{Interns, StaticStrings},
     modules::time as time_module,
     py_attrs::PyAttrs,
@@ -697,10 +700,13 @@ fn roll_hour_24_to_next_day(dt: &mut DateTime) -> RunResult<()> {
     Ok(())
 }
 
-/// Releases a parsed datetime that will not be returned to the caller.
-fn drop_parsed_datetime(dt: &DateTime, heap: &mut HeapReader<'_>) {
-    if let Some(tzinfo_ref) = dt.tzinfo_ref {
-        heap.dec_ref(tzinfo_ref);
+/// Releases the timezone reference a parsed datetime owns before it is allocated.
+impl<C: ContainsHeap> DropWithContext<C> for DateTime {
+    fn drop_with(self, heap: &mut C) {
+        if let Some(tzinfo_ref) = self.tzinfo_ref {
+            heap.dec_ref(tzinfo_ref);
+        }
+        // drop-lint: ignore drop types::datetime::DateTime -- timezone ref already released
     }
 }
 
@@ -1589,19 +1595,19 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         };
         let source = rewritten.as_deref().unwrap_or(&s);
         let hour_24 = rewrite_datetime_hour_24(source);
-        let mut dt = parse_iso_datetime(hour_24.as_deref().unwrap_or(source), heap)
+        let dt = parse_iso_datetime(hour_24.as_deref().unwrap_or(source), heap)
             .ok_or_else(|| SimpleException::new_msg(ExcType::ValueError, format!("Invalid isoformat string: '{s}'")))?;
+        // Hold the parsed value in a guard so a failed hour-24 check still
+        // releases `tzinfo_ref` through `drop_with`.
+        let mut dt_guard = DropGuard::new(dt, heap);
         if hour_24.is_some() {
-            if !is_midnight(&dt) {
-                drop_parsed_datetime(&dt, heap);
+            if !is_midnight(dt_guard.as_parts().0) {
                 return Err(time::hour_24_not_midnight());
             }
-            if let Err(err) = roll_hour_24_to_next_day(&mut dt) {
-                drop_parsed_datetime(&dt, heap);
-                return Err(err);
-            }
+            roll_hour_24_to_next_day(dt_guard.as_parts_mut().0)?;
         }
 
+        let (dt, heap) = dt_guard.into_parts();
         Ok(CallResult::Value(Value::allocate(dt, heap)))
     }
 
