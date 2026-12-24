@@ -39,6 +39,10 @@ line numbers are adjusted back to the original source.
 Each `ModuleStub` becomes a `.pyi` module or package tree, resolved through imports rather than star-imported.
 `scan_imports` collects committed imports into a `prelude`, injected before the stubs' star import so later snippets
 can use earlier imports.
+`run_with_imports` accepts resolved `.pyi` or `.py` files for inference, keyed by dotted module name.
+`ImportFiles` discovers static dependencies; callers must apply their parser nesting guard before passing source to `scan` or `add`.
+Synchronous hosts can drive the search with `resolve_import_files`.
+Guard its root source before calling it, and supply `guard_source` to guard each dependency.
 
 `TypeCheckingConfig` picks the output format (ty's `full`, `concise`, `json`,
 `github`, ... renderings) and whether to use ANSI colour. It is passed to

@@ -16,7 +16,7 @@ use crate::{
     exception_private::RunResult,
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadMut},
     types::{
-        allocate_tuple,
+        Tuple,
         itertools::{ItertoolsIter, step::next_item},
     },
     value::Value,
@@ -126,7 +126,7 @@ pub(super) fn next<'h>(iter: &mut HeapObjectRead<'h, ItertoolsIter>, vm: &mut VM
     loop {
         // A native loop discarding items: poll so the time limits still bite
         // on a source whose key never changes (see `chain::next`).
-        vm.heap.tracker.check_time_every(steps)?;
+        vm.heap.tracker().check_time_every(steps)?;
         steps += 1;
         let groupby = groupby_ref(iter, vm);
         let current = groupby.current_key.as_ref().map(|key| key.clone_with_heap(vm.heap));
@@ -175,10 +175,7 @@ pub(super) fn next<'h>(iter: &mut HeapObjectRead<'h, ItertoolsIter>, vm: &mut VM
     groupby.current_grouper = Some(grouper_id);
     let previous_target = groupby.target_key.replace(target);
     previous_target.drop_with(vm);
-    Ok(Some(allocate_tuple(
-        [yielded, Value::Ref(grouper_id)].into_iter().collect(),
-        vm.heap,
-    )))
+    Ok(Some(Tuple::two([yielded, Value::Ref(grouper_id)], vm.heap)))
 }
 
 /// Hands out the read-ahead item if it belongs to this group, reading one in

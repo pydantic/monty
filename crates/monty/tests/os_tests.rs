@@ -94,9 +94,10 @@ fn mock_oscall_result(call: &OsFunctionCall) -> MontyObject {
         | OsFunctionCall::AsyncSleep(_)
         | OsFunctionCall::AsyncSystemSleep(_) => MontyObject::none(),
         // never mocked: these tests import nothing the sandbox lacks and ask no host for hints
-        OsFunctionCall::Import(_) | OsFunctionCall::ImportStubs(_) | OsFunctionCall::GetTypeHints(_) => {
-            MontyObject::dict([])
-        }
+        OsFunctionCall::Import(_)
+        | OsFunctionCall::ImportStubs(_)
+        | OsFunctionCall::ImportTypeFile(_)
+        | OsFunctionCall::GetTypeHints(_) => MontyObject::dict([]),
         OsFunctionCall::DateTimeNow(_) => MontyObject::datetime(MontyDateTime {
             year: 2023,
             month: 11,
@@ -186,7 +187,11 @@ fn path_append_methods_forward_the_path_and_data() {
 
     let (func, args) = run_to_oscall("from pathlib import Path; Path.append_bytes(Path('/log'), b'more')");
     assert_eq!(func, "Path.append_bytes");
-    assert_eq!(args, vec![path, MontyObject::bytes(b"more".to_vec())]);
+    assert_eq!(args, vec![path.clone(), MontyObject::bytes(b"more".to_vec())]);
+
+    let (func, args) = run_to_oscall(r"from pathlib import Path; Path('/log').append_bytes(bytearray(b'\x00\xff'))");
+    assert_eq!(func, "Path.append_bytes");
+    assert_eq!(args, vec![path, MontyObject::bytes(vec![0, 255])]);
 }
 
 #[test]
@@ -922,6 +927,22 @@ os.environ
 }
 
 #[test]
+fn module_property_lookup_suspends_before_call_arguments() {
+    let call = run_to_oscall_start("import os\nos.environ(os.getenv('HOME'))");
+    assert_eq!(call.function_call.name(), "os.environ");
+    // Answering with a non-callable ends the run at the call, after the argument's own OS call.
+    let RunProgress::OsCall(call) = call.resume(MontyObject::dict(vec![]), PrintWriter::Stdout).unwrap() else {
+        panic!("expected the argument's os.getenv call");
+    };
+    assert_eq!(call.function_call.name(), "os.getenv");
+    let err = call.resume(MontyObject::none(), PrintWriter::Stdout).unwrap_err();
+    assert_eq!(
+        err.to_string().lines().last().unwrap_or_default(),
+        "TypeError: 'dict' object is not callable"
+    );
+}
+
+#[test]
 fn os_environ_result_is_dict() {
     let code = r"
 import os
@@ -1276,17 +1297,15 @@ fn os_open_fds_are_closed_in_the_sandbox() {
     }
 }
 
+#[cfg(feature = "test-hooks")]
 #[test]
 fn os_listdir_rejected_in_sync_context_leaves_no_stale_effect() {
-    // Regression: `map()` evaluates its function in a synchronous context
-    // that cannot suspend, so the listdir OsCall is rejected and dropped
-    // undispatched. The `ListdirNames` effect must travel with the dropped
-    // call — if it leaked onto the VM, the next OS call's result (getenv
-    // here) would be mangled by the name reduction.
+    // `list._sync()` rejects the map's listdir call. Its `ListdirNames` effect
+    // must be discarded with the call so it does not reshape the getenv result.
     let code = r"
 import os
 try:
-    list(map(os.listdir, ['/mnt']))
+    list._sync(map(os.listdir, ['/mnt']))
 except NotImplementedError:
     pass
 os.getenv('PROBE')
@@ -1519,6 +1538,17 @@ fn time_conversions_reshape_the_hosts_answer() {
         let (_, _, result) = run_oscall_with_result(&format!("import time\n{code}"), epoch.clone());
         assert_eq!(result, expected, "{code}");
     }
+}
+
+#[test]
+fn utcnow_converts_the_host_clock_to_a_naive_utc_datetime() {
+    let (func, args, result) = run_oscall_with_result(
+        "from datetime import datetime\ndatetime.utcnow() == datetime(1970, 1, 1, microsecond=123456)",
+        MontyObject::float(0.123_456_789),
+    );
+    assert_eq!(func, "time.time");
+    assert_eq!(args, vec![MontyObject::string("time.time")]);
+    assert_eq!(result, MontyObject::bool(true));
 }
 
 /// The process clocks follow their own policy, so they never reach the host.

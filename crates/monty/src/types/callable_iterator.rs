@@ -14,7 +14,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::RunResult,
-    heap::{DropGuard, HeapId, HeapItem, HeapObjectRead},
+    heap::{DropGuard, DropWithContext, HeapId, HeapItem, HeapObjectRead},
     types::{PyTrait, Type, TypeRef},
     value::Value,
 };
@@ -73,10 +73,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, CallableIterator> {
 
     fn py_type(&self, _: &VM<'h>) -> TypeRef {
         Type::CallableIterator.into()
-    }
-
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
     }
 
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
@@ -138,7 +134,10 @@ fn callable_next(callable: Value, sentinel: Value, vm: &mut VM<'_>) -> RunResult
         Ok(result) => result,
         // CPython's `calliter_iternext` swallows `StopIteration` from the
         // callable and reports exhaustion, exactly as for a `__next__`.
-        Err(e) if e.is_stop_iteration() => return Ok(None),
+        Err(e) if e.is_stop_iteration() => {
+            e.drop_with(vm);
+            return Ok(None);
+        }
         Err(e) => return Err(e),
     };
     let mut result = DropGuard::new(result, vm);

@@ -7,7 +7,7 @@ any code runs.
 
 ## Statements rejected at parse time
 
-- **Metaclasses** (`class Foo(metaclass=M):`) and **`**kwargs` in a class statement**. See [classes.md](classes.md).
+- **`**kwargs` in a class statement**. See [classes.md](classes.md).
 - **`async with` statements** — not yet supported.
 - **Async generator functions and expressions** — rejected with `NotImplementedError`.
     See [generators.md](generators.md).
@@ -30,14 +30,19 @@ Passing a non-iterable to a call, `f(*1)`, reports
 list literal. CPython instead names the callable by its module-qualified
 `__qualname__`: `__main__.f() argument after * must be an iterable, not int`,
 and correspondingly `__main__.C.m()`, `__main__.<lambda>()` or
-`__main__.outer.<locals>.inner()`. Monty has neither function `__qualname__`
-nor module-qualified names (see the class-name note in [collections.md](collections.md)), so
-it reports the generic form.
+`__main__.outer.<locals>.inner()`. Monty does not build module-qualified names
+(see the class-name note in [collections.md](collections.md)), so it reports the generic form.
+
+A duplicate keyword from `**` unpacking names a `def` or `lambda` as CPython does, by module and
+`__qualname__` (`__main__.outer.<locals>.inner() got multiple values for keyword argument 'a'`).
+A method called through an attribute is named by its receiver's type instead: `obj.method(a=1, **{'a': 2})`
+reports `C.method()` and `C.method(obj, a=1, **{'a': 2})` reports `type.method()`, where CPython gives
+`__main__.C.method()` for both.
 
 Unpacking a named tuple into too few targets reports its total length, for example
 `ValueError: too many values to unpack (expected 1, got 2)`. CPython omits `got 2` for named tuples.
 
-See [comprehensions.md](comprehensions.md) for the comprehension target restriction.
+See [comprehensions.md](comprehensions.md) for restrictions on comprehension targets and result expressions.
 
 ## Deletion
 
@@ -84,6 +89,14 @@ Invalid targets such as `del *x` raise `SyntaxError: Invalid delete target`, whe
 - Only Rust hosts can change the threshold, with `CompileOptions { source_scan_threshold: n, ..CompileOptions::default() }`
     (`0` scans every source, `usize::MAX` never scans); Python and JavaScript sessions use the default.
 
+## Compilation size limits
+
+- Source larger than 4,294,967,295 UTF-8 bytes raises `SyntaxError`.
+- Monty limits each scope to 65,535 distinct names, each call to 255 explicit positional and 255 explicit keyword arguments, and each unpacking level to 255 targets.
+    See [comprehensions](comprehensions.md) and [pattern matching](match.md#parse-time-checks) for their separate limits.
+- A `finally` block that needs more than 1,024 copies of its body at compile time raises `SyntaxError`.
+    CPython has no equivalent limit.
+
 ## Imports
 
 - Imports can load bundled modules, [host modules](modules.md#host-modules) and
@@ -107,6 +120,18 @@ Invalid targets such as `del *x` raise `SyntaxError: Invalid delete target`, whe
     - With `__package__ = 'os.path'`, `from .missing import x` reports `No module named 'posixpath.missing'` instead
         of naming `os.path.missing` as CPython does.
 - `__import__` is not defined.
+
+### Lazy imports
+
+- Only the explicit keyword defers imports. `__lazy_modules__` does not affect plain `import`,
+    `__lazy_import__` is undefined, and the CPython `sys` lazy-import mode and filter APIs are absent.
+- See [sys.md](sys.md) for the differences in `sys.lazy_modules`.
+- An unresolved binding read from a namespace dict is opaque: it does not provide `types.LazyImportType` or `resolve()`.
+- `lazy from m import x` defers reading `m.x` even if `m` is already initialized.
+    Reassigning `m.x` before the first read can therefore change the value Monty binds.
+- Re-entering the same unresolved binding raises `ImportError` rather than `ImportCycleError`.
+    Exceptions do not carry a note pointing back to the lazy import statement.
+- `from m import *` cannot use a lazily imported `m.__all__`.
 
 ## `__future__` imports
 
@@ -188,20 +213,17 @@ nor safe to surface in the sandbox.
 
 ## Function objects
 
-A function exposes only `__annotations__`, `__annotate__` (see [typing.md](typing.md#annotations)), `__defaults__` and
-`__kwdefaults__`.
-Both `__defaults__` and `__kwdefaults__` are read-only and built on each access (`f.__defaults__ is f.__defaults__` is
-`False` when non-`None`); CPython caches them on the function object and permits assignment.
-`__name__`, `__doc__`, `__qualname__` and `__module__` all raise
-`AttributeError: 'function' object has no attribute '<name>'`, and attributes cannot be set —
-`fn.tag = True` raises
-`AttributeError: 'function' object has no attribute 'tag' and no __dict__ for setting new attributes`. CPython supports
-all of these.
+Functions support read-only `__name__`, `__qualname__`, `__doc__`, `__module__`, `__annotate__`, `__annotations__`,
+`__defaults__`, and `__kwdefaults__` (see [typing.md](typing.md#annotations) for annotations).
 
-This bounds what a decorator can do: it can call, wrap, store or replace the
-function it receives, but cannot ask the function about itself, so
-`functools.wraps`-style metadata copying, registries keyed by `fn.__name__`, and
-attribute tagging for later discovery all have no equivalent.
+Divergences from CPython:
+
+- `__module__`: resolved on each access from the defining module's `__name__` global, rather than snapshotted at definition time.
+- `__qualname__`: each nested definition's qualified name repeats the names enclosing it, so Monty limits how much of that one source may build: past four bytes per source byte plus 1 MiB, compiling raises `SyntaxError: qualified names are too long: nested definitions repeat enclosing names too often`. Source reaches it by nesting many definitions under very long names, or by repeating deep chains of nested definitions (such as `lambda: lambda: ...` many levels deep) even with short names; CPython has no such limit.
+- `__defaults__` and `__kwdefaults__`: built on each access (`f.__defaults__ is f.__defaults__` is `False` when non-`None`); CPython caches them on the function object and permits assignment.
+- Functions in the `os` module report `__module__ == 'os'` across all platforms rather than CPython's underlying platform module (`'posix'` or `'nt'`).
+- Other native module functions report the module they are imported from where CPython reports the module that defines them: `functools.reduce`, `bisect`, `csv` and `decimal` functions give `'functools'`, `'bisect'`, `'csv'` and `'decimal'` rather than `'_functools'`, `'_bisect'`, `'_csv'` and `'_decimal'`; `asyncio.gather` gives `'asyncio'` rather than `'asyncio.tasks'`; `tomllib.loads` gives `'tomllib'` rather than `'tomllib._parser'`; `hashlib.md5` gives `'hashlib'` rather than `'_hashlib'`; and `random.random` gives `'random'` rather than `None`.
+- Attributes cannot be set on functions — `fn.tag = True` raises `AttributeError: 'function' object has no attribute 'tag' and no __dict__ for setting new attributes`, and `fn.__name__ = 'x'` raises the same error naming `__name__`. Functions have no `__dict__`, so `functools.wraps` and attribute tagging have no equivalent.
 
 ## Walrus assignments in lambda defaults
 
@@ -226,45 +248,46 @@ assert outer() == 1
 
 CPython accepts this code, and `outer()` returns `1`.
 
-## Ordering comparisons
+## Float identity
 
-`<`, `<=`, `>`, `>=` on operands with no defined ordering raise
-`TypeError: '<' not supported between instances of '{a}' and '{b}'`, matching
-CPython (int vs str, `None` vs `None`, user-class instances without comparison
-dunders, etc.). Lists and tuples order lexicographically as in CPython. A `NaN`
-operand is *unordered* rather than incomparable, so `float('nan') < 1` (and
-every operator/direction, including two NaNs) returns `False` without raising,
-also matching CPython, and likewise inside `sorted`/`min`/`max`.
+Monty identifies floats by their IEEE-754 bits rather than by object identity.
+Separately created floats with identical bits therefore have the same `id()` and compare identical with `is`.
+For NaNs, this also changes container operations that check identity before equality.
 
-One message divergence: when a **list or tuple** compares unequal only because
-an *inner element* pair is unorderable (e.g. `(1, 2) < (1, 'a')`), Monty names
-the outer container types (`'tuple' and 'tuple'`) where CPython names the inner
-element pair (`'int' and 'str'`). Both raise `TypeError`; only the message text
-differs.
+With `a = float('nan')` and a separate `b = float('nan')`:
 
-One value divergence: whenever CPython compares elements *inside* a container it
-shortcuts equality by **object identity** (`x is x` ⇒ equal) before falling back
-to `==`. Monty has no object identity for immediate floats, so it asks `==`, and
-a `NaN` is never equal to itself. Every container operation built on element
-comparison therefore differs when the *same* `NaN` object appears on both sides:
+| Expression       | CPython      | Monty  |
+| ---------------- | ------------ | ------ |
+| `a is b`         | `False`      | `True` |
+| `id(a) == id(b)` | `False`      | `True` |
+| `[a] == [b]`     | `False`      | `True` |
+| `a in [b]`       | `False`      | `True` |
+| `[a].count(b)`   | `0`          | `1`    |
+| `[a].index(b)`   | `ValueError` | `0`    |
 
-| with `x = float('nan')`      | CPython | Monty        |
-| ---------------------------- | ------- | ------------ |
-| `(x,) == (x,)`, `[x] == [x]` | `True`  | `False`      |
-| `x in [x]`                   | `True`  | `False`      |
-| `[x].count(x)`               | `1`     | `0`          |
-| `[x].index(x)`               | `0`     | `ValueError` |
-| `[1, x] < [1, x, 3]`         | `True`  | `False`      |
+Distinct same-bit NaN keys likewise collapse to one entry in a dict, set or frozenset.
 
-`NaN` is the only practical way to reach this, being the one built-in value
-unequal to itself. *Distinct* `NaN` objects agree on both
-(`[1, float('nan')] < [1, float('nan'), 3]` is `False` either way), as does a
-direct `x == x` (`False` on both). Named tuples inherit all of this from `tuple`.
+### NaNs in sequence ordering
 
-`Counter.most_common(n)` differs the same way: CPython ranks equal counts by
-tuple comparison, so the same `NaN` held as several counts can come back in
-another order (`Counter(a=x, b=x, c=x).most_common(2)` is
-`[('a', x), ('b', x)]` in CPython, `[('b', x), ('a', x)]` in Monty).
+List, tuple, named tuple and deque ordering does not skip float NaNs by identity.
+A NaN pair makes the ordering false, even when both elements are the same NaN.
+CPython skips shared NaNs and continues comparing later elements or sequence lengths:
+
+| Expression        | CPython | Monty   |
+| ----------------- | ------- | ------- |
+| `[a, 0] < [a, 1]` | `True`  | `False` |
+| `[a] < [a, 1]`    | `True`  | `False` |
+| `[a] <= [a]`      | `True`  | `False` |
+
+This can also affect `sorted`, `min` and `max` when their operands contain NaNs.
+
+## Augmented assignment errors
+
+A failed augmented assignment other than `+=` names the binary operator in its `TypeError`:
+`x = None; x -= None` raises `unsupported operand type(s) for -: 'NoneType' and 'NoneType'` (CPython:
+`for -=:`), and `x **= None` says `for ** or pow():` (CPython: `for **=:`).
+A failed sequence repeat such as `x = [1]; x *= None` is not affected.
+The in-place functions of `operator` (`operator.isub()`, `operator.imatmul()`, ...) give the same messages.
 
 ## What *does* work
 

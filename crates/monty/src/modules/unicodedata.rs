@@ -32,7 +32,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
-    heap::{DropGuard, Heap},
+    heap::{DropGuard, HeapReader},
     intern::StaticStrings,
     modules::ModuleFunctions,
     string_builder::StringBuilder,
@@ -42,11 +42,8 @@ use crate::{
 
 /// The Unicode version reported by `unicodedata.unidata_version`.
 ///
-/// Hard-coded to match CPython 3.14 rather than derived from the backing
-/// crates: those crates' data tables may lag or lead this version (e.g.
-/// `unicode-normalization` currently ships Unicode 17.0 tables), so reporting
-/// their versions would diverge from CPython. See `limitations/unicodedata.md`.
-const UNIDATA_VERSION: &str = "16.0.0";
+/// The backing crates use independent tables; see `limitations/unicodedata.md`.
+const UNIDATA_VERSION: &str = "17.0.0";
 
 /// `unicodedata` module functions — each variant corresponds to a Python-visible function.
 #[monty_macros::explicit_discriminants(checksum = 0xd863_1aaf_1194_df41)]
@@ -255,8 +252,8 @@ impl NormForm {
 /// The output length is not bounded by the input (decomposition can expand a
 /// single code point into several), so the result is built through
 /// [`StringBuilder`] which preflights allocator-backed usage as it grows.
-fn normalize_with(form: NormForm, text: &str, heap: &Heap) -> RunResult<Value> {
-    let mut builder = StringBuilder::new(&heap.tracker);
+fn normalize_with(form: NormForm, text: &str, heap: &HeapReader<'_>) -> RunResult<Value> {
+    let mut builder = StringBuilder::new(heap.tracker());
     match form {
         NormForm::Nfc => {
             for c in text.nfc() {

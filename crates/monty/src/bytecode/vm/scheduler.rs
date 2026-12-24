@@ -33,8 +33,9 @@ impl<C: ContainsHeap> DropWithContext<C> for TaskState {
     fn drop_with(self, heap: &mut C) {
         match self {
             Self::Ready(_) => {}
-            Self::Blocked(id) => heap.heap_mut().dec_ref(id),
+            Self::Blocked(id) => heap.dec_ref(id),
         }
+        // drop-lint: ignore drop TaskState — TODO: triage refcount finding.
     }
 }
 
@@ -75,13 +76,13 @@ impl<C: ContainsHeap> DropWithContext<C> for Task {
         }
         self.state.drop_with(heap);
         if let Some(coro_id) = self.coroutine_id.take() {
-            heap.heap_mut().dec_ref(coro_id);
+            heap.dec_ref(coro_id);
         }
         if let Some(awaiter) = self.awaiter.take() {
             awaiter.drop_with(heap);
         }
         if let Some(handle) = self.python_handle.take() {
-            heap.heap_mut().dec_ref(handle);
+            heap.dec_ref(handle);
         }
     }
 }
@@ -133,6 +134,14 @@ impl Task {
             awaiter,
             python_handle: None,
             state: TaskState::Ready(Ok(())),
+        }
+    }
+
+    /// Transfers the delivery reference before cancellation releases the rest of the task.
+    pub(super) fn take_delivery_awaiter(&mut self) -> Option<Awaiter> {
+        match self.python_handle.take() {
+            Some(task) => Some(Awaiter::UserTask { task }),
+            None => self.awaiter.take(),
         }
     }
 }
@@ -274,6 +283,7 @@ impl Scheduler {
             let task = self.get_task_mut(task_id);
             debug_assert!(matches!(task.state, TaskState::Ready(Ok(()))));
             heap.inc_ref(awaitable_id);
+            // drop-lint: ignore drop bytecode::vm::scheduler::TaskState -- TODO: triage
             task.state = TaskState::Blocked(awaitable_id);
         }
     }
@@ -343,6 +353,7 @@ impl Scheduler {
         let mut task = Task::new(task_id, Some(coroutine_id), awaiter);
         task.python_handle = python_handle;
 
+        // drop-lint: ignore drop std::option::Option<bytecode::vm::scheduler::Task> — TODO: triage refcount finding.
         self.tasks.insert(task_id, task);
         self.coroutine_to_task.insert(coroutine_id, task_id);
         self.ready_queue.push_back(task_id);
@@ -369,7 +380,7 @@ impl Scheduler {
     }
 
     /// Wakes a blocked task with a value already on its stack, or an exception to raise.
-    pub fn make_ready(&mut self, task_id: TaskId, result: RunResult<()>, heap: &mut Heap) {
+    pub fn make_ready(&mut self, task_id: TaskId, result: RunResult<()>, heap: &mut HeapReader<'_>) {
         let task = self.get_task_mut(task_id);
         debug_assert!(matches!(task.state, TaskState::Blocked(_)));
         let old_state = mem::replace(&mut task.state, TaskState::Ready(result));

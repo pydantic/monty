@@ -45,6 +45,37 @@ try:
 except ValueError as e:
     assert str(e) == "invalid literal for int() with base 10: b'\\xc2\\xa012\\xc2\\xa0'"
 
+# === Unicode decimal digits count as their ASCII digits ===
+# Arabic-Indic, fullwidth, mathematical (a block of five stacked runs) and Thai digits.
+assert int('\u0661\u0662') == 12
+assert int('\uff11\uff12') == 12
+assert int('\U0001d7cf\U0001d7ee') == 12
+assert int(' -\u0663\u3000') == -3
+assert int('\u0663_\u0664') == 34
+assert int('\u0e51\u0e50', 16) == 16
+assert int('0x\u0661\u0660', 0) == 16
+assert int('\u0967' * 30) == int('1' * 30)
+
+# Other numeric characters are not decimal digits, and errors repr the original string.
+for bad in ['\u00b2', '\u2155', '\u216b', '\u0661x', '\u0661__\u0662']:
+    try:
+        int(bad)
+        assert False, 'expected ValueError'
+    except ValueError as e:
+        assert str(e) == f'invalid literal for int() with base 10: {bad!r}'
+try:
+    int('\uff41', 16)
+    assert False, 'expected ValueError'
+except ValueError as e:
+    assert str(e) == "invalid literal for int() with base 16: '\uff41'"
+
+# Bytes stay ASCII-only: the UTF-8 encoding of a Unicode digit is not a digit.
+try:
+    int(b'\xd9\xa1')
+    assert False, 'expected ValueError'
+except ValueError as e:
+    assert str(e) == "invalid literal for int() with base 10: b'\\xd9\\xa1'"
+
 # === LongInt promotion with base ===
 assert int('f' * 40, 16) == 1461501637330902918203684832716283019655932542975
 assert int('z' * 20, 36) == 13367494538843734067838845976575

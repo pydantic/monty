@@ -1,0 +1,40 @@
+# The release tags are for readers; SHA-256 pins the actual bytes used by the experiment.
+[projects.pytest]
+url = "https://files.pythonhosted.org/packages/d4/24/a372aaf5c9b7208e7112038812994107bc65a84cd00e0354a88c2c77a617/pytest-9.0.3-py3-none-any.whl"
+sha256 = "2c5efc453d45394fdd706ade797c0a81091eccd1d6e4bccfcd476e2b8e0ab5d9"
+prefix = ""
+include = ["pytest/*.py", "_pytest/*.py", "pytest-9.0.3.dist-info/licenses/*"]
+
+# Pydantic v2.14.4 (peeled commit). Stage the tests, NOT pydantic or pydantic-core.
+[projects.pydantic-tests]
+url = "https://codeload.github.com/pydantic/pydantic/tar.gz/1642a816171707dd8c58da6fff8061a59348402c"
+sha256 = "b6b83142eb901d31435b4140f49a0ba85ecfd377e5ea387c18a53576bb7cace1"
+prefix = "pydantic-1642a816171707dd8c58da6fff8061a59348402c/"
+include = [
+    "LICENSE",
+    "tests/__init__.py",
+    "tests/conftest.py",
+    "tests/test_datetime.py",
+    "tests/test_errors.py",
+    "tests/test_type_adapter.py",
+    "tests/types/__init__.py",
+    "tests/types/test_bool.py",
+    "tests/types/test_bytes.py",
+    "tests/types/test_date.py",
+    "tests/types/test_datetime.py",
+    "tests/types/test_decimal.py",
+    "tests/types/test_dict.py",
+    "tests/types/test_float.py",
+    "tests/types/test_frozenset.py",
+    "tests/types/test_int.py",
+    "tests/types/test_list.py",
+    "tests/types/test_literal.py",
+    "tests/types/test_none.py",
+    "tests/types/test_set.py",
+    "tests/types/test_str.py",
+    "tests/types/test_time.py",
+    "tests/types/test_timedelta.py",
+    "tests/types/test_tuple.py",
+    "tests/types/unions/__init__.py",
+    "tests/types/unions/test_union.py",
+]

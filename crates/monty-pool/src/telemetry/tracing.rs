@@ -214,6 +214,7 @@ impl Recorder {
             script_name = script_name,
             monty_version = monty_version,
             type_check = c.type_check,
+            import_prelude = c.import_prelude,
             type_check_stubs = type_check_stubs,
             length_limit_exceeded = (script_name_cut | monty_version_cut | type_check_stubs_cut).then_some(true),
             assert_message_annotations = c.assert_message_annotations,
@@ -1612,6 +1613,7 @@ mod tests {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })));
         recorder.event(&event(pb::worker_event::Kind::FunctionCall(WireFunctionCall::new(
             "double".to_owned(),
@@ -1904,6 +1906,7 @@ mod tests {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })));
         recorder.event(&event(pb::worker_event::Kind::Complete(pb::Complete::from(
             MontyObject::int(1),
@@ -2054,6 +2057,7 @@ mod tests {
             cwd: "/".to_owned(),
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         })));
         recorder.event(&event(pb::worker_event::Kind::Complete(pb::Complete::from(
             MontyObject::int(1),

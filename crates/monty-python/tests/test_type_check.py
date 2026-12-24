@@ -122,7 +122,7 @@ def test_type_check_stubs_not_leaked_to_later_session():
             with pytest.raises(MontyTypingError) as exc_info:
                 session.feed_run('from repl_type_stubs import call1_stub_var')
             assert str(exc_info.value) == snapshot(
-                'main.py:1:6: error[import-not-found] Cannot resolve imported module `repl_type_stubs`\n'
+                'main.py:1:29: error[missing-module-member] Module `repl_type_stubs` has no member `call1_stub_var`\n'
             )
 
 
@@ -365,6 +365,7 @@ info: Function defined here
 1 | def fetch(url: str) -> str:
   |     ^^^^^ -------- Parameter declared here
 2 |     return ''
+3 | import asyncio, base64, bisect, collections, copy, csv, dataclasses, datetime, decimal, functools, hashlib, heapq, io, itertools, json,…
   |
 
 """)
@@ -575,6 +576,7 @@ error[invalid-argument-type]: Argument to function `greet` is incorrect
 info: Function defined here
  --> repl_type_stubs.pyi:2:5
   |
+1 | import asyncio, base64, bisect, collections, copy, csv, dataclasses, datetime, decimal, functools, hashlib, heapq, io, itertools, json,…
 2 | def greet(name: str) -> str:
   |     ^^^^^ --------- Parameter declared here
 3 |     return 'hello ' + name

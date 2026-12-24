@@ -13,6 +13,11 @@ Separate feeds and calls make separate copies.
 [Host objects and sandbox instance proxies](classes.md#crossing-the-host-boundary-pydantic_monty-pydanticmonty)
 have their own identity rules.
 
+## Mutable byte buffers
+
+A sandbox `bytearray` crosses the host boundary as a copy of its contents in the `bytes` representation.
+Sending it back creates immutable bytes; mutable identity and type are not preserved across the boundary.
+
 ## Lossy outputs
 
 Sandbox values without a host representation become strings rather than raising a conversion error.
@@ -82,6 +87,8 @@ The host evaluates them only then, never when the function or class crosses, and
 - **Hints other than builtin types become text.**
     A type outside the allowlist above crosses as its dotted name (`'mymod.User'`), and an alias or union as its repr (`'list[str]'`, `'int | None'`); `None` crosses as `NoneType`.
     The sandbox cannot resolve the text back to an object.
+- **`include_extras` is not sent to the host either.**
+    The Python binding calls `typing.get_type_hints(obj)`, so `Annotated` metadata on a host function's hints is stripped even under `include_extras=True`; a `ClassType.get_type_hints` override answers as it chooses.
 - **`globalns` and `localns` are not sent to the host.**
     A host that stores its annotations as strings (`from __future__ import annotations`) resolves them in its own module, where CPython would use the namespaces given.
 - **An error from the host's `typing.get_type_hints` is raised in the sandbox**, as CPython raises it: a `NameError` for an unresolvable forward reference, say.
@@ -140,6 +147,12 @@ Field access, indexing, equality, `repr`, `_fields`, `_asdict()`, `_replace()` a
 - Fields starting with `_`, which `rename=True` produces, are kept, though a host namedtuple class cannot have them.
 - Each instance carries a `__dict__`, so it costs more memory than a `collections.namedtuple` instance, and field
     access goes through `__getattr__` rather than a C accessor, so it is slower.
+
+JavaScript hosts receive sandbox named tuples as `__tuple__`-marked arrays (positional access only, for backward
+compatibility). Going the other way, host-to-sandbox inputs accept `StatResult` or a `MontyNamedTupleInput` marker
+(`{ __monty_type__: 'NamedTuple', typeName, fieldNames, values }`) to construct a Python named tuple inside the sandbox.
+`typeName` and every entry in `fieldNames` must be non-empty strings, `fieldNames` must not contain duplicates, and
+`fieldNames` and `values` must have the same length.
 
 ## Message size
 

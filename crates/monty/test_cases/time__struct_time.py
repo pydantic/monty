@@ -71,6 +71,7 @@ assert time.strptime('45', '%M')[:6] == (1900, 1, 1, 0, 45, 0)
 assert time.strptime('2024-06', '%Y-%m')[:6] == (2024, 6, 1, 0, 0, 0)
 assert time.strptime('120', '%H20')[:6] == (1900, 1, 1, 1, 0, 0)
 assert time.strptime('120', '%I20')[:6] == (1900, 1, 1, 1, 0, 0)
+assert time.strptime('120', '%M20')[:6] == (1900, 1, 1, 0, 1, 0)
 assert time.strptime('120', '%S20')[:6] == (1900, 1, 1, 0, 0, 1)
 assert time.strptime('1120', '%H%I20')[:6] == (1900, 1, 1, 1, 0, 0)
 assert time.strptime(' 1', '%H').tm_hour == 1
@@ -123,7 +124,7 @@ check(
     'TypeError: _strptime_time() takes from 1 to 2 positional arguments but 3 were given',
 )
 check(lambda: time.strftime(5), 'TypeError: strftime() argument 1 must be str, not int')
-check(lambda: time.gmtime('x'), "TypeError: 'str' object cannot be interpreted as an integer")
+check(lambda: time.gmtime('x'), 'TypeError: must be real number, not str')
 check(lambda: time.gmtime(float('nan')), 'ValueError: Invalid value NaN (not a number)')
 check(lambda: time.gmtime(1e20), 'OverflowError: timestamp out of range for platform time_t')
 check(lambda: time.localtime(1e20), 'OverflowError: timestamp out of range for platform time_t')

@@ -22,11 +22,17 @@
 /.zed/
 /scripts/json_files/
 /crates/monty-datatest/vendor/cpython/work/
+/crates/monty-datatest/vendor/pydantic/work/
 .DS_Store
 /.codex/
 
 # Python virtualenvs
 .venv/
+
+# sdists and wheels; maturin 1.17.0 packs its own temporary file from an unignored `--out` directory
+/crates/monty-python/dist/
+/crates/monty-runtime/dist/
+/packages/pydantic-monty/dist/
 
 # mkdocs build output
 /site/

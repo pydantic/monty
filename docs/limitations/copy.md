@@ -48,14 +48,14 @@ for the same object (see [classes.md](classes.md)).
 ## Immutable values are shared rather than rebuilt
 
 Both `copy.copy` and `copy.deepcopy` return the same object for `datetime`,
-`date`, `time`, `timedelta`, `timezone`, `Path`, exception instances, generic
+`date`, `time`, `timedelta`, `timezone`, `Path`, generic
 aliases (`list[int]`) and unions (`int | None`), where CPython builds an equal
-new one through the pickle protocol. `timezone.utc` is the exception, a
-singleton in both, so only other offsets show it. `deepcopy` of a `slice`
-diverges the same way; `copy.copy` of one does not, CPython sharing slices too.
-Nothing in Monty can mutate any of these, so only `is` can tell the difference, with one exception: a
-`StopIteration`'s `.value` can be mutable, and since `copy.deepcopy(e)` is `e`, mutating the copy's `.value` changes the
-original's, where CPython copies it.
+new one through the pickle protocol.
+`timezone.utc` is a singleton in both, so only other offsets show the difference.
+`deepcopy` of a `slice` also returns the same object, where CPython rebuilds it.
+Monty also shares aliases such as `Literal[[1]]` and `Annotated[int, [1]]`, which CPython rebuilds for both copy operations.
+CPython's `deepcopy` copies their lists, so changing a list in the copy changes the original only in Monty.
+Likewise, Monty shares a `StopIteration`'s mutable `.value`, which CPython copies in `deepcopy`.
 `copy.copy` of a named tuple *does* build a new object, matching CPython.
 
 The cases where sharing is CPython's behaviour too — `str`, `bytes`, `int`,
@@ -66,7 +66,7 @@ compiled patterns, classes, functions — behave identically.
 
 At a recursion limit of 1000, `deepcopy()` can copy a list nested 999 levels deep in Monty, versus 498 in CPython.
 If each level nests a tuple inside a list, the respective limits are 499 and 249.
-For deeply nested dicts or class instances, [the worker can crash before raising `RecursionError`](resource_limits.md#recursion).
+For deeply nested dicts or class instances, [the worker can crash before raising `RecursionError`](../resource-limits.md#recursion).
 
 ## Copying a `random.Random`
 
@@ -85,9 +85,6 @@ receive CPython's private `_keep_alive` entry (the list CPython stores under
 `id(memo)` to pin the sources it has visited), so the memo holds one fewer
 entry than CPython's would, and reusing one memo dict across separate
 `deepcopy` calls is unsupported — within a single call, sources are pinned.
-
-`deepcopy`'s third parameter, CPython's private `_nil` sentinel, is accepted
-for signature compatibility and ignored.
 
 Passing a `memo` that is neither a dict nor `None` raises
 `TypeError: deepcopy() memo must be a dict or None, not <type>`, where CPython

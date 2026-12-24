@@ -1,3 +1,7 @@
+# /// monty
+# cpython-requires-decimal = true
+# ///
+
 from decimal import ROUND_DOWN, Clamped, Context, Decimal, Inexact, Overflow, Rounded, localcontext
 
 

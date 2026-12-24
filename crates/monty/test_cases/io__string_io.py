@@ -249,9 +249,21 @@ assert s.getvalue() == 'ab\x00\x00\x00x'
 s = StringIO('ünïcödé')
 assert s.truncate(3) == 3
 assert s.getvalue() == 'ünï'
-check(ValueError, 'Negative size value -1', lambda: StringIO('abc').truncate(-1))
-check(TypeError, "argument should be integer or None, not 'str'", lambda: StringIO('abc').truncate('1'))
+check(ValueError, 'negative pos value -1', lambda: StringIO('abc').truncate(-1))
+check(TypeError, "'str' object cannot be interpreted as an integer", lambda: StringIO('abc').truncate('1'))
 check(OverflowError, "cannot fit 'int' into an index-sized integer", lambda: StringIO('a').truncate(2**70))
+
+
+class OversizedTruncateIndex:
+    def __index__(self):
+        return 2**70
+
+
+check(
+    OverflowError,
+    "cannot fit 'OversizedTruncateIndex' into an index-sized integer",
+    lambda: StringIO('a').truncate(OversizedTruncateIndex()),
+)
 check(TypeError, 'StringIO.truncate() takes no keyword arguments', lambda: StringIO().truncate(size=1))
 
 # === newline translation ===
@@ -343,6 +355,8 @@ check(ValueError, 'I/O operation on closed file', lambda: closed_stream().tell()
 check(ValueError, 'I/O operation on closed file', lambda: closed_stream().seek(0))
 check(ValueError, 'I/O operation on closed file', lambda: closed_stream().seek(0, 5))
 check(ValueError, 'I/O operation on closed file', lambda: closed_stream().truncate())
+check(ValueError, 'I/O operation on closed file', lambda: closed_stream().truncate('x'))
+check(ValueError, 'I/O operation on closed file', lambda: closed_stream().truncate(2**70))
 check(ValueError, 'I/O operation on closed file', lambda: closed_stream().readable())
 check(ValueError, 'I/O operation on closed file', lambda: closed_stream().writable())
 check(ValueError, 'I/O operation on closed file', lambda: closed_stream().seekable())

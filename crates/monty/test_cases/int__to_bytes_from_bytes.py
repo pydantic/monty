@@ -115,13 +115,13 @@ try:
     (1).to_bytes(-1)
     assert False, 'expected ValueError'
 except ValueError as e:
-    assert str(e) == 'length argument must be non-negative'
+    assert str(e) == 'length cannot be negative'
 
 try:
     (1).to_bytes(-1, 123)
-    assert False, 'expected TypeError before ValueError'
-except TypeError as e:
-    assert str(e) == "to_bytes() argument 'byteorder' must be str, not int"
+    assert False, 'expected ValueError before byteorder type check'
+except ValueError as e:
+    assert str(e) == 'length cannot be negative'
 
 try:
     (-1).to_bytes(1, 'middle')
@@ -131,9 +131,9 @@ except ValueError as e:
 
 try:
     (-1).to_bytes(-1, 'middle')
-    assert False, 'expected ValueError before negative length check'
+    assert False, 'expected ValueError before byteorder validation'
 except ValueError as e:
-    assert str(e) == "byteorder must be either 'little' or 'big'"
+    assert str(e) == 'length cannot be negative'
 
 try:
     (1).to_bytes(1, 'big', True)

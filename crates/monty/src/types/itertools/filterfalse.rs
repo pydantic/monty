@@ -52,11 +52,7 @@ impl FilterFalse {
 pub(super) fn next<'h>(iter: &HeapRead<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
     let mut steps = 0usize;
     loop {
-        // Native loop: the VM's dispatch checkpoint is per-`run()`, so a
-        // discarding pass over an infinite source reaches none. Poll the
-        // tracker so the time limits still bite (see `VM::run`'s
-        // `CHECK_INTERVAL`).
-        vm.heap.tracker.check_time_every(steps)?;
+        vm.heap.tracker().check_time_every(steps)?;
         steps += 1;
         let ItertoolsIter::FilterFalse(filter) = iter.get(vm.heap) else {
             unreachable!("dispatched on Kind::FilterFalse")
@@ -66,7 +62,7 @@ pub(super) fn next<'h>(iter: &HeapRead<'h, ItertoolsIter>, vm: &mut VM<'h>) -> R
 
         let Some((item, truthy)) = next_tested(predicate, source, vm, |predicate, item, vm| {
             if matches!(predicate, Value::None) {
-                item.py_bool(vm)
+                item.py_bool_sync(vm)
             } else {
                 call_predicate(predicate, item, vm)
             }

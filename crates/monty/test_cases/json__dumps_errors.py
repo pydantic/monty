@@ -1,4 +1,5 @@
 import json
+import sys
 
 # === allow_nan=False errors ===
 try:
@@ -62,7 +63,12 @@ try:
     json.dumps({'a': 1}, indent=10**30, sort_keys=[1], allow_nan=[2], separators=[',', ':'])
     assert False, 'huge indent should raise OverflowError'
 except OverflowError as exc:
-    assert str(exc) == "cannot fit 'int' into an index-sized integer"
+    expected = "cannot fit 'int' into an index-sized integer"
+    if sys.platform == 'monty':
+        assert str(exc) == expected
+    else:
+        # CPython's specialized string repetition can report C ssize_t overflow instead.
+        assert str(exc) in (expected, 'Python int too large to convert to C ssize_t')
 
 # any other indent goes through `' ' * indent`
 for bad, name in [(0.5, 'float'), ([1], 'list'), (b'  ', 'bytes')]:

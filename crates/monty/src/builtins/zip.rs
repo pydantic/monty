@@ -6,7 +6,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, RunError, RunResult, SimpleException},
     heap::DropGuard,
-    types::{List, PyTrait, allocate_tuple, tuple::TupleVec},
+    types::{List, PyTrait, Tuple, tuple::TupleVec},
     value::Value,
 };
 
@@ -18,21 +18,22 @@ use crate::{
 /// Note: In Python this returns an iterator, but we return a list for simplicity.
 pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ZipArgs { iterables, strict } = ZipArgs::from_args(args, vm)?;
+    let iterables = iterables.into_iter();
     defer_drop_mut!(iterables, vm);
     // CPython's `strict` is truthy-checked (not strict typed), so test the raw
     // value rather than asking the macro to coerce to a strict `bool`.
     defer_drop!(strict, vm);
-    let strict = strict.py_bool(vm)?;
+    let strict = strict.py_bool_sync(vm)?;
 
-    if iterables.is_empty() {
+    if iterables.as_slice().is_empty() {
         // zip() with no arguments returns empty list
-        return Ok(Value::allocate(List::new(Vec::new()), vm.heap));
+        return Ok(List::empty(vm.heap));
     }
 
     // Create iterators for each iterable
     let iterators: Vec<Value> = Vec::with_capacity(iterables.len());
     defer_drop_mut!(iterators, vm);
-    for iterable in iterables.drain(..) {
+    for iterable in iterables {
         iterators.push(iterable.into_py_iter(vm)?.require_synchronous(vm)?);
     }
     let mut iterators = iterators.iter().map(|iter| iter.read(vm)).collect::<Vec<_>>();
@@ -74,20 +75,18 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             }
         }
 
-        // Create tuple from collected items
         let (tuple_items, vm) = items_guard.into_parts();
-        let tuple_val = allocate_tuple(tuple_items, vm.heap);
-        result.push(tuple_val);
+        result.push(Tuple::allocate(tuple_items, vm.heap));
     }
 
     let (result, vm) = result_guard.into_parts();
-    Ok(Value::allocate(List::new(result), vm.heap))
+    Ok(List::allocate(result, vm.heap))
 }
 
 /// Argument shape for `zip(*iterables, strict=False)`.
 ///
 /// `strict` is held as a `Value` because CPython evaluates it via truthiness
-/// (`py_bool`), not strict-type equality, so accepting any value is correct.
+/// (`py_bool_sync`), not strict-type equality, so accepting any value is correct.
 #[derive(FromArgs)]
 #[from_args(name = "zip")]
 struct ZipArgs {

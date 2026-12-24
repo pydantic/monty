@@ -2,6 +2,8 @@
 //! `unicode_type_data.rs` (CPython's `unicodectype.c` in miniature) so results, and the Unicode
 //! version, follow the target CPython rather than Rust std.
 
+use std::borrow::Cow;
+
 use monty_types::{LARGE_RESULT_THRESHOLD, ResourceError, ResourceTracker};
 
 use super::unicode_type_data::{
@@ -116,6 +118,24 @@ pub(super) fn decimal_value(c: char) -> Option<u32> {
         Some((cp - start) % 10)
     } else {
         None
+    }
+}
+
+/// Rewrites every Unicode decimal digit in a `str` argument as its ASCII digit, as CPython's
+/// `_PyUnicode_TransformDecimalAndSpaceToASCII` does before `int()`, `float()` and `complex()` parse it,
+/// so `int('١٢')` is `12` and `float('１.５')` is `1.5`. ASCII input is borrowed unchanged.
+///
+/// Untracked `String`, but no longer than the input, which is itself an already-tracked string.
+pub(super) fn ascii_decimal_digits(value: &str) -> Cow<'_, str> {
+    if value.is_ascii() {
+        Cow::Borrowed(value)
+    } else {
+        Cow::Owned(
+            value
+                .chars()
+                .map(|c| decimal_value(c).map_or(c, |d| char::from_digit(d, 10).expect("digit below ten")))
+                .collect(),
+        )
     }
 }
 

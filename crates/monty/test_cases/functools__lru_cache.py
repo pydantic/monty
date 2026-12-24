@@ -497,11 +497,18 @@ try:
 except TypeError as exc:
     assert str(exc) == 'Expected first argument to be an integer, a callable, or None'
 
-try:
-    functools.lru_cache('x')
-    assert False, 'expected lru_cache to fail'
-except TypeError as exc:
-    assert str(exc) == 'Expected first argument to be an integer, a callable, or None'
+
+class BadTypedFlag:
+    def __bool__(self):
+        raise ValueError('typed must not be tested')
+
+
+for invalid_maxsize in ['x', int]:
+    try:
+        functools.lru_cache(invalid_maxsize, typed=BadTypedFlag())
+        assert False, 'expected lru_cache to fail'
+    except TypeError as exc:
+        assert str(exc) == 'Expected first argument to be an integer, a callable, or None'
 
 try:
     functools.lru_cache(1, 2, 3)

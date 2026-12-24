@@ -15,7 +15,7 @@ use std::{
 
 use path_slash::PathExt;
 use zip::{
-    CompressionMethod,
+    CompressionMethod, DateTime,
     result::ZipResult,
     write::{SimpleFileOptions, ZipWriter},
 };
@@ -47,8 +47,11 @@ fn write_zipped_typeshed_to(writer: File) -> ZipResult<File> {
         CompressionMethod::Stored
     };
 
+    // A fixed timestamp keeps the archive reproducible even when the `zip`
+    // dependency's clock-backed `time` feature is enabled.
     let options = SimpleFileOptions::default()
         .compression_method(method)
+        .last_modified_time(DateTime::default())
         .unix_permissions(0o644);
 
     for entry in walkdir::WalkDir::new(TYPESHED_SOURCE_DIR) {

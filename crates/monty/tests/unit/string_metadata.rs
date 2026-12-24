@@ -2,7 +2,7 @@ use monty_types::ResourceTracker;
 
 use super::*;
 use crate::{
-    heap::Heap,
+    heap::TrackedHeap,
     run::{Program, SessionTables},
     types::PyTrait,
     value::Value,
@@ -66,7 +66,7 @@ fn static_string_has_no_owned_lookup_key() {
 
 #[test]
 fn uncached_interned_character_lengths_are_recounted() {
-    let mut heap = Heap::new(16, ResourceTracker::default());
+    let mut heap = TrackedHeap::new(16, ResourceTracker::default());
     let mut tables = SessionTables::default();
     let program = Program::for_tests();
     let texts = ["ascii", "aé🦀", "e\u{301}"];
@@ -82,7 +82,10 @@ fn uncached_interned_character_lengths_are_recounted() {
         for (text, id) in texts.into_iter().zip(ids) {
             assert_eq!(vm.interns.known_str_char_len(id), None);
             assert_eq!(vm.interns.str_is_ascii(id), text.is_ascii());
-            assert_eq!(Value::InternString(id).py_len(vm).unwrap(), Some(text.chars().count()));
+            assert_eq!(
+                Value::InternString(id).py_len_impl_sync(vm).unwrap(),
+                Some(i64::try_from(text.chars().count()).unwrap())
+            );
         }
     });
 }

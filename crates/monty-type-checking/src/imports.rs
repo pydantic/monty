@@ -1,8 +1,8 @@
 //! Scan snippet imports for later type checks and host stub requests.
 
-use std::iter::once;
+use std::{collections::BTreeSet, iter::once};
 
-use ruff_python_ast::{Alias, ExceptHandler, Stmt};
+use ruff_python_ast::{Alias, ExceptHandler, Expr, Stmt};
 use ruff_python_parser::parse_module;
 use ruff_text_size::{Ranged, TextRange};
 
@@ -35,6 +35,36 @@ pub fn scan_imports(source: &str) -> SnippetImports {
     let mut imports = SnippetImports::default();
     collect(&parsed.syntax().body, &mut imports);
     imports
+}
+
+/// Names bound by the top-level statements of `source`, such as host stubs: definitions,
+/// assignments to a plain name and imports. Nested blocks are not searched, and invalid syntax yields none.
+#[must_use]
+pub fn top_level_names(source: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let Ok(parsed) = parse_module(source) else {
+        return names;
+    };
+    let mut add_target = |target: &Expr| {
+        if let Expr::Name(name) = target {
+            names.insert(name.id.to_string());
+        }
+    };
+    let mut bound = Vec::new();
+    for statement in &parsed.syntax().body {
+        match statement {
+            Stmt::FunctionDef(node) => bound.push(node.name.to_string()),
+            Stmt::ClassDef(node) => bound.push(node.name.to_string()),
+            Stmt::Assign(node) => node.targets.iter().for_each(&mut add_target),
+            Stmt::AnnAssign(node) => add_target(&node.target),
+            Stmt::TypeAlias(node) => add_target(&node.name),
+            Stmt::Import(node) => bound.extend(node.names.iter().map(bound_name)),
+            Stmt::ImportFrom(node) => bound.extend(node.names.iter().map(bound_name)),
+            _ => {}
+        }
+    }
+    names.extend(bound);
+    names
 }
 
 impl SnippetImports {
@@ -102,6 +132,14 @@ fn collect(body: &[Stmt], imports: &mut SnippetImports) {
             _ => {}
         }
     }
+}
+
+/// The name an import alias binds: its `as` name, else the first component of the module path.
+fn bound_name(alias: &Alias) -> String {
+    alias
+        .asname
+        .as_ref()
+        .map_or_else(|| top_level(alias.name.as_str()), ToString::to_string)
 }
 
 fn top_level(dotted: &str) -> String {

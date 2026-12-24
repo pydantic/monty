@@ -9,7 +9,9 @@ use std::{fmt::Write, ops::Range};
 use monty_macros::pyattrs;
 use serde::{Deserialize, Serialize};
 
-use super::{buffer_growth, non_negative, optional_size, position_value, seek_args, unsupported_no_args};
+use super::{
+    buffer_growth, non_negative, optional_size, position_value, seek_args, truncate_size, unsupported_no_args,
+};
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
@@ -19,9 +21,13 @@ use crate::{
     heap::{DropGuard, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    py_value::PyValue,
-    types::{LazyHeapSet, List, PyTrait, Type, TypeRef, bytes::allocate_bytes, str::PyStr},
-    value::{VALUE_SIZE, Value},
+    types::{
+        Bytes, LazyHeapSet, PyTrait, Type, TypeRef,
+        bytes::{copy_buffer, index_byte},
+        list::ListBuilder,
+        str::PyStr,
+    },
+    value::Value,
 };
 
 /// The state of one `io.BytesIO`.
@@ -47,6 +53,22 @@ struct BytesIoArgs {
     initial_bytes: Value,
 }
 
+/// Writes one item from the suspendable `bytes()` constructor into its buffer.
+pub(crate) fn append_byte(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let (buffer, item) = args.get_two_args("append_byte", vm.heap)?;
+    defer_drop!(buffer, vm);
+    defer_drop!(item, vm);
+    let stream = buffer
+        .read_as::<BytesIo>(vm.heap)
+        .ok_or_else(|| ExcType::type_error("expected a BytesIO buffer"))?;
+    let byte = [index_byte(item, vm)?];
+    let state = stream.get(vm.heap);
+    ensure_open(state)?;
+    vm.heap.tracker().check_pending_allocation(state.write_growth(&byte)?)?;
+    stream.get_mut(vm.heap).write(&byte);
+    Ok(Value::None)
+}
+
 impl BytesIo {
     /// The `io.BytesIO(initial_bytes=b'')` constructor; the position starts at 0.
     pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
@@ -60,7 +82,7 @@ impl BytesIo {
     /// What `copy.copy` builds: the data and position; a closed stream refuses.
     pub(crate) fn copy(&self, vm: &VM<'_>) -> RunResult<Self> {
         ensure_open(self)?;
-        vm.heap.tracker.check_allocation(self.buf.len())?;
+        vm.heap.tracker().check_allocation(self.buf.len())?;
         Ok(Self {
             buf: self.buf.clone(),
             ..*self
@@ -69,8 +91,7 @@ impl BytesIo {
 
     /// The bytes [`Self::write`] will allocate for `data`, for callers to preflight.
     ///
-    /// CPython's `OverflowError` if the write would end past `ssize_t`, which
-    /// also keeps [`Self::write`]'s arithmetic from wrapping on 32-bit targets.
+    /// CPython requires room for a trailing NUL beyond the logical end.
     fn write_growth(&self, data: &[u8]) -> RunResult<usize> {
         if data.is_empty() {
             return Ok(0);
@@ -78,7 +99,7 @@ impl BytesIo {
         let end = self
             .pos
             .checked_add(data.len())
-            .filter(|&end| isize::try_from(end).is_ok())
+            .filter(|&end| end < isize::MAX as usize)
             .ok_or_else(ExcType::overflow_new_buffer_size_too_large)?;
         Ok(buffer_growth(end.max(self.buf.len()), self.buf.capacity()))
     }
@@ -113,12 +134,16 @@ impl BytesIo {
     /// The range of the next `\n`-terminated line, cut to `limit` bytes when given.
     fn readline(&mut self, limit: Option<usize>) -> Range<usize> {
         let start = self.pos.min(self.buf.len());
-        let tail = &self.buf[start..];
-        // Only the first `limit` bytes are searched, so repeated short reads stay linear.
-        let window = &tail[..limit.map_or(tail.len(), |limit| limit.min(tail.len()))];
-        let end = start + window.iter().position(|&b| b == b'\n').map_or(window.len(), |i| i + 1);
+        let end = self.line_end(start, limit);
         self.pos = self.pos.max(end);
         start..end
+    }
+
+    /// Finds the end of the line, searching at most `limit` bytes.
+    fn line_end(&self, start: usize, limit: Option<usize>) -> usize {
+        let tail = &self.buf[start..];
+        let window = &tail[..limit.map_or(tail.len(), |limit| limit.min(tail.len()))];
+        start + window.iter().position(|&b| b == b'\n').map_or(window.len(), |i| i + 1)
     }
 }
 
@@ -133,17 +158,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BytesIo> {
         Type::BytesIo.into()
     }
 
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     /// Streams hash by identity, as any object without `__eq__` does.
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id())))
-    }
-
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -197,7 +214,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BytesIo> {
 /// `BytesIO`'s methods; the `closed` attribute stays in `py_getattr`.
 pub(crate) struct PyBytesIoImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
 impl<'heap> PyAttrs<'heap> for PyBytesIoImpl {
     type Receiver = HeapObjectRead<'heap, BytesIo>;
 
@@ -329,8 +346,8 @@ fn check_open<'h>(this: &HeapObjectRead<'h, BytesIo>, name: &str, args: ArgValue
 impl<'h> HeapObjectRead<'h, BytesIo> {
     /// A new `bytes` of the buffer's `range`, preflighted since the stream can be most of the budget.
     fn copy_out(&self, range: Range<usize>, vm: &VM<'h>) -> RunResult<Value> {
-        vm.heap.tracker.check_allocation(range.len())?;
-        Ok(allocate_bytes(self.get(vm.heap).buf[range].to_vec(), vm.heap))
+        vm.heap.tracker().check_allocation(range.len())?;
+        Ok(Bytes::allocate(self.get(vm.heap).buf[range].to_vec(), vm.heap))
     }
 
     /// `read(size=-1, /)` and `read1(size=-1, /)`: a negative or `None` size reads to the end.
@@ -357,39 +374,35 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
             Some(value) if value.as_long_int(vm).is_some() => return Err(ExcType::overflow_c_ssize_t()),
             Some(value) => return Err(ExcType::type_error_integer_argument_expected(&value.py_type_name(vm))),
         };
-        // Guarded so a limit error mid-loop releases the lines built so far.
-        let mut lines_guard = DropGuard::new(Vec::new(), vm);
+        let tracker = vm.heap.tracker();
+        let mut lines_guard = DropGuard::new(ListBuilder::new(tracker), vm);
         let (lines, vm) = lines_guard.as_parts_mut();
-        let mut total = 0usize;
-        loop {
-            vm.heap.tracker.check_memory_time_every(lines.len())?;
-            let line = self.get_mut(vm.heap).readline(None);
-            if line.is_empty() {
-                break;
-            }
-            total += line.len();
-            // Short lines cost no heap entry, so the poll alone misses the list's own doubling.
-            vm.heap
-                .tracker
-                .check_growth(lines.len(), lines.capacity(), VALUE_SIZE)?;
-            lines.push(self.copy_out(line, vm)?);
-            if hint.is_some_and(|hint| hint > 0 && total >= hint) {
+        let stream = self.get(vm.heap);
+        let start = stream.pos;
+        let mut pos = start;
+        while pos < stream.buf.len() {
+            tracker.check_memory_time_every(lines.len())?;
+            let end = stream.line_end(pos, None);
+            lines.push_with(|| self.copy_out(pos..end, vm))?;
+            pos = end;
+            if hint.is_some_and(|hint| hint > 0 && pos - start >= hint) {
                 break;
             }
         }
         let (lines, vm) = lines_guard.into_parts();
-        Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(lines)))))
+        self.get_mut(vm.heap).pos = pos;
+        Ok(lines.finish(vm.heap))
     }
 
-    /// Writes one `bytes` value, returning its length; the type is checked first.
+    /// Returns the number of bytes written. Checks the buffer type before testing whether the stream is open.
     fn write_value(&self, data: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-        let PyValue::Bytes(bytes) = data.py_value(vm) else {
-            return Err(ExcType::type_error_bytes_like_required(&data.py_type_name(vm)));
-        };
+        let bytes = data.try_as_buffer(vm)?;
         ensure_open(self.get(vm.heap))?;
-        let data = copy_payload(bytes.as_slice(vm), vm)?;
+        let data = copy_buffer(bytes, vm.heap)?;
         let stream = self.get(vm.heap);
-        vm.heap.tracker.check_pending_allocation(stream.write_growth(&data)?)?;
+        vm.heap
+            .tracker()
+            .check_pending_allocation(stream.write_growth(&data)?)?;
         self.get_mut(vm.heap).write(&data);
         Ok(position_value(data.len()))
     }
@@ -446,16 +459,10 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
         ensure_open(self.get(vm.heap))?;
         let size = match size {
             None | Some(Value::None) => self.get(vm.heap).pos,
-            Some(size) => match size.as_int_with_overflow(vm, ExcType::overflow_c_long)? {
-                size if size < 0 => return Err(ExcType::value_error(format!("negative size value {size}"))),
-                // A C `long` is `ssize_t`-sized on the targets that bound it below `i64`.
-                size => isize::try_from(size)
-                    .ok()
-                    .and_then(|size| usize::try_from(size).ok())
-                    .ok_or_else(ExcType::overflow_c_long)?,
-            },
+            Some(size) => truncate_size(size, "size", vm)?,
         };
         let stream = self.get_mut(vm.heap);
+        ensure_open(stream)?;
         if size < stream.buf.len() {
             stream.buf.truncate(size);
         }
@@ -463,26 +470,12 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
     }
 }
 
-/// The constructor's `initial_bytes`: empty for `None`, else a copy of the `bytes`.
+/// Copies the initial buffer. None starts with an empty stream.
 fn initial_payload(initial_bytes: &Value, vm: &VM<'_>) -> RunResult<Vec<u8>> {
     match initial_bytes {
         Value::None => Ok(Vec::new()),
-        value => bytes_payload(value, vm),
+        value => copy_buffer(value.try_as_buffer(vm)?, vm.heap),
     }
-}
-
-/// A copy of a `bytes` value's data, or CPython's bytes-like `TypeError`.
-fn bytes_payload(value: &Value, vm: &VM<'_>) -> RunResult<Vec<u8>> {
-    match value.py_value(vm) {
-        PyValue::Bytes(bytes) => copy_payload(bytes.as_slice(vm), vm),
-        _ => Err(ExcType::type_error_bytes_like_required(&value.py_type_name(vm))),
-    }
-}
-
-/// A copy of `data`, preflighted since a payload can be most of the budget.
-fn copy_payload(data: &[u8], vm: &VM<'_>) -> RunResult<Vec<u8>> {
-    vm.heap.tracker.check_allocation(data.len())?;
-    Ok(data.to_vec())
 }
 
 /// The `ValueError` every `BytesIO` method raises once it is closed.

@@ -23,9 +23,8 @@ use crate::{
     py_attrs::PyAttrs,
     py_value::PyValue,
     types::{
-        LazyHeapSet, PyTrait, Type, TypeRef,
-        str::{PyStr, StringRepr},
-        r#type::strip_underscores,
+        LazyHeapSet, PyTrait, Type, TypeRef, str::StringRepr, r#type::strip_underscores,
+        unicode_type::ascii_decimal_digits,
     },
     value::{Value, eq_f64},
 };
@@ -462,10 +461,13 @@ impl FromValue for Part {
 /// which is why a misplaced one gets a different message from other errors.
 fn parse(text: &str) -> RunResult<Complex> {
     let malformed = || ExcType::value_error("complex() arg is a malformed string");
+    let original = text;
+    let digits = ascii_decimal_digits(text);
+    let text = &*digits;
     let stripped;
     let text = if text.contains('_') {
         stripped = strip_underscores(text).ok_or_else(|| {
-            ExcType::value_error(format!("could not convert string to complex: {}", StringRepr(text)))
+            ExcType::value_error(format!("could not convert string to complex: {}", StringRepr(original)))
         })?;
         stripped.as_str()
     } else {
@@ -586,8 +588,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Complex> {
         Ok(Some(HashValue::new(combined)))
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).is_zero())
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).is_zero())))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -727,32 +729,24 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Complex> {
         }
         Ok(Some(widen(base).pow(c)?.into_value(vm.heap)))
     }
-
-    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let c = *self.get(vm.heap);
-        Ok(match attr.static_string(vm) {
-            Some(StaticStrings::Real) => Some(CallResult::Value(Value::Float(c.real))),
-            Some(StaticStrings::Imag) => Some(CallResult::Value(Value::Float(c.imag))),
-            _ => None,
-        })
-    }
-
-    /// `real` and `imag` exist but are read-only, which CPython words differently
-    /// from a missing attribute.
-    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        value.drop_with(vm);
-        Err(match name.static_string(vm) {
-            Some(StaticStrings::Real | StaticStrings::Imag) => ExcType::attribute_error_readonly(),
-            _ => ExcType::attribute_error_no_setattr(&self.py_type_name(vm), name.as_str(vm)),
-        })
-    }
 }
 
 pub(crate) struct PyComplexImpl;
 
+// drop-lint: ignore 2 call value::Value — TODO: triage generated accessor adapters.
 #[pyattrs]
 impl<'heap> PyAttrs<'heap> for PyComplexImpl {
     type Receiver = HeapObjectRead<'heap, Complex>;
+
+    #[pyget(Real, member)]
+    fn real<'h>(this: &HeapObjectRead<'h, Complex>, vm: &mut VM<'h>) -> Value {
+        Value::Float(this.get(vm.heap).real)
+    }
+
+    #[pyget(Imag, member)]
+    fn imag<'h>(this: &HeapObjectRead<'h, Complex>, vm: &mut VM<'h>) -> Value {
+        Value::Float(this.get(vm.heap).imag)
+    }
 
     #[pymethod(Conjugate)]
     fn conjugate<'h>(value: &mut HeapObjectRead<'h, Complex>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {

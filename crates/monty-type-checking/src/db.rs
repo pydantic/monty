@@ -96,7 +96,7 @@ impl Default for MemoryDb {
         search_paths.try_register_static_roots(&db);
         db.program_settings = ProgramSettings {
             python_version: PythonVersionWithSource {
-                version: PythonVersion::PY314,
+                version: PythonVersion::PY315,
                 source: PythonVersionSource::default(),
             },
             python_platform: PythonPlatform::Identifier("monty".to_owned()),

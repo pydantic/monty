@@ -323,6 +323,7 @@ fn request_from_component(request: Request) -> Result<pb::ClientRequest, String>
             cwd: request.cwd,
             async_functions: Vec::new().into(),
             stream_async_calls: false,
+            resolve_type_check_imports: false,
         }),
         Request::ResumeCall(request) => pb::client_request::Kind::ResumeCall(pb::ResumeCall {
             call_id: request.call_id,
@@ -381,6 +382,7 @@ fn configure_from_component(request: ConfigureRequest) -> pb::Configure {
             max_total_sleep_micros: limits.max_total_sleep_micros,
         }),
         type_check: request.type_check,
+        import_prelude: request.import_prelude,
         type_check_stubs: request.type_check_stubs,
         monty_version: MONTY_VERSION.to_owned(),
         assert_message_annotations: request.assert_message_annotations,

@@ -114,6 +114,20 @@ f"{Path('/child/inside.txt').read_text()}:{Path('/child/secret.txt').exists()}"`
   }
 })
 
+test('mounted stubs supply types without replacing the executable module', async (ctx) => {
+  skipIfWasm(ctx)
+  const { dir, mount, cleanup } = createTestDir()
+  try {
+    fs.writeFileSync(path.join(dir, 'helpers.py'), 'def double(x: str) -> str:\n    return x * 2\n')
+    fs.writeFileSync(path.join(dir, 'helpers.pyi'), 'def double(x: int) -> int: ...\n')
+    const md = mount({ virtualPath: '/mnt', mode: 'read-only' })
+    await using session = await pool().checkout({ typeCheck: true })
+    t.is(await session.feedRun('from helpers import double\ndouble(21)', { mount: md }), 42)
+  } finally {
+    cleanup()
+  }
+})
+
 // =============================================================================
 // Working directory
 // =============================================================================

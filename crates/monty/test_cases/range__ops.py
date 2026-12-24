@@ -217,6 +217,21 @@ assert None not in range(5)
 assert (1,) not in range(5)
 assert [1] not in range(5)
 
+# === Slicing maps the slice stop through the range, as CPython does ===
+# Equality compares elements, so check the stop itself and the repr.
+assert repr(range(10)[1:8:3]) == 'range(1, 8, 3)'
+assert repr(range(10)[::3]) == 'range(0, 10, 3)'
+assert repr(range(10)[::-3]) == 'range(9, -1, -3)'
+assert repr(range(10)[8:1:-3]) == 'range(8, 1, -3)'
+assert repr(range(10, 0, -2)[::2]) == 'range(10, 0, -4)'
+assert repr(range(10)[5:2:2]) == 'range(5, 2, 2)'
+assert repr(range(10)[2:7:-2]) == 'range(2, 7, -2)'
+assert range(1, 10, 2)[::2].stop == 11
+assert range(10)[2:9:2].stop == 9
+assert range(10)[9:2:-2].stop == 2
+assert range(10)[:: 2**63 - 1].stop == 10
+assert list(range(10)[1:8:3]) == [1, 4, 7]
+
 # === range attributes and count/index ===
 r = range(1, 10, 3)
 assert range(5)[1:3].start == 1

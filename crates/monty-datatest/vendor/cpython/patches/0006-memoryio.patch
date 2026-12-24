@@ -1,41 +1,31 @@
 Let test_memoryio load and run on Monty with the same calls and assertions.
-Use placeholders for the CPython-only test.support helpers on Monty, and use native io in place of _pyio.
-The affected tests are excluded in skips.toml.
+Use native io in place of _pyio on Monty; skips.toml excludes the duplicate cases.
 Import gc, pickle and weakref in the methods that use them.
 Use factory methods for the pickle tests because Monty cannot subclass native IO types.
 On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes it.
 
---- a/test/test_memoryio.py
-+++ b/test/test_memoryio.py
-@@ -4,14 +4,21 @@
+--- a/test/test_io/test_memoryio.py
++++ b/test/test_io/test_memoryio.py
+@@ -4,14 +4,14 @@
  """
  
  import unittest
--from test import support
--
+ from test import support
+
 -import gc
-+
  import io
 -import _pyio as pyio
 -import pickle
  import sys
 -import weakref
 +if sys.platform == 'monty':
-+    # The methods that need CPython internals or _pyio are excluded on Monty.
-+    class support:
-+        @staticmethod
-+        def cpython_only(test):
-+            return test
-+        nomemtest = cpython_only
-+        check_sizeof = None
 +    pyio = io
 +else:
-+    from test import support
 +    import _pyio as pyio
  
  class IntLike:
      def __init__(self, num):
-@@ -423,6 +437,7 @@
+@@ -423,6 +430,7 @@
  
          # We only support pickle protocol 2 and onward since we use extended
          # __reduce__ API of PEP 307 to provide pickling support.
@@ -43,7 +33,7 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
          for proto in range(2, pickle.HIGHEST_PROTOCOL + 1):
              for obj in (memio, submemio):
                  obj2 = pickle.loads(pickle.dumps(obj, protocol=proto))
-@@ -486,6 +501,9 @@
+@@ -486,6 +494,9 @@
          memio.write(b'x')
  
      def test_getbuffer_gc_collect(self):
@@ -53,7 +43,7 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
          memio = self.ioclass(b"1234567890")
          buf = memio.getbuffer()
          memiowr = weakref.ref(memio)
-@@ -849,11 +867,9 @@
+@@ -848,11 +859,9 @@
      UnsupportedOperation = pyio.UnsupportedOperation
      EOF = ""
  
@@ -68,7 +58,7 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
  
  
  class CBytesIOTest(PyBytesIOTest):
-@@ -861,6 +877,9 @@
+@@ -860,6 +869,9 @@
      UnsupportedOperation = io.UnsupportedOperation
  
      def test_truncate_size_changes_stream(self):
@@ -78,7 +68,7 @@ On CPython before 3.14.10, skip test_truncate_size_changes_stream, which crashes
          class Size:
              def __init__(self, action):
                  self.action = action
-@@ -1056,11 +1075,9 @@
+@@ -1055,11 +1067,9 @@
  class CStringIOPickleTest(PyStringIOPickleTest):
      UnsupportedOperation = io.UnsupportedOperation
  

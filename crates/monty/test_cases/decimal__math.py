@@ -1,3 +1,7 @@
+# /// monty
+# cpython-requires-decimal = true
+# ///
+
 import math
 from decimal import (
     ROUND_CEILING,

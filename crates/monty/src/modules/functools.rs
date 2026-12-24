@@ -7,7 +7,7 @@
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::RunResult,
@@ -60,11 +60,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         Value::ModuleFunction(ModuleFunctions::Functools(FunctoolsFunctions::Reduce)),
         vm,
     );
-    module.set_attr(
-        StaticStrings::Partial,
-        Value::Builtin(Builtins::Type(Type::Partial)),
-        vm,
-    );
+    module.set_attr(StaticStrings::Partial, Value::from(Type::Partial), vm);
 
     module.set_attr(
         StaticStrings::Cache,
@@ -125,10 +121,10 @@ fn call_reduce(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
             iterable,
             initial.unwrap_or(Value::None),
             Value::Bool(has_initial),
-            Value::Builtin(Builtins::Type(Type::Iterator)),
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-            Value::Builtin(Builtins::Type(Type::StopIteration)),
-            Value::Builtin(Builtins::Type(Type::TypeError)),
+            Value::from(Type::Iterator),
+            Value::from(BuiltinsFunctions::Next),
+            Value::from(Type::StopIteration),
+            Value::from(Type::TypeError),
         ],
     )
 }
@@ -162,17 +158,18 @@ fn call_lru_cache_factory(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     let LruCacheArgs { maxsize, typed } = LruCacheArgs::from_args(args, vm)?;
     defer_drop!(maxsize, vm);
     defer_drop!(typed, vm);
-    let typed_flag = typed.py_bool(vm)?;
-    match maxsize {
-        Value::Int(size) => {
-            let size = u64::try_from(*size).unwrap_or(0);
-            lru_cache::allocate(None, Some(size), typed_flag, vm)
+    let size = match maxsize {
+        Value::Int(size) => Some(u64::try_from(*size).unwrap_or(0)),
+        Value::Bool(flag) => Some(u64::from(*flag)),
+        Value::None => None,
+        _ => {
+            if let Value::Bool(typed) = typed
+                && maxsize.is_callable(vm)
+            {
+                return lru_cache::allocate(Some(maxsize.clone_with_heap(vm)), Some(128), *typed, vm);
+            }
+            return Err(lru_cache::bad_maxsize_error());
         }
-        Value::Bool(flag) => lru_cache::allocate(None, Some(u64::from(*flag)), typed_flag, vm),
-        Value::None => lru_cache::allocate(None, None, typed_flag, vm),
-        _ if maxsize.is_callable(vm) => {
-            lru_cache::allocate(Some(maxsize.clone_with_heap(vm)), Some(128), typed_flag, vm)
-        }
-        _ => Err(lru_cache::bad_maxsize_error()),
-    }
+    };
+    lru_cache::allocate(None, size, typed.py_bool_sync(vm)?, vm)
 }

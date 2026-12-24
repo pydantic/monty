@@ -20,11 +20,12 @@ use std::{
 
 use jiff::civil::{self, Time as CivilTime};
 use monty_macros::pyattrs;
-use monty_types::ResourceTracker;
+use monty_types::{MontyTime, ResourceTracker};
 
 use crate::{
-    args::{ArgValues, FromArgs, StrArg},
+    args::{ArgValues, CInt, FromArgs, StrArg},
     bytecode::{CallResult, VM},
+    comparison::RichCompareOp,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     hash::HashValue,
@@ -32,7 +33,7 @@ use crate::{
     intern::StaticStrings,
     py_attrs::PyAttrs,
     types::{
-        CmpOrder, LazyHeapSet, PyTrait, TimeZone, Type, TypeRef,
+        LazyHeapSet, PyTrait, TimeZone, Type, TypeRef,
         date::{self, StrftimeArgs},
         datetime::{allocate_tzinfo_ref, tzinfo_from_value},
         str::{PyStr, StringRepr},
@@ -116,6 +117,22 @@ pub(crate) fn attached_timezone(time: &Time, heap: &HeapReader<'_>) -> Option<Ti
     }
 }
 
+/// The host-value form of a time, carrying its zone's offset and name when it has one.
+#[must_use]
+pub(crate) fn to_monty_time(time: &Time, heap: &HeapReader<'_>) -> MontyTime {
+    let (hour, minute, second, microsecond, fold) = time.to_components();
+    let tz = attached_timezone(time, heap);
+    MontyTime {
+        hour,
+        minute,
+        second,
+        microsecond,
+        offset_seconds: tz.as_ref().map(|tz| tz.offset_seconds),
+        timezone_name: tz.and_then(|tz| tz.name),
+        fold,
+    }
+}
+
 /// The UTC offset of an aware time, in seconds.
 ///
 /// [`attached_timezone`] without the name's `String` clone, for the comparison
@@ -137,7 +154,7 @@ impl Time {
     ///
     /// The offset is passed in rather than read here because it lives on the
     /// referenced `timezone`; this is why `Time` has no `PartialEq`/`Hash` of its
-    /// own, and `py_eq_impl`, `py_hash` and `py_cmp` share this instead.
+    /// own, and equality, hashing and rich comparison share this instead.
     fn adjusted_micros(&self, offset_seconds: Option<i32>) -> i64 {
         let local = i64::from(self.hour) * 3_600_000_000
             + i64::from(self.minute) * 60_000_000
@@ -153,12 +170,12 @@ impl Time {
 /// Constructor for `time(hour=0, minute=0, second=0, microsecond=0, tzinfo=None, *, fold=0)`.
 pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let TimeInitArgs {
-        hour,
-        minute,
-        second,
-        microsecond,
+        hour: CInt(hour),
+        minute: CInt(minute),
+        second: CInt(second),
+        microsecond: CInt(microsecond),
         tzinfo,
-        fold,
+        fold: CInt(fold),
     } = TimeInitArgs::from_args(args, vm)?;
     // `tzinfo` owns the input ref; hold it until `attach_tzinfo` has taken its
     // own reference, or the TimeZone could be freed out from under us.
@@ -190,6 +207,7 @@ pub(crate) fn allocate(
     // and name, so `tzinfo_from_value`'s decoded copy is used for validation only.
     let (_, tz_ref) = tzinfo_from_value(tzinfo, vm.heap, vm.interns)?;
     Ok(allocate_with_tz(vm, time, tz_ref))
+    // drop-lint: ignore drop types::time::Time -- TODO: triage
 }
 
 /// Attaches an already-resolved timezone to a validated `Time` and allocates it.
@@ -202,8 +220,26 @@ pub(crate) fn allocate(
 fn allocate_with_tz(vm: &mut VM<'_>, mut time: Time, tz_ref: Option<HeapId>) -> Value {
     if let Some(tz_ref) = tz_ref {
         vm.heap.inc_ref(tz_ref);
+        // drop-lint: ignore drop types::time::Time -- TODO: triage
         time.tzinfo = Some(tz_ref);
     }
+    Value::allocate(time, vm.heap)
+}
+
+/// Allocates a `time` parsed from text or a timestamp, with a fixed-offset
+/// zone when `offset_seconds` is given. The components must be in range.
+pub(crate) fn allocate_parsed(
+    hour: i32,
+    minute: i32,
+    second: i32,
+    microsecond: i32,
+    offset_seconds: Option<i32>,
+    vm: &mut VM<'_>,
+) -> Value {
+    let mut time = from_components(hour, minute, second, microsecond, 0).expect("the parser validated the components");
+    // An owned reference, stored directly rather than through `allocate_with_tz`'s extra one.
+    // drop-lint: ignore drop types::time::Time -- TODO: triage
+    time.tzinfo = offset_seconds.map(|offset| allocate_tzinfo_ref(offset, None, vm.heap));
     Value::allocate(time, vm.heap)
 }
 
@@ -221,32 +257,42 @@ pub(crate) fn allocate_naive(hour: i32, minute: i32, second: i32, microsecond: i
 /// Argument shape for `time(hour=0, minute=0, second=0, microsecond=0,
 /// tzinfo=None, *, fold=0)`.
 ///
-/// `style = c` reproduces CPython's two over-arity wordings: a sixth positional
+/// `style = c_named` reproduces CPython's two over-arity wordings: a sixth positional
 /// blames the positional limit (the overflow could still have filled keyword-only
 /// `fold`), a seventh the total. `tzinfo` stays a raw [`Value`] so the
 /// None-or-timezone check runs in the body with CPython's wording.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = "time", style = c_named)]
 struct TimeInitArgs {
-    #[from_args(default = 0)]
-    hour: i32,
-    #[from_args(default = 0)]
-    minute: i32,
-    #[from_args(default = 0)]
-    second: i32,
-    #[from_args(default = 0)]
-    microsecond: i32,
+    #[from_args(default)]
+    hour: CInt,
+    #[from_args(default)]
+    minute: CInt,
+    #[from_args(default)]
+    second: CInt,
+    #[from_args(default)]
+    microsecond: CInt,
     #[from_args(default = Value::None)]
     tzinfo: Value,
-    #[from_args(kw_only, default = 0)]
-    fold: i32,
+    #[from_args(kw_only, default)]
+    fold: CInt,
 }
 
 /// Validates the civil components and builds a naive `Time`.
-///
-/// Field order matches CPython's `check_time_args`, so the first out-of-range
-/// component is the one reported.
 fn from_components(hour: i32, minute: i32, second: i32, microsecond: i32, fold: i32) -> RunResult<Time> {
+    check_time_args(hour, minute, second, microsecond, fold)?;
+    Ok(Time {
+        hour: u8::try_from(hour).expect("hour validated to 0..=23"),
+        minute: u8::try_from(minute).expect("minute validated to 0..=59"),
+        second: u8::try_from(second).expect("second validated to 0..=59"),
+        microsecond: u32::try_from(microsecond).expect("microsecond validated to 0..=999_999"),
+        fold: u8::try_from(fold).expect("fold validated to 0..=1"),
+        tzinfo: None,
+    })
+}
+
+/// Checks the ranges of the civil time fields in CPython's order.
+pub(super) fn check_time_args(hour: i32, minute: i32, second: i32, microsecond: i32, fold: i32) -> RunResult<()> {
     if !(0..=23).contains(&hour) {
         return Err(SimpleException::new_msg(ExcType::ValueError, format!("hour must be in 0..23, not {hour}")).into());
     }
@@ -271,14 +317,7 @@ fn from_components(hour: i32, minute: i32, second: i32, microsecond: i32, fold: 
         );
     }
 
-    Ok(Time {
-        hour: u8::try_from(hour).expect("hour validated to 0..=23"),
-        minute: u8::try_from(minute).expect("minute validated to 0..=59"),
-        second: u8::try_from(second).expect("second validated to 0..=59"),
-        microsecond: u32::try_from(microsecond).expect("microsecond validated to 0..=999_999"),
-        fold: u8::try_from(fold).expect("fold validated to 0..=1"),
-        tzinfo: None,
-    })
+    Ok(())
 }
 
 /// Builds a `Time` from host-supplied components, allocating its `tzinfo`.
@@ -293,10 +332,11 @@ pub(crate) fn from_boundary_components(
     microsecond: i32,
     fold: i32,
     tzinfo: Option<TimeZone>,
-    heap: &mut Heap,
+    heap: &mut HeapReader<'_>,
 ) -> RunResult<Time> {
     let mut time = from_components(hour, minute, second, microsecond, fold)?;
     if let Some(tz) = tzinfo {
+        // drop-lint: ignore drop types::time::Time -- TODO: triage
         time.tzinfo = Some(allocate_tzinfo_ref(tz.offset_seconds, tz.name, heap));
     }
     Ok(time)
@@ -389,11 +429,8 @@ impl TimeSpec {
 
 /// Argument shape for `time.isoformat(timespec='auto')`.
 ///
-/// CPython implements it with Argument Clinic and reports the bare method name,
-/// the same shape [`StrftimeArgs`] has — including `bad_arg`, which supplies
-/// `isoformat() argument 1 must be str, not int`.
 #[derive(FromArgs)]
-#[from_args(name = "isoformat", style = c_named, at_most_total, bad_arg)]
+#[from_args(name = "isoformat", style = c_named, at_most_total, bad_arg_named)]
 struct IsoformatArgs {
     #[from_args(default)]
     timespec: Option<StrArg>,
@@ -462,22 +499,21 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Time> {
         Ok(Some(HashValue::new(hasher.finish())))
     }
 
-    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        let (a, b) = (self.get(vm.heap), other.get(vm.heap));
-        if a.tzinfo.is_some() != b.tzinfo.is_some() {
-            // CPython raises `TypeError` rather than ordering aware against naive.
-            return Ok(CmpOrder::Incomparable);
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            return Ok(op.equality_result(self.py_eq_impl(other, vm)?));
         }
-        let (a_micros, b_micros) = (
-            a.adjusted_micros(attached_offset(a, vm.heap)),
-            b.adjusted_micros(attached_offset(b, vm.heap)),
-        );
-        Ok(CmpOrder::Ordered(a_micros.cmp(&b_micros)))
-    }
-
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        // Every `time` is truthy, midnight included; only `timedelta(0)` is falsy.
-        Ok(true)
+        let Some(HeapReadOutput::Time(other)) = other.read_heap(vm) else {
+            return Ok(Value::NotImplemented);
+        };
+        let (a, b) = (self.get(vm.heap), other.get(vm.heap));
+        if a.tzinfo.is_some() == b.tzinfo.is_some() {
+            let a_micros = a.adjusted_micros(attached_offset(a, vm.heap));
+            let b_micros = b.adjusted_micros(attached_offset(b, vm.heap));
+            Ok(op.apply(Some(a_micros.cmp(&b_micros))))
+        } else {
+            Err(ExcType::type_error("can't compare offset-naive and offset-aware times"))
+        }
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -566,12 +602,14 @@ impl<'h> HeapObjectRead<'h, Time> {
             fold,
         } = TimeReplaceArgs::from_args(args, vm)?;
 
-        let hour = hour.unwrap_or_else(|| i32::from(current_hour));
-        let minute = minute.unwrap_or_else(|| i32::from(current_minute));
-        let second = second.unwrap_or_else(|| i32::from(current_second));
-        let microsecond = microsecond
-            .unwrap_or_else(|| i32::try_from(current_microsecond).expect("microsecond is always in 0..=999_999"));
-        let fold = fold.unwrap_or_else(|| i32::from(current_fold));
+        let hour = hour.map_or_else(|| i32::from(current_hour), |CInt(new)| new);
+        let minute = minute.map_or_else(|| i32::from(current_minute), |CInt(new)| new);
+        let second = second.map_or_else(|| i32::from(current_second), |CInt(new)| new);
+        let microsecond = microsecond.map_or_else(
+            || i32::try_from(current_microsecond).expect("microsecond is always in 0..=999_999"),
+            |CInt(new)| new,
+        );
+        let fold = fold.map_or_else(|| i32::from(current_fold), |CInt(new)| new);
 
         match tzinfo {
             // Absent kwarg: carry the current zone over.
@@ -587,27 +625,27 @@ impl<'h> HeapObjectRead<'h, Time> {
     }
 }
 
-/// Keyword arguments for `time.replace()`.
+/// Optional positional-or-keyword arguments for `time.replace()`.
 ///
-/// All keyword-only, matching `datetime.replace()` (CPython accepts positionals
-/// for both; see limitations/datetime.md). `tzinfo` is an `Option<Value>` so
-/// "kwarg absent" (keep the current zone) stays distinct from `tzinfo=None`
-/// (make the time naive).
+/// `hour`, `minute`, `second`, `microsecond`, and `tzinfo` accept positional or
+/// keyword arguments, while `fold` is keyword-only, matching CPython. `tzinfo`
+/// is an `Option<Value>` so an omitted argument (keep the current zone) stays
+/// distinct from `None` (make the time naive).
 #[derive(FromArgs)]
-#[from_args(name = "replace")]
+#[from_args(name = "replace", style = c_named, at_most_total)]
 struct TimeReplaceArgs {
-    #[from_args(kw_only, default)]
-    hour: Option<i32>,
-    #[from_args(kw_only, default)]
-    minute: Option<i32>,
-    #[from_args(kw_only, default)]
-    second: Option<i32>,
-    #[from_args(kw_only, default)]
-    microsecond: Option<i32>,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
+    hour: Option<CInt>,
+    #[from_args(default)]
+    minute: Option<CInt>,
+    #[from_args(default)]
+    second: Option<CInt>,
+    #[from_args(default)]
+    microsecond: Option<CInt>,
+    #[from_args(default)]
     tzinfo: Option<Value>,
     #[from_args(kw_only, default)]
-    fold: Option<i32>,
+    fold: Option<CInt>,
 }
 
 pub(crate) struct PyTimeImpl;
@@ -635,8 +673,9 @@ impl<'heap> PyAttrs<'heap> for PyTimeImpl {
         defer_drop!(format, vm);
         let time = value.get(vm.heap).clone();
         let tz = attached_timezone(&time, vm.heap);
-        let formatted = format_time_strftime(&time, tz.as_ref(), format.as_str(vm), &vm.heap.tracker)?;
+        let formatted = format_time_strftime(&time, tz.as_ref(), format.as_str(vm), vm.heap.tracker())?;
         Ok(Value::from_str(formatted, vm.heap))
+        // drop-lint: ignore drop types::time::Time -- TODO: triage
     }
 
     #[pymethod(Replace)]
@@ -691,10 +730,12 @@ impl<'heap> PyAttrs<'heap> for PyTimeImpl {
             // an aware time; `allocate_tzinfo_ref` then hands back an owned
             // reference (the `timezone.utc` singleton for a `Z`/`+00:00` suffix).
             TimeZone::new(offset_seconds, None)?;
+            // drop-lint: ignore drop types::time::Time -- TODO: triage
             time.tzinfo = Some(allocate_tzinfo_ref(offset_seconds, None, vm.heap));
         }
 
         Ok(CallResult::Value(Value::allocate(time, vm.heap)))
+        // drop-lint: ignore drop types::time::Time -- TODO: triage
     }
 
     #[pyvalue(Min)]

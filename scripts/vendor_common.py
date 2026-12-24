@@ -108,7 +108,7 @@ def git_apply(patch: Path, root: Path) -> None:
     """Apply a patch without using an enclosing checkout as the target."""
     env = os.environ | {'GIT_CEILING_DIRECTORIES': str(root.parent)}
     result = subprocess.run(
-        ['git', 'apply', '--whitespace=error-all', patch],
+        ['git', '-c', 'core.autocrlf=false', 'apply', '--whitespace=error-all', patch],
         cwd=root,
         env=env,
         capture_output=True,

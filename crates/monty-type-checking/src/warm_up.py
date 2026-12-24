@@ -10,6 +10,7 @@ float
 complex
 str
 bytes
+bytearray
 bool
 slice
 tuple
@@ -77,6 +78,7 @@ IOError
 ArithmeticError
 AssertionError
 AttributeError
+BufferError
 ImportError
 LookupError
 MemoryError

@@ -2,7 +2,7 @@
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
     defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -51,8 +51,8 @@ pub fn builtin_next(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         [
             iterator,
             default,
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-            Value::Builtin(Builtins::Type(Type::StopIteration)),
+            Value::from(BuiltinsFunctions::Next),
+            Value::from(Type::StopIteration),
         ],
     )
 }

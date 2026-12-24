@@ -1,7 +1,7 @@
 import { test } from 'vitest'
 import { t } from './assertions.js'
 
-import { MontyRuntimeError, NOT_HANDLED } from '@pydantic/monty'
+import { MontyRuntimeError, MontyTypingError, NOT_HANDLED } from '@pydantic/monty'
 import { setupPool } from './helpers.js'
 
 const { run, pool } = setupPool()
@@ -605,4 +605,27 @@ test('get_type_hints of a host function is empty and never reaches os', async ()
   const hints = await run(code, { externalLookup: { fetch: () => null }, os })
   t.deepEqual(hints, new Map())
   t.deepEqual(osCalls, [])
+})
+
+// =============================================================================
+// Import prelude
+// =============================================================================
+
+test('the import prelude binds common modules lazily', async () => {
+  t.is(await run("math.sqrt(json.loads('81'))", { typeCheck: true }), 9)
+  t.deepEqual(await run("import sys\n['json' in sys.modules, 'json' in sys.lazy_modules]"), [false, true])
+  const error = await t.throwsAsync(() => run('math.sqrt(9)', { importPrelude: false }), {
+    instanceOf: MontyRuntimeError,
+  })
+  t.is(error.message, "NameError: name 'math' is not defined")
+  const typingError = await t.throwsAsync(() => run('math.sqrt(9)', { importPrelude: false, typeCheck: true }), {
+    instanceOf: MontyTypingError,
+  })
+  t.true(typingError.message.includes('Name `math` used when not defined'), typingError.message)
+})
+
+test('inputs rebind an import prelude name and externalLookup is not asked for one', async () => {
+  t.is(await run('time', { inputs: { time: 7 } }), 7)
+  t.is(await run('type(time).__name__', { externalLookup: { time: 7 } }), 'module')
+  t.is(await run('time', { externalLookup: { time: 7 }, importPrelude: false }), 7)
 })

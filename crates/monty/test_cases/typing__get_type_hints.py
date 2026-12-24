@@ -32,12 +32,12 @@ assert get_type_hints(partly) == {'b': int}
 
 
 # === Parameter kinds and key order ===
-# regular parameters come before positional-only ones, then *args, kw-only, **kwargs
+# positional-only parameters come before regular ones, then *args, kw-only, **kwargs
 def kinds(a: int, /, b: str, *args: float, c: bytes, d: bool = True, **kw: list) -> 'Foo':
     pass
 
 
-assert list(get_type_hints(kinds)) == ['b', 'a', 'args', 'c', 'd', 'kw', 'return']
+assert list(get_type_hints(kinds)) == ['a', 'b', 'args', 'c', 'd', 'kw', 'return']
 assert get_type_hints(kinds) == {
     'b': str,
     'a': int,

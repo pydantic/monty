@@ -106,7 +106,7 @@ def test_worker_reusable_after_resource_error(pool: Monty):
 
     A `max_memory` trip leaves the heap with no guarantees, so it is the checkout
     boundary — not the feed — that makes the worker safe to reuse.
-    See `limitations/resource_limits.md#after-a-terminal-resource-error`."""
+    See `docs/resource-limits.md#after-a-limit-fires`."""
     with pool.checkout(limits={'max_memory': 100}) as session:
         with pytest.raises(MontyRuntimeError) as exc_info:
             session.feed_run('x = [0] * 10_000_000')

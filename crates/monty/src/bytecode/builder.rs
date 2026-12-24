@@ -149,26 +149,40 @@ impl CodeBuilder {
         self.emit_with_operand(Opcode::CallFunctionKw, Operand::CallKw { pos_count, kwname_ids })
     }
 
-    /// Emits CallAttrKw with inline keyword names.
+    /// Emits a prepared attribute call with inline keyword names.
     ///
     /// Operands: attr_name_id (u16) + pos_count (u8) + kw_count (u8) + kw_count * name_id (u16 each)
     ///
     /// The kwname_ids slice contains StringId indices for each keyword argument
     /// name, in order matching how the values were pushed to the stack.
-    pub fn emit_call_attr_kw(
+    pub fn emit_call_prepared_attr(
         &mut self,
         attr_name_id: u16,
         pos_count: u8,
         kwname_ids: &[u16],
     ) -> Result<(), CompileError> {
         self.emit_with_operand(
-            Opcode::CallAttrKw,
+            Opcode::CallPreparedAttr,
             Operand::CallAttrKw {
                 attr_name_id,
                 pos_count,
                 kwname_ids,
             },
         )
+    }
+
+    /// Truth-tests before branching so the conversion can suspend.
+    pub fn emit_truth_jump(&mut self, op: Opcode) -> Result<JumpLabel, CompileError> {
+        self.emit(Opcode::ToBool)?;
+        self.emit_jump(op)
+    }
+
+    /// Preserves the original operand on the jump path, dropping it on fall-through.
+    pub fn emit_truth_jump_or_pop(&mut self, op: Opcode) -> Result<JumpLabel, CompileError> {
+        self.emit(Opcode::Dup)?;
+        let jump = self.emit_truth_jump(op)?;
+        self.emit(Opcode::Pop)?;
+        Ok(jump)
     }
 
     /// Emits a forward jump instruction, returning a label to patch later.
@@ -401,6 +415,7 @@ impl CodeBuilder {
         let idx_u16 = u16::try_from(self.constants.len()).map_err(|_| self.constant_pool_full())?;
         self.constants.push(value);
         Ok(idx_u16)
+        // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
     }
 
     /// Adds an exception handler entry built from the given region bounds.

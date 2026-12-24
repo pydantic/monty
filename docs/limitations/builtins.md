@@ -14,7 +14,7 @@ Python.
 
 ## Implemented type constructors (also builtins)
 
-`bool`, `bytes`, `classmethod`, `complex`, `dict`, `float`, `frozenset`, `int`, `list`, `object`, `property`, `range`,
+`bool`, `bytearray`, `bytes`, `classmethod`, `complex`, `dict`, `float`, `frozenset`, `int`, `list`, `object`, `property`, `range`,
 `set`, `slice`, `staticmethod`, `str`, `super`, `tuple`. Exception classes (`ValueError`,
 `TypeError`, etc.) are also names in the builtin namespace.
 See [classes](classes.md#object) for limitations on `object`.
@@ -26,16 +26,41 @@ These raise `NameError`:
 - **Code objects and imports**: `compile`, `__import__`.
 - **Namespace introspection**: `globals`, `vars`, `dir`.
 - **Interactive**: `input`, `breakpoint`, `help`.
-- **Construction / coercion**: `bytearray`, `memoryview`.
+- **Construction / coercion**: `frozendict`, `memoryview`, `sentinel`.
 - **Other**: `aiter`, `anext`.
+
+## The `builtins` module
+
+`import builtins` gives a module whose attributes are the builtins above, the exception classes Monty exposes as
+builtin names (see [exceptions.md](exceptions.md)), and the constants `True`, `False`, `None`, `Ellipsis`, `NotImplemented` and
+`__debug__`.
+It differs from CPython's:
+
+- **Read-only.** Assigning an attribute raises
+    `AttributeError: 'module' object has no attribute 'len' and no __dict__ for setting new attributes`;
+    deleting one raises `AttributeError: 'module' object has no attribute 'len'`.
+    In CPython `builtins.len = f` succeeds and changes what the bare name `len` means in every module;
+    Monty resolves bare builtin names from a fixed table, so no write can change them.
+- **Only implemented builtins.** The names listed as not implemented above, the exception classes Monty lacks
+    (such as `ExceptionGroup` and `StopAsyncIteration`), `__import__` and `__build_class__` raise `AttributeError`.
+    So do module dunders such as `__name__`, `__doc__`, `__spec__` and `__dict__`.
+- **Not shared.** Each `import builtins` builds a new module object, as for other native modules
+    (see [modules.md](modules.md)).
+- **`repr()`** is `<module 'builtins'>`, without CPython's `(built-in)`.
 
 ## Behavioural divergences
 
+- **Sequence repetition counts outside the index range** raise `OverflowError: cannot fit 'int' into an index-sized integer`.
+    CPython 3.15's specialized `str` and `bytes` repetition sometimes reports `Python int too large to convert to C ssize_t` instead.
 - **`__class__` on builtin instances** — some builtin instances, such as lists, raise `AttributeError`
     when reading `__class__`. Use `type(x)`.
-- **Call-only builtin methods.** Reading `list.__class_getitem__` or `int.bit_length` raises `AttributeError`,
-    even though `list.__class_getitem__(int)` and `(3).bit_length()` work.
-    Counter's Python-defined methods have additional receiver restrictions (see [collections.md](collections.md#counter)).
+- **Call-only builtin methods.** Reading `list.__class_getitem__` raises `AttributeError`,
+    even though `list.__class_getitem__(int)` works.
+    Direct calls to registered special methods include `list.__getitem__(items, 0)` and `str.__format__('x', '>5')`.
+- **Counter methods.** Counter's Python-defined methods have additional receiver restrictions (see [collections.md](collections.md#counter)).
+- **`__contains__` exists only on `dict`, `set` and `frozenset`.** Reading it raises `AttributeError` on `list`,
+    `tuple`, named tuples, `str`, `bytes`, `range`, `collections.deque` and dict key and item views, where CPython
+    defines it too; use `item in x`.
 - **Date method receivers.** Direct calls to supported `date` methods accept `datetime` receivers (see [datetime.md](datetime.md)).
 - **`str.translate()`** — a table entry (from a dict or `str.maketrans()`) that maps to a surrogate code point
     (`0xD800`–`0xDFFF`) raises `ValueError: character mapping must be in range(0x110000)`, because Monty strings cannot
@@ -102,22 +127,9 @@ These raise `NameError`:
     report mutation during iteration through these builtins.
     `zip` stops at the shortest input, so pairing an infinite iterable with a finite or empty one stays bounded.
     See [itertools.md](itertools.md).
-- **`map` and `filter` callbacks cannot suspend through synchronous consumers**, such as `list(map(f, xs))`.
-    Use a comprehension or explicit `next()` when the callback needs to call the host.
+- **`map` and `filter` callbacks cannot suspend through synchronous consumers**, such as `sorted(map(f, xs))`.
+    Use `list()`, a comprehension or explicit `next()` when the callback needs to call the host.
     Their iterator attributes have the restrictions listed in [iter.md](iter.md).
-- **Arity-error wording for some str/bytes methods** — a handful of
-    keyword-accepting methods (e.g. `str.split`, `str.rsplit` and the `bytes`
-    equivalents) report too-many-arguments as `split expected at most 2 arguments, got 3`, where CPython 3.14's Argument
-    Clinic pre-counts
-    positionals *plus* kwargs and says `split() takes at most 2 arguments (3 given)`. Methods audited against CPython
-    (`encode`, `decode`,
-    `expandtabs`, `splitlines`, `replace`, …) already match; the remainder
-    need a per-function `at_most_total` audit.
-- **`int(x, base=10)`** — string/bytes parsing accepts ASCII digits only;
-    CPython also accepts non-ASCII Unicode decimal digits (`int('١٢')` == 12),
-    which Monty rejects with `invalid literal for int() with base 10`.
-- **`float(x)`** — string parsing accepts ASCII digits only; CPython also accepts Unicode decimal digits
-    (`float('١.٥')` == 1.5), which Monty rejects with `could not convert string to float`.
 - **`slice`** — slice bounds and the `length` argument to `slice.indices(length)` are saturated to `i64::MIN`/`i64::MAX` when outside the `i64` range; sequence lengths are represented as `usize`.
 - **User-defined equality in range membership** — Monty does not iterate over the range to compare an arbitrary
     probe with its elements. CPython can fall back to that comparison for objects outside its integer fast path.
@@ -127,15 +139,19 @@ These raise `NameError`:
     or a tuple of those. Passing a host-supplied dataclass / namedtuple as the
     second argument raises `TypeError`.
 - **`iter()`** — see [iter.md](iter.md) for iterator and `iter(callable, sentinel)` divergences.
-- **`pow(base, exp)` with integer operands** raises `OverflowError` if the result cannot be materialized
-    (see [resource_limits.md](resource_limits.md)).
+- **`pow(base, exp)` and `base ** exp` with integer operands** raise `OverflowError: exponent too large` for positive exponents above `2**64 - 1`, except for bases 0, 1 and -1.
+    Within that range, an oversized result can still exceed the [memory budget](../resource-limits.md#memory).
+- **`pow(base, exp, mod)`** with large operands can run past the [execution-time budget](../resource-limits.md#time) before Monty stops it.
 - **`pow(base, exp)` and `**` with float operands and a real result** — overflow raises
     `OverflowError` like CPython, always worded
     `(34, 'Numerical result out of range')` (glibc's `strerror(ERANGE)`; CPython
     on macOS and Windows says `(34, 'Result too large')`), and `exc.args` is that
     text as one string rather than CPython's `(34, '...')` tuple.
-- **`sorted(iterable, *, key=None, reverse=False)`** — `key` and `reverse`
-    must be passed by keyword; positional forms raise `TypeError`.
+- **Mutation during `list.sort()`** can go undetected if a comparison or key callback leaves the live list empty
+    again, for example by appending and then popping an item.
+    CPython raises `ValueError: list modified during sort` for such mutations.
+- **`sorted()`, `list.sort()`, `min()` and `max()`** retain the
+    [NaN sequence-ordering limitation](language.md#nans-in-sequence-ordering) when comparing containers.
 - **`round(n, ndigits)` for an int `n`** — `ndigits` values outside the i64 range are clamped by sign.
     For a hugely negative `ndigits`, CPython tries to materialise `10**-ndigits` and dies with `MemoryError`
     where Monty returns `0` immediately.
@@ -166,3 +182,12 @@ These raise `NameError`:
         `PurePosixPath`). A host class Monty does **not** model (e.g. a user-defined
         class) is not preserved as a type; it degrades to a callable, appearing inside
         the sandbox as a `function` rather than a `type`.
+
+## `bytearray`
+
+`memoryview` and persistent exported buffers are not implemented.
+`del buffer[index]` and `del buffer[start:stop]` are not supported; assign an empty buffer to a slice instead,
+including extended slices such as `buffer[::2] = b''`.
+Constructors and mutation methods collect iterables synchronously; suspendable user iteration is not supported.
+Error messages inherited from shared byte algorithms may refer to `bytes` rather than `bytearray`.
+Bytearrays do not expose `__class__`; use `type(buffer)` instead.

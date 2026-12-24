@@ -235,10 +235,6 @@ struct Prepare<'i, 'g> {
     /// body. The first iterable is evaluated in the class body itself; filters,
     /// later iterables, and result expressions skip the class namespace.
     skip_class_scope: bool,
-    /// Live class-body bindings, with the statement index of each insertion.
-    /// Class bodies are linear, so reads can resolve to locals or fall back to
-    /// globals at prepare time. Deleting then rebinding moves the member to the end.
-    bound_class_members: AHashMap<StringId, (usize, Identifier)>,
     /// Aliased class-body local slot holding the implicit `__class__` cell when a
     /// method or nested closure in this class references `__class__`.
     class_cell_slot: Option<NamespaceId>,
@@ -582,7 +578,6 @@ impl<'i, 'g> Prepare<'i, 'g> {
             has_star_import: false,
             is_class_scope: false,
             skip_class_scope: false,
-            bound_class_members: AHashMap::new(),
             class_cell_slot: None,
             is_annotate: false,
             is_generator_expression: false,
@@ -629,7 +624,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
             if locals.contains(name_id) {
                 let name_str = interner.get_str(name_id);
                 return Err(ParseError::syntax(
-                    format!("duplicate argument '{name_str}' in function definition"),
+                    format!("duplicate parameter '{name_str}' in function definition"),
                     position,
                 ));
             }
@@ -701,7 +696,6 @@ impl<'i, 'g> Prepare<'i, 'g> {
             has_star_import: false,
             is_class_scope: false,
             skip_class_scope: false,
-            bound_class_members: AHashMap::new(),
             class_cell_slot: None,
             is_annotate: false,
             is_generator_expression: false,
@@ -724,36 +718,16 @@ impl<'i, 'g> Prepare<'i, 'g> {
         for node in nodes {
             match node {
                 Node::Pass => (),
+                Node::SetupClassModule(name) => new_nodes.push(Node::SetupClassModule(self.get_id_read(name)?)),
+                Node::SetupClassAnnotations(name) => new_nodes.push(Node::SetupClassAnnotations(name)),
                 Node::Expr(expr) => new_nodes.push(Node::Expr(self.prepare_expression(expr)?)),
                 Node::Return(expr) => new_nodes.push(Node::Return(match expr {
                     Some(expr) => Some(self.prepare_expression(expr)?),
                     None => None,
                 })),
                 Node::Raise { exc, cause } => {
-                    let exc = match exc {
-                        Some(expr) => {
-                            let prepared = self.prepare_expression(expr)?;
-                            match prepared.expr {
-                                // Handle raising a builtin exception type without instantiation,
-                                // e.g. `raise TypeError`. Transform into `raise TypeError()`
-                                // so the exception is properly instantiated before being raised.
-                                Expr::Builtin(b) => {
-                                    let call_expr = Expr::Call {
-                                        callable: Callable::Builtin(b),
-                                        args: Box::new(ArgExprs::Empty),
-                                    };
-                                    Some(ExprLoc::new(prepared.position, call_expr))
-                                }
-                                _ => Some(prepared),
-                            }
-                        }
-                        None => None,
-                    };
-                    // A bare class as the cause is instantiated at raise time, so it stays as is.
-                    let cause = match cause {
-                        Some(expr) => Some(self.prepare_expression(expr)?),
-                        None => None,
-                    };
+                    let exc = exc.map(|expr| self.prepare_expression(expr)).transpose()?;
+                    let cause = cause.map(|expr| self.prepare_expression(expr)).transpose()?;
                     new_nodes.push(Node::Raise { exc, cause });
                 }
                 Node::Assert { test, msg } => {
@@ -769,14 +743,6 @@ impl<'i, 'g> Prepare<'i, 'g> {
                     // Track that this name was assigned before we call get_id
                     self.names_assigned_in_order.insert(target.name_id);
                     let target = self.get_id(target)?;
-                    // In a class body, the member becomes bound only now — the
-                    // value expression above must see the pre-binding state
-                    // (`x = x + 1` reads the global `x`, like CPython).
-                    if self.is_class_scope {
-                        self.bound_class_members
-                            .entry(target.name_id)
-                            .or_insert((new_nodes.len(), target));
-                    }
                     new_nodes.push(Node::Assign { target, object });
                 }
                 Node::UnpackAssign {
@@ -885,7 +851,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
                 Node::Delete(targets) => {
                     let targets = targets
                         .into_iter()
-                        .map(|target| self.prepare_sequence_target(target, true))
+                        .map(|target| self.prepare_unpack_target(target))
                         .collect::<Result<_, _>>()?;
                     new_nodes.push(Node::Delete(targets));
                 }
@@ -933,6 +899,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
                             is_generator,
                             annotate,
                             is_annotate,
+                            qualname_prefix,
+                            doc,
                         },
                     decorators,
                 } => {
@@ -946,14 +914,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
                     let mut func =
                         self.prepare_function_def(name, &signature, body, is_async, annotate, is_annotate)?;
                     func.is_generator = is_generator;
-                    // In a class body, the method name becomes a bound member
-                    // only now — its own parameter defaults (evaluated in class
-                    // scope, above) must see the pre-binding state.
-                    if self.is_class_scope {
-                        self.bound_class_members
-                            .entry(func.name.name_id)
-                            .or_insert((new_nodes.len(), func.name));
-                    }
+                    func.qualname_prefix = qualname_prefix;
+                    func.doc = doc;
                     new_nodes.push(Node::FunctionDef { def: func, decorators });
                 }
                 Node::ClassDef {
@@ -966,13 +928,6 @@ impl<'i, 'g> Prepare<'i, 'g> {
                     ..
                 } => {
                     let prepared = self.prepare_class_def(name, bases, keywords, body, decorators, position)?;
-                    if self.is_class_scope
-                        && let Node::ClassDef { name, .. } = &prepared
-                    {
-                        self.bound_class_members
-                            .entry(name.name_id)
-                            .or_insert((new_nodes.len(), *name));
-                    }
                     new_nodes.push(prepared);
                 }
                 Node::Global { names, position } => {
@@ -1090,7 +1045,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
                         position,
                     });
                 }
-                Node::Import { names } => {
+                Node::Import { names, lazy } => {
                     let resolved_names = names
                         .into_iter()
                         .map(|import_name| -> Result<_, ParseError> {
@@ -1110,12 +1065,16 @@ impl<'i, 'g> Prepare<'i, 'g> {
                             })
                         })
                         .collect::<Result<_, _>>()?;
-                    new_nodes.push(Node::Import { names: resolved_names });
+                    new_nodes.push(Node::Import {
+                        names: resolved_names,
+                        lazy,
+                    });
                 }
                 Node::ImportFrom {
                     module_name,
                     submodules,
                     names,
+                    lazy,
                     position,
                 } => {
                     let resolved_names = names
@@ -1131,6 +1090,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
                         module_name,
                         submodules,
                         names: resolved_names,
+                        lazy,
                         position,
                     });
                 }
@@ -1332,14 +1292,16 @@ impl<'i, 'g> Prepare<'i, 'g> {
             }
             Expr::GeneratorRaw {
                 name_id,
+                qualname_prefix,
                 elt,
                 generators,
             } => {
-                return self.prepare_generator_expression(name_id, *elt, generators, position);
+                return self.prepare_generator_expression(name_id, qualname_prefix, *elt, generators, position);
             }
             Expr::Generator(_) => unreachable!("prepared generator before scope preparation"),
             Expr::LambdaRaw {
                 name_id,
+                qualname_prefix,
                 signature,
                 body,
                 is_generator,
@@ -1348,6 +1310,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
                 let mut prepared = self.prepare_lambda(name_id, &signature, &body, position)?;
                 if let Expr::Lambda { func_def } = &mut prepared.expr {
                     func_def.is_generator = is_generator;
+                    func_def.qualname_prefix = qualname_prefix;
                 }
                 return Ok(prepared);
             }
@@ -1422,7 +1385,14 @@ impl<'i, 'g> Prepare<'i, 'g> {
             let name_str = self.interner.get_str(name.name_id);
             let already_bound =
                 self.names_assigned_in_order.contains(&name.name_id) || self.globals.globals.contains(name.name_id);
-            if !already_bound && let Ok(builtin) = name_str.parse::<Builtins>() {
+            // Comprehension targets are tracked separately from module bindings.
+            if !already_bound
+                && let Ok(builtin) = name_str.parse::<Builtins>()
+                && !self
+                    .comp_name_scopes
+                    .iter()
+                    .any(|scope| scope.contains_key(&name.name_id))
+            {
                 return Ok(Expr::Builtin(builtin));
             }
         }
@@ -1593,6 +1563,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
     fn prepare_generator_expression(
         &mut self,
         name_id: StringId,
+        qualname_prefix: Option<StringId>,
         elt: ExprLoc,
         mut generators: Vec<Comprehension>,
         position: CodeRange,
@@ -1683,6 +1654,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
             is_generator: true,
             annotate: None,
             is_annotate: false,
+            qualname_prefix,
+            doc: None,
         };
         Ok(ExprLoc::new(
             position,
@@ -1774,16 +1747,9 @@ impl<'i, 'g> Prepare<'i, 'g> {
     ///
     /// Handles both single identifiers and nested tuples like `(a, b), c`.
     fn prepare_unpack_target(&mut self, target: UnpackTarget) -> Result<UnpackTarget, ParseError> {
-        self.prepare_sequence_target(target, false)
-    }
-
-    fn prepare_sequence_target(&mut self, target: UnpackTarget, deleting: bool) -> Result<UnpackTarget, ParseError> {
         match target {
             UnpackTarget::Name(ident) => {
                 self.names_assigned_in_order.insert(ident.name_id);
-                if deleting && self.is_class_scope {
-                    self.bound_class_members.remove(&ident.name_id);
-                }
                 Ok(UnpackTarget::Name(self.get_id(ident)?))
             }
             UnpackTarget::Starred(inner) => Ok(UnpackTarget::Starred(Box::new(self.prepare_unpack_target(*inner)?))),
@@ -1804,7 +1770,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
             UnpackTarget::Tuple { targets, position } => {
                 let resolved_targets = targets
                     .into_iter()
-                    .map(|t| self.prepare_sequence_target(t, deleting))
+                    .map(|t| self.prepare_unpack_target(t))
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(UnpackTarget::Tuple {
                     targets: resolved_targets,
@@ -2008,7 +1974,11 @@ impl<'i, 'g> Prepare<'i, 'g> {
     /// through the `Function` that owns it, never through a namespace.
     fn prepare_annotate(&mut self, def: RawFunctionDef) -> Result<Box<PreparedFunctionDef>, ParseError> {
         let RawFunctionDef {
-            name, signature, body, ..
+            name,
+            signature,
+            body,
+            qualname_prefix,
+            ..
         } = def;
         let name = Identifier::new_with_scope(
             name.name_id,
@@ -2016,8 +1986,9 @@ impl<'i, 'g> Prepare<'i, 'g> {
             NamespaceId::new(0).expect("slot 0 fits in u16"),
             NameScope::Local,
         );
-        self.prepare_function_scope(name, &signature, body, false, None, true)
-            .map(Box::new)
+        let mut annotate = self.prepare_function_scope(name, &signature, body, false, None, true)?;
+        annotate.qualname_prefix = qualname_prefix;
+        Ok(Box::new(annotate))
     }
 
     /// Prepares a function scope whose `name` is already resolved: the body of a
@@ -2184,6 +2155,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
             is_generator: false,
             annotate,
             is_annotate,
+            qualname_prefix: None,
+            doc: None,
         })
     }
 
@@ -2201,19 +2174,9 @@ impl<'i, 'g> Prepare<'i, 'g> {
 
     /// Prepares a `class Foo: ...` definition.
     ///
-    /// The class body is a synthetic zero-argument function (see
-    /// [`Node::ClassDef`]); this mirrors [`Self::prepare_function_def`] but:
-    /// - the inner preparer is flagged `is_class_scope = true`, so methods skip
-    ///   the class scope for free-var resolution (see
-    ///   [`Self::child_enclosing_locals`]);
-    /// - it carries no params/defaults;
-    /// - `cell_var_names` is forced empty: skip-class-scope guarantees no nested
-    ///   scope captures a class-body local, so every member stays a plain local
-    ///   (the compiler loads members with `LoadLocal`);
-    /// - it resolves each member name to its class-body slot (for namespace
-    ///   assembly) from the inner preparer's locals.
-    ///
-    /// The class name itself binds in the **enclosing** scope, exactly like a `def`.
+    /// The class body receives its namespace in an unnamed parameter. Nested
+    /// methods skip the class scope when resolving free variables, except for
+    /// the implicit `__class__` cell.
     fn prepare_class_def(
         &mut self,
         name: Identifier,
@@ -2253,13 +2216,12 @@ impl<'i, 'g> Prepare<'i, 'g> {
         self.names_assigned_in_order.insert(name.name_id);
         let name = self.get_id(name)?;
 
-        // The class body is a synthetic zero-arg function: no params, no defaults.
         let RawFunctionDef {
             name: body_name,
             body: body_nodes,
             ..
         } = body;
-        let param_names: Vec<StringId> = Vec::new();
+        let param_names = vec![StringId::EMPTY];
 
         // Pass 1: collect scope info over the class-body statements. The class
         // body's own locals are never cells (no nested scope may capture them —
@@ -2295,12 +2257,6 @@ impl<'i, 'g> Prepare<'i, 'g> {
         inner_prepare.is_class_scope = true;
 
         let prepared_body = inner_prepare.prepare_nodes(body_nodes)?;
-        let mut bound_members: Vec<_> = mem::take(&mut inner_prepare.bound_class_members)
-            .into_values()
-            .collect();
-        bound_members.sort_unstable_by_key(|(order, _)| *order);
-        let members = bound_members.into_iter().map(|(_, member)| member).collect();
-
         // Take the per-function state out of the child and drop it so its
         // `GlobalsRef` borrow is released before we mutate `self` below.
         let PrepareState::Function(inner_state) = mem::replace(&mut inner_prepare.state, PrepareState::Module) else {
@@ -2354,8 +2310,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
             cell_param_indices.push(None);
         }
 
-        // The class body is a synthetic, never-registered zero-arg function. Its
-        // name reuses the class `name_id` (for tracebacks) with a placeholder slot.
+        // The body shares the class name for tracebacks and has no binding of its own.
         let body_name = Identifier::new_with_scope(
             body_name.name_id,
             body_name.position,
@@ -2364,7 +2319,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
         );
         let body_def = PreparedFunctionDef {
             name: body_name,
-            signature: Signature::default(),
+            signature: Signature::new(param_names, 0, vec![], 0, None, vec![], vec![], None),
             body: prepared_body,
             namespace_size,
             free_var_names: free_var_slots
@@ -2380,6 +2335,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
             is_generator: false,
             annotate: None,
             is_annotate: false,
+            qualname_prefix: None,
+            doc: None,
         };
 
         Ok(Node::ClassDef {
@@ -2387,7 +2344,6 @@ impl<'i, 'g> Prepare<'i, 'g> {
             bases,
             keywords,
             body: body_def,
-            members,
             decorators,
             position,
         })
@@ -2549,6 +2505,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
             is_generator: false,
             annotate: None,
             is_annotate: false,
+            qualname_prefix: None,
+            doc: None,
         };
 
         Ok(ExprLoc::new(
@@ -2596,12 +2554,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
 
     /// Resolves an identifier for an expression-position READ.
     ///
-    /// Identical to [`Self::get_id`] except in class-body scopes, where a read
-    /// of a class member whose binding statement has not yet been prepared
-    /// falls back to the module-global namespace (CPython `LOAD_NAME`
-    /// semantics — see `bound_class_members`) instead of the member's local
-    /// slot. Store targets must keep using `get_id` so they always bind the
-    /// member's local slot.
+    /// Class-body reads consult the prepared namespace before their fallback slot.
     fn get_id_read(&mut self, ident: Identifier) -> Result<Identifier, ParseError> {
         self.get_id_impl(ident, true)
     }
@@ -2663,20 +2616,27 @@ impl<'i, 'g> Prepare<'i, 'g> {
             return Ok(Identifier::new_with_scope(name_id, position, slot, NameScope::Global));
         }
 
-        // In a class body, a READ of a member that has not been bound yet
-        // cannot hit its local slot: CPython's `LOAD_NAME` falls back to
-        // globals → builtins (never enclosing function locals). The linear
-        // class-body grammar makes "bound yet" a compile-time fact, so resolve
-        // straight to a late-bound global slot — at runtime an `Undefined`
-        // global picks up a builtin or raises `NameError`, exactly the
-        // `LOAD_NAME` tail. See `bound_class_members` for the full rationale.
-        if is_read
-            && self.is_class_scope
-            && !self.bound_class_members.contains_key(&name_id)
-            && matches!(&self.state, PrepareState::Function(state) if state.assigned_names.contains(&name_id))
-        {
+        if is_read && self.is_class_scope {
+            let PrepareState::Function(state) = &self.state else {
+                unreachable!()
+            };
+            if let Some(&slot) = state.free_var_map.get(&name_id)
+                && !state.assigned_names.contains(&name_id)
+            {
+                return Ok(Identifier::new_with_scope(
+                    name_id,
+                    position,
+                    slot,
+                    NameScope::ClassCell,
+                ));
+            }
             let slot = self.globals.ensure_slot(name_id, position)?;
-            return Ok(Identifier::new_with_scope(name_id, position, slot, NameScope::Global));
+            return Ok(Identifier::new_with_scope(
+                name_id,
+                position,
+                slot,
+                NameScope::ClassGlobal,
+            ));
         }
 
         // At module scope every name is a global — the module's local namespace
@@ -3173,7 +3133,12 @@ fn collect_scope_info_from_node(
             }
         }
         // These don't create new names
-        Node::Pass | Node::Return(None) | Node::Break { .. } | Node::Continue { .. } => {}
+        Node::Pass
+        | Node::SetupClassModule(_)
+        | Node::SetupClassAnnotations(_)
+        | Node::Return(None)
+        | Node::Break { .. }
+        | Node::Continue { .. } => {}
     }
 }
 
@@ -3607,6 +3572,8 @@ fn collect_cell_vars_from_node(
         // Listed rather than matched by `_`: a missed capture compiles a local's
         // stores as plain stores and its later loads as cell loads.
         Node::Pass
+        | Node::SetupClassModule(_)
+        | Node::SetupClassAnnotations(_)
         | Node::Return(None)
         | Node::Break { .. }
         | Node::Continue { .. }
@@ -4163,7 +4130,13 @@ fn collect_referenced_names_from_node(
         }
         // Imports create bindings but don't reference names
         Node::Import { .. } | Node::ImportFrom { .. } | Node::ImportStar { .. } => {}
-        Node::Pass | Node::Global { .. } | Node::Nonlocal { .. } | Node::Break { .. } | Node::Continue { .. } => {}
+        Node::Pass
+        | Node::SetupClassModule(_)
+        | Node::SetupClassAnnotations(_)
+        | Node::Global { .. }
+        | Node::Nonlocal { .. }
+        | Node::Break { .. }
+        | Node::Continue { .. } => {}
     }
 }
 

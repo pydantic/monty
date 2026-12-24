@@ -1,7 +1,7 @@
 # `unicodedata` module
 
 Covers the most-used Unicode Character Database queries. Implemented functions
-match CPython 3.14 apart from the notes below.
+follow CPython 3.15 apart from the notes below.
 
 ## Implemented
 
@@ -17,10 +17,9 @@ Accessing these names raises `AttributeError`.
 
 ## Behavioural notes
 
-- **Unicode version skew**: `unidata_version` reports `"16.0.0"` as in CPython 3.14.
-    `category()` uses Unicode 16, `name()` and `lookup()` use Unicode 17, and `combining()`, `normalize()` and
-    `is_normalized()` use Unicode 17.
-    Results can differ for code points whose data changed between those versions.
+- **Unicode version skew**: `unidata_version` reports `"17.0.0"` as in CPython 3.15.
+    `category()` uses Unicode 16.0, `name()` and `lookup()` use Unicode 17.0, and `combining()`, `normalize()` and `is_normalized()` use Unicode 18.0.
+    Results can differ from CPython for code points whose data changed between those versions.
 - `lookup` resolves character names and some aliases, but named sequences that
     CPython accepts (e.g. `"KEYCAP NUMBER SIGN"`) raise `KeyError`.
 - `lookup` requires a `str` argument; CPython also accepts `bytes`. A non-`str`
