@@ -4566,7 +4566,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, PyException> {
                 descriptor::AttributeResolution::Missing => {}
                 resolution => return Ok(resolution.into_value(vm).map(CallResult::Value)),
             }
-            if matches!(attr.as_str(vm), "__init__" | "__str__" | "__repr__")
+            if matches!(attr.as_str(vm), "__str__" | "__repr__")
                 && let Some(member) = Type::BaseException.class_getattr(attr, vm)
             {
                 defer_drop!(member, vm);

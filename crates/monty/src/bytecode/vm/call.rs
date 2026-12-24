@@ -1614,7 +1614,10 @@ impl<'h> VM<'h> {
     /// in CPython and therefore bind an instance when looked up as a class member.
     fn is_function_value(&self, value: &Value) -> bool {
         match value {
-            Value::DefFunction(_) => true,
+            Value::DefFunction(_)
+            | Value::Builtin(Builtins::Function(
+                BuiltinsFunctions::BaseExceptionInit | BuiltinsFunctions::ObjectInit,
+            )) => true,
             Value::Ref(id) => matches!(
                 self.heap.get(*id),
                 HeapData::Closure(_) | HeapData::FunctionDefaults(_) | HeapData::DataclassMethod(_)

@@ -6,6 +6,7 @@ use super::{Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, RunReentryGuard, VM},
     comparison::{RichCompareOp, RichCompareResult},
     defer_drop,
@@ -1208,6 +1209,9 @@ pub(crate) fn implicit_receiver(attr: &str, self_id: HeapId, class_id: HeapId) -
 pub(crate) fn is_method_value(value: &Value, vm: &VM<'_>) -> bool {
     match value {
         Value::DefFunction(_) => true,
+        // `BaseException.__init__` keeps its builtin identity for dump compatibility
+        // while still binding `self` when stored on a class (e.g. `__init__ = BaseException.__init__`).
+        Value::Builtin(Builtins::Function(BuiltinsFunctions::BaseExceptionInit)) => true,
         Value::Ref(id) => is_heap_method(vm.heap.get(*id)),
         _ => false,
     }

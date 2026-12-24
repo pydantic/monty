@@ -87,8 +87,8 @@ The tables round the numbers; the measured values are in each section below.
 
 ## OSS Monty
 
-- **Language completeness**: classes can inherit from Python classes, exceptions and `object`. Monty includes a subset of
-    the standard library and does not load third-party packages.
+- **Language completeness**: classes can inherit from Python classes, built-in exception types, `object` and `type`.
+    Monty includes a subset of the standard library and does not load third-party packages.
     See [the Python subset](limitations/index.md).
 - **Security**: no filesystem, network or environment access except what you pass in; limits on execution time and
     memory, off unless you set them.

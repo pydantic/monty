@@ -28,11 +28,9 @@ impl<'h> PyAttrs<'h> for PyBaseExceptionImpl {
         Value::Builtin(Builtins::Function(BuiltinsFunctions::BaseExceptionNew))
     }
 
-    #[pymethod(DunderInit)]
-    fn __init__<'h>(exc: &HeapObjectRead<'h, PyException>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (pos_vec, kwargs) = args.into_vec_parts();
-        init_exception_instance(exc.id(), pos_vec, kwargs, vm)?;
-        Ok(Value::None)
+    #[pyvalue(DunderInit)]
+    fn __init__(_vm: &mut VM<'_>) -> Value {
+        Value::Builtin(Builtins::Function(BuiltinsFunctions::BaseExceptionInit))
     }
 
     #[pymethod(DunderStr)]
