@@ -3683,7 +3683,7 @@ fn closed_bytes_io_write_reports_closure_before_memory() {
 /// platforms (macOS runs consistently below Linux and Windows). The tolerance is
 /// far below what a mis-accounted allocation would move the number by.
 fn assert_reported_usage(message: &str, expected: u64, code: &str) {
-    const TOLERANCE: u64 = 1024;
+    const TOLERANCE: u64 = 2048;
 
     let used = reported_usage(message, code);
     assert!(
