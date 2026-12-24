@@ -9,7 +9,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, ExceptionArgs, PyException, RunResult},
-    heap::{DropWithContext, HeapObjectRead},
+    heap::{DropGuard, DropWithContext, HeapObjectRead},
     intern::StaticStrings,
     py_attrs::{self, PyAttrs},
     types::{Type, TypeRef, str::PyStr},
@@ -196,10 +196,9 @@ impl<'h> PyAttrs<'h> for AttributeError {
     fn __init__<'a>(exc: &mut HeapObjectRead<'a, PyException>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
         let AttributeErrorArgs { args, name, obj } = AttributeErrorArgs::from_args(args, vm)?;
         exc.replace_args(ArgPosIter::Vec(args.into_iter()), vm);
-        if let Err(err) = exc.set_field(StaticStrings::Name, name, vm) {
-            obj.drop_with(vm);
-            return Err(err);
-        }
+        let mut obj = DropGuard::new(obj, vm);
+        exc.set_field(StaticStrings::Name, name, obj.ctx())?;
+        let (obj, vm) = obj.into_parts();
         exc.set_field(StaticStrings::Obj, obj, vm)?;
         Ok(Value::None)
     }
@@ -250,10 +249,9 @@ impl<'h> PyAttrs<'h> for ImportError {
     fn __init__<'a>(exc: &mut HeapObjectRead<'a, PyException>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
         let ImportErrorArgs { args, name, path } = ImportErrorArgs::from_args(args, vm)?;
         exc.replace_args(ArgPosIter::Vec(args.into_iter()), vm);
-        if let Err(err) = exc.set_field(StaticStrings::Name, name, vm) {
-            path.drop_with(vm);
-            return Err(err);
-        }
+        let mut path = DropGuard::new(path, vm);
+        exc.set_field(StaticStrings::Name, name, path.ctx())?;
+        let (path, vm) = path.into_parts();
         exc.set_field(StaticStrings::Path, path, vm)?;
         Ok(Value::None)
     }

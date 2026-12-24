@@ -350,3 +350,24 @@ else:
 stop.__init__ = lambda value: value + 1
 assert stop.__init__(4) == 5
 assert stop.value == 3
+
+# These classes inherit __new__ but initialize their own fields.
+for cls, owner, field in (
+    (StopIteration, Exception, 'value'),
+    (SystemExit, BaseException, 'code'),
+    (AttributeError, Exception, 'name'),
+    (NameError, Exception, 'name'),
+    (ImportError, Exception, 'name'),
+):
+    assert cls.__new__ is owner.__new__
+    assert cls.__init__ is not BaseException.__init__
+    instance = cls.__new__(cls, 'original')
+    assert instance.args == ('original',)
+    assert getattr(instance, field) is None
+    if field == 'name':
+        cls.__init__(instance, 'updated', name='missing')
+        assert instance.name == 'missing'
+    else:
+        cls.__init__(instance, 'updated')
+        assert getattr(instance, field) == 'updated'
+    assert instance.args == ('updated',)
