@@ -145,5 +145,4 @@ pub enum BuiltinsFunctions {
     Ascii = 43,
     /// `callable(obj, /)`, checks whether an object appears callable.
     Callable = 44,
-    // Codes 45 and 46 were used by the unreleased exception constructors.
 }
