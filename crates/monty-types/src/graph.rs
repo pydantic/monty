@@ -491,14 +491,6 @@ impl Eq for MontyNode {}
 
 /// A post-order node arena.
 ///
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "signature required by serde's skip_serializing_if"
-)]
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 /// [`push`](Self::push) and [`from_nodes`](Self::from_nodes) check the
 /// invariants (see [`validate`](Self::validate)) and [`merge`](Self::merge)
 /// preserves them, so readers index without re-checking. Roots are held by
@@ -506,6 +498,14 @@ fn is_false(value: &bool) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MontyGraph {
     nodes: Vec<MontyNode>,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "signature required by serde's skip_serializing_if"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl MontyGraph {

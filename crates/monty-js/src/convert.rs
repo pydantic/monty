@@ -854,15 +854,18 @@ impl<'e> GraphEncoder<'e> {
                 let exc_type: ExcType = exc_type_str
                     .parse()
                     .map_err(|_| Error::from_reason(format!("Unknown exception type: {exc_type_str}")))?;
-                let arg = if message.is_empty() { None } else { Some(message) };
-                let has_arg = arg.is_some();
                 let key_error_string: bool = obj
                     .get_named_property::<Option<bool>>("keyErrorString")?
                     .unwrap_or(false);
+                let key_error_string = key_error_string && exc_type == ExcType::KeyError;
+                // The marker implies a string argument even when it is empty,
+                // which is otherwise indistinguishable from the absent message.
+                let has_arg = !message.is_empty() || key_error_string;
+                let arg = has_arg.then_some(message);
                 MontyNode::Exception {
                     exc_type,
                     arg,
-                    key_error_string: key_error_string && exc_type == ExcType::KeyError && has_arg,
+                    key_error_string,
                 }
             }
             "Date" => MontyNode::Date(MontyDate {
