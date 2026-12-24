@@ -74,11 +74,11 @@ field after a defaulted one
     `repr(type(field))` is `<class 'Field'>`,
     not `<class 'dataclasses.Field'>` (`Field.__name__` matches either way, so
     attribute errors read the same).
-- **Error messages name `MISSING`'s type with its module.** `MISSING | int` and
-    `MISSING.foo` say `'dataclasses._MISSING_TYPE'` where CPython says
-    `'_MISSING_TYPE'`. `type(MISSING)` and `__name__` match.
-- **`type(MISSING)()` raises** `TypeError: cannot create 'dataclasses._MISSING_TYPE' instances`, where CPython builds
-    a second, distinct object.
+- **`MISSING` differs in type and representation.** It is a `dataclasses._MISSING_TYPE` object in Monty and a `sentinel` with the representation `MISSING` in CPython 3.15.
+    Attribute errors such as `MISSING.foo` name those respective types.
+    `type(MISSING)()` raises `TypeError: cannot create 'dataclasses._MISSING_TYPE' instances` in Monty; CPython raises `TypeError: sentinel() takes exactly 1 positional argument (0 given)`.
+    CPython accepts `MISSING | int` as a union, but Monty raises `TypeError`.
+- **`repr(field())` shows empty metadata as `mappingproxy({})`**, where CPython 3.15 shows `frozendict()`.
 - **Descriptor defaults are read from the class namespace directly.** Decoration does not call
     `descriptor.__get__(None, cls)` to determine the default value.
 - **`default_factory`, `__post_init__`, and data-descriptor setters in the synthesized initializer cannot suspend.**
@@ -115,8 +115,9 @@ field after a defaulted one
     `@dataclass` generates (`__init__`, `__repr__`, `__eq__`, `__hash__`, and
     `__setattr__`/`__delattr__` when frozen, as CPython's options and the class
     body decide) reports `function` from `type()`, reprs as
-    `<function 'C.__init__' at 0x..>` and lacks `__name__`, as every Monty
-    function does (see [language.md](language.md)).
+    `<function 'C.__init__' at 0x..>` where CPython gives `<function C.__init__ at 0x..>`, and has no
+    `__name__`, `__qualname__`, `__module__` or `__doc__`, which other functions have
+    (see [language.md](language.md)).
 - **Calling a generated method directly needs an instance of a sandbox class
     as `self`.** `C.__repr__(5)` raises
     `TypeError: C.__repr__() requires a class instance as self, not 'int'`, where

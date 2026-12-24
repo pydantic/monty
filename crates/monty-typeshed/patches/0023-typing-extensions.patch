@@ -2,7 +2,16 @@ Do not re-export type_repr: Monty does not expose it in annotationlib.
 
 --- a/typing_extensions.pyi
 +++ b/typing_extensions.pyi
-@@ -151,7 +151,6 @@
+@@ -144,8 +144,6 @@
+     "overload",
+     "override",
+     "Protocol",
+-    "Sentinel",
+-    "sentinel",
+     "reveal_type",
+     "runtime",
+     "runtime_checkable",
+@@ -156,7 +154,6 @@
      "TypeGuard",
      "TypeIs",
      "TYPE_CHECKING",
@@ -10,7 +19,7 @@ Do not re-export type_repr: Monty does not expose it in annotationlib.
      "Never",
      "NoReturn",
      "ReadOnly",
-@@ -629,7 +628,7 @@
+@@ -659,7 +656,7 @@
  if sys.version_info >= (3, 14):
      from typing import evaluate_forward_ref as evaluate_forward_ref
  
@@ -19,11 +28,29 @@ Do not re-export type_repr: Monty does not expose it in annotationlib.
  else:
      class Format(enum.IntEnum):
          VALUE = 1
-@@ -697,7 +696,6 @@
+@@ -728,25 +725,3 @@
          format: Format | None = None,
          _recursive_guard: Container[str] = ...,
      ) -> AnnotationForm: ...
+-
 -    def type_repr(value: object) -> str: ...
- 
- # PEP 661
- class Sentinel:
+-
+-# PEP 661
+-if sys.version_info >= (3, 15):
+-    from builtins import sentinel as sentinel
+-else:
+-    class sentinel:
+-        def __init__(self, name: str, /, *, repr: str | None = None) -> None: ...
+-        __name__: str
+-        __module__: str
+-        if sys.version_info >= (3, 14):
+-            # `other`` can be any type form legal for unions.
+-            # `x | x` creates a `sentinel` instance if `x` is a sentinel, not a `UnionType` instance
+-            def __or__(self, other: Any) -> UnionType | sentinel: ...
+-            def __ror__(self, other: Any) -> UnionType | sentinel: ...
+-        else:
+-            # other can be any type form legal for unions
+-            def __or__(self, other: Any) -> _SpecialForm: ...
+-            def __ror__(self, other: Any) -> _SpecialForm: ...
+-
+-Sentinel = sentinel

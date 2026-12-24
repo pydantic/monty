@@ -10,12 +10,15 @@ The snippet can call host functions and raise into the caller; top-level `await`
 
 ## Arguments
 
-- `source` must be a `str` or UTF-8 `bytes`.
+- `source` must be a `str` or a UTF-8 `bytes` or `bytearray` buffer.
     There are no code objects and no `compile()`, so a code object cannot be passed.
     `closure` must be `None` (the default); non-`None` values raise `TypeError`.
 - `globals` defaults to `None`, using the caller's globals; non-`None` values must be a `dict`.
+    CPython 3.15 also accepts a `frozendict` with a `__builtins__` entry; Monty does not implement `frozendict`.
 - `locals` defaults to `None`, using `globals` when an explicit globals dict is passed, or the caller's locals otherwise.
     Non-`None` values must be a `dict`; CPython accepts any mapping.
+    In a class body, implicit locals must also be a `dict`. If `__prepare__` returns a different mapping,
+    `eval(source)` and `exec(source)` raise `NotImplementedError`.
 
 ## Namespace divergences
 
@@ -81,4 +84,4 @@ Once a snippet starts executing, its source, literals, functions and bytecode re
 session, counted against `max_memory`, even if execution raises an exception.
 A snippet rejected before execution, including one refused by the recursion limit, retains none of its compilation
 products.
-See [resource_limits.md](resource_limits.md).
+See [execution-time accounting](../resource-limits.md#time).

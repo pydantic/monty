@@ -4,14 +4,13 @@ use monty_types::ExcType;
 
 use crate::{
     args::ArgValues,
-    builtins::Builtins,
     bytecode::{CallResult, PendingLookupEffect, VM},
     defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
     frozen::FrozenFunction,
     heap::DropWithContext,
     types::{
-        descriptor,
+        Type, descriptor,
         instance::{FastAttributeLookupResult, lookup_attribute_fast},
         str::PyStr,
     },
@@ -79,7 +78,7 @@ pub fn builtin_getattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult
                 object.clone_with_heap(vm.heap),
                 name,
                 default.clone_with_heap(vm.heap),
-                Value::Builtin(Builtins::Type(ExcType::AttributeError.into())),
+                Value::from(Type::AttributeError),
             ],
         );
     }
@@ -112,6 +111,7 @@ pub fn builtin_getattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult
             if let Some(d) = default
                 && e.exc.exc_type() == ExcType::AttributeError =>
         {
+            e.drop_with(vm);
             Ok(CallResult::Value(d.clone_with_heap(vm)))
         }
         Err(e) => Err(e),

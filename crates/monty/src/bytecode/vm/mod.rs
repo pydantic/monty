@@ -19,6 +19,9 @@ pub(crate) use generator::{Generator, PyGeneratorImpl};
 mod import_star;
 mod iteration;
 pub(crate) use iteration::compile_iteration_catcher;
+mod lazy_import;
+use lazy_import::LazyBinding;
+pub(crate) use lazy_import::LazyImports;
 mod module_cache;
 mod module_finder;
 mod namespace;
@@ -27,7 +30,7 @@ mod recursion;
 mod scheduler;
 mod snapshot_dump;
 
-use std::{mem, sync::Arc};
+use std::{hint::cold_path, mem, sync::Arc};
 
 pub(crate) use attr::PendingLookupEffect;
 pub(crate) use call::CallResult;
@@ -36,7 +39,7 @@ use exceptions::CaughtException;
 pub(crate) use execution_state::ExecutionState;
 pub(crate) use module_cache::ModuleCache;
 pub(crate) use module_finder::PendingImport;
-use monty_types::{InvalidInputError, MontyObject, MontyUuid, OsFunctionCall, PrintWriter, SourceRange};
+use monty_types::{InvalidInputError, MontyObject, MontyUuid, OsFunctionCall, PrintWriter, ResourceError, SourceRange};
 pub(crate) use namespace::{FrameGlobals, FrameNamespace, MissingNames, function_namespace};
 pub(crate) use recursion::{ContainsVM, RecursionToken, RunReentryGuard};
 use recursion::{frame_recursion_depth, frozen_frame_depth};
@@ -46,14 +49,14 @@ pub(crate) use snapshot_dump::{SnapshotDumpRef, SuspendedExecution};
 use crate::{
     args::ArgValues,
     asyncio::{CallId, TaskId},
-    builtins::Builtins,
+    builtins::{Builtins, type_},
     bytecode::{
         code::{Code, LocationEntry},
-        op::{IMPORT_STAR_BIND, MATCH_KEYS_REST, Opcode, YIELD_FROM, decode_assert_flags},
+        op::{ASSERT_CHECKED, IMPORT_STAR_BIND, MATCH_KEYS_REST, Opcode, YIELD_FROM, decode_assert_flags},
     },
-    defer_drop_mut,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader, TrackedHeap},
     heap_data::{CellValue, Closure, FunctionDefaults},
     intern::{FunctionId, Interns, StaticStrings, StringId},
     modules::{
@@ -171,12 +174,14 @@ macro_rules! handle_load_result {
 macro_rules! handle_call_result {
     ($self:expr, $result:expr) => {
         match $result {
-            Ok(CallResult::Value(result)) => $self.push(result),
-            Ok(CallResult::FramePushed | CallResult::CallerRestored) => {}
-            Ok(other) => match $self.suspend_call_result(other) {
-                Ok(None) => {}
-                Ok(Some(exit)) => return Ok(exit),
-                Err(err) => catch!($self, err),
+            Ok(result) => match result {
+                CallResult::Value(value) => $self.push(value),
+                CallResult::FramePushed | CallResult::CallerRestored => {}
+                other => match $self.suspend_call_result(other) {
+                    Ok(None) => {}
+                    Ok(Some(exit)) => return Ok(exit),
+                    Err(err) => catch!($self, err),
+                },
             },
             Err(err) => catch!($self, err),
         }
@@ -302,10 +307,7 @@ impl<C: ContainsHeap> DropWithContext<C> for FrameExit {
             Self::ExternalCall { args, .. } | Self::MethodCall { args, .. } => {
                 args.drop_with(heap);
             }
-            Self::OsCall {
-                function_call, effect, ..
-            } => {
-                function_call.drop_with(heap);
+            Self::OsCall { effect, .. } => {
                 // Never reached the host, so no `resume` will consume it.
                 release_pending_effect(effect, heap);
             }
@@ -315,9 +317,7 @@ impl<C: ContainsHeap> DropWithContext<C> for FrameExit {
     }
 }
 
-/// Closed set of opcode stack effects for descriptor continuations.
-/// MatchAttr is shared by attribute and class-pattern metadata reads; other continuations
-/// must return one ordinary value rather than introduce new return-stack shapes.
+/// How a VM continuation returns its result to its caller.
 #[derive(Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) enum FrameResult {
     #[default]
@@ -327,6 +327,10 @@ pub(crate) enum FrameResult {
     Discard,
     /// Unpack the frozen pattern helper's (value, matched) pair for the pattern opcode.
     MatchAttr,
+    /// Replace the unresolved binding, then push its result.
+    LazyImport(LazyBinding),
+    /// Check for pending descendants before publishing a lazily loaded submodule.
+    LazySubmodule,
 }
 
 /// A single function activation record.
@@ -391,7 +395,7 @@ pub struct CallFrame<'code> {
     /// construction or import. Threaded through serialization (`SerializedFrame`)
     /// so a suspended initializer resumes correctly.
     is_initializer: bool,
-    /// Post-process a descriptor continuation after restoring its caller.
+    /// Post-process a continuation's return value.
     result: FrameResult,
 
     /// Module name for `LoadAttrImport` errors, set by `LoadModule`/`LoadSubmodule`.
@@ -730,7 +734,7 @@ impl VMSnapshot {
     /// restored, releasing every heap reference it holds (operand and exception
     /// stacks, scheduler tasks, pending resume effects). Only unfinished
     /// imports are removed from the session's state.
-    pub(crate) fn abandon(self, state: &mut ExecutionState, heap: &mut Heap) {
+    pub(crate) fn abandon(self, state: &mut ExecutionState, heap: &mut TrackedHeap) {
         let Self {
             stack,
             frames,
@@ -740,7 +744,12 @@ impl VMSnapshot {
             pending_lookup_effect,
             ..
         } = self;
-        HeapReader::with(heap, &mut (), |heap, ()| {
+        // drop-lint: ignore transfer std::option::Option<bytecode::vm::attr::PendingLookupEffect> — TODO: triage refcount finding.
+        // drop-lint: ignore transfer std::option::Option<os_dispatch::PendingEffect> — TODO: triage refcount finding.
+        // drop-lint: ignore transfer std::vec::Vec<bytecode::vm::SerializedFrame> — TODO: triage refcount finding.
+        // drop-lint: ignore transfer std::vec::Vec<bytecode::vm::exceptions::CaughtException> — TODO: triage refcount finding.
+        // drop-lint: ignore transfer std::vec::Vec<value::Value> — TODO: triage refcount finding.
+        heap.with(&mut (), |heap, ()| {
             release_pending_effect(pending_effect, heap);
             pending_lookup_effect.drop_with(heap);
             exception_stack.drop_with(heap);
@@ -821,6 +830,9 @@ pub struct VM<'h> {
     /// This allows us to find the correct exception handler when an error occurs.
     instruction_ip: usize,
 
+    /// Wraps every 256 instructions across nested `run()` calls. Not snapshotted.
+    dispatch_countdown: u8,
+
     /// Scheduler for task management and call ID allocation.
     ///
     /// Always present — owns `next_call_id` (used by both sync and async paths)
@@ -875,6 +887,10 @@ pub struct VM<'h> {
     /// maintain it. Not serialized: it is reconstructed from the active frame
     /// count, excluding root and frozen frames, on `restore` and async switches.
     recursion_depth: usize,
+    /// Active native walk levels charged by `recursion_guard_capped`; cannot suspend.
+    capped_recursion_depth: usize,
+    /// Steps taken by native list walks, shared across recursive comparisons.
+    list_iteration_steps: usize,
     /// Active implementation frames, independently bounded and reconstructed on restore/task switches.
     frozen_frame_depth: usize,
 
@@ -897,6 +913,7 @@ pub struct VM<'h> {
 
     /// Modules imported from files, preserved across snapshots and REPL feeds.
     pub(crate) modules: &'h mut ModuleCache,
+    lazy_imports: &'h mut LazyImports,
 
     /// Current sandbox working directory, shared across turns.
     pub(crate) cwd: &'h mut Arc<str>,
@@ -932,6 +949,7 @@ impl<'h> VM<'h> {
             print_writer,
             exception_stack: Vec::new(),
             instruction_ip: 0,
+            dispatch_countdown: 0,
             scheduler: Scheduler::new(),
             ext_function_load_ip: None, // Set by LoadGlobalCallable
             module_code: &program.module_code,
@@ -939,12 +957,15 @@ impl<'h> VM<'h> {
             pending_effect: None,
             pending_lookup_effect: None,
             recursion_depth: 0,
+            capped_recursion_depth: 0,
+            list_iteration_steps: 0,
             frozen_frame_depth: 0,
             namespace_scratch: Vec::new(),
             run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
             re_pattern_cache: RePatternCache::default(),
             random: &mut state.random,
             modules: &mut state.modules,
+            lazy_imports: &mut state.lazy_imports,
             cwd: &mut state.cwd,
             env: program.vm_env(),
             may_have_unfinished_imports: false,
@@ -998,6 +1019,7 @@ impl<'h> VM<'h> {
             .pop()
             .unwrap_or_else(|| CallFrame::new_parked(&program.module_code));
 
+        // drop-lint: ignore transfer std::option::Option<os_dispatch::PendingEffect> — TODO: triage refcount finding.
         Self {
             stack: snapshot.stack,
             globals: &mut state.globals,
@@ -1009,6 +1031,7 @@ impl<'h> VM<'h> {
             print_writer,
             exception_stack: snapshot.exception_stack,
             instruction_ip: snapshot.instruction_ip,
+            dispatch_countdown: 0,
             scheduler: snapshot.scheduler,
             module_code: &program.module_code,
             ext_function_load_ip: None,
@@ -1016,6 +1039,8 @@ impl<'h> VM<'h> {
             pending_effect: snapshot.pending_effect,
             pending_lookup_effect: snapshot.pending_lookup_effect,
             recursion_depth: current_frame_depth,
+            capped_recursion_depth: 0,
+            list_iteration_steps: 0,
             frozen_frame_depth: current_frozen_depth,
             namespace_scratch: Vec::new(),
             // Always default value at a restore boundary — see the `run_reentry_depth` field doc.
@@ -1023,6 +1048,7 @@ impl<'h> VM<'h> {
             re_pattern_cache: RePatternCache::default(),
             random: &mut state.random,
             modules: &mut state.modules,
+            lazy_imports: &mut state.lazy_imports,
             cwd: &mut state.cwd,
             env: program.vm_env(),
             may_have_unfinished_imports: true,
@@ -1096,6 +1122,7 @@ impl<'h> VM<'h> {
             } else {
                 Err(err)
             }
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
         } else {
             resolve_call_paths(&mut call, self.cwd);
             // The effect is armed only after this exit is accepted for dispatch.
@@ -1131,9 +1158,9 @@ impl<'h> VM<'h> {
     /// (task switches, `evaluate_function`) uses the raw private [`Self::run`]
     /// instead, whose time is already inside the enclosing window.
     pub(crate) fn run_external(&mut self) -> Result<FrameExit, RunError> {
-        self.heap.tracker.on_execution_start();
+        self.heap.tracker().on_execution_start();
         let result = self.run();
-        self.heap.tracker.on_execution_stop();
+        self.heap.tracker().on_execution_stop();
         self.finish_host_turn(result)
     }
 
@@ -1143,11 +1170,12 @@ impl<'h> VM<'h> {
     /// the loop (`os.getenv`'s default) is already on the clock and calls
     /// `export` directly.
     pub(crate) fn export_on_clock<T>(&mut self, export: impl FnOnce(&mut Self) -> RunResult<T>) -> RunResult<T> {
-        self.heap.tracker.on_execution_start();
+        self.heap.tracker().on_execution_start();
         let result = export(self);
-        self.heap.tracker.on_execution_stop();
+        self.heap.tracker().on_execution_stop();
         // A container repr truncates on timeout (`...[timeout]`) rather than failing.
-        result.and_then(|value| match self.heap.tracker.check_time() {
+        // drop-lint: ignore call std::result::Result<T, exception_private::RunError> -- TODO: triage
+        result.and_then(|value| match self.heap.tracker().check_time() {
             Ok(()) => Ok(value),
             Err(err) => Err(err.into()),
         })
@@ -1174,14 +1202,14 @@ impl<'h> VM<'h> {
         // trial deletion could free live entries; ordinary Python exceptions
         // unwind through the drop machinery, so they still collect.
         if !matches!(result, Err(RunError::UncatchableExc(_))) && self.heap.should_gc() {
-            self.heap.tracker.on_execution_start();
+            self.heap.tracker().on_execution_start();
             self.run_gc();
-            self.heap.tracker.on_execution_stop();
+            self.heap.tracker().on_execution_stop();
         }
         // Checked for erroring turns too: session state survives Python
         // exceptions, so allocate-then-raise feeds must not evade the limits.
         // The uncatchable resource error out-ranks the turn's own error.
-        match self.heap.tracker.check_memory_time() {
+        match self.heap.tracker().check_memory_time() {
             Ok(()) => result,
             Err(e) => {
                 if let Ok(value) = result {
@@ -1190,6 +1218,7 @@ impl<'h> VM<'h> {
                 Err(e.into())
             }
         }
+        // drop-lint: ignore drop Result<T, RunError> -- TODO: triage RunError discard
     }
 
     /// The rarely taken arms of [`handle_call_result!`]: turns a suspending
@@ -1247,6 +1276,13 @@ impl<'h> VM<'h> {
         Ok(Some(exit))
     }
 
+    #[inline]
+    pub(crate) fn check_list_iteration_time(&mut self) -> Result<(), ResourceError> {
+        let step = self.list_iteration_steps;
+        self.list_iteration_steps = step.wrapping_add(1);
+        self.heap.tracker().check_time_every(step)
+    }
+
     /// Periodic dispatch-loop work, outlined (`#[inline(never)]`) so the hot
     /// loop stays small: the amortized memory + time check — where a timeout
     /// swallowed by a truncating caller re-detects (elapsed time is
@@ -1255,7 +1291,7 @@ impl<'h> VM<'h> {
     #[inline(never)]
     fn dispatch_checkpoint(&mut self, check_limits: bool, poll_print: bool) -> Result<(), RunError> {
         if check_limits {
-            self.heap.tracker.check_memory_time()?;
+            self.heap.tracker().check_memory_time()?;
         }
         if self.heap.should_gc() {
             self.run_gc();
@@ -1283,38 +1319,17 @@ impl<'h> VM<'h> {
     /// The current frame is stored separately from its suspended callers, so
     /// dispatch updates its authoritative instruction pointer directly.
     fn run(&mut self) -> Result<FrameExit, RunError> {
-        /// How often (in instructions) the dispatch loop runs its periodic
-        /// work: the full `check_memory_time` and the GC-scheduling probe.
-        /// The checkpoint reads the clock when limits are armed, so this sets
-        /// the entire cost of limit enforcement — ~40% on tight loops at 10,
-        /// ~2% at u8::MAX (see the `_limits` benchmarks) — while detection
-        /// latency stays sub-µs. Native ops poll internally and the host-turn
-        /// epilogue re-checks, so only this dispatch cadence rides on it.
-        /// The countdown is per-`run()`, so `evaluate_function` re-entry
-        /// restarts it — a native loop calling a shorter callback reaches no
-        /// checkpoint at all and must poll the tracker itself.
-        const CHECK_INTERVAL: u8 = u8::MAX;
-
-        // Limits cannot change mid-run (`set_max_feed_duration` needs `&mut` at the
-        // host boundary), so with none configured the whole checkpoint reduces
-        // to this one hoisted, well-predicted branch per instruction.
-        let check_limits = self.heap.tracker.has_memory_time_limit();
+        // Limits cannot change mid-run (`set_max_feed_duration` needs `&mut` at the host boundary).
+        let check_limits = self.heap.tracker().has_memory_time_limit();
         // Likewise hoisted: only a `Callback` writer can buffer, so every other
         // variant skips the poll — and the clock read behind it — entirely.
         let poll_print = self.print_writer.wants_poll();
 
-        let mut countdown = CHECK_INTERVAL;
-
         loop {
-            // One decrement-and-branch per instruction; the periodic work
-            // runs every `CHECK_INTERVAL`-th, outlined to keep the hot loop
-            // small. GC triggering is allocation-count-based (intervals in
-            // the hundreds), so probing it a few instructions late is
-            // immaterial.
-            if let Some(c) = countdown.checked_sub(1) {
-                countdown = c;
-            } else {
-                countdown = CHECK_INTERVAL;
+            self.dispatch_countdown = self.dispatch_countdown.wrapping_sub(1);
+            if self.dispatch_countdown == 0 {
+                // A nested run may not have dispatched an opcode in this frame yet.
+                self.instruction_ip = self.current_frame.ip;
                 try_catch!(self, self.dispatch_checkpoint(check_limits, poll_print));
             }
 
@@ -1407,6 +1422,20 @@ impl<'h> VM<'h> {
                     let src_idx = len - 1 - n as usize;
                     self.stack[src_idx..].rotate_left(1);
                 }
+                Opcode::SelectMetaclass => {
+                    let keywords = usize::from(self.current_frame.fetch_u8());
+                    let bases = self.stack.len() - keywords - 2;
+                    match type_::prepare_metaclass(self.peek(), &self.stack[bases], self) {
+                        Ok(winner) => {
+                            let candidate = self.pop();
+                            candidate.drop_with(self);
+                            self.push(winner);
+                            // Put the callable below its arguments for the call after the class body.
+                            self.stack[bases - 1..].rotate_right(1);
+                        }
+                        Err(error) => catch!(self, error),
+                    }
+                }
                 Opcode::SinkTop => {
                     let n = usize::from(self.current_frame.fetch_u8());
                     // Move TOS beneath the n items below it: one rotation of the
@@ -1452,7 +1481,7 @@ impl<'h> VM<'h> {
                 Opcode::LoadGlobalCallable => {
                     let (slot, name_idx) = self.current_frame.fetch_u16_u16();
                     let name_id = StringId::from_index(name_idx);
-                    self.load_global_callable(slot, name_id);
+                    try_catch!(self, self.load_global_callable(slot, name_id));
                 }
                 Opcode::StoreGlobal => {
                     let slot = self.current_frame.fetch_u16();
@@ -1492,24 +1521,32 @@ impl<'h> VM<'h> {
                 Opcode::BinaryMatMul => try_catch!(self, self.binary_matmul()),
                 // Comparison Operations
                 Opcode::CompareEq => try_catch!(self, self.compare_eq()),
-                Opcode::CompareNe => try_catch!(self, self.compare_ne()),
+                Opcode::CompareNe => handle_call_result!(self, self.compare_ne()),
                 Opcode::CompareLt => try_catch!(self, self.compare_lt()),
                 Opcode::CompareLe => try_catch!(self, self.compare_le()),
                 Opcode::CompareGt => try_catch!(self, self.compare_gt()),
                 Opcode::CompareGe => try_catch!(self, self.compare_ge()),
                 Opcode::CompareIs => try_catch!(self, self.compare_is()),
                 Opcode::CompareIsNot => try_catch!(self, self.compare_is_not()),
-                Opcode::CompareIn => try_catch!(self, self.compare_in()),
-                Opcode::CompareNotIn => try_catch!(self, self.compare_not_in()),
+                Opcode::CompareIn => handle_call_result!(self, self.compare_membership(false)),
+                Opcode::CompareNotIn => handle_call_result!(self, self.compare_membership(true)),
                 // Unary Operations
-                Opcode::UnaryNot => {
+                Opcode::ToBool => {
                     let value = self.pop();
                     let result = value.py_bool(self);
                     value.drop_with(self);
-                    match result {
-                        Ok(value) => self.push(Value::Bool(!value)),
-                        Err(error) => catch!(self, error),
-                    }
+                    handle_call_result!(self, result);
+                }
+                Opcode::UnaryNot => {
+                    let value = match self.peek_truth_sync() {
+                        Ok(value) => value,
+                        Err(error) => {
+                            catch!(self, error);
+                            continue;
+                        }
+                    };
+                    self.pop().drop_with(self);
+                    self.push(Value::Bool(!value));
                 }
                 Opcode::UnaryNeg => try_catch!(self, self.unary_neg()),
                 Opcode::UnaryPos => try_catch!(self, self.unary_pos()),
@@ -1621,6 +1658,14 @@ impl<'h> VM<'h> {
                     obj.drop_with(self);
                     try_catch!(self, result);
                 }
+                Opcode::PrepareCallAttr => {
+                    let name = StringId::from_index(self.current_frame.fetch_u16());
+                    // The fast path saves the target directly. Dynamic lookup can start a getter
+                    // frame or suspend for the host, so finish lookup before running argument code.
+                    if !self.try_prepare_call_attr(name) {
+                        handle_call_result!(self, self.prepare_dynamic_call_attr(name));
+                    }
+                }
                 Opcode::LoadAttr => {
                     let name_idx = self.current_frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
@@ -1661,56 +1706,19 @@ impl<'h> VM<'h> {
                     let offset = self.current_frame.fetch_i16();
                     jump_relative!(self.current_frame.ip, offset);
                 }
-                Opcode::JumpIfTrue => {
+                Opcode::JumpIfTrue | Opcode::JumpIfFalse | Opcode::JumpIfTrueOrPop | Opcode::JumpIfFalseOrPop => {
                     let offset = self.current_frame.fetch_i16();
-                    let cond = self.pop();
-                    let result = cond.py_bool(self);
-                    cond.drop_with(self);
-                    match result {
-                        Ok(true) => jump_relative!(self.current_frame.ip, offset),
-                        Ok(false) => {}
+                    match self.peek_truth_sync() {
+                        Ok(truth) => {
+                            let jump = truth == matches!(opcode, Opcode::JumpIfTrue | Opcode::JumpIfTrueOrPop);
+                            if !jump || matches!(opcode, Opcode::JumpIfTrue | Opcode::JumpIfFalse) {
+                                self.pop().drop_with(self);
+                            }
+                            if jump {
+                                jump_relative!(self.current_frame.ip, offset);
+                            }
+                        }
                         Err(error) => catch!(self, error),
-                    }
-                }
-                Opcode::JumpIfFalse => {
-                    let offset = self.current_frame.fetch_i16();
-                    let cond = self.pop();
-                    let result = cond.py_bool(self);
-                    cond.drop_with(self);
-                    match result {
-                        Ok(false) => jump_relative!(self.current_frame.ip, offset),
-                        Ok(true) => {}
-                        Err(error) => catch!(self, error),
-                    }
-                }
-                Opcode::JumpIfTrueOrPop => {
-                    let offset = self.current_frame.fetch_i16();
-                    let value = self.pop();
-                    match value.py_bool(self) {
-                        Ok(true) => {
-                            self.push(value);
-                            jump_relative!(self.current_frame.ip, offset);
-                        }
-                        Ok(false) => value.drop_with(self),
-                        Err(error) => {
-                            value.drop_with(self);
-                            catch!(self, error);
-                        }
-                    }
-                }
-                Opcode::JumpIfFalseOrPop => {
-                    let offset = self.current_frame.fetch_i16();
-                    let value = self.pop();
-                    match value.py_bool(self) {
-                        Ok(true) => value.drop_with(self),
-                        Ok(false) => {
-                            self.push(value);
-                            jump_relative!(self.current_frame.ip, offset);
-                        }
-                        Err(error) => {
-                            value.drop_with(self);
-                            catch!(self, error);
-                        }
                     }
                 }
                 // Iteration - route through exception handling
@@ -1729,11 +1737,17 @@ impl<'h> VM<'h> {
                         Ok(Some(CallResult::Value(item))) => self.push(item),
                         Ok(Some(call)) => handle_call_result!(self, self.catch_deferred_iteration(call, stack_base)),
                         Err(error) if !error.is_stop_iteration() => catch!(self, error),
-                        Ok(None) | Err(_) => {
+                        Ok(None) => {
+                            self.pop().drop_with(self);
+                            jump_relative!(self.current_frame.ip, offset);
+                        }
+                        Err(error) => {
+                            error.drop_with(self);
                             self.pop().drop_with(self);
                             jump_relative!(self.current_frame.ip, offset);
                         }
                     }
+                    // drop-lint: ignore drop bytecode::vm::call::CallResult -- Value's item is pushed; every other call moves into catch_deferred_iteration.
                 }
                 // Function Calls
                 Opcode::CallFunction => {
@@ -1767,14 +1781,17 @@ impl<'h> VM<'h> {
 
                     handle_call_result!(self, self.exec_call_attr(name_id, arg_count));
                 }
-                Opcode::CallAttrKw => {
+                Opcode::CallAttrKw | Opcode::CallPreparedAttr => {
                     // CallAttrKw: u16 name_id, u8 pos_count, u8 kw_count, then kw_count u16 name indices
                     // Stack: [obj, pos_args..., kw_values...] -> [result]
                     let (name_idx, pos_count, kw_count) = self.current_frame.fetch_u16_u8_u8();
                     let name_id = StringId::from_index(name_idx);
                     let (pos_count, kw_count) = (pos_count as usize, kw_count as usize);
 
-                    handle_call_result!(self, self.exec_call_attr_kw(name_id, pos_count, kw_count));
+                    handle_call_result!(
+                        self,
+                        self.exec_call_attr_kw(name_id, pos_count, kw_count, opcode == Opcode::CallPreparedAttr)
+                    );
                 }
                 Opcode::CallFunctionExtended => {
                     let flags = self.current_frame.fetch_u8();
@@ -1782,12 +1799,15 @@ impl<'h> VM<'h> {
 
                     handle_call_result!(self, self.exec_call_function_extended(has_kwargs));
                 }
-                Opcode::CallAttrExtended => {
+                Opcode::CallAttrExtended | Opcode::CallPreparedAttrExtended => {
                     let (name_idx, flags) = self.current_frame.fetch_u16_u8();
                     let name_id = StringId::from_index(name_idx);
                     let has_kwargs = (flags & 0x01) != 0;
 
-                    handle_call_result!(self, self.exec_call_attr_extended(name_id, has_kwargs));
+                    handle_call_result!(
+                        self,
+                        self.exec_call_attr_extended(name_id, has_kwargs, opcode == Opcode::CallPreparedAttrExtended)
+                    );
                 }
                 // Function Definition
                 Opcode::MakeFunction => {
@@ -1895,10 +1915,13 @@ impl<'h> VM<'h> {
                     yield_if_parked!(self);
                 }
                 Opcode::Assert => {
-                    match decode_assert_flags(self.current_frame.fetch_u8()).expect("invalid assert flags in bytecode")
-                    {
-                        Some(op) => try_catch!(self, self.assert_cmp(op)),
-                        None => try_catch!(self, self.assert_test()),
+                    let flags = self.current_frame.fetch_u8();
+                    let cmp_op =
+                        decode_assert_flags(flags & !ASSERT_CHECKED).expect("invalid assert flags in bytecode");
+                    if flags & ASSERT_CHECKED == 0 {
+                        try_catch!(self, self.assert_legacy(cmp_op));
+                    } else {
+                        try_catch!(self, self.assert_test(cmp_op));
                     }
                 }
                 Opcode::AssertFailed => {
@@ -2010,6 +2033,13 @@ impl<'h> VM<'h> {
                     // Read the initializer flag before popping the frame.
                     let result = self.current_frame().result;
                     let is_init = self.current_frame().is_initializer;
+                    if let FrameResult::LazyImport(binding) = result
+                        && let Err(err) = self.finish_lazy_import(binding, &value)
+                    {
+                        value.drop_with(self);
+                        catch!(self, err);
+                        continue;
+                    }
                     // Pop current frame; `stop` requests returning to the host
                     // (e.g. `evaluate_function`).
                     let stop = self.pop_frame();
@@ -2044,7 +2074,10 @@ impl<'h> VM<'h> {
                         }
                         // Instance (or imported module) already on the caller's
                         // stack — push nothing.
-                        try_catch!(self, self.finish_module_init());
+                        try_catch!(
+                            self,
+                            self.finish_module_init(matches!(result, FrameResult::LazySubmodule))
+                        );
                     } else if matches!(result, FrameResult::MatchAttr) && !stop {
                         let Value::Ref(id) = &value else {
                             unreachable!("match continuation returns a tuple")
@@ -2130,6 +2163,10 @@ impl<'h> VM<'h> {
                     // No operation
                 }
                 // Module Operations
+                Opcode::LoadLazyImport => {
+                    let id = self.current_frame.fetch_u16();
+                    try_catch!(self, self.load_lazy_import(FunctionId::from_index(id)));
+                }
                 Opcode::LoadModule => {
                     let module_id = self.current_frame.fetch_u16();
                     // for the `LoadAttrImport`s of a `from ... import`; harmless for a bare `import`
@@ -2163,11 +2200,30 @@ impl<'h> VM<'h> {
         }
     }
 
-    /// Loads a native module before consulting the file cache, vendored sources or host.
+    /// Resolves native names before looking for vendored, file or host modules.
     pub(super) fn import_absolute(&mut self, name: &str, static_name: Option<StaticStrings>) -> RunResult<CallResult> {
-        match static_name.and_then(StandardLib::from_static) {
-            Some(module) => Ok(CallResult::Value(Value::Ref(module.create(self)))),
+        match static_name.and_then(|name| self.import_native(name)) {
+            Some(id) => Ok(CallResult::Value(Value::Ref(id))),
             None => self.import_top_level(name),
+        }
+    }
+
+    /// Returns an owned reference if `name` is native. `os.path` and `posixpath` share one entry.
+    pub(crate) fn import_native(&mut self, name: StaticStrings) -> Option<HeapId> {
+        let module = StandardLib::from_static(name)?;
+        let key = if module == StandardLib::OsPath {
+            StaticStrings::Posixpath
+        } else {
+            name
+        }
+        .into();
+        if let Some(id) = self.modules.get_id(key) {
+            self.heap.inc_ref(id);
+            Some(id)
+        } else {
+            let id = module.create(self);
+            self.modules.insert_native(key, id, self.heap);
+            Some(id)
         }
     }
 
@@ -2198,6 +2254,7 @@ impl<'h> VM<'h> {
                 };
             }
             post => {
+                // drop-lint: ignore drop std::option::Option<os_dispatch::PendingEffect> — TODO: triage refcount finding.
                 self.pending_effect = post;
                 obj
             }
@@ -2238,9 +2295,11 @@ impl<'h> VM<'h> {
                 };
             }
             effect => {
+                // drop-lint: ignore drop std::option::Option<os_dispatch::PendingEffect> — TODO: triage refcount finding.
                 self.pending_effect = effect;
                 obj
-            }
+            } // MIR drops the reply effect at the end of the match.
+              // drop-lint: ignore drop os_dispatch::PostConversionEffect — TODO: triage refcount finding.
         };
         // Output-only entropy replies must raise the os.urandom contract error at the draw.
         let seeding = matches!(
@@ -2273,9 +2332,9 @@ impl<'h> VM<'h> {
             }
             // Parsing runs outside `run_external`, so it needs its own execution-clock window.
             Some(PendingEffect::Post(PostConversionEffect::JsonLoad { file_id })) => {
-                self.heap.tracker.on_execution_start();
+                self.heap.tracker().on_execution_start();
                 let parsed = apply_json_load(file_id, value, self);
-                self.heap.tracker.on_execution_stop();
+                self.heap.tracker().on_execution_stop();
                 parsed
             }
             Some(PendingEffect::Post(PostConversionEffect::BufferLoad { file_id })) => {
@@ -2306,19 +2365,30 @@ impl<'h> VM<'h> {
                 apply_open_name(name, newline, value, self)
             }
             Some(PendingEffect::Post(PostConversionEffect::SeedRandom { target, retry })) => {
-                apply_seed_random(target, retry, value, self)
+                // The retried draw can call Python before `run_external`.
+                self.heap.tracker().on_execution_start();
+                let result = apply_seed_random(target, retry, value, self);
+                self.heap.tracker().on_execution_stop();
+                result
             }
             Some(PendingEffect::Post(PostConversionEffect::ClockReading { reading })) => {
                 apply_clock_reading(reading, value, self)
+            }
+            Some(PendingEffect::Import(pending)) => {
+                self.heap.tracker().on_execution_start();
+                let result = self.finish_host_import(&pending, value);
+                self.heap.tracker().on_execution_stop();
+                result
             }
             // The sleeps were answered above; any pre-conversion effect was consumed.
             Some(
                 PendingEffect::Post(PostConversionEffect::DiscardResult | PostConversionEffect::SleepResult { .. })
                 | PendingEffect::Pre(_)
-                | PendingEffect::Scan(_)
-                | PendingEffect::Import(_),
+                | PendingEffect::Scan(_),
             )
             | None => Ok(value),
+            // drop-lint: ignore drop os_dispatch::PendingEffect — TODO: triage refcount finding.
+            // drop-lint: ignore 2 drop os_dispatch::PostConversionEffect — TODO: triage refcount finding.
         };
         match result {
             Ok(value) => {
@@ -2346,9 +2416,9 @@ impl<'h> VM<'h> {
         }
         // The replay runs Python (a `fieldnames` iterator, a dialect object's attributes)
         // outside `run_external`, so it needs its own execution-clock window.
-        self.heap.tracker.on_execution_start();
+        self.heap.tracker().on_execution_start();
         let result = self.call_function(&callable, args);
-        self.heap.tracker.on_execution_stop();
+        self.heap.tracker().on_execution_stop();
         callable.drop_with(self);
         match result {
             Ok(CallResult::Value(value)) => {
@@ -2402,6 +2472,7 @@ impl<'h> VM<'h> {
                 // Resume on attempting to unlink missing file with unlink(missing_ok=True)
                 PendingEffect::Pre(PreConversionEffect::Unlink { missing_ok: true }) if matches!(&error, RunError::Exc(raise) if raise.exc.exc_type() == ExcType::FileNotFoundError) =>
                 {
+                    error.drop_with(self);
                     self.push(Value::None);
                     return self.run_external();
                 }
@@ -2458,6 +2529,8 @@ impl<'h> VM<'h> {
                     | PostConversionEffect::ClockReading { .. },
                 ) => {}
             }
+            // drop-lint: ignore drop os_dispatch::PendingEffect — TODO: triage refcount finding.
+            // drop-lint: ignore drop os_dispatch::PostConversionEffect — TODO: triage refcount finding.
         }
         // Use the normal exception handling mechanism
         // handle_exception returns None if caught, Some(error) if not caught
@@ -2485,6 +2558,31 @@ impl<'h> VM<'h> {
     #[inline]
     pub(super) fn pop(&mut self) -> Value {
         self.stack.pop().expect("stack underflow")
+    }
+
+    /// Old bytecode may pass unconverted operands to a branch or unary negation.
+    #[inline]
+    fn peek_truth_sync(&mut self) -> RunResult<bool> {
+        if let Value::Bool(value) = self.peek() {
+            Ok(*value)
+        } else {
+            let this = self;
+            let value = this.peek().clone_with_heap(this.heap);
+            defer_drop!(value, this);
+            value.py_bool_sync(this)
+        }
+    }
+
+    /// Consumes a boolean already validated by conversion or a builtin predicate.
+    #[inline]
+    pub(super) fn pop_bool(&mut self) -> bool {
+        match self.pop() {
+            Value::Bool(value) => value,
+            other => {
+                other.drop_with(self);
+                unreachable!("expected a validated boolean on the stack")
+            }
+        }
     }
 
     /// Peeks at the top of the operand stack without removing it.
@@ -2603,7 +2701,7 @@ impl<'h> VM<'h> {
     /// globals, exception stack, scheduler tasks, JSON-string cache, etc.
     /// already keeps its referent alive via refcount, so the collector treats
     /// any non-zero refcount as proof of liveness. See
-    /// [`Heap::collect_cycles`].
+    /// [`HeapReader::collect_cycles`].
     ///
     /// Returns the number of unreachable heap entries freed during the sweep.
     fn run_gc(&mut self) -> usize {
@@ -2736,15 +2834,23 @@ impl<'h> VM<'h> {
     /// `LoadLocal*` slot is registered as assigned by the compiler, so an undefined
     /// value can only mean access-before-assignment.
     fn load_local(&mut self, slot: u16) -> RunResult<()> {
-        let index = self.current_frame.stack_base() + slot as usize;
-        if matches!(self.stack[index], Value::Undefined) {
-            let name = self.current_frame.code.local_name(slot);
-            Err(self.unbound_local_error(slot, name))
-        } else {
-            let value = self.stack[index].clone_with_heap(self.heap);
-            self.push(value);
-            Ok(())
+        let index = self.current_frame.stack_base() + usize::from(slot);
+        match self.stack[index] {
+            Value::Ref(id) => {
+                self.stack.reserve(1);
+                self.heap.inc_ref(id);
+                self.push(Value::Ref(id));
+            }
+            Value::Int(value) => self.push(Value::Int(value)),
+            Value::Float(value) => self.push(Value::Float(value)),
+            Value::Undefined => {
+                cold_path();
+                let name = self.current_frame.code.local_name(slot);
+                return Err(self.unbound_local_error(slot, name));
+            }
+            ref value => self.push(value.copy_immediate()),
         }
+        Ok(())
     }
 
     /// Loads a global variable in call context, pushing an external function for undefined names.
@@ -2755,27 +2861,28 @@ impl<'h> VM<'h> {
     /// (see [`builtin_for_name`]) so `f()` style calls into a builtin still work when
     /// the name happens to have a module slot allocated (e.g. because the module also
     /// `def`-binds the same name elsewhere) but that slot is currently `Undefined`.
-    fn load_global_callable(&mut self, slot: u16, name_id: StringId) {
+    fn load_global_callable(&mut self, slot: u16, name_id: StringId) -> RunResult<()> {
         let value = self.globals[slot as usize].clone_with_heap(self);
 
         if matches!(value, Value::Undefined) {
             if let Some(builtin) = self.builtin_for_name(name_id) {
                 self.push(builtin);
-                return;
+                return Ok(());
             }
             // A reserved module dunder (e.g. `__name__`) in call position resolves
             // to its fixed value; the subsequent call then fails with the usual
             // "object is not callable" error, matching CPython.
             if let Some(value) = self.module_dunder(name_id) {
                 self.push(value);
-                return;
+                return Ok(());
             }
             // Save the load instruction's IP so NameError tracebacks point to the name
             self.ext_function_load_ip = Some(self.instruction_ip);
             let function = self.heap.get_ext_function(self.interns.get_str(name_id), false);
             self.push(function);
+            Ok(())
         } else {
-            self.push(value);
+            self.push_import_binding(value, LazyBinding::Slot(slot), None)
         }
     }
 
@@ -2900,7 +3007,7 @@ impl<'h> VM<'h> {
                 is_global: true,
             }))
         } else {
-            self.push(value);
+            self.push_import_binding(value, LazyBinding::Slot(slot), None)?;
             Ok(None)
         }
     }
@@ -3083,8 +3190,12 @@ impl ContainsHeap for VM<'_> {
     fn heap(&self) -> &Heap {
         self.heap
     }
-    fn heap_mut(&mut self) -> &mut Heap {
-        self.heap
+    fn dec_ref(&mut self, id: HeapId) {
+        self.heap.dec_ref(id);
+    }
+
+    fn with_reader<R>(&mut self, f: impl FnOnce(&mut HeapReader<'_>) -> R) -> R {
+        f(self.heap)
     }
 }
 

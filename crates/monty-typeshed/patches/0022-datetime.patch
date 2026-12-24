@@ -1,25 +1,28 @@
-Remove unsupported timetuple() and utctimetuple() and their unresolved struct_time import.
+Use Monty's struct_time type for timetuple() and remove unsupported utctimetuple().
 
 --- a/datetime.pyi
 +++ b/datetime.pyi
-@@ -1,6 +1,5 @@
+@@ -1,7 +1,7 @@
  import sys
+ from _typeshed import FloatInt
  from abc import abstractmethod
 -from time import struct_time
- from typing import ClassVar, Final, NoReturn, SupportsIndex, final, overload, type_check_only
- from typing_extensions import CapsuleType, Self, TypeAlias, deprecated, disjoint_base
++from time import _StructTime
+ from typing import Any, ClassVar, Final, Generic, Literal, SupportsIndex, TypeAlias, TypeVar, final, overload, type_check_only
+ from typing_extensions import CapsuleType, Never, Self, deprecated, disjoint_base
  
-@@ -89,7 +88,6 @@
+@@ -100,7 +100,7 @@
  
      def __format__(self, fmt: str, /) -> str: ...
      def isoformat(self) -> str: ...
 -    def timetuple(self) -> struct_time: ...
++    def timetuple(self) -> _StructTime: ...
      def toordinal(self) -> int: ...
      if sys.version_info >= (3, 13):
          def __replace__(self, /, *, year: SupportsIndex = ..., month: SupportsIndex = ..., day: SupportsIndex = ...) -> Self: ...
-@@ -292,7 +290,6 @@
-     @classmethod
-     def combine(cls, date: _Date, time: _Time, tzinfo: _TzInfo | None = ...) -> Self: ...
+@@ -391,7 +391,6 @@
+     def combine(cls, date: _Date, time: _Time, tzinfo: _TzInfo) -> datetime[_TzInfo]: ...
+ 
      def timestamp(self) -> float: ...
 -    def utctimetuple(self) -> struct_time: ...
      def date(self) -> _Date: ...

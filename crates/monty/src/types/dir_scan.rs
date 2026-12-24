@@ -20,21 +20,19 @@ use monty_types::{
     },
 };
 use serde::{Deserialize, Serialize};
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, PyException, RunError, RunResult, SimpleException},
     hash::{HashValue, identity_hash},
-    heap::{ContainsHeap, HeapData, HeapId, HeapItem, HeapObjectRead},
+    heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     identity::Identity,
     intern::StaticStrings,
-    os_dispatch::value_as_path_str,
     py_attrs::PyAttrs,
     types::{
-        LazyHeapSet, List, Path, PyTrait, Type, TypeRef, allocate_tuple,
+        LazyHeapSet, List, Path, PyTrait, Tuple, Type, TypeRef,
         list::ListIterator,
         str::{PyStr, string_repr_fmt},
     },
@@ -184,10 +182,6 @@ struct PendingDirnames {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, DirScan> {
     fn py_type(&self, vm: &VM<'h>) -> TypeRef {
         self.get(vm.heap).py_type().into()
-    }
-
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
     }
 
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
@@ -367,11 +361,17 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                     DirScan::Entry(_) | DirScan::Scandir(_) => unreachable!("walk_next is only called on a walk"),
                 };
                 defer_drop!(onerror, vm);
-                if !matches!(onerror, Value::None) {
-                    let RunError::Exc(raise) = error else {
+                if matches!(onerror, Value::None) {
+                    error.drop_with(vm);
+                } else {
+                    let RunError::Exc(mut raise) = error else {
                         return Err(error);
                     };
-                    let exc = Value::allocate(ExceptionValue::from(raise.exc), vm.heap);
+                    let exc = raise.take_instance().unwrap_or_else(|| {
+                        let py_exc = PyException::from_simple_exception(&raise.exc, vm);
+                        Value::allocate(py_exc, vm.heap)
+                    });
+                    raise.drop_with(vm);
                     let result = vm.evaluate_function(onerror, ArgValues::One(exc))?;
                     result.drop_with(vm);
                 }
@@ -388,7 +388,7 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                 let dirpath = match (relative, &dirs) {
                     (Some(relative), Value::Ref(dirnames)) => {
                         let dirpath = if path_flavor {
-                            Value::allocate(Path::new(spelled.clone()), vm.heap)
+                            Path::allocate(spelled.clone(), vm.heap)
                         } else {
                             Value::from_str(spelled.as_str(), vm.heap)
                         };
@@ -400,10 +400,10 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                         });
                         dirpath
                     }
-                    _ if path_flavor => Value::allocate(Path::new(spelled), vm.heap),
+                    _ if path_flavor => Path::allocate(spelled, vm.heap),
                     _ => Value::from_str(spelled, vm.heap),
                 };
-                return Ok(Some(allocate_tuple(smallvec![dirpath, dirs, files], vm.heap)));
+                return Ok(Some(Tuple::three([dirpath, dirs, files], vm.heap)));
             }
         }
     }
@@ -411,8 +411,7 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
 
 /// Queues the subdirectories still named in a top-down walk's yielded `dirnames`.
 ///
-/// Names may be `str` or path-like, as `os.path.join` takes them. Like CPython,
-/// a name that is not a directory is still visited (and reported to `onerror`);
+/// Entries must be `str`. A name that is not a directory is still visited (and reported to `onerror`);
 /// a symlink is skipped unless the walk follows links. A name is looked up in
 /// the tree normalized, as it is stored; one leaving the tree (absolute, or
 /// `..` above the top) is visited as missing, where CPython would list it.
@@ -436,18 +435,21 @@ fn descend_into_dirnames<'h>(
     let items = list.items();
     let total = items
         .map(|item| {
-            let Some(name) = value_as_path_str(item, vm.heap, vm.interns) else {
-                return Err(ExcType::type_error(format!(
-                    "join() argument must be str, bytes, or os.PathLike object, not '{}'",
-                    item.py_type_name_heap(vm.heap, vm.interns)
-                )));
+            let Some(name) = item.as_str_heap(vm.heap, vm.interns) else {
+                return Err(ExcType::binary_type_error(
+                    "+",
+                    Type::Str.into(),
+                    "str",
+                    item.py_type_name_heap(vm.heap, vm.interns),
+                ));
             };
             Ok(name.len() * 3 + relative.len() + spelled.len() + size_of::<WalkStep>())
         })
+        // drop-lint: ignore call Result<usize, RunError> -- TODO: triage
         .try_fold(0_usize, |total, size| size.map(|size| total.saturating_add(size)))?;
-    vm.heap.tracker.check_allocation(total)?;
+    vm.heap.tracker().check_allocation(total)?;
     let names: Vec<String> = items
-        .filter_map(|item| value_as_path_str(item, vm.heap, vm.interns).map(str::to_owned))
+        .filter_map(|item| item.as_str_heap(vm.heap, vm.interns).map(str::to_owned))
         .collect();
     let walk = walk_mut(this, vm);
     for name in names.iter().rev() {
@@ -492,7 +494,7 @@ fn walk_mut<'a, 'h>(this: &'a mut HeapObjectRead<'h, DirScan>, vm: &'a mut VM<'h
 /// Allocates a list of `str`.
 fn string_list(items: Vec<String>, vm: &VM<'_>) -> Value {
     let items = items.into_iter().map(|item| Value::from_str(item, vm.heap)).collect();
-    Value::allocate(List::new(items), vm.heap)
+    List::allocate(items, vm.heap)
 }
 
 /// What [`WalkIterator::step`] decided, carried out once its borrow ends.
@@ -695,7 +697,7 @@ impl ScanEffect {
         // reply is bounded by its own budget; this keeps a large one from
         // overrunning the sandbox's limits before the next instruction checkpoint.
         if let Ok(reply) = &reply
-            && let Err(err) = vm.heap.tracker.check_allocation(indexed_size(reply))
+            && let Err(err) = vm.heap.tracker().check_allocation(indexed_size(reply))
         {
             self.release(vm.heap);
             return Err(err.into());
@@ -718,13 +720,22 @@ impl ScanEffect {
                     return Err(SimpleException::new_msg(ExcType::RuntimeError, message).into());
                 }
             },
-            Err(RunError::Exc(raise)) => Err(raise.exc),
+            Err(RunError::Exc(mut raise)) => {
+                if let Err(err) = vm.resolve_exception_instance(&mut raise) {
+                    raise.drop_with(vm);
+                    self.release(vm.heap);
+                    return Err(err);
+                }
+                let res = raise.exc.clone();
+                raise.drop_with(vm);
+                Err(res)
+            }
             Err(other) => {
                 self.release(vm.heap);
                 return Err(other);
             }
         };
-        if let Err(err) = vm.heap.tracker.check_time() {
+        if let Err(err) = vm.heap.tracker().check_time() {
             self.release(vm.heap);
             return Err(err.into());
         }
@@ -735,7 +746,7 @@ impl ScanEffect {
         };
         match self {
             Self::Scandir { spelled } => {
-                let tree = reply.map(tree).map_err(RunError::from)?;
+                let tree = tree(reply?);
                 if !tree.root().is_dir {
                     return Err(unlistable_error(tree.root(), &spelled));
                 }
@@ -775,16 +786,13 @@ impl ScanEffect {
             }
             Self::Glob(setup) => {
                 let matches = match reply {
-                    Ok(reply) => setup.matches(reply, &vm.heap.tracker)?,
-                    Err(_) => Vec::new(),
+                    Ok(reply) => setup.matches(reply, vm.heap.tracker())?,
+                    Err(_exc) => Vec::new(),
                 };
-                vm.heap.tracker.check_time()?;
+                vm.heap.tracker().check_time()?;
                 let total: usize = matches.iter().map(|path| path.len() + size_of::<Value>()).sum();
-                vm.heap.tracker.check_allocation(total)?;
-                let paths = matches
-                    .into_iter()
-                    .map(|path| Value::allocate(Path::new(path), vm.heap))
-                    .collect();
+                vm.heap.tracker().check_allocation(total)?;
+                let paths = matches.into_iter().map(|path| Path::allocate(path, vm.heap)).collect();
                 let list = vm.heap.allocate(HeapData::List(List::new(paths)));
                 Ok(Value::allocate(ListIterator::new(list), vm.heap))
             }
@@ -1091,7 +1099,7 @@ impl<'heap> PyAttrs<'heap> for PyDirEntryImpl {
 
 pub(crate) struct PyScandirImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
 impl<'heap> PyAttrs<'heap> for PyScandirImpl {
     type Receiver = HeapObjectRead<'heap, DirScan>;
 

@@ -110,16 +110,16 @@ impl HeapItem for StringIterator {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, StringIterator> {
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        self.get(vm.heap).size_hint(vm)
+    }
+
     fn py_is_iterable(&self, _: &VM<'h>) -> bool {
         true
     }
 
     fn py_type(&self, vm: &VM<'h>) -> TypeRef {
         self.get(vm.heap).py_type().into()
-    }
-
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
     }
 
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
@@ -145,7 +145,7 @@ mod tests {
     use super::*;
     use crate::{
         defer_drop,
-        heap::Heap,
+        heap::TrackedHeap,
         identity::Identity,
         intern::CompileInterns,
         run::{Program, SessionTables},
@@ -155,7 +155,7 @@ mod tests {
     #[test]
     fn iterator_protocol_and_size_hints_across_storage_kinds() {
         let texts = ["", "ascii", "aé🐍b"];
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         let ids: Vec<_> = {
@@ -178,7 +178,7 @@ mod tests {
                 for iterator in iterators {
                     let mut read = vm.heap.read_as::<StringIterator>(iterator.ref_id().unwrap()).unwrap();
                     assert!(read.py_is_iterable(vm));
-                    assert_eq!(read.py_len(vm).unwrap(), None);
+                    assert_eq!(read.py_len_impl_sync(vm).unwrap(), None);
                     assert_eq!(read.py_eq_impl(&Value::None, vm).unwrap(), None);
                     let same = read.py_iter(vm).unwrap().require_synchronous(vm).unwrap();
                     defer_drop!(same, vm);

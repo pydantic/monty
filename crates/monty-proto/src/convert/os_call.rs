@@ -1,7 +1,6 @@
-//! Conversions for `OsCall` suspensions: the typed wire arms of
-//! `monty.v1.OsCall` and [`OsFunctionCall`] map 1:1, so payloads (write data,
-//! paths) *move* between the wire and the call — never clone. The one
-//! value-typed argument (`Getenv.default`) indexes the message's arena.
+//! Conversions between `monty.v1.OsCall` and [`OsFunctionCall`].
+//! Payloads move between the wire and the call without cloning.
+//! The value-typed argument `Getenv.default` indexes the message's arena.
 
 use std::{collections::HashSet, time::Duration};
 
@@ -13,6 +12,7 @@ use monty_types::{
 };
 
 use crate::{
+    BudgetVec,
     convert::{ProtoConvertError, root_object},
     pb::{
         self, TimeZone, Unit,
@@ -133,6 +133,14 @@ fn call_to_proto(call: OsFunctionCall) -> (os_call::Call, Option<WireArena>) {
         }),
         OsFunctionCall::ImportStubs(modules) => Call::ImportStubs(os_call::ImportStubs {
             modules: modules.into(),
+            file: None,
+        }),
+        OsFunctionCall::ImportTypeFile(a) => Call::ImportStubs(os_call::ImportStubs {
+            modules: BudgetVec::default(),
+            file: Some(os_call::Import {
+                module: a.module,
+                search_path: a.search_path.into(),
+            }),
         }),
         OsFunctionCall::GetTypeHints(target) => Call::GetTypeHints(os_call::GetTypeHints {
             target: Some(match target {
@@ -240,6 +248,18 @@ impl TryFrom<os_call::Call> for OsFunctionCall {
                 search_path: i.search_path.into_iter().collect(),
             }),
             os_call::Call::ImportStubs(i) => {
+                if let Some(file) = i.file {
+                    if !i.modules.is_empty() || file.search_path.is_empty() {
+                        return Err(ProtoConvertError::InvalidValue {
+                            field: "ImportStubs.file",
+                            reason: "file lookup requires a search path and no host module names".to_owned(),
+                        });
+                    }
+                    return Ok(Self::ImportTypeFile(ImportArgs {
+                        module: file.module,
+                        search_path: file.search_path.into_iter().collect(),
+                    }));
+                }
                 // the worker asks about each module once; a repeat would multiply the host's factory work
                 let modules: Vec<String> = i.modules.into_iter().collect();
                 let mut seen = HashSet::with_capacity(modules.len());

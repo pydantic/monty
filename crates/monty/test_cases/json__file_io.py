@@ -5,6 +5,7 @@
 # CPython on Windows defaults text I/O to cp1252, which can't encode é.
 import json
 import sys
+from collections import namedtuple
 
 is_monty = sys.platform == 'monty'
 
@@ -244,8 +245,9 @@ class BadWriter:
     write = 5
 
 
+Box = namedtuple('Box', 'item')
 # a container's `[` reaches CPython's `fp.write` before its bad element fails to encode
-for obj in [[{1}], {'a': {1}}, 1]:
+for obj in [[{1}], Box({1}), {'a': {1}}, 1]:
     try:
         json.dump(obj, BadWriter())
         assert False, 'expected a non-callable write to fail'

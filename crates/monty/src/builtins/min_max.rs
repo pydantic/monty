@@ -1,14 +1,13 @@
 //! Implementation of the min() and max() builtin functions.
 
-use std::{cmp::Ordering, mem};
+use std::mem;
 
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
     defer_drop, defer_drop_mut,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, RunError, RunResult, SimpleException},
     heap::DropGuard,
-    types::{CmpOrder, PyTrait},
     value::Value,
 };
 
@@ -128,39 +127,33 @@ fn run_min_max(
             return Err(default_with_multiple_args(func_name));
         }
 
+        let remaining = args.drain(..);
+        defer_drop_mut!(remaining, vm);
+        let mut result_guard = DropGuard::new(first_arg, vm);
+        let (result, vm) = result_guard.as_parts_mut();
         if let Some(key_fn) = key_fn {
-            let mut result_guard = DropGuard::new(first_arg, vm);
-            {
-                let (result, vm) = result_guard.as_parts_mut();
-                let result_key = evaluate_key(result.clone_with_heap(vm), key_fn, vm)?;
-                defer_drop_mut!(result_key, vm);
+            let result_key = evaluate_key(result.clone_with_heap(vm), key_fn, vm)?;
+            defer_drop_mut!(result_key, vm);
 
-                for item in args.drain(..) {
-                    defer_drop_mut!(item, vm);
-                    let item_key = evaluate_key(item.clone_with_heap(vm), key_fn, vm)?;
-                    defer_drop_mut!(item_key, vm);
+            for item in remaining {
+                defer_drop_mut!(item, vm);
+                let item_key = evaluate_key(item.clone_with_heap(vm), key_fn, vm)?;
+                defer_drop_mut!(item_key, vm);
 
-                    if candidate_wins(result_key, item_key, is_min, vm)? {
-                        mem::swap(result, item);
-                        mem::swap(result_key, item_key);
-                    }
+                if candidate_wins(result_key, item_key, is_min, vm)? {
+                    mem::swap(result, item);
+                    mem::swap(result_key, item_key);
                 }
             }
-            Ok(result_guard.into_inner())
         } else {
-            let mut result_guard = DropGuard::new(first_arg, vm);
-            let (result, vm) = result_guard.as_parts_mut();
-
-            for item in args.drain(..) {
+            for item in remaining {
                 defer_drop_mut!(item, vm);
-
                 if candidate_wins(result, item, is_min, vm)? {
                     mem::swap(result, item);
                 }
             }
-
-            Ok(result_guard.into_inner())
         }
+        Ok(result_guard.into_inner())
     }
 }
 
@@ -212,16 +205,11 @@ fn evaluate_key(item: Value, key_fn: &Value, vm: &mut VM<'_>) -> RunResult<Value
 /// while `max()` replaces it when the new candidate compares larger. Equal values
 /// keep the existing winner so ties preserve the first-seen item, matching CPython.
 pub(crate) fn candidate_wins(current: &Value, candidate: &Value, is_min: bool, vm: &mut VM<'_>) -> RunResult<bool> {
-    let ordering = match candidate.py_cmp(current, vm)? {
-        CmpOrder::Ordered(ordering) => ordering,
-        // A `NaN` candidate (or `NaN`-carrying container) is neither smaller nor
-        // larger, so it never displaces the incumbent — matching CPython, where
-        // `min`/`max` only swap on a strict `<`/`>` and `NaN` yields neither.
-        CmpOrder::Unordered => return Ok(false),
-        CmpOrder::Incomparable => return Err(ord_not_supported(candidate, current, is_min, vm)),
-    };
-
-    Ok((is_min && ordering == Ordering::Less) || (!is_min && ordering == Ordering::Greater))
+    if is_min {
+        candidate.py_lt_operator(current, vm)
+    } else {
+        candidate.py_gt_operator(current, vm)
+    }
 }
 
 /// Creates the CPython-compatible error for `default=` with multiple positional args.
@@ -232,12 +220,4 @@ fn default_with_multiple_args(func_name: &str) -> RunError {
         format!("Cannot specify a default for {func_name}() with multiple positional arguments"),
     )
     .into()
-}
-
-#[cold]
-fn ord_not_supported(left: &Value, right: &Value, is_min: bool, vm: &VM<'_>) -> RunError {
-    let left_type = left.py_type_name(vm);
-    let right_type = right.py_type_name(vm);
-    let operator = if is_min { "<" } else { ">" };
-    ExcType::type_error_ordering(operator, &left_type, &right_type)
 }

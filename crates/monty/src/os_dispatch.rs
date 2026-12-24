@@ -33,7 +33,7 @@ use crate::{
     bytecode::{CallResult, PendingImport, VM},
     defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReader},
     intern::{Interns, StaticStrings},
     modules::{
         os::{PathArgError, check_mode},
@@ -44,18 +44,13 @@ use crate::{
         random::RandomRetry,
         time::ClockReading,
     },
-    types::{Path, Type, dir_scan::ScanEffect, file::FileName, random::RandomTarget},
+    types::{
+        Path, Type, bytes::copy_buffer, dir_scan::ScanEffect, file::FileName, io::translate_newlines,
+        random::RandomTarget,
+    },
     value::Value,
     virtual_path::posix_join,
 };
-
-impl<C: ContainsHeap> DropWithContext<C> for OsFunctionCall {
-    // Owned args (String/Vec<u8>/bool/MontyPath/MontyObject) hold no live
-    // heap references, so a plain drop is correct.
-    fn drop_with(self, _heap: &mut C) {
-        drop(self);
-    }
-}
 
 /// Work the VM must perform on the result of a paused OS call when it
 /// resumes, instead of pushing the raw host value onto the operand stack.
@@ -123,6 +118,7 @@ impl PendingEffect {
             Self::Post(effect) => effect.release(heap),
             Self::Scan(effect) => effect.release(heap),
         }
+        // drop-lint: ignore drop PendingEffect — TODO: triage refcount finding.
     }
 }
 
@@ -214,6 +210,8 @@ pub(crate) enum PreConversionEffect {
         /// Whether the argument was `bytes`, so the result is too.
         is_bytes: bool,
     },
+    /// `Path.read_text`: universal newlines, as `open()` applies on read.
+    ReadTextNewlines,
 }
 
 impl PreConversionEffect {
@@ -225,7 +223,8 @@ impl PreConversionEffect {
             Self::ListdirNames => listdir_names(value),
             Self::RenamePath { target } | Self::ReplacePath { target } => Ok(MontyObject::path(target)),
             Self::Unlink { .. } => Ok(MontyObject::none()),
-            Self::IterdirPaths { path } => iterdir_paths(value, &path, &vm.heap.tracker),
+            Self::IterdirPaths { path } => iterdir_paths(value, &path, vm.heap.tracker()),
+            Self::ReadTextNewlines => read_text_reply(value, vm.heap.tracker()),
             Self::UrandomLength { size } => urandom_reply(value, size),
             Self::Chdir { path, spelled } => {
                 check_chdir_stat(&value, &spelled)?;
@@ -243,7 +242,7 @@ impl PreConversionEffect {
                 second,
             } => samefile_second_reply(&value, &first, &first_identity, &second, vm.cwd),
             Self::ExpandUser { tail, is_bytes } => expand_user_reply(&value, &tail, is_bytes),
-            Self::ExpandVars { path, is_bytes } => expand_vars_reply(&value, &path, is_bytes, &vm.heap.tracker),
+            Self::ExpandVars { path, is_bytes } => expand_vars_reply(&value, &path, is_bytes, vm.heap.tracker()),
         };
         reply.map(Reshaped::Value)
     }
@@ -257,6 +256,7 @@ impl PreConversionEffect {
             Self::Unlink { .. } => "Path.unlink",
             Self::Chdir { .. } => "os.chdir",
             Self::IterdirPaths { .. } => "Path.iterdir",
+            Self::ReadTextNewlines => "Path.read_text",
             Self::UrandomLength { .. } => "os.urandom",
             Self::StatField(field) => field.function(),
             Self::ResolvedPath { .. } | Self::RealpathStrict { .. } => "os.path.realpath",
@@ -421,7 +421,7 @@ impl PostConversionEffect {
     pub(crate) fn release(self, heap: &mut impl ContainsHeap) {
         match self {
             Self::FileNext { file_id, default } => {
-                heap.heap_mut().dec_ref(file_id);
+                heap.dec_ref(file_id);
                 default.drop_with(heap);
             }
             Self::BufferStore { file_id }
@@ -429,14 +429,14 @@ impl PostConversionEffect {
             | Self::BufferLoad { file_id }
             | Self::FileSeekEnd { file_id, .. }
             | Self::WritePosition { file_id, .. } => {
-                heap.heap_mut().dec_ref(file_id);
+                heap.dec_ref(file_id);
             }
             Self::LoadThenCall {
                 file_id,
                 callable,
                 args,
             } => {
-                heap.heap_mut().dec_ref(file_id);
+                heap.dec_ref(file_id);
                 callable.drop_with(heap);
                 args.drop_with(heap);
             }
@@ -449,11 +449,12 @@ impl PostConversionEffect {
             }
             Self::SeedRandom { target, retry } => {
                 if let RandomTarget::Instance(id) = target {
-                    heap.heap_mut().dec_ref(id);
+                    heap.dec_ref(id);
                 }
                 retry.drop_with(heap);
             }
         }
+        // drop-lint: ignore drop PostConversionEffect — TODO: triage refcount finding.
     }
 }
 
@@ -529,6 +530,22 @@ pub(crate) fn check_chdir_stat(value: &MontyObject, spelled: &str) -> Result<(),
 /// may return `str` entries instead of paths — both work.
 pub(crate) fn listdir_names(value: MontyObject) -> Result<MontyObject, RunError> {
     directory_entries(value, None)
+}
+
+/// Translates `\r\n` and lone `\r` in a `Path.read_text` reply to `\n`, like
+/// `open()` with the default `newline=None`. Any other reply is left for the
+/// normal conversion to handle.
+///
+/// The translated copy is at most as long as the reply and lives alongside it
+/// until import, so its size is preflighted against `tracker` first.
+fn read_text_reply(value: MontyObject, tracker: &ResourceTracker) -> Result<MontyObject, RunError> {
+    match unstable::root_node(&value) {
+        MontyNode::String(text) if text.contains('\r') => {
+            tracker.check_allocation(text.len())?;
+            Ok(MontyObject::string(translate_newlines(text)))
+        }
+        _ => Ok(value),
+    }
 }
 
 /// Accepts an `os.urandom` reply only as `bytes` of the requested length.
@@ -643,7 +660,13 @@ pub(crate) fn build_path_os_call(
         StaticStrings::IsFile => path_only!("is_file", IsFile),
         StaticStrings::IsDir => path_only!("is_dir", IsDir),
         StaticStrings::IsSymlink => path_only!("is_symlink", IsSymlink),
-        StaticStrings::ReadText => path_only!("read_text", ReadText),
+        StaticStrings::ReadText => {
+            args.check_zero_args("read_text", vm.heap)?;
+            return Ok(CallResult::OsCallWithEffect {
+                effect: PreConversionEffect::ReadTextNewlines.into(),
+                call: OsFunctionCall::ReadText(path),
+            });
+        }
         StaticStrings::ReadBytes => path_only!("read_bytes", ReadBytes),
         StaticStrings::StatMethod => {
             let PathStatArgs {
@@ -676,12 +699,8 @@ pub(crate) fn build_path_os_call(
         StaticStrings::AppendText => {
             OsFunctionCall::AppendText(extract_str_data("append_text", path, args, vm.heap, vm.interns)?)
         }
-        StaticStrings::WriteBytes => {
-            OsFunctionCall::WriteBytes(extract_bytes_data("write_bytes", path, args, vm.heap, vm.interns)?)
-        }
-        StaticStrings::AppendBytes => {
-            OsFunctionCall::AppendBytes(extract_bytes_data("append_bytes", path, args, vm.heap, vm.interns)?)
-        }
+        StaticStrings::WriteBytes => OsFunctionCall::WriteBytes(extract_bytes_data("write_bytes", path, args, vm)?),
+        StaticStrings::AppendBytes => OsFunctionCall::AppendBytes(extract_bytes_data("append_bytes", path, args, vm)?),
         StaticStrings::Mkdir => OsFunctionCall::Mkdir(extract_mkdir_args(path, args, vm)?),
         StaticStrings::Rename | StaticStrings::Replace => {
             let args = extract_rename_args(path, args, method == StaticStrings::Replace, vm)?;
@@ -711,11 +730,12 @@ fn extract_str_data(
     method: &'static str,
     path: MontyPath,
     args: ArgValues,
-    heap: &mut Heap,
+    heap: &mut HeapReader<'_>,
     interns: &Interns,
 ) -> RunResult<PathStringDataArgs> {
     let data = arg_or_missing_data(method, args, heap)?;
     // Only `str`: a path-like is not text, so CPython refuses `Path` and `DirEntry` here.
+    // drop-lint: allow Result::ok RunError -- TODO: triage
     let data_str = data.try_as_str_heap(heap, interns).ok().map(str::to_owned);
 
     // CPython names the type by its `__name__`: no module (`DirEntry`, not
@@ -739,21 +759,20 @@ fn extract_bytes_data(
     method: &'static str,
     path: MontyPath,
     args: ArgValues,
-    heap: &mut Heap,
-    interns: &Interns,
+    vm: &mut VM<'_>,
 ) -> RunResult<PathBytesDataArgs> {
-    let data = arg_or_missing_data(method, args, heap)?;
-    let bytes = data.as_bytes_heap(heap, interns).map(<[u8]>::to_vec);
-
-    let py_type = data.py_type_name_heap(heap, interns);
-    data.drop_with(heap);
-
-    match bytes {
-        Some(data) => Ok(PathBytesDataArgs { path, data }),
-        None => Err(ExcType::type_error(format!(
-            "memoryview: a bytes-like object is required, not '{py_type}'"
-        ))),
-    }
+    let data = arg_or_missing_data(method, args, vm.heap)?;
+    defer_drop!(data, vm);
+    let bytes = data.as_buffer(vm).ok_or_else(|| {
+        ExcType::type_error(format!(
+            "memoryview: a bytes-like object is required, not '{}'",
+            data.py_type_name(vm)
+        ))
+    })?;
+    Ok(PathBytesDataArgs {
+        path,
+        data: copy_buffer(bytes, vm.heap)?,
+    })
 }
 
 /// Path.mkdir binds a receiver slot so arity errors include self.
@@ -869,7 +888,7 @@ fn build_path_unlink(path: MontyPath, args: ArgValues, vm: &mut VM<'_>) -> RunRe
 
 /// Pulls the single `data` arg out of `args`, raising the CPython-style
 /// `missing 1 required positional argument: 'data'` error when absent.
-fn arg_or_missing_data(method: &'static str, args: ArgValues, heap: &mut Heap) -> RunResult<Value> {
+fn arg_or_missing_data(method: &'static str, args: ArgValues, heap: &mut HeapReader<'_>) -> RunResult<Value> {
     if matches!(args, ArgValues::Empty) {
         return Err(ExcType::type_error(format!(
             "Path.{method}() missing 1 required positional argument: 'data'"

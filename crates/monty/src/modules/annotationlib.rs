@@ -8,7 +8,6 @@
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -26,11 +25,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Annotationlib, vm.interns);
     let format = format_class(vm);
     module.set_attr(StaticStrings::FormatClass, format, vm);
-    module.set_attr(
-        StaticStrings::ForwardRef,
-        Value::Builtin(Builtins::Type(Type::ForwardRef)),
-        vm,
-    );
+    module.set_attr(StaticStrings::ForwardRef, Value::from(Type::ForwardRef), vm);
     module.set_attr(
         StaticStrings::GetAnnotations,
         Value::ModuleFunction(ModuleFunctions::Annotationlib(AnnotationlibFunctions::GetAnnotations)),
@@ -75,6 +70,7 @@ fn format_class(vm: &mut VM<'_>) -> Value {
         // handful of entries needs no growth preflight.
         namespace
             .set_without_growth_check(key, value, vm)
+            // drop-lint: ignore drop std::option::Option<value::Value> — Distinct keys in a fresh dict never replace a value.
             .expect("class attribute keys are interned, so hashing cannot fail");
     }
     let name = EitherStr::Interned(vm.interns.intern_static(StaticStrings::FormatClass));
@@ -112,7 +108,7 @@ fn get_annotations(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     defer_drop!(eval_str, vm);
     defer_drop!(format, vm);
 
-    let eval_str = eval_str.py_bool(vm)?;
+    let eval_str = eval_str.py_bool_sync(vm)?;
     if eval_str && format_code(format) != Some(1) {
         return Err(ExcType::value_error(
             "eval_str=True is only supported with format=Format.VALUE",

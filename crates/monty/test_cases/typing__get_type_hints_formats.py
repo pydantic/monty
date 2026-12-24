@@ -343,4 +343,4 @@ try:
     NotADict.__annotations__
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == "__annotate__ returned non-dict of type 'list'"
+    assert str(exc) == '__annotate__() must return a dict, not list'

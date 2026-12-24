@@ -83,6 +83,11 @@ async fn main() -> Result<(), PoolError> {
 }
 ```
 
+`ReplConfig::import_prelude` defaults to true: the worker runs a prelude of `lazy import` statements when it creates
+the session, so common modules such as `json` load on first use of their name. Set it to false for a new session to
+require explicit imports; a restored session keeps the bindings of its dump. A worker that predates
+`Configure.import_prelude` ignores it and runs no prelude.
+
 `ReplConfig` sets per-session `ResourceLimits`, type checking of every snippet, and `print_flush_interval`.
 The flush interval batches `print()` output; `Duration::ZERO` sends one event per completed line.
 Its `os_policy` sets the clock, timezone, initial random state and sleep policy for the session.
@@ -431,7 +436,11 @@ The new stream reuses the checkout's original request metadata, so a short-lived
 A bare disconnect is never resumed, since the request may have run.
 
 Before type checking a feed, `import_stubs` requests host module stubs once per module per session.
-Answer with a dict of dotted module paths to `.pyi` source or `None`, or `NotHandled` for no stubs.
+Answer with a dict of dotted module paths to `.pyi` source or `None` for host modules without stubs.
+Omit names the host does not serve, or use `NotHandled` if it serves none of the requested modules.
+In a feed with mounts, `import_stubs` can also ask for one module with a search path.
+Read `ImportArgs::candidates_with_stubs(true)` in order through `Checkout::read_from_mounts`.
+Answer with the first `ModuleFile` or `Error`, skipping `Missing` and `NotHandled` reads; answer `NotFound` if all candidates miss.
 `typing.get_type_hints()` of a host function or class asks the host with `OsFunctionCall::GetTypeHints`,
 naming the function or the `ClassType` id; answer with a dict of hints, or `NotHandled` for `{}`.
 

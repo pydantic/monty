@@ -42,7 +42,7 @@ pub fn builtin_reversed(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // Reverse in place
     items.reverse();
 
-    Ok(Value::allocate(List::new(items), vm.heap))
+    Ok(List::allocate(items, vm.heap))
 }
 
 /// Whether `reversed()` accepts this value, mirroring CPython's requirement of
@@ -63,6 +63,7 @@ fn is_reversible(value: &Value, vm: &VM<'_>) -> bool {
                 | HeapData::Deque(_)
                 | HeapData::Str(_)
                 | HeapData::Bytes(_)
+                | HeapData::ByteArray(_)
                 | HeapData::Range(_)
                 | HeapData::Dict(_)
                 | HeapData::DictKeysView(_)

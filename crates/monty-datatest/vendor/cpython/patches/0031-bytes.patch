@@ -1,0 +1,318 @@
+Keep test_bytes importable without CPython extensions or built-in subclasses. Run the portable portions of mixed tests and bound pairwise searches on Monty.
+
+--- a/test/string_tests.py
++++ b/test/string_tests.py
+@@ -4,6 +4,8 @@
+ 
+-import unittest, string, sys, struct
++import unittest, string, sys
+ from test import support
+-from test.support import import_helper
+-from collections import UserList
++if sys.platform != 'monty':
++    import struct
++    from test.support import import_helper
++    from collections import UserList
+ import random
+@@ -93,2 +95,5 @@
+     def _get_teststrings(self, charset, digits):
++        # The exhaustive pairwise searches exceed the Monty suite watchdog.
++        if sys.platform == "monty":
++            digits = min(digits, 3)
+         base = len(charset)
+@@ -119,8 +124,9 @@
+ 
+-        class subclass(self.type2test):
+-            pass
+-        s = subclass(self.fixtype('ab'))
+-        r = s*1
+-        self.assertEqual(r, s)
+-        self.assertIsNot(r, s)
++        if sys.platform != 'monty':
++            class subclass(self.type2test):
++                pass
++            s = subclass(self.fixtype('ab'))
++            r = s*1
++            self.assertEqual(r, s)
++            self.assertIsNot(r, s)
+ 
+--- a/test/test_bytes.py
++++ b/test/test_bytes.py
+@@ -6,5 +6,2 @@
+ 
+-import array
+-import codecs
+-import contextlib
+ import copy
+@@ -13,22 +10,30 @@
+ import os
+-import pickle
+ import re
+ import sys
+-import tempfile
+-import textwrap
+-import threading
+ import unittest
+-
+ import test.support
+ from test import support
+-from test.support import import_helper
+-from test.support import threading_helper
+-from test.support import warnings_helper
+ import test.string_tests
+-import test.list_tests
+-from test.support import bigaddrspacetest, MAX_Py_ssize_t
+-from test.support.script_helper import assert_python_failure
++
++if sys.platform != 'monty':
++    import array
++    import codecs
++    import contextlib
++    import pickle
++    import tempfile
++    import textwrap
++    import threading
++    from test.support import import_helper, threading_helper, warnings_helper
++    from test.support import bigaddrspacetest, MAX_Py_ssize_t, nomemtest
++    from test.support.script_helper import assert_python_failure
++
++    def requires_threads(func):
++        return threading_helper.reap_threads(threading_helper.requires_working_threading()(func))
++else:
++    requires_threads = unittest.skip("requires threads")
++    nomemtest = unittest.skip("requires memory fault injection")
++    bigaddrspacetest = unittest.skip("requires a large address space")
+ 
+ 
+-if sys.flags.bytes_warning:
++if sys.platform != 'monty' and sys.flags.bytes_warning:
+     def check_bytes_warnings(func):
+@@ -52,3 +57,3 @@
+ 
+-@contextlib.contextmanager
++@support._contextmanager
+ def inject_memory_error(testcase, start=0):
+@@ -68,3 +73,4 @@
+         self.assertEqual(type(b), self.type2test)
+-        self.assertEqual(b.__class__, self.type2test)
++        if sys.platform != 'monty':
++            self.assertEqual(b.__class__, self.type2test)
+ 
+@@ -113,8 +119,9 @@
+ 
+-        # Sequence without __iter__.
+-        class S:
+-            def __getitem__(self, i):
+-                return (1, 2, 3)[i]
+-        b = self.type2test(S())
+-        self.assertEqual(b, b"\x01\x02\x03")
++        if sys.platform != 'monty':
++            # Sequence without __iter__.
++            class S:
++                def __getitem__(self, i):
++                    return (1, 2, 3)[i]
++            b = self.type2test(S())
++            self.assertEqual(b, b"\x01\x02\x03")
+ 
+@@ -534,3 +541,4 @@
+         self.assertEqual(self.type2test(b"\x1a\x2b\x30").hex(), '1a2b30')
+-        self.assertEqual(memoryview(b"\x1a\x2b\x30").hex(), '1a2b30')
++        if sys.platform != 'monty':
++            self.assertEqual(memoryview(b"\x1a\x2b\x30").hex(), '1a2b30')
+ 
+@@ -645,4 +653,5 @@
+         self.assertEqual(dot_join([b"ab", b"cd"]), b"ab.:cd")
+-        self.assertEqual(dot_join([memoryview(b"ab"), b"cd"]), b"ab.:cd")
+-        self.assertEqual(dot_join([b"ab", memoryview(b"cd")]), b"ab.:cd")
++        if sys.platform != 'monty':
++            self.assertEqual(dot_join([memoryview(b"ab"), b"cd"]), b"ab.:cd")
++            self.assertEqual(dot_join([b"ab", memoryview(b"cd")]), b"ab.:cd")
+         self.assertEqual(dot_join([bytearray(b"ab"), b"cd"]), b"ab.:cd")
+@@ -662,4 +671,5 @@
+             dot_join([bytearray(b"ab"), "cd", b"ef"])
+-        with self.assertRaises(TypeError):
+-            dot_join([memoryview(b"ab"), "cd", b"ef"])
++        if sys.platform != 'monty':
++            with self.assertRaises(TypeError):
++                dot_join([memoryview(b"ab"), "cd", b"ef"])
+ 
+@@ -1436,4 +1446,2 @@
+ 
+-    _testlimitedcapi = import_helper.import_module('_testlimitedcapi')
+-
+     def test_getitem_error(self):
+@@ -1517,11 +1525,12 @@
+ 
+-        # Cleared object should be empty.
+-        b = bytearray(b'abc')
+-        b.clear()
+-        self.assertEqual(b.__alloc__(), 0)
+-        base_size = sys.getsizeof(bytearray())
+-        self.assertEqual(sys.getsizeof(b), base_size)
+-        c = b.copy()
+-        self.assertEqual(c.__alloc__(), 0)
+-        self.assertEqual(sys.getsizeof(c), base_size)
++        if sys.platform != 'monty':
++            # Cleared object should be empty.
++            b = bytearray(b'abc')
++            b.clear()
++            self.assertEqual(b.__alloc__(), 0)
++            base_size = sys.getsizeof(bytearray())
++            self.assertEqual(sys.getsizeof(b), base_size)
++            c = b.copy()
++            self.assertEqual(c.__alloc__(), 0)
++            self.assertEqual(sys.getsizeof(c), base_size)
+ 
+@@ -1574,6 +1583,7 @@
+ 
+-        # Subclass
+-        ba = ByteArraySubclass(b'abcdef')
+-        self.assertIsNone(ba.resize(3))
+-        self.assertEqual(ba, bytearray(b'abc'))
++        if sys.platform != 'monty':
++            # Subclass
++            ba = ByteArraySubclass(b'abcdef')
++            self.assertIsNone(ba.resize(3))
++            self.assertEqual(ba, bytearray(b'abc'))
+ 
+@@ -1585,6 +1595,7 @@
+         self.assertRaises(ValueError, bytearray().resize, -200)
+-        self.assertRaises(MemoryError, bytearray().resize, sys.maxsize)
+-        self.assertRaises(MemoryError, bytearray(1000).resize, sys.maxsize)
++        if sys.platform != 'monty':
++            self.assertRaises(MemoryError, bytearray().resize, sys.maxsize)
++            self.assertRaises(MemoryError, bytearray(1000).resize, sys.maxsize)
+ 
+-    @support.nomemtest
++    @nomemtest
+     def test_resize_error(self):
+@@ -1713,3 +1724,3 @@
+ 
+-    @support.nomemtest
++    @nomemtest
+     def test_take_bytes_error(self):
+@@ -1818,3 +1829,3 @@
+         def setitem_as_sequence(b, i, val):
+-            self._testlimitedcapi.sequence_setitem(b, i, val)
++            import_helper.import_module('_testlimitedcapi').sequence_setitem(b, i, val)
+ 
+@@ -1857,4 +1868,5 @@
+ 
+-        with self.subTest("tp_as_sequence"):
+-            do_tests(setitem_as_sequence)
++        if sys.platform != 'monty':
++            with self.subTest("tp_as_sequence"):
++                do_tests(setitem_as_sequence)
+ 
+@@ -1865,3 +1877,3 @@
+         def del_as_sequence(b, i):
+-            self._testlimitedcapi.sequence_delitem(b, i)
++            import_helper.import_module('_testlimitedcapi').sequence_delitem(b, i)
+ 
+@@ -1889,3 +1901,6 @@
+ 
+-        del b[0:-5]
++        if sys.platform == 'monty':
++            b[0:-5] = b''
++        else:
++            del b[0:-5]
+         self.assertEqual(b, bytearray([5, 6, 7, 8, 9]))
+@@ -1907,3 +1922,3 @@
+ 
+-        b[:3] = memoryview(b'foo')
++        b[:3] = bytearray(b'foo') if sys.platform == 'monty' else memoryview(b'foo')
+         self.assertEqual(b, bytearray([102, 111, 111, 102, 111, 111]))
+@@ -1926,3 +1941,6 @@
+         self.assertEqual(list(b), list(range(100)))
+-        del b[:10]
++        if sys.platform == 'monty':
++            b[:10] = b''
++        else:
++            del b[:10]
+         self.assertEqual(list(b), list(range(10, 100)))
+@@ -1964,5 +1982,6 @@
+ 
+-                    del L[start:stop:step]
+-                    del b[start:stop:step]
+-                    self.assertEqual(b, bytearray(L))
++                    if sys.platform != 'monty':
++                        del L[start:stop:step]
++                        del b[start:stop:step]
++                        self.assertEqual(b, bytearray(L))
+ 
+@@ -2278,3 +2297,2 @@
+ 
+-    test_exhausted_iterator = test.list_tests.CommonTest.test_exhausted_iterator
+ 
+@@ -2317,3 +2335,3 @@
+             with self.assertRaises(IndexError):
+-                self._testlimitedcapi.sequence_setitem(b, 0, Boom())
++                import_helper.import_module('_testlimitedcapi').sequence_setitem(b, 0, Boom())
+ 
+@@ -2342,3 +2360,3 @@
+             instance.ba[instance] = ord("?")
+-            self._testlimitedcapi.sequence_setitem(instance.ba, instance, ord("?"))
++            import_helper.import_module('_testlimitedcapi').sequence_setitem(instance.ba, instance, ord("?"))
+             self.assertEqual(instance.ba[0], ord("?"), "Assigned bytearray not altered")
+@@ -2582,3 +2600,3 @@
+ 
+-    @unittest.skipUnless(sys.flags.bytes_warning,
++    @unittest.skipUnless(sys.platform != 'monty' and sys.flags.bytes_warning,
+                          "BytesWarning is needed for this test: use -bb option")
+@@ -2771,15 +2789,20 @@
+ 
+-class ByteArraySubclass(bytearray):
+-    class Nested(bytearray):
++# The subclass cases are excluded on Monty, but their classes must load.
++_ByteArrayBase = object if sys.platform == 'monty' else bytearray
++_BytesBase = object if sys.platform == 'monty' else bytes
++
++
++class ByteArraySubclass(_ByteArrayBase):
++    class Nested(_ByteArrayBase):
+         pass
+-    class Ŭñıçöđë(bytearray):
++    class Ŭñıçöđë(_ByteArrayBase):
+         pass
+ 
+-class ByteArraySubclassWithSlots(bytearray):
++class ByteArraySubclassWithSlots(_ByteArrayBase):
+     __slots__ = ('x', 'y', '__dict__')
+ 
+-class BytesSubclass(bytes):
++class BytesSubclass(_BytesBase):
+     pass
+ 
+-class OtherBytesSubclass(bytes):
++class OtherBytesSubclass(_BytesBase):
+     pass
+@@ -2816,5 +2839,4 @@
+ class FreeThreadingTest(unittest.TestCase):
+-    @unittest.skipUnless(support.Py_GIL_DISABLED, 'this test can only possibly fail with GIL disabled')
+-    @threading_helper.reap_threads
+-    @threading_helper.requires_working_threading()
++    @unittest.skipUnless(sys.platform != 'monty' and support.Py_GIL_DISABLED, 'this test can only possibly fail with GIL disabled')
++    @requires_threads
+     def test_free_threading_bytearray(self):
+@@ -3173,5 +3195,4 @@
+ 
+-    @unittest.skipUnless(support.Py_GIL_DISABLED, 'this test can only possibly fail with GIL disabled')
+-    @threading_helper.reap_threads
+-    @threading_helper.requires_working_threading()
++    @unittest.skipUnless(sys.platform != 'monty' and support.Py_GIL_DISABLED, 'this test can only possibly fail with GIL disabled')
++    @requires_threads
+     def test_free_threading_bytearrayiter(self):
+@@ -3211,5 +3232,4 @@
+ 
+-    @unittest.skipUnless(support.Py_GIL_DISABLED, 'this test can only possibly fail with GIL disabled')
+-    @threading_helper.reap_threads
+-    @threading_helper.requires_working_threading()
++    @unittest.skipUnless(sys.platform != 'monty' and support.Py_GIL_DISABLED, 'this test can only possibly fail with GIL disabled')
++    @requires_threads
+     def test_free_threading_bytearray_resize(self):
+@@ -3228,4 +3248,3 @@
+ 
+-    @threading_helper.reap_threads
+-    @threading_helper.requires_working_threading()
++    @requires_threads
+     def test_free_threading_bytearray_resize_other_thread(self):

@@ -41,7 +41,7 @@ try:
     ascii(BadRepr())
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == '__repr__ returned non-string (type int)'
+    assert str(e) == 'BadRepr.__repr__() must return a str, not int'
 
 # === Error cases ===
 try:

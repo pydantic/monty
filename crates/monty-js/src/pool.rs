@@ -195,6 +195,8 @@ pub struct NativeCheckoutOptions {
     pub limits: Option<JsResourceLimits>,
     /// Type-check each fed snippet before executing it.
     pub type_check: bool,
+    /// Bind common stdlib modules with `lazy import` before the session's first feed.
+    pub import_prelude: bool,
     /// Stub declarations made available to type checking.
     pub type_check_stubs: Option<String>,
     /// How typing diagnostics are rendered, e.g. `'full'` or `'concise'`.
@@ -446,6 +448,7 @@ impl NativePool {
                 script_name: options.script_name,
                 limits,
                 type_check: options.type_check,
+                import_prelude: options.import_prelude,
                 type_check_stubs: options.type_check_stubs,
                 type_check_config: TypeCheckingConfig {
                     format: match options.type_check_format {
@@ -754,7 +757,7 @@ impl NativeSession {
         )
     }
 
-    /// Reads one candidate file of a pending `import` call through this
+    /// Reads a candidate for a pending `import` or `import_stubs` through this
     /// feed's mounts without resuming the worker. Resolves to
     /// `{kind: 'moduleText', text}`, `{kind: 'moduleMissing'}`,
     /// `{kind: 'moduleReadError', excType, message}`, or `{kind: 'notMounted'}`

@@ -36,8 +36,7 @@ Two exceptions:
 
 - `encoding="utf-8"` (any case, also `"utf8"`) is accepted as a documented
     no-op because Monty already uses UTF-8 for all text I/O.
-    So is `encoding="locale"`, the marker `io.text_encoding(None)` returns.
-    Monty reads it as UTF-8; CPython uses the host's locale encoding.
+- `encoding="locale"` also reads UTF-8 in Monty; CPython uses the host's locale encoding.
 - A wrong *type* for `encoding`/`errors`/`newline` (e.g. `encoding=123`)
     raises a typed `TypeError: open() argument '<name>' must be str or None, not <type>` rather than the generic "not
     yet supported" message.
@@ -69,8 +68,7 @@ methods and attributes are:
     backing buffer as `read()`.
 - `readline()` — one line from the shared buffer; `''`/`b''` at EOF.
 - `readlines()` — a `list` of all remaining lines.
-- `__iter__()` / `__next__()` — loading an unread file is possible only from `for` loops and `next()`; see the
-    divergences below.
+- `__iter__()` / `__next__()` — iterates the remaining lines. Loading an unread file requires a consumer that can suspend.
 - `tell()` — current position. **Text-mode divergence**: returns a
     char-index, not CPython's opaque byte cookie. Round-trips through
     `seek()` correctly.
@@ -104,12 +102,14 @@ Everything else raises `AttributeError`, including: `truncate()`,
     It can still change the file on storage.
     A subsequent seek from EOF in `wb` refreshes the file length with a host stat call;
     readable files reload their buffer as usual.
-- Synchronous consumers of an unread file (`list(f)`, `enumerate(f)`, `zip(f, …)`, `sorted(f)`, `''.join(f)`, …)
+- Synchronous consumers of an unread file (`enumerate(f)`, `zip(f, …)`, `sorted(f)`, `''.join(f)`, …)
     cannot issue its host load.
     They raise `NotImplementedError: iterating an unread _io.TextIOWrapper cannot suspend in this synchronous context; call seek(0) first to load it`
     (`_io.BufferedReader` in binary mode).
     This also applies when they consume the file through `map` or `filter`.
-    Load the buffer first with a read or `seek()`, or use `next()`, a loop or a comprehension.
+    Use `next(f)`, `f.__next__()`, a `for` loop, a comprehension, or a [collection constructor that accepts lines](iter.md),
+    such as `list(f)`, `tuple(f)`, `set(f)`, `frozenset(f)`, `collections.deque(f)`, or `collections.Counter(f)`.
+    To use a synchronous consumer, load the buffer first with a read or `seek()`.
 - `close()` releases the cached buffer (matching CPython), returning its memory
     when no other value, such as `data = f.read()`, retains it.
 - Reading a closed file always raises `ValueError: I/O operation on closed file.`,
@@ -117,7 +117,7 @@ Everything else raises `AttributeError`, including: `truncate()`,
 - File I/O is rejected inside callbacks the interpreter evaluates in a
     synchronous context that cannot suspend to the host — the `key` of
     `sorted()`/`list.sort()`/`min()`/`max()`, `map` or `filter` callbacks driven by a synchronous consumer
-    (such as `list(map(...))` or `sorted(filter(...))`),
+    (such as `sorted(filter(...))`),
     `iter(callable, sentinel)`, `defaultdict`'s `default_factory`, and dunder
     methods that cannot suspend (see [classes.md](classes.md)).
     The first read that needs the host raises
@@ -152,10 +152,9 @@ Everything else raises `AttributeError`, including: `truncate()`,
 - `readline(size)` and `readlines(hint)` are zero-argument only; passing
     a size/hint argument raises `TypeError`. CPython accepts both and uses
     them to cap the returned bytes/chars.
-- `write()` to a text file requires `str`; to a binary file requires
-    `bytes`. The error messages match CPython
-    (`a bytes-like object is required, not '<type>'` /
-    `write() argument must be str, not <type>`).
+- In binary mode, `write()` accepts only `bytes` and `bytearray`. Other arguments raise
+    `TypeError: a bytes-like object is required, not '<type>'`. CPython also accepts other buffer objects,
+    including `memoryview` and `array.array`.
 - Text reads decode the whole file as UTF-8 with no error handlers; newline handling
     follows the `newline` argument (see above).
 - `io.UnsupportedOperation` (raised by `read()` on `'w'` files, `write()`

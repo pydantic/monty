@@ -18,6 +18,8 @@ dev = [
     "mdformat-mkdocs>=5.3.0",
     "mdformat-frontmatter>=2.2.0",
     "httpx2>=2.12.0",
+    # the CPython side of the pydantic test cases and benchmarks
+    "pydantic==2.14.4",
 ]
 # the dev relay (`scripts/grpc_relay.py`) and the remote-pool test fakes; `make install-py` installs it.
 # grpcio has no free-threaded wheels, so CI's free-threaded jobs skip it with `UV_NO_GROUP=grpc`
@@ -88,6 +90,9 @@ extend-exclude = [
     "crates/monty/test_cases/decorator__class_body_traceback.py",
 ]
 
+[tool.ruff.per-file-target-version]
+"crates/monty/test_cases/import__lazy.py" = "py315"
+
 [tool.uv]
 # this is a monorepo without a root package
 package = false
@@ -121,6 +126,9 @@ known-first-party = ["pydantic_monty"]
 ]
 "crates/monty/test_cases/import__future_{late,nested}.py" = [
     "F404", # late `__future__` import - the SyntaxError these cases expect
+]
+"crates/monty/test_cases/builtins__module.py" = [
+    "F403", # `from builtins import *` - the behaviour under test
 ]
 "crates/monty/test_cases/import__star*.py" = [
     "F403", # `from m import *` - the behaviour under test
@@ -172,14 +180,16 @@ docstring-code-format = true
 quote-style = "single"
 
 [tool.pyright]
-pythonVersion = "3.14"
+pythonVersion = "3.15"
 typeCheckingMode = "strict"
 reportUnnecessaryTypeIgnoreComment = true
 include = ["scripts", "crates/monty/test_cases", "crates/monty-python", "crates/monty-type-checking", "examples"]
 exclude = [
     # setting `exclude` drops pyright's default, which covers this
     "**/node_modules",
+    # The Rust harness checks these fixtures against Monty's vendored stubs.
     "crates/monty-type-checking/tests/bad_types.py",
+    "crates/monty-type-checking/tests/good_types.py",
     "crates/monty-type-checking/tests/reveal_types.py",
     # the type-check warm-up is bare expression statements, unused by design
     "crates/monty-type-checking/src/warm_up.py",
@@ -203,11 +213,20 @@ exclude = [
     "crates/monty/test_cases/typing__get_type_hints_formats.py",
     "crates/monty/test_cases/typing__get_type_hints_future.py",
     "crates/monty/test_cases/annotationlib__forward_ref.py",
+    # malformed generics (`dict[str]`, `tuple[..., int]`) and bare `list` /
+    # `tuple` hints are what `TypeAdapter` is given on purpose
+    "crates/monty/test_cases/pydantic__type_adapter.py",
+    "crates/monty/test_cases/pydantic__dataclass.py",
+    "crates/monty/test_cases/pydantic__json.py",
+    "crates/monty/test_cases/pydantic__dump.py",
+    "crates/monty/test_cases/refcount__pydantic.py",
     # `break`/`return`/`continue` exiting a `finally` block (PEP 765) is the
     # behavior under test; basedpyright rejects it unconditionally
     "crates/monty/test_cases/async__control_flow.py",
     "crates/monty/test_cases/refcount__finally_swallow.py",
     "crates/monty/test_cases/try_finally__control_flow.py",
+    # basedpyright does not yet parse the Python 3.15 `lazy` keyword
+    "crates/monty/test_cases/import__lazy.py",
     # `import *` in a function is the SyntaxError under test
     "crates/monty/test_cases/import__star_function.py",
     # break/continue outside loop tests intentionally test error handling
@@ -302,7 +321,7 @@ reportUnusedImport = false
 reportDuplicateImport = false
 reportAssignmentType = false
 reportFunctionMemberAccess = false
-# ~bool is deprecated in Python 3.16 but valid in 3.14
+# ~bool is deprecated in Python 3.16 but valid in 3.15
 reportDeprecated = false
 # star import test intentionally uses `from sys import *`
 reportWildcardImportFromLibrary = false
@@ -337,7 +356,7 @@ exclude = [
 
 [tool.codespell]
 # Ref: https://github.com/codespell-project/codespell#using-a-config-file
-ignore-words-list = 'crate,NotIn,assertIn,ser,IST,Nd,afterAll,beforeAll,deques,wit,acount'
+ignore-words-list = 'crate,NotIn,notin,assertIn,ser,IST,Nd,afterAll,beforeAll,deques,wit,acount,implementor'
 skip = [
     "Cargo.lock",
     "crates/monty-js/package-lock.json",
@@ -350,7 +369,7 @@ skip = [
     "crates/monty/stdlib/*",
     "crates/monty-datatest/vendor/cpython/work/*",
     "crates/monty-datatest/vendor/cpython/patches/*",
-    "crates/monty/src/types/str.rs",
+    "crates/monty/src/types/str/mod.rs",
 ]
 
 [tool.inline-snapshot]

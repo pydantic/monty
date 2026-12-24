@@ -438,3 +438,39 @@ mod finally_copy_limits {
         assert!(result.is_ok(), "nested finally expansion should run: {result:?}");
     }
 }
+
+/// Qualname prefixes repeat every enclosing name, so a parse may intern only a source-proportional total.
+mod qualname_limits {
+    use super::*;
+
+    /// Creates `count` methods under a class named `name`, each defining a lambda, so every
+    /// method's body needs its own prefix: `<name>.m<i>.<locals>.`.
+    fn generate_methods_with_lambdas(name: &str, count: usize) -> String {
+        let mut code = format!("class {name}:\n");
+        for i in 0..count {
+            writeln!(code, "    def m{i}(self):\n        return lambda: 0").unwrap();
+        }
+        code
+    }
+
+    /// 200 prefixes of a 20,000-character class name total ~4 MB from ~30 KB of source.
+    #[test]
+    fn repeated_long_prefixes_return_syntax_error() {
+        let code = generate_methods_with_lambdas(&"C".repeat(20_000), 200);
+        let result = MontyRun::new(code, "test.py", vec![], CompileOptions::default());
+        assert_syntax_error(result, "qualified names are too long");
+    }
+
+    /// Thousands of nested definitions with ordinary names stay far inside the budget.
+    #[test]
+    fn many_ordinary_prefixes_compile_and_run() {
+        let mut code = generate_methods_with_lambdas("RequestHandlerWithADescriptiveName", 5000);
+        code.push_str("RequestHandlerWithADescriptiveName().m4999().__qualname__");
+        let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default())
+            .expect("ordinary nested definitions should compile");
+        assert_eq!(
+            run.run_no_limits(vec![]).unwrap(),
+            MontyObject::string("RequestHandlerWithADescriptiveName.m4999.<locals>.<lambda>")
+        );
+    }
+}

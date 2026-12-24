@@ -28,7 +28,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     intern::{StaticStrings, StringId},
-    modules::{ModuleFunctions, StandardLib},
+    modules::ModuleFunctions,
     object_bridge::MontyObjectExt,
     os_dispatch::{PreConversionEffect, value_to_owned_string},
     types::{
@@ -99,8 +99,10 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
             StaticStrings::Environ,
             Value::Property(Property::Os(ZeroArgOsProperty::GetEnviron)),
         ),
-        // `os.path` is its own module object, like CPython's `posixpath`.
-        (StaticStrings::Path, Value::Ref(StandardLib::OsPath.create(vm))),
+        (
+            StaticStrings::Path,
+            Value::Ref(vm.import_native(StaticStrings::Posixpath).expect("posixpath is native")),
+        ),
         // POSIX path constants — the sandbox path model is POSIX on every host.
         (StaticStrings::Sep, Value::InternString(StringId::from_ascii(b'/'))),
         (StaticStrings::Pathsep, Value::InternString(StringId::from_ascii(b':'))),
@@ -246,11 +248,11 @@ fn urandom(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     defer_drop!(size, vm);
     let size = size.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)?;
     if size < 0 {
-        return Err(ExcType::value_error("negative argument not allowed"));
+        return Err(ExcType::value_error("size cannot be negative"));
     }
     // `ssize_t` is the platform's word, so a 32-bit target rejects here as CPython does.
     let len = usize::try_from(size).map_err(|_| ExcType::overflow_c_ssize_t())?;
-    vm.heap.tracker.check_allocation(len)?;
+    vm.heap.tracker().check_allocation(len)?;
     Ok(CallResult::OsCallWithEffect {
         call: OsFunctionCall::Urandom(UrandomArgs { size: len as u64 }),
         effect: PreConversionEffect::UrandomLength { size: len }.into(),
@@ -270,8 +272,7 @@ fn getcwd(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// filesystem encoding involved.
 fn getcwdb(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     args.check_zero_args("getcwdb", vm.heap)?;
-    let bytes = Bytes::new(vm.cwd.as_bytes().to_vec());
-    Ok(CallResult::Value(Value::allocate(bytes, vm.heap)))
+    Ok(CallResult::Value(Bytes::allocate(vm.cwd.as_bytes().to_vec(), vm.heap)))
 }
 
 /// `os.chdir(path)` accepts a positional or keyword path, with CPython's total-count check.
@@ -803,7 +804,7 @@ pub(crate) fn check_mode(value: &Value, vm: &mut VM<'_>) -> RunResult<()> {
             // Big ints (`LongInt`) are outside i64, so far outside C int.
             TypeRef::Native(Type::Int) => Err(ExcType::overflow_c_int()),
             other => {
-                if let Some(index) = value.py_index_impl(vm)? {
+                if let Some(index) = value.py_index_impl_sync(vm)? {
                     defer_drop!(index, vm);
                     check_mode(index, vm)
                 } else {

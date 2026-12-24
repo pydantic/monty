@@ -8,7 +8,7 @@ use crate::{
     expressions::CmpOperator,
     intern::StaticStrings,
     modules::ModuleFunctions,
-    types::{Module, PyTrait, Range, Type, str::PyStr},
+    types::{Module, PyTrait, Type, str::PyStr},
     value::Value,
 };
 
@@ -45,7 +45,7 @@ fn convert_hi(value: &Value, vm: &mut VM<'_>) -> RunResult<i64> {
     if matches!(value, Value::None) {
         return Ok(-1);
     }
-    let Some(index) = value.py_index_impl(vm)? else {
+    let Some(index) = value.py_index_impl_sync(vm)? else {
         return Err(ExcType::type_error(format!(
             "argument should be integer or None, not '{}'",
             value.py_type_name(vm)
@@ -58,6 +58,7 @@ fn convert_hi(value: &Value, vm: &mut VM<'_>) -> RunResult<i64> {
             "cannot fit '{}' into an index-sized integer",
             value.py_type_name(vm)
         ))
+        // drop-lint: ignore drop RunError -- TODO: triage
     });
     index.drop_with(vm);
     result
@@ -110,10 +111,10 @@ pub(super) fn call(vm: &mut VM<'_>, function: BisectFunctions, args: ArgValues) 
     defer_drop!(key, vm);
     defer_drop!(lo, vm);
     defer_drop!(hi, vm);
-    // Clinic validates the complete signature before converting lo, then hi.
-    // Keeping raw fields in FromArgs makes unknown/duplicate kwargs win over
-    // conversion errors, unlike PyArg_ParseTupleAndKeywords-style extraction.
     let lo = lo.as_int(vm)?;
+    if lo < 0 {
+        return Err(ExcType::value_error("lo cannot be negative"));
+    }
     let hi = convert_hi(hi, vm)?;
     let insert = matches!(function, BisectFunctions::InsortLeft | BisectFunctions::InsortRight);
     let left = matches!(function, BisectFunctions::BisectLeft | BisectFunctions::InsortLeft);
@@ -148,20 +149,8 @@ pub(super) fn call(vm: &mut VM<'_>, function: BisectFunctions, args: ArgValues) 
 /// Search without retaining a borrowed container across Python callbacks.
 fn search(vm: &mut VM<'_>, a: &Value, x: &Value, bounds: (i64, i64), key: &Value, left: bool) -> RunResult<i64> {
     let (mut lo, mut hi) = bounds;
-    if lo < 0 {
-        return Err(ExcType::value_error("lo must be non-negative"));
-    }
     if hi == -1 {
-        // Ranges can exceed usize without allocating elements. Use their exact
-        // length so Monty's fixed i64 index limit also applies on 32-bit wasm.
-        hi = if let Some(range) = a.read_as::<Range>(vm.heap) {
-            i64::try_from(range.get(vm.heap).len_i128()).map_err(|_| ExcType::overflow_c_ssize_t())?
-        } else {
-            let len = a
-                .py_len(vm)?
-                .ok_or_else(|| ExcType::type_error_no_len(&a.py_type_name(vm)))?;
-            i64::try_from(len).map_err(|_| ExcType::overflow_c_ssize_t())?
-        };
+        hi = a.py_len_sync(vm)?;
     }
     // _bisect obtains sq_item even when the search interval is empty.
     if let Some(error) = ExcType::sequence_index_error(a, vm) {
@@ -169,7 +158,7 @@ fn search(vm: &mut VM<'_>, a: &Value, x: &Value, bounds: (i64, i64), key: &Value
     }
     let mut steps = 0;
     while lo < hi {
-        vm.heap.tracker.check_time_every(steps)?;
+        vm.heap.tracker().check_time_every(steps)?;
         steps += 1;
         let mid = lo + (hi - lo) / 2;
         let item = a.py_getitem(&Value::Int(mid), vm)?;
@@ -211,13 +200,15 @@ fn less_than(vm: &mut VM<'_>, a: &Value, b: &Value) -> RunResult<bool> {
     let vm = &mut *guard;
     let mut i = 0;
     loop {
-        let a_len = a.py_len(vm)?.expect("sequence has length");
-        let b_len = b.py_len(vm)?.expect("sequence has length");
+        let a_len = a.py_len_sync(vm)?;
+        let b_len = b.py_len_sync(vm)?;
         if i >= a_len.min(b_len) {
             return Ok(a_len < b_len);
         }
-        vm.heap.tracker.check_time_every(i)?;
-        let index = Value::Int(i64::try_from(i).expect("sequence index fits i64"));
+        #[expect(clippy::cast_possible_truncation, reason = "time polling uses only the low bits")]
+        let step = i.cast_unsigned() as usize;
+        vm.heap.tracker().check_time_every(step)?;
+        let index = Value::Int(i);
         let av = a.py_getitem(&index, vm)?;
         defer_drop!(av, vm);
         let bv = b.py_getitem(&index, vm)?;

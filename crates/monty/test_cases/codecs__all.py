@@ -4,6 +4,8 @@
 for alias in ('utf-8', 'utf8', 'utf_8', 'UTF-8', 'utf', 'u8', 'cp65001', 'utf8-ucs2', 'utf8-ucs4', ' UTF 8 ', 'UTF--8'):
     assert 'héllo'.encode(alias) == b'h\xc3\xa9llo', f'utf-8 alias {alias}'
     assert b'h\xc3\xa9llo'.decode(alias) == 'héllo', f'utf-8 decode alias {alias}'
+assert 'héllo'.encode('csUTF8') == b'h\xc3\xa9llo'
+assert b'h\xc3\xa9llo'.decode('csUTF8') == 'héllo'
 for alias in (
     'ascii',
     'ASCII',
@@ -22,18 +24,20 @@ for alias in (
 ):
     assert 'hello'.encode(alias) == b'hello', f'ascii alias {alias}'
     assert b'hello'.decode(alias) == 'hello', f'ascii decode alias {alias}'
-for alias in ('utf-16', 'utf16', 'utf_16', 'u16', 'UTF 16'):
+for alias in ('utf-16', 'utf16', 'utf_16', 'u16', 'UTF 16', 'csUTF16'):
     assert 'a'.encode(alias) == b'\xff\xfea\x00', f'utf-16 alias {alias}'
-for alias in ('utf-16-le', 'utf-16le', 'UTF_16_LE', 'UnicodeLittleUnmarked'):
+for alias in ('utf-16-le', 'utf-16le', 'UTF_16_LE', 'UnicodeLittleUnmarked', 'csUTF16LE'):
     assert 'a'.encode(alias) == b'a\x00', f'utf-16-le alias {alias}'
-for alias in ('utf-16-be', 'utf-16be', 'UnicodeBigUnmarked'):
+for alias in ('utf-16-be', 'utf-16be', 'UnicodeBigUnmarked', 'csUTF16BE'):
     assert 'a'.encode(alias) == b'\x00a', f'utf-16-be alias {alias}'
-for alias in ('utf-32', 'utf32', 'u32'):
+for alias in ('utf-32', 'utf32', 'u32', 'csUTF32'):
     assert 'a'.encode(alias) == b'\xff\xfe\x00\x00a\x00\x00\x00', f'utf-32 alias {alias}'
 assert 'a'.encode('utf-32-le') == b'a\x00\x00\x00'
 assert 'a'.encode('utf-32le') == b'a\x00\x00\x00'
+assert 'a'.encode('csUTF32LE') == b'a\x00\x00\x00'
 assert 'a'.encode('utf-32-be') == b'\x00\x00\x00a'
 assert 'a'.encode('utf-32be') == b'\x00\x00\x00a'
+assert 'a'.encode('csUTF32BE') == b'\x00\x00\x00a'
 
 # Dots are preserved by normalization, so 'utf.8' is NOT an alias of utf-8.
 try:
@@ -47,6 +51,25 @@ try:
     assert False, 'unknown codec should error'
 except LookupError as e:
     assert str(e) == 'unknown encoding:  Not A Real--Codec ', f'unknown encoding keeps original name: {e}'
+
+# === Latin-1 ===
+raw = bytes(range(256))
+text = ''.join(chr(b) for b in raw)
+for alias in ('latin-1', 'LATIN1', 'ISO-8859-1', 'iso8859-1', 'iso-ir-100', 'l1', 'cp819'):
+    assert raw.decode(alias) == text
+    assert text.encode(alias) == raw
+assert str(b'\x00\x80\xff', 'ISO-8859-1', 'unknown') == '\x00\x80ÿ'
+assert bytes('\x00\x80ÿ', 'ISO-8859-1', 'unknown') == b'\x00\x80\xff'
+assert 'éĀ😀ÿ'.encode('latin-1', 'ignore') == b'\xe9\xff'
+assert 'éĀ😀ÿ'.encode('latin-1', 'replace') == b'\xe9??\xff'
+assert 'éĀ😀ÿ'.encode('latin-1', 'backslashreplace') == b'\xe9\\u0100\\U0001f600\xff'
+assert 'éĀÿ'.encode('latin-1', 'xmlcharrefreplace') == b'\xe9&#256;\xff'
+assert 'éĀÿ'.encode('latin-1', 'namereplace') == b'\xe9\\N{LATIN CAPITAL LETTER A WITH MACRON}\xff'
+try:
+    'éĀ😀'.encode('ISO-8859-1')
+    assert False, 'expected UnicodeEncodeError'
+except UnicodeEncodeError as e:
+    assert str(e) == "'latin-1' codec can't encode characters in position 1-2: ordinal not in range(256)"
 
 # === utf-16 / utf-32 encode ===
 # The bare variants prepend a BOM (little-endian), even for an empty string.

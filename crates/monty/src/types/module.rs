@@ -7,9 +7,9 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapRead, HeapReadOutput},
+    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::{Interns, StaticStrings, StringId},
-    types::{Dict, List, str::PyStr},
+    types::{Dict, List, descriptor, str::PyStr},
     value::Value,
 };
 
@@ -142,6 +142,18 @@ impl Module {
         &self.attrs
     }
 
+    /// Reads the stored attribute without invoking descriptors or lazy imports.
+    pub(crate) fn peek_attr<'a>(&'a self, name: &str, vm: &'a VM<'_>) -> Option<&'a Value> {
+        let attrs = match self.namespace() {
+            Some(namespace) => match vm.heap.get(namespace) {
+                HeapData::Dict(dict) => dict,
+                _ => return None,
+            },
+            None => &self.attrs,
+        };
+        attrs.get_by_str(name, vm.heap, vm.interns)
+    }
+
     /// Sets an attribute in the module's dictionary.
     ///
     /// Attribute names are interned lazily when the module materializes them.
@@ -152,7 +164,20 @@ impl Module {
         // the growth preflight leaves hashing, and `InternString` always hashes.
         self.attrs
             .set_without_growth_check(key, value, vm)
-            .expect("module attribute keys are interned, so hashing cannot fail");
+            .expect("module attribute keys are interned, so hashing cannot fail")
+            .drop_with(vm);
+    }
+
+    /// Sets an attribute whose name has no `StaticStrings` variant, interning it at runtime.
+    ///
+    /// For modules whose names come from a table, such as `builtins`.
+    pub fn set_attr_runtime(&mut self, name: &str, value: Value, vm: &mut VM<'_>) {
+        let key = Value::InternString(vm.interns.intern_runtime(name));
+        // Infallible for the same reason as `set_attr`: the key is interned.
+        self.attrs
+            .set_without_growth_check(key, value, vm)
+            .expect("module attribute keys are interned, so hashing cannot fail")
+            .drop_with(vm);
     }
 
     /// Sets `__all__` to the module's public attribute names in the order they
@@ -171,8 +196,7 @@ impl Module {
             })
             .map(Value::InternString)
             .collect();
-        let all = Value::allocate(List::new(names), vm.heap);
-        self.set_attr(StaticStrings::DunderAll, all, vm);
+        self.set_attr(StaticStrings::DunderAll, List::allocate(names, vm.heap), vm);
     }
 
     /// Calls `on_child` for every heap reference the module holds, for the cycle collector.
@@ -201,43 +225,42 @@ impl Module {
     }
 }
 
-impl<'h> HeapRead<'h, Module> {
-    /// Gets an attribute by string ID for the `py_getattr` trait method.
-    ///
-    /// Returns the attribute value if found, or `None` if the attribute doesn't exist.
-    /// For `Property` values, invokes the property getter rather than returning
-    /// the Property itself - this implements Python's descriptor protocol.
-    pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<CallResult> {
-        let value = self.attr_value(attr.as_str(vm), vm)?;
-        // If the value is a Property, invoke its getter to compute the actual value
-        if let Value::Property(prop) = value {
-            Some(prop.get())
-        } else {
-            Some(CallResult::Value(value))
+impl<'h> HeapObjectRead<'h, Module> {
+    /// Reads the attribute, resolving lazy imports and native properties before returning it.
+    pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        let name = attr.as_str(vm);
+        match self.attr_value(name, vm) {
+            Some(Value::Property(prop)) => prop.get(vm).map(Some),
+            Some(Value::LazyImport(resolver)) => {
+                let namespace = self
+                    .get(vm.heap)
+                    .namespace()
+                    .expect("lazy imports are in file module globals");
+                let name_id = if let Some(id) = vm.interns.get_string_id_by_name(name) {
+                    id
+                } else {
+                    vm.heap.tracker().check_allocation(name.len())?;
+                    vm.interns.intern_runtime(name)
+                };
+                vm.resolve_lazy_attribute(resolver, namespace, name_id)
+            }
+            Some(value) => Ok(Some(CallResult::Value(value))),
+            None => vm.resolve_lazy_child(self.id(), attr),
         }
     }
 
-    /// Calls an attribute as a function on this module.
-    ///
-    /// Modules don't have methods - they have callable attributes. This looks up
-    /// the attribute and calls it if it's a `ModuleFunction`.
-    ///
-    /// Returns `CallResult` because module functions may need OS operations
-    /// (e.g., `os.getenv()`) that require host involvement.
+    /// Calls the module's callable without binding `self`, preserving arguments if the lookup suspends.
     pub fn py_call_attr(&self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         let mut args_guard = DropGuard::new(args, vm);
         let vm = args_guard.ctx();
 
         match self.attr_value(attr.as_str(vm), vm) {
+            Some(Value::LazyImport(_)) | None => self.call_deferred_attr(attr, args_guard),
             Some(value) => {
                 let (args, vm) = args_guard.into_parts();
                 defer_drop!(value, vm);
                 vm.call_function(value, args)
             }
-            None => Err(ExcType::attribute_error_module(
-                self.get(vm.heap).error_name(vm).ok(),
-                attr.as_str(vm),
-            )),
         }
     }
 
@@ -259,18 +282,21 @@ impl<'h> HeapRead<'h, Module> {
         Ok(())
     }
 
-    /// An owned copy of the attribute `name`, from the file namespace or `attrs`.
+    /// Preserves call arguments while the deferred attribute loads.
+    fn call_deferred_attr(
+        &self,
+        attr: &PyStr<'h>,
+        args_guard: DropGuard<'_, VM<'h>, ArgValues>,
+    ) -> RunResult<CallResult> {
+        let (args, vm) = args_guard.into_parts();
+        vm.heap.inc_ref(self.id());
+        descriptor::call_attr(Value::Ref(self.id()), attr, args, vm)
+    }
+
+    /// An owned copy of the stored attribute.
     fn attr_value(&self, name: &str, vm: &VM<'h>) -> Option<Value> {
-        let module = self.get(vm.heap);
-        let attrs = match module.namespace() {
-            Some(namespace) => match vm.heap.get(namespace) {
-                HeapData::Dict(dict) => dict,
-                _ => return None,
-            },
-            None => &module.attrs,
-        };
-        attrs
-            .get_by_str(name, vm.heap, vm.interns)
+        self.get(vm.heap)
+            .peek_attr(name, vm)
             .map(|value| value.clone_with_heap(vm.heap))
     }
 }
@@ -280,3 +306,7 @@ impl HeapItem for Module {
         Self::py_dec_ref_ids(self, stack);
     }
 }
+
+#[cfg(all(test, feature = "ref-count-return"))]
+#[path = "../../tests/unit/module.rs"]
+mod tests;

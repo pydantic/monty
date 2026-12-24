@@ -17,7 +17,9 @@ fn reads_every_key() {
 # leading prose
 # /// monty
 # call-external = true
+# cpython-requires-decimal = true
 # xfail = ['monty', 'cpython']
+# cpython-main-module = true
 # gc-interval = 200
 # timezone = 'Europe/London'  # trailing comment
 #
@@ -32,6 +34,8 @@ x = 1
         header,
         Header {
             call_external: true,
+            cpython_requires_decimal: true,
+            cpython_main_module: true,
             xfail: vec![Interpreter::Monty, Interpreter::Cpython],
             gc_interval: Some(200),
             timezone: Some("Europe/London".to_owned()),
@@ -53,7 +57,7 @@ fn rejects_unknown_key() {
       |
     1 | xfial = ['monty']
       | ^^^^^
-    unknown field `xfial`, expected one of `call-external`, `run-async`, `mount-fs`, `skip-cpython-windows`, `cpython-main-module`, `xfail`, `gc-interval`, `timezone`, `bench`
+    unknown field `xfial`, expected one of `call-external`, `run-async`, `mount-fs`, `skip-cpython-windows`, `cpython-requires-decimal`, `cpython-main-module`, `xfail`, `gc-interval`, `timezone`, `bench`
     ");
 }
 

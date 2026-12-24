@@ -561,6 +561,7 @@ export function prepareSession(config: WorkerSessionConfig): ConfigureRequest {
     scriptName: config.scriptName ?? 'main.py',
     ...(config.limits === undefined ? {} : { limits: encodeLimits(config.limits) }),
     typeCheck: config.typeCheck ?? false,
+    importPrelude: config.importPrelude ?? true,
     typeCheckStubs: config.typeCheckStubs,
     assertMessageAnnotations: encodeAssertMessageAnnotations(config.assertMessageAnnotations),
     typeCheckFormat: componentTypeCheckFormat(config.typeCheckFormat ?? 'full'),

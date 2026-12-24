@@ -1,4 +1,4 @@
-# Error paths of `random`, with CPython 3.14's messages.
+# Error paths of `random`, with CPython's messages.
 import random
 
 random.seed(1)
@@ -22,6 +22,17 @@ for bad in ([1], {}, (1,), range(3)):
         assert False, 'expected TypeError'
     except TypeError as exc:
         assert str(exc) == 'The only supported seed types are:\nNone, int, float, str, bytes, and bytearray.'
+
+# Only version 2 converts a bytearray seed before hashing.
+for generator in (random, rng):
+    before = generator.getstate()
+    for version in (1, 3):
+        try:
+            generator.seed(bytearray(b'abc'), version=version)
+            assert False, 'expected TypeError'
+        except TypeError as exc:
+            assert str(exc) == "unhashable type: 'bytearray'"
+        assert generator.getstate() == before
 
 # === getrandbits() / randbytes() ===
 assert random.getrandbits(0) == 0
@@ -460,7 +471,7 @@ try:
     random.setstate((2, ('a',) * 624 + (0,), None))
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == 'not all arguments converted during string formatting'
+    assert str(exc) == 'not all arguments converted during string formatting (required 0, got 1)'
 try:
     random.setstate((2, (None,) * 624 + (0,), None))
     assert False, 'expected TypeError'

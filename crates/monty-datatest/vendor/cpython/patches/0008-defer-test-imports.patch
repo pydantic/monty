@@ -15,11 +15,11 @@ Monty can then load the suites without those dependencies.
 +        import traceback
 +
          # The location of an exception raised from __init__ or
-         # __next__ should should be the iterator expression
+         # __next__ should be the iterator expression
          def init_raises():
 --- a/test/test_strftime.py
 +++ b/test/test_strftime.py
-@@ -2,10 +2,9 @@
+@@ -2,7 +2,6 @@
  Unittest for time.strftime
  """
  
@@ -27,9 +27,6 @@ Monty can then load the suites without those dependencies.
  import sys
  import re
  from test import support
- import time
- import unittest
- 
 @@ -91,6 +90,8 @@
                  self.strftest2(arg)
  
@@ -39,7 +36,7 @@ Monty can then load the suites without those dependencies.
          if support.verbose:
              print("strftime test for", time.ctime(now))
          now = self.now
-@@ -139,7 +140,9 @@
+@@ -139,6 +140,8 @@
                            % (e[0], e[2], e[1], result))
  
      def strftest2(self, now):
@@ -47,5 +44,4 @@ Monty can then load the suites without those dependencies.
 +
          nowsecs = str(int(now))[:-1]
          now = self.now
-
-         nonstandard_expectations = (
+ 

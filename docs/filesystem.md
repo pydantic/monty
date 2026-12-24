@@ -152,7 +152,8 @@ This is the reverse of `open()`, where mounts go first: the callback can serve a
 and shadow a mounted file before it runs as code.
 To refuse one, raise `FileNotFoundError`, `NotADirectoryError`, `IsADirectoryError` or `PermissionError`, which skips
 that file even when a mount holds it; any other error fails the import.
-Only a name `external_modules` lacks is searched for: a factory exception is the import's error, and no file is read:
+Only a name `external_modules` lacks is searched for: a factory exception is the import's error, and no file is read.
+With [type checking](type-checking.md#imports-from-mounted-files) enabled, the checker reads a neighbouring `.pyi` or falls back to `.py` without running it:
 
 === "Python"
 
@@ -163,13 +164,13 @@ Only a name `external_modules` lacks is searched for: a factory exception is the
     from pydantic_monty import Monty, MountDir
 
     with tempfile.TemporaryDirectory() as tmp:
-        Path(tmp, 'helpers.py').write_text('def double(x):\n    return x * 2\n')
+        Path(tmp, 'helpers.py').write_text('def double(x: int) -> int:\n    return x * 2\n')
 
         code = 'import helpers\nhelpers.double(21)'
 
         with MountDir(host_path=tmp, virtual_path='/data', mode='read-only') as mount:
             with Monty() as pool:
-                with pool.checkout() as session:
+                with pool.checkout(type_check=True) as session:
                     print(session.feed_run(code, mount=mount))
                     #> 42
     ```
@@ -185,14 +186,14 @@ Only a name `external_modules` lacks is searched for: a factory exception is the
     import { MountDir } from '@pydantic/monty/node'
 
     const tmp = mkdtempSync(join(tmpdir(), 'monty-'))
-    writeFileSync(join(tmp, 'helpers.py'), 'def double(x):\n    return x * 2\n')
+    writeFileSync(join(tmp, 'helpers.py'), 'def double(x: int) -> int:\n    return x * 2\n')
 
     const code = 'import helpers\nhelpers.double(21)'
 
     {
       using mount = new MountDir({ hostPath: tmp, virtualPath: '/data', mode: 'read-only' })
       await using pool = await Monty.create()
-      await using session = await pool.checkout()
+      await using session = await pool.checkout({ typeCheck: true })
       console.log(await session.feedRun(code, { mount })) // 42
     }
     rmSync(tmp, { recursive: true })
@@ -250,7 +251,7 @@ Each mount opens a directory descriptor (`cap_std::fs::Dir`) once, at mount time
 that descriptor, so `..`, symlinks and directories swapped mid-operation cannot reach outside it.
 `..` and `.` are collapsed in the virtual namespace before anything touches the filesystem, null bytes are rejected, and
 paths handed back to the sandbox (from `Path.resolve()`, for example) are virtual paths — a host path never leaks in.
-See the [security model](security.md#mounts-and-the-os-callback).
+See the [security model](security/architecture.md#mounts-and-the-os-callback).
 
 The cost of the structural boundary is symlink support: read-only and read-write mounts refuse a symlink with an
 absolute target even when it points back inside the mount, and overlay mounts refuse symlinks entirely.
@@ -357,7 +358,7 @@ from an invalid parent directory.
 A handler that declines `Path.scan` makes `glob()` return nothing and `walk()` report a `PermissionError`, since both
 treat a directory they cannot read as CPython does.
 With `os_policy` configured to call the host, the handler also receives clock and sleep calls
-(see [the clock](security.md#the-clock)).
+(see [the clock](security/architecture.md#the-clock)).
 Unseeded random generators and `random.seed()` call `os.urandom` only under `random_start='call_host'`
 (see [random](limitations/random.md)).
 
@@ -429,6 +430,9 @@ For JavaScript `open` callbacks, return `new MontyFileHandle(path, mode, { posit
 The marker canonicalizes `mode` and exposes `path`, `mode`, `position`, `binary`, `readable` and `writable`.
 Paths are virtual POSIX paths; `position` defaults to zero.
 Returning a handle answers only `open`; reads and writes are separate callbacks, never operations on a live host descriptor.
+
+For JavaScript `Path.stat` callbacks, return `StatResult.fileStat(size, { mode, mtime })`, `StatResult.dirStat({ mode, mtime })`, `StatResult.symlinkStat({ mode, mtime })`, or `new StatResult({ st_mode, ... })` from `@pydantic/monty`.
+Integer fields accept `number` or `bigint` (such as values from `fs.statSync(path, { bigint: true })`), and `StatResult` supplies the named tuple shape expected by `os.stat()`, `os.path.getsize()`, `os.path.getmtime()`, `os.path.samefile()`, `os.chdir()`, and `file.seek(..., SEEK_END)`.
 
 Text appends through `OSAccess` preserve the file's storage type: `str` stays `str`, and `bytes` stays `bytes`.
 For bytes-backed files, only the appended text is UTF-8 encoded; existing bytes are not decoded.

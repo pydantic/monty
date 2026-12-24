@@ -38,5 +38,5 @@ pub fn builtin_setattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult
     };
 
     // note: py_set_attr takes ownership of the inc-ref'd value and drops it on error
-    descriptor::set_attr(object, &name, value.clone_with_heap(vm), vm)
+    descriptor::set_attr(object, &name, value.clone_with_heap(vm), false, vm)
 }

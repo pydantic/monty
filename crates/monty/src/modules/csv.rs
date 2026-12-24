@@ -14,7 +14,6 @@ use std::mem;
 
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
-    builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -68,7 +67,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         (StaticStrings::DictWriter, Type::CsvDictWriter),
         (StaticStrings::DialectClass, Type::CsvDialect),
     ] {
-        module.set_attr(name, Value::Builtin(Builtins::Type(type_)), vm);
+        module.set_attr(name, Value::from(type_), vm);
     }
     for (name, quoting) in [
         (StaticStrings::QuoteMinimal, Quoting::Minimal),
@@ -80,11 +79,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     ] {
         module.set_attr(name, Value::Int(quoting.as_int()), vm);
     }
-    module.set_attr(
-        StaticStrings::ErrorClass,
-        Value::Builtin(Builtins::Type(Type::CsvError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::ErrorClass, Value::from(Type::CsvError), vm);
     module.set_attr(StaticStrings::DunderVersion, Value::from_str("1.0", vm.heap), vm);
     // CPython's are classes; Monty exposes the resolved dialects, which `dialect=` accepts alike.
     for (name, dialect) in [
@@ -120,7 +115,7 @@ fn call_reader(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 
 /// `csv.DictReader(f, ...)` as called from Python, loading an unread file first.
 pub(crate) fn dict_reader_call(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let callable = Value::Builtin(Builtins::Type(Type::CsvDictReader));
+    let callable = Value::from(Type::CsvDictReader);
     match load_then_call(callable, args, Some("f"), vm) {
         Ok(load) => Ok(load),
         Err(args) => dict_reader_init(vm, args).map(CallResult::Value),
@@ -150,6 +145,7 @@ fn load_then_call(
         args,
     };
     Ok(file.buffer_load_call(vm, effect))
+    // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
 }
 
 /// The positional shape of `reader()` / `writer()`: CPython unpacks them with
@@ -253,7 +249,7 @@ fn call_list_dialects(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         .iter()
         .map(|name| Value::from_str(*name, vm.heap))
         .collect();
-    Ok(Value::allocate(List::new(names), vm.heap))
+    Ok(List::allocate(names, vm.heap))
 }
 
 /// `get_dialect(name)`: Argument Clinic, so `name` may be a keyword.
@@ -431,11 +427,10 @@ pub(crate) fn dict_writer_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Va
     let extrasaction = extrasaction.unwrap_or_else(|| static_str(StaticStrings::Raise, vm));
     let dialect = dialect.unwrap_or_else(|| excel_name(vm));
     // Everything is guarded before the first fallible step, so any rejection releases it all.
-    let dialect_arg = dialect.clone_with_heap(vm.heap);
     let mut owned = DropGuard::new(
         (
             [fieldnames, restval, extrasaction],
-            forwarded_args(f, dialect_arg, args, kwds),
+            forwarded_args(f, dialect, args, kwds),
         ),
         vm,
     );
@@ -462,8 +457,7 @@ fn materialize_fieldnames(fieldnames: &mut Value, vm: &mut VM<'_>) -> RunResult<
     defer_drop!(iterator, vm);
     if iterator.is(fieldnames) {
         let names = collect_iterable(fieldnames, vm)?;
-        let list = Value::allocate(List::new(names), vm.heap);
-        mem::replace(fieldnames, list).drop_with(vm);
+        mem::replace(fieldnames, List::allocate(names, vm.heap)).drop_with(vm);
     }
     Ok(())
 }

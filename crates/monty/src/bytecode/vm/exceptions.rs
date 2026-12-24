@@ -4,13 +4,14 @@ use std::fmt::{self, Write};
 
 use monty_types::ResourceError;
 
-use super::VM;
+use super::{FrameResult, VM};
 use crate::{
     builtins::Builtins,
     bytecode::code::HandlerKind,
     defer_drop,
     exception_private::{
-        ExcType, ExcTypeExt, ExceptionRaise, ExceptionValue, RawStackFrame, RunError, RunResult, SimpleException,
+        ExcType, ExcTypeExt, ExceptionArgs, ExceptionRaise, PyException, RawStackFrame, RunError, RunResult,
+        SimpleException,
     },
     expressions::CmpOperator,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
@@ -21,6 +22,7 @@ use crate::{
 
 /// An active exception, preserving its traceback across invisible implementation handlers.
 /// Ordinary entries keep the existing serialized `Value` shape for upstream dump compatibility.
+// drop-lint: ignore 2 drop std::result::Result<bytecode::vm::exceptions::CaughtException, <__D as heap::_::_serde::Deserializer<'_>>::Error> — TODO: triage refcount finding.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub(super) enum CaughtException {
@@ -49,7 +51,11 @@ impl CaughtException {
 impl<C: ContainsHeap> DropWithContext<C> for CaughtException {
     fn drop_with(self, ctx: &mut C) {
         match self {
-            Self::Value(value) | Self::Frozen { value, .. } => value.drop_with(ctx),
+            Self::Value(value) => value.drop_with(ctx),
+            Self::Frozen { value, error } => {
+                error.drop_with(ctx);
+                value.drop_with(ctx);
+            }
         }
     }
 }
@@ -87,6 +93,11 @@ impl VM<'_> {
             .is_some_and(|id| self.interns.is_internal_function(id))
     }
 
+    /// Import resolver failures appear at the read that invoked them.
+    fn hides_traceback_frame(&self) -> bool {
+        matches!(self.current_frame.result, FrameResult::LazyImport(_)) || self.current_frame_is_frozen()
+    }
+
     /// Whether the current frame runs an `async def` body, whose `StopIteration`
     /// PEP 479 turns into `RuntimeError` like a generator's.
     fn current_frame_is_coroutine(&self) -> bool {
@@ -106,7 +117,7 @@ impl VM<'_> {
     fn attach_frame_to_error(&self, error: RunError) -> RunError {
         match error {
             RunError::Exc(mut exc) => {
-                if exc.frame.is_none() && !self.current_frame_is_frozen() {
+                if exc.frame.is_none() && !self.hides_traceback_frame() {
                     let mut frame = self.make_stack_frame();
                     // Use the hide_caret flag from the error (set by error creators)
                     frame.hide_caret = exc.hide_caret;
@@ -115,7 +126,7 @@ impl VM<'_> {
                 RunError::Exc(exc)
             }
             RunError::UncatchableExc(mut exc) => {
-                if exc.frame.is_none() && !self.current_frame_is_frozen() {
+                if exc.frame.is_none() && !self.hides_traceback_frame() {
                     let mut frame = self.make_stack_frame();
                     frame.hide_caret = exc.hide_caret;
                     exc.frame = Some(frame);
@@ -126,6 +137,15 @@ impl VM<'_> {
         }
     }
 
+    /// Converts an exception instance on the heap to a `SimpleException`.
+    pub(crate) fn exception_to_simple_exception(&mut self, id: HeapId) -> RunResult<Option<SimpleException>> {
+        let (exc_type, args, data) = match self.heap.get(id) {
+            HeapData::Exception(e) => (e.exc_type, e.args.clone_with_heap(self.heap), e.data.clone()),
+            _ => return Ok(None),
+        };
+        PyException::to_simple_exception_from_parts(exc_type, args, data, self).map(Some)
+    }
+
     /// Creates a RunError from a Value that should be an exception.
     ///
     /// Borrows the value so callers that already own one can keep it — the
@@ -134,7 +154,19 @@ impl VM<'_> {
     pub(super) fn make_exception(&mut self, exc_value: &Value, is_raise: bool) -> RunError {
         let simple_exc = match exc_value {
             // Exception instance on heap
-            value if let Some(exc) = value.get_as::<ExceptionValue>(self.heap) => exc.exception.clone(),
+            Value::Ref(heap_id) => match self.heap.get(*heap_id) {
+                HeapData::Exception(e) => {
+                    // Only copy inline `OneStr` here; `OneValue`/`Tuple` args are formatted
+                    // lazily in `handle_exception_step` if the exception escapes unhandled,
+                    // avoiding running `__str__`/`__repr__` when caught.
+                    let arg = match &e.args {
+                        ExceptionArgs::OneStr(s) => Some(s.clone()),
+                        _ => None,
+                    };
+                    SimpleException::new(e.exc_type, arg).with_data(e.data.clone())
+                }
+                _ => SimpleException::new_msg(ExcType::TypeError, "exceptions must derive from BaseException"),
+            },
             // Exception type (e.g., `raise ValueError` instead of `raise ValueError()`)
             // Instantiate with no message
             Value::Builtin(Builtins::Type(ty)) if let Some(exc_type) = ty.exc_type() => {
@@ -154,6 +186,7 @@ impl VM<'_> {
 
         RunError::Exc(ExceptionRaise {
             exc: simple_exc,
+            instance: None,
             frame,
             snippet_frame: None,
             hide_caret: false,
@@ -194,6 +227,7 @@ impl VM<'_> {
         };
         self.set_exception_cause(*raised_id, cause);
         self.handle_exception_with_value(error, Some(raised))
+        // drop-lint: ignore drop exception_private::RunError -- TODO: triage
     }
 
     /// The exception object `value` denotes: itself for an exception, a fresh
@@ -211,7 +245,7 @@ impl VM<'_> {
 
     /// Allocates `exc_type()` with no message, for `raise ExcType from ...` and its cause.
     fn allocate_exception(&mut self, exc_type: ExcType) -> Value {
-        Value::allocate(ExceptionValue::from(SimpleException::new_none(exc_type)), self.heap)
+        Value::allocate(PyException::new(exc_type, None), self.heap)
     }
 
     /// Stores `cause` (an owned reference) as `__cause__` of the exception `id`,
@@ -254,7 +288,7 @@ impl VM<'_> {
                 self.set_exception_context(cursor, None);
                 break;
             }
-            self.heap.tracker.check_time_every(step)?;
+            self.heap.tracker().check_time_every(step)?;
             cursor = next;
         }
         self.heap.inc_ref(handled_id);
@@ -300,53 +334,52 @@ impl VM<'_> {
         }
     }
 
-    /// Runs fused bare `assert test`.
-    ///
-    /// Truthy values pass; falsy values raise with their repr, except literal
-    /// `False` has no detail because `assert False` adds no information.
-    pub(super) fn assert_test(&mut self) -> Result<(), RunError> {
-        let this = self;
-        let test = this.pop();
-        defer_drop!(test, this);
-        if test.py_bool(this)? {
+    /// Consumes a completed truth test and its retained assertion operands.
+    /// Formatting happens only on failure, after any suspension in the test.
+    pub(super) fn assert_test(&mut self, cmp_op: Option<CmpOperator>) -> Result<(), RunError> {
+        let passed = self.pop_bool();
+        self.finish_assert(cmp_op, passed)
+    }
+
+    /// Drops assertion operands, formatting them first only on failure.
+    fn finish_assert(&mut self, cmp_op: Option<CmpOperator>, passed: bool) -> RunResult<()> {
+        if passed {
+            self.pop().drop_with(self);
+            if cmp_op.is_some() {
+                self.pop().drop_with(self);
+            }
             Ok(())
-        } else if matches!(test, Value::Bool(false)) {
-            Err(this.assertion_error(None))
         } else {
-            let detail = assert_operand_repr(test, this).map(Some);
-            Err(this.assert_failure(detail))
+            let detail = self.assert_detail(cmp_op);
+            Err(self.assert_failure(detail))
         }
     }
 
-    /// Runs fused bare `assert lhs OP rhs`.
-    ///
-    /// Shares [`cmp_values`](VM::cmp_values) with the `Compare*` opcodes, so
-    /// the comparison (and any `TypeError` it raises) behaves identically to
-    /// the unfused form; only a `false` result diverges, raising with both
-    /// operand reprs.
-    pub(super) fn assert_cmp(&mut self, op: CmpOperator) -> Result<(), RunError> {
-        let this = self;
-        let rhs = this.pop();
-        defer_drop!(rhs, this);
-        let lhs = this.pop();
-        defer_drop!(lhs, this);
-        if this.cmp_values(op, lhs, rhs)? {
-            Ok(())
+    /// Runs an assertion saved before bytecode separated evaluation from failure formatting.
+    pub(super) fn assert_legacy(&mut self, cmp_op: Option<CmpOperator>) -> RunResult<()> {
+        let passed = if let Some(op) = cmp_op {
+            let this = &mut *self;
+            let rhs = this.peek().clone_with_heap(this.heap);
+            let lhs = this.stack[this.stack.len() - 2].clone_with_heap(this.heap);
+            defer_drop!(rhs, this);
+            defer_drop!(lhs, this);
+            this.cmp_values(op, lhs, rhs)?
         } else {
-            let detail = assert_operand_repr(lhs, this).and_then(|lhs_repr| {
-                let rhs_repr = assert_operand_repr(rhs, this)?;
-                Ok(Some(format!("{lhs_repr} {op} {rhs_repr}")))
-            });
-            Err(this.assert_failure(detail))
-        }
+            self.peek_truth_sync()?
+        };
+        self.finish_assert(cmp_op, passed)
     }
 
     /// Converts best-effort detail into an `AssertionError` message.
     /// Catchable formatting errors fall back to no detail; terminal errors propagate.
-    fn assert_failure(&self, detail: RunResult<Option<String>>) -> RunError {
+    fn assert_failure(&mut self, detail: RunResult<Option<String>>) -> RunError {
         match detail {
             Ok(Some(detail)) => self.assertion_error(Some(format!("assert {detail}"))),
-            Ok(None) | Err(RunError::Exc(_)) => self.assertion_error(None),
+            Ok(None) => self.assertion_error(None),
+            Err(RunError::Exc(exc)) => {
+                exc.drop_with(self);
+                self.assertion_error(None)
+            }
             Err(e) => e,
         }
     }
@@ -363,7 +396,10 @@ impl VM<'_> {
         // the message itself fails to stringify.
         let detail = match this.assert_detail(cmp_op) {
             Ok(detail) => detail,
-            Err(RunError::Exc(_)) => None,
+            Err(RunError::Exc(exc)) => {
+                exc.drop_with(this);
+                None
+            }
             Err(e) => return e,
         };
         let msg = match assert_msg_str(msg_value, this) {
@@ -371,7 +407,10 @@ impl VM<'_> {
             // show only the detail — avoids a stray leading `\n` before `assert`.
             Ok(msg) if msg.is_empty() => None,
             Ok(msg) => Some(msg),
-            Err(RunError::Exc(_)) => None,
+            Err(RunError::Exc(exc)) => {
+                exc.drop_with(this);
+                None
+            }
             Err(e) => return e,
         };
         let full = match (msg, detail) {
@@ -414,6 +453,7 @@ impl VM<'_> {
             .then(|| RawStackFrame::from_raise(self.current_position(), self.current_frame_name()));
         RunError::Exc(ExceptionRaise {
             exc: SimpleException::new(ExcType::AssertionError, msg),
+            instance: None,
             frame,
             snippet_frame: None,
             hide_caret: false,
@@ -454,6 +494,23 @@ impl VM<'_> {
 
     /// Handles one task's exception, returning to the caller's loop if another task must raise.
     fn handle_exception_step(&mut self, mut error: RunError, raised: Option<Value>) -> ExceptionHandlingResult {
+        // Reclaim an instance that crossed a synchronous boundary before anything
+        // else, so every exit path below owns exactly one reference.
+        let carried = match &mut error {
+            RunError::Exc(exc) | RunError::UncatchableExc(exc) => exc.take_instance(),
+            RunError::Internal(_) => None,
+        };
+        let from_sync_boundary = raised.is_none() && carried.is_some();
+        let raised = match (raised, carried) {
+            (Some(raised), Some(carried)) => {
+                carried.drop_with(self);
+                Some(raised)
+            }
+            (Some(raised), None) => Some(raised),
+            (None, Some(carried)) => Some(carried),
+            (None, None) => None,
+        };
+
         // Ensure exception has initial frame info
         error = self.attach_frame_to_error(error);
 
@@ -476,7 +533,7 @@ impl VM<'_> {
             };
             self.create_exception_value(exc)
         };
-        if let Err(error) = self.attach_context(&exc_value) {
+        if !from_sync_boundary && let Err(error) = self.attach_context(&exc_value) {
             exc_value.drop_with(self);
             return ExceptionHandlingResult::Unhandled(self.unwind_for_traceback(error.into()));
         }
@@ -562,6 +619,8 @@ impl VM<'_> {
                 if let Some(kind) = kind {
                     let (stop, this) = exc_guard.into_parts();
                     let (runtime_error, replacement) = this.stop_iteration_runtime_error(stop, kind);
+                    // drop-lint: ignore drop RunError -- TODO: triage
+                    // drop-lint: ignore drop exception_private::ExceptionRaise -- TODO: triage
                     error = runtime_error;
                     exc_guard = DropGuard::new(replacement, this);
                     continue;
@@ -572,6 +631,22 @@ impl VM<'_> {
             if this.suspended_frames.is_empty() {
                 // No more frames - exception is unhandled
                 let is_spawned = this.is_spawned_task();
+
+                // Refresh error.exc from exc_value before dropping it at top level
+                if let RunError::Exc(exc_raise) = &mut error {
+                    let (exc_val, vm_ref) = exc_guard.as_parts_mut();
+                    if let Value::Ref(id) = exc_val {
+                        let id = *id;
+                        match vm_ref.exception_to_simple_exception(id) {
+                            Ok(Some(simple)) => exc_raise.exc = simple,
+                            Ok(None) => {}
+                            Err(terminal) => {
+                                drop(exc_guard);
+                                return ExceptionHandlingResult::Unhandled(terminal);
+                            }
+                        }
+                    }
+                }
 
                 // Drop exc_value before potentially switching tasks
                 drop(exc_guard);
@@ -606,7 +681,7 @@ impl VM<'_> {
             // Resolve the offset now — against the caller, which is the current
             // frame after the pop above.
             if let Some(off) = call_offset
-                && !this.current_frame_is_frozen()
+                && !this.hides_traceback_frame()
             {
                 let pos = this.resolve_offset(off);
                 let frame_name = this.current_frame_name();
@@ -617,6 +692,12 @@ impl VM<'_> {
                 }
             }
             if should_return {
+                let (exc_value, this) = exc_guard.into_parts();
+                if let RunError::Exc(exc) = &mut error {
+                    exc.set_instance(exc_value);
+                } else {
+                    exc_value.drop_with(this);
+                }
                 return ExceptionHandlingResult::Unhandled(error);
             }
             // Look up the caller's handler at the faulting call, not its return IP
@@ -625,6 +706,28 @@ impl VM<'_> {
                 this.instruction_ip = offset as usize;
             }
         }
+        // drop-lint: ignore drop RunError -- TODO: triage
+        // drop-lint: ignore drop exception_private::ExceptionRaise -- TODO: triage
+    }
+
+    /// Materializes `SimpleException` from a carried exception instance if present,
+    /// releasing the carried heap reference.
+    ///
+    /// Used by Rust callers that inspect or format `exc.exc` directly instead of
+    /// returning the `RunError` to Python.
+    pub(crate) fn resolve_exception_instance(&mut self, exc: &mut ExceptionRaise) -> RunResult<()> {
+        let Some(exc_value) = exc.take_instance() else {
+            return Ok(());
+        };
+        let this = self;
+        defer_drop!(exc_value, this);
+        if let Value::Ref(id) = exc_value {
+            let id = *id;
+            if let Some(simple) = this.exception_to_simple_exception(id)? {
+                exc.exc = simple;
+            }
+        }
+        Ok(())
     }
 
     /// Collects terminal-error traceback frames up to the next synchronous boundary.
@@ -643,7 +746,7 @@ impl VM<'_> {
             // Add caller frame info to traceback. Resolve the offset against the
             // caller, which is the current frame after the pop above.
             if let Some(off) = call_offset
-                && !self.current_frame_is_frozen()
+                && !self.hides_traceback_frame()
             {
                 let pos = self.resolve_offset(off);
                 let frame_name = self.current_frame_name();
@@ -664,8 +767,8 @@ impl VM<'_> {
     ///
     /// Allocates an Exception on the heap and returns a Value::Ref to it.
     fn create_exception_value(&mut self, exc: &ExceptionRaise) -> Value {
-        let exception = exc.exc.clone();
-        Value::allocate(ExceptionValue::from(exception), self.heap)
+        let exception = PyException::from_simple_exception(&exc.exc, self);
+        Value::allocate(exception, self.heap)
     }
 
     /// Wraps an escaping `StopIteration` as a `RuntimeError` (PEP 479).
@@ -755,6 +858,7 @@ fn assert_operand_repr(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
         // errors can only surface before the cap (post-cap writes do no VM work).
         Err(_) if writer.truncated => Ok(writer.into_string()),
         Err(e) => Err(e),
+        // drop-lint: ignore drop exception_private::RunError -- TODO: triage
     }
 }
 

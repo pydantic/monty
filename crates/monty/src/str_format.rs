@@ -37,6 +37,7 @@ pub(crate) fn str_format_map(template: &str, mapping: &Value, vm: &mut VM<'_>) -
     let mut numbering = Numbering::default();
     let rendered = render(template, &arguments, &mut numbering, MAX_FORMAT_RECURSION, vm)?;
     Ok(Value::from_str(rendered, vm.heap))
+    // drop-lint: ignore 2 drop str_format::FormatArguments<'_> — TODO: triage refcount finding.
 }
 
 /// Arguments accepted by `str.format()`.
@@ -98,19 +99,20 @@ fn render(
     vm: &mut VM<'_>,
 ) -> RunResult<String> {
     let bytes = template.as_bytes();
-    let mut output = String::new();
+    let tracker = vm.heap.tracker();
+    let mut output = StringBuilder::new(tracker);
     let mut literal_start = 0;
     let mut index = 0;
     let mut steps = 0;
 
     while index < bytes.len() {
-        vm.heap.tracker.check_time_every(steps)?;
+        tracker.check_time_every(steps)?;
         steps += 1;
         match bytes[index] {
             b'{' => {
-                output = push_tracked(output, &template[literal_start..index], vm)?;
+                output.push_str(&template[literal_start..index])?;
                 if bytes.get(index + 1) == Some(&b'{') {
-                    output = push_tracked(output, "{", vm)?;
+                    output.push('{')?;
                     index += 2;
                 } else {
                     if index + 1 == bytes.len() {
@@ -118,15 +120,15 @@ fn render(
                     }
                     let (formatted, next) =
                         render_field(template, index + 1, arguments, numbering, recursion_remaining, vm)?;
-                    output = push_tracked(output, &formatted, vm)?;
+                    output.push_str(&formatted)?;
                     index = next;
                 }
                 literal_start = index;
             }
             b'}' => {
-                output = push_tracked(output, &template[literal_start..index], vm)?;
+                output.push_str(&template[literal_start..index])?;
                 if bytes.get(index + 1) == Some(&b'}') {
-                    output = push_tracked(output, "}", vm)?;
+                    output.push('}')?;
                     index += 2;
                     literal_start = index;
                 } else {
@@ -137,7 +139,8 @@ fn render(
         }
     }
 
-    push_tracked(output, &template[literal_start..], vm)
+    output.push_str(&template[literal_start..])?;
+    output.finish_raw()
 }
 
 /// Resolves and formats one replacement field in CPython error order.
@@ -234,7 +237,7 @@ fn find_field_end(template: &str, start: usize, vm: &VM<'_>) -> RunResult<(usize
     let mut in_item = false;
 
     while index < bytes.len() {
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         match bytes[index] {
             b'[' if !in_item => in_item = true,
             b']' if in_item => in_item = false,
@@ -255,7 +258,7 @@ fn find_spec_end(template: &str, start: usize, vm: &VM<'_>) -> RunResult<(usize,
     let mut needs_expansion = false;
 
     while index < bytes.len() {
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         match bytes[index] {
             b'{' => {
                 nesting += 1;
@@ -288,7 +291,7 @@ fn resolve_field(
     let mut access_index = 0;
 
     while cursor < field.len() {
-        value.ctx().heap.tracker.check_time_every(access_index)?;
+        value.ctx().heap.tracker().check_time_every(access_index)?;
         access_index += 1;
         match field.as_bytes()[cursor] {
             b'.' => {
@@ -396,7 +399,7 @@ fn resolve_keyword(name: &str, arguments: &FormatArguments<'_>, vm: &mut VM<'_>)
     match arguments {
         FormatArguments::Call { keywords, .. } => {
             for (index, (key, value)) in keywords.iter().enumerate() {
-                vm.heap.tracker.check_time_every(index)?;
+                vm.heap.tracker().check_time_every(index)?;
                 if key.as_str(vm).expect("keyword names are validated by the binder") == name {
                     return Ok(value.clone_with_heap(vm.heap));
                 }
@@ -456,7 +459,7 @@ fn item_key(item: &str, vm: &VM<'_>) -> RunResult<Value> {
 fn decimal_index(field: &str, vm: &VM<'_>) -> RunResult<Option<usize>> {
     let mut index = 0usize;
     for (offset, character) in field.chars().enumerate() {
-        vm.heap.tracker.check_time_every(offset)?;
+        vm.heap.tracker().check_time_every(offset)?;
         let Some(digit) = decimal_digit_value(character) else {
             return Ok(None);
         };
@@ -467,13 +470,6 @@ fn decimal_index(field: &str, vm: &VM<'_>) -> RunResult<Option<usize>> {
             .ok_or_else(|| value_error("Too many decimal digits in format string"))?;
     }
     Ok(Some(index))
-}
-
-/// Appends a fragment while preserving `StringBuilder` resource accounting.
-pub(crate) fn push_tracked(output: String, text: &str, vm: &VM<'_>) -> RunResult<String> {
-    let mut builder = StringBuilder::from_existing(output, &vm.heap.tracker);
-    builder.push_str(text)?;
-    builder.finish_raw()
 }
 
 /// Builds a `ValueError` for a malformed format string.

@@ -50,6 +50,12 @@ pub enum NameScope {
     /// reuses the `LoadGlobal` machinery.
     #[serde(rename = "N")]
     Name,
+    /// Read the class namespace before falling back to the module globals.
+    #[serde(rename = "M")]
+    ClassGlobal,
+    /// Read the class namespace before falling back to a captured cell.
+    #[serde(rename = "F")]
+    ClassCell,
 }
 
 /// Identifies where an enclosing scope stores a cell captured by a callable.
@@ -362,6 +368,8 @@ pub enum Expr {
     LambdaRaw {
         /// The interned `<lambda>` name ID.
         name_id: StringId,
+        /// What precedes `<lambda>` in the `__qualname__`; `None` when it is just `<lambda>`.
+        qualname_prefix: Option<StringId>,
         /// The parsed lambda signature (parameters and defaults).
         signature: ParsedSignature,
         /// The lambda body expression (not yet prepared).
@@ -395,6 +403,8 @@ pub enum Expr {
     /// A generator expression before its synthetic function scope is prepared.
     GeneratorRaw {
         name_id: StringId,
+        /// What precedes `<genexpr>` in the generator's `__qualname__`.
+        qualname_prefix: Option<StringId>,
         elt: Box<ExprLoc>,
         generators: Vec<Comprehension>,
     },
@@ -680,6 +690,10 @@ impl ExprLoc {
 pub enum Node<F> {
     /// No-op statement. Only present in parsed form, filtered out during prepare.
     Pass,
+    /// Initialize postponed annotations only when the class namespace has no entry.
+    SetupClassAnnotations(StringId),
+    /// Implicit `__module__` initialization does not itself capture an enclosing `__name__`.
+    SetupClassModule(Identifier),
     Expr(ExprLoc),
     /// Deletion targets, evaluated from left to right without unpacking a value.
     Delete(Vec<UnpackTarget>),
@@ -834,17 +848,8 @@ pub enum Node<F> {
     },
     /// Class definition (e.g. `class Foo: ...`).
     ///
-    /// Modelled on CPython's class-body code object: the class body is a
-    /// synthetic zero-argument function ([`body`](Self::ClassDef::body), riding
-    /// the same `F` = Raw→Prepared pipeline as [`Node::FunctionDef`]) that
-    /// executes the class statements top-to-bottom into its own scope, then
-    /// assembles the namespace and returns a `Class`. Methods are ordinary
-    /// `FunctionDef`s in that body (with `self` as the first parameter); class
-    /// variables are `Assign`s. Class decorators and single/multiple inheritance
-    /// are supported (see [`bases`](Self::ClassDef::bases) and
-    /// [`decorators`](Self::ClassDef::decorators)); metaclasses and decorators on
-    /// methods — including `classmethod`/`staticmethod`/`property` — are
-    /// rejected at parse time. See `limitations/classes.md`.
+    /// The enclosing scope prepares the namespace, calls the body with it, then
+    /// passes it to the metaclass and applies the decorators.
     ClassDef {
         /// The class name identifier (resolved to an enclosing-scope slot at prepare time).
         name: Identifier,
@@ -852,14 +857,8 @@ pub enum Node<F> {
         bases: Vec<SequenceItem>,
         /// Keyword arguments passed to the class definition (e.g. `class Sub(Base, extra="val"):`).
         keywords: Vec<Kwarg>,
-        /// The synthetic class-body function: its body is the class statements
-        /// in source order. Prepared and compiled exactly like a function; its
-        /// emitted code ends by building the namespace `Dict` and returning the
-        /// `Class` object.
+        /// The class statements compiled as a function taking the namespace mapping.
         body: F,
-        /// Surviving class-body members in insertion order, filled by prepare.
-        /// The compiler uses their local slots to assemble the namespace dict.
-        members: Vec<Identifier>,
         /// In source order; evaluated in the enclosing scope and applied
         /// bottom-up (`cls = deco(cls)`), like CPython.
         decorators: Vec<ExprLoc>,
@@ -929,6 +928,7 @@ pub enum Node<F> {
     Import {
         /// The modules to import, each with a module name and binding target.
         names: Vec<ImportName>,
+        lazy: bool,
     },
     /// From-import statement (e.g., `from typing import TYPE_CHECKING`).
     ///
@@ -942,6 +942,7 @@ pub enum Node<F> {
         /// The import_name is the name in the module, the binding is the local name
         /// (alias if provided, otherwise the import name) with resolved namespace slot.
         names: Vec<(StringId, Identifier)>,
+        lazy: bool,
         /// Source position for error reporting.
         position: CodeRange,
     },
@@ -1027,6 +1028,10 @@ pub struct PreparedFunctionDef {
     /// Whether this is a synthesized `__annotate__`, named so in tracebacks
     /// whatever a class body binds it as (`__annotate_func__`).
     pub is_annotate: bool,
+    /// What precedes the name in the `__qualname__`; `None` when the qualname is the name.
+    pub qualname_prefix: Option<StringId>,
+    /// The cleaned docstring, `__doc__`.
+    pub doc: Option<StringId>,
 }
 
 /// Type alias for prepared AST nodes (output of prepare phase).
@@ -1070,7 +1075,8 @@ pub enum Operator {
     Or,
 }
 
-/// Defined separately since these operators always return a bool.
+/// Comparison, identity and membership operators. Rich comparisons may return
+/// arbitrary Python values; identity and membership always return a bool.
 ///
 /// The strum `serialize` attribute on each variant is the source-level symbol,
 /// and drives both `Display` and [`as_str`](Self::as_str).

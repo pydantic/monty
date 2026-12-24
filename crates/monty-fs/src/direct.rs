@@ -85,7 +85,7 @@ pub(super) fn execute(request: FsRequest, ctx: &mut MountContext<'_>) -> Result<
             let target = resolve_virtual_path(&path, ctx.mount_virtual)?;
             host_stat(ctx.mount_dir, target.for_dir_op(), &path)
         }
-        FsRequest::Rename { src, dst } => rename(&src, &dst, ctx),
+        FsRequest::Rename { src, dst } => rename(&src, &dst, ctx).map_err(|err| err.for_rename(&src, &dst)),
         FsRequest::Resolve { path } | FsRequest::Absolute { path } => {
             Ok(MontyObject::path(normalize_virtual_path(&path).into_owned()))
         }

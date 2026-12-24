@@ -1,9 +1,12 @@
-use std::thread;
+use std::{collections::BTreeMap, thread};
 
 use insta::assert_snapshot;
-use monty_type_checking::{ImportedModule, SnippetImports, SourceFile, TypeCheckContext, TypeChecker, scan_imports};
+use monty_type_checking::{
+    ImportedModule, SnippetImports, SourceFile, TypeCheckContext, TypeChecker, scan_imports, top_level_names,
+};
 use monty_types::{
-    CHECKER_MODULE_NAMES, ModuleStub, ModuleStubError, SANDBOX_MODULE_NAMES, TypeCheckingConfig, TypeCheckingFormat,
+    CHECKER_MODULE_NAMES, ModuleFile, ModuleStub, ModuleStubError, SANDBOX_MODULE_NAMES, TypeCheckingConfig,
+    TypeCheckingFormat,
 };
 
 /// Type-checks one snippet with a throwaway checker, rendered in `Full`.
@@ -49,10 +52,12 @@ result = add(1, 2)
 fn narrowed_stdlib_stubs_accept_supported_calls() {
     let code = r"
 import asyncio
+import base64
 import csv
 import functools
 import hashlib
 import itertools
+import os
 import random
 import sys
 import time
@@ -60,6 +65,11 @@ import tomllib
 from typing import Any, Literal, assert_type
 
 assert_type(sys.platform, Literal['monty'])
+assert_type(asyncio.__all__, list[str])
+assert_type(base64.__all__, list[str])
+assert_type(os.path.__all__, list[str])
+assert_type(next(os.scandir()).name, str)
+assert_type(next(os.walk('.')), tuple[str, list[str], list[str]])
 assert_type(time.localtime()[0], int)
 assert_type(time.localtime()[10], str | None)
 assert_type(random.choices([1, 2], cum_weights=(float(i) for i in [1, 2])), list[int])
@@ -67,6 +77,20 @@ assert_type(tomllib.load(open('config.toml', 'rb')), dict[str, Any])
 assert_type(csv.reader(['a,b']).dialect.delimiter, str)
 assert_type(hashlib.sha256().copy().digest(), bytes)
 assert_type(hashlib.shake_128().hexdigest(3), str)
+
+class Seconds:
+    def __float__(self) -> float:
+        return 0.0
+
+assert_type(time.ctime(Seconds()), str)
+assert_type(time.gmtime(Seconds()).tm_year, int)
+assert_type(time.localtime(Seconds()).tm_year, int)
+assert_type(time.sleep(Seconds()), None)
+
+def add(acc: int, n: int) -> int:
+    return acc + n
+
+assert_type(functools.reduce(add, [1, 2], initial=0), int)
 
 @functools.cache
 def identity(n: int) -> int:
@@ -76,10 +100,8 @@ assert_type(identity.cache_info().hits, int)
 assert_type(identity(3), int)
 
 for _, group in itertools.groupby([1, 2]):
-    assert isinstance(group, itertools._grouper)
     assert_type(next(group), int)
-assert isinstance(itertools.tee([1, 2])[0], itertools._tee)
-assert isinstance(None, itertools._tee_dataobject) is False
+assert_type(next(itertools.tee([1, 2])[0]), int)
 
 async def main() -> int:
     task = asyncio.create_task(asyncio.sleep(0, int('1')))
@@ -97,6 +119,23 @@ assert_type(asyncio.run(main()), int)
 ";
     let diagnostics = check_concise(code, "supported.py");
     assert_eq!(diagnostics, None);
+}
+
+#[test]
+fn commonprefix_is_deprecated() {
+    let code = r"
+import os
+from pathlib import Path
+from typing import LiteralString, assert_type
+
+assert_type(os.path.commonprefix(['ab', 'ac']), LiteralString)
+assert_type(os.path.commonprefix([Path('ab'), 'ac']), str)
+";
+    let diagnostic = check_concise(code, "deprecated.py").expect("expected deprecation warnings");
+    assert_snapshot!(diagnostic, @"
+    deprecated.py:6:13: warning[deprecated] The overload of `commonprefix` is deprecated: Deprecated since Python 3.15; use os.path.commonpath() for path prefixes.
+    deprecated.py:7:13: warning[deprecated] The overload of `commonprefix` is deprecated: Deprecated since Python 3.15; use os.path.commonpath() for path prefixes.
+    ");
 }
 
 #[test]
@@ -131,8 +170,7 @@ functools._lru_cache_wrapper
 functools._CacheInfo
 hashlib.HASH
 hashlib.HASHXOF
-itertools._tee()
-datetime.date(2026, 1, 1).timetuple()
+itertools._tee
 datetime.datetime(2026, 1, 1).utctimetuple()
 tomllib.load(CustomReader())
 io.IOBase
@@ -146,6 +184,10 @@ async def main() -> None:
     await asyncio.gather(return_exceptions=False)
 
 asyncio.run(main(), debug=True)
+
+frozendict()
+sentinel('missing')
+raise ImportCycleError()
 ";
     assert_snapshot!(check_concise(code, "unsupported.py").expect("expected type errors"), @"
     unsupported.py:11:31: error[missing-module-member] Module `typing_extensions` has no member `type_repr`
@@ -158,19 +200,76 @@ asyncio.run(main(), debug=True)
     unsupported.py:28:1: error[missing-attribute] Module `functools` has no member `_CacheInfo`
     unsupported.py:29:1: error[missing-attribute] Module `hashlib` has no member `HASH`
     unsupported.py:30:1: error[missing-attribute] Module `hashlib` has no member `HASHXOF`
-    unsupported.py:31:1: error[missing-argument] No argument provided for required parameter `_unavailable` of constructor `_tee.__new__`
-    unsupported.py:32:1: error[missing-attribute] Object of type `date` has no attribute `timetuple`
-    unsupported.py:33:1: error[missing-attribute] Object of type `datetime` has no attribute `utctimetuple`
-    unsupported.py:34:14: error[invalid-argument-type] Argument to function `load` is incorrect: Expected `BinaryIO`, found `CustomReader`
-    unsupported.py:35:1: error[missing-attribute] Module `io` has no member `IOBase`
-    unsupported.py:36:1: error[missing-attribute] Module `io` has no member `TextIOBase`
-    unsupported.py:37:1: error[missing-attribute] Module `io` has no member `FileIO`
-    unsupported.py:38:1: error[missing-attribute] Module `io` has no member `IncrementalNewlineDecoder`
-    unsupported.py:39:1: error[missing-attribute] Module `io` has no member `Reader`
-    unsupported.py:42:26: error[invalid-argument-type] Argument to function `gather` is incorrect: Expected `_Future[Unknown] | Coroutine[Any, Any, Unknown]`, found `CustomAwaitable`
-    unsupported.py:43:26: error[unknown-argument] Argument `return_exceptions` does not match any known parameter of function `gather`
-    unsupported.py:45:21: error[unknown-argument] Argument `debug` does not match any known parameter of function `run`
+    unsupported.py:31:1: error[missing-attribute] Module `itertools` has no member `_tee`
+    unsupported.py:32:1: error[missing-attribute] Object of type `datetime[None]` has no attribute `utctimetuple`
+    unsupported.py:33:14: error[invalid-argument-type] Argument to function `load` is incorrect: Expected `BinaryIO`, found `CustomReader`
+    unsupported.py:34:1: error[missing-attribute] Module `io` has no member `IOBase`
+    unsupported.py:35:1: error[missing-attribute] Module `io` has no member `TextIOBase`
+    unsupported.py:36:1: error[missing-attribute] Module `io` has no member `FileIO`
+    unsupported.py:37:1: error[missing-attribute] Module `io` has no member `IncrementalNewlineDecoder`
+    unsupported.py:38:1: error[missing-attribute] Module `io` has no member `Reader`
+    unsupported.py:41:26: error[invalid-argument-type] Argument to function `gather` is incorrect: Expected `_Future[Unknown] | Coroutine[Any, Any, Unknown]`, found `CustomAwaitable`
+    unsupported.py:42:26: error[unknown-argument] Argument `return_exceptions` does not match any known parameter of function `gather`
+    unsupported.py:44:21: error[unknown-argument] Argument `debug` does not match any known parameter of function `run`
+    unsupported.py:46:1: error[unresolved-reference] Name `frozendict` used when not defined
+    unsupported.py:47:1: error[unresolved-reference] Name `sentinel` used when not defined
+    unsupported.py:48:7: error[unresolved-reference] Name `ImportCycleError` used when not defined
     ");
+}
+
+#[test]
+fn bytearray_construction_and_buffers() {
+    let code = r"
+from typing import assert_type
+from pathlib import Path
+import base64
+import binascii
+import hashlib
+import random
+import re
+
+data = bytearray()
+data = bytearray(b'abc')
+data = bytearray([97, 98])
+data = bytearray('abc', 'utf-8')
+data = bytearray(source=b'abc')
+assert_type(data < bytearray(), bool)
+assert_type(data.center(4, bytearray(b' ')), bytearray)
+assert_type(b'cat'.center(4, bytearray(b'c')), bytes)
+binary = re.search(b'a', data)
+assert binary is not None
+assert_type(binary.string, bytes | bytearray)
+assert_type(binary.group(), bytes)
+text = re.search('a', 'abc')
+assert text is not None
+assert_type(text.string, str)
+assert_type(base64.b64encode(data), bytes)
+assert_type(base64.b64encode(data, altchars=bytearray(b'-_')), bytes)
+assert_type(base64.b64decode(data), bytes)
+assert_type(binascii.hexlify(data), bytes)
+digest = hashlib.sha256(data)
+digest.update(data)
+random.Random(data).seed(data)
+random.seed(data)
+random.Random(1).shuffle(data)
+random.shuffle(data)
+data[0] = 120
+data[1:] = b'yz'
+data += b'!'
+assert_type(data.copy(), bytearray)
+assert_type(data.split(b','), list[bytearray])
+assert_type(data.replace(b'a', b'b', count=1), bytearray)
+assert_type(b'abc'.partition(data)[1], bytes | bytearray)
+assert_type(b'abc'.rpartition(b'a')[1], bytes)
+data.translate(bytearray.maketrans(b'a', b'z'))
+assert_type(b','.join([data]), bytes)
+assert_type(Path('/data').write_bytes(data), int)
+with open('/data', 'wb') as f:
+    assert_type(f.write(data), int)
+";
+    assert_eq!(check(code, "bytearray.py"), None);
+    let diagnostics = check("float.fromhex(bytearray(b'1a'))", "bytearray.py").expect("float.fromhex takes str");
+    assert!(diagnostics.contains("invalid-argument-type"), "{diagnostics}");
 }
 
 #[test]
@@ -292,8 +391,10 @@ fn every_format_renders() {
 
     assert_snapshot!(rendered(TypeCheckingFormat::Concise), @r#"main.py:1:10: error[invalid-assignment] Object of type `Literal["nope"]` is not assignable to `int`"#);
     assert_snapshot!(rendered(TypeCheckingFormat::Pylint), @r#"main.py:1: [invalid-assignment] Object of type `Literal["nope"]` is not assignable to `int`"#);
-    assert_snapshot!(rendered(TypeCheckingFormat::Azure), @r#"##vso[task.logissue type=error;sourcepath=/main.py;linenumber=1;columnnumber=10;code=invalid-assignment;]Object of type `Literal["nope"]` is not assignable to `int`"#);
-    assert_snapshot!(rendered(TypeCheckingFormat::Github), @r#"::error title=monty (invalid-assignment),file=/main.py,line=1,col=10,endLine=1,endColumn=16::main.py:1:10: invalid-assignment: Object of type `Literal["nope"]` is not assignable to `int`%0A  main.py:1:4: Declared type"#);
+    // Ruff renders absolute filenames with the host's path separator in CI annotations.
+    let annotation = |format| rendered(format).replace(r"\main.py", "/main.py");
+    assert_snapshot!(annotation(TypeCheckingFormat::Azure), @r#"##vso[task.logissue type=error;sourcepath=/main.py;linenumber=1;columnnumber=10;code=invalid-assignment;]Object of type `Literal["nope"]` is not assignable to `int`"#);
+    assert_snapshot!(annotation(TypeCheckingFormat::Github), @r#"::error title=monty (invalid-assignment),file=/main.py,line=1,col=10,endLine=1,endColumn=16::main.py:1:10: invalid-assignment: Object of type `Literal["nope"]` is not assignable to `int`%0A  main.py:1:4: Declared type"#);
     assert!(rendered(TypeCheckingFormat::Json).starts_with('['));
     assert!(rendered(TypeCheckingFormat::JsonLines).starts_with('{'));
     assert!(rendered(TypeCheckingFormat::Rdjson).starts_with('{'));
@@ -469,11 +570,14 @@ bad = change.field_diffs
     assert_snapshot!(diagnostics, @"main.py:3:7: error[missing-attribute] Object of type `Change` has no attribute `field_diffs`");
 }
 
-/// The narrowed `collections` stub must expose exactly what Monty implements at
-/// runtime — importing the four implemented names type-checks clean.
 #[test]
 fn collections_implemented_names_type_check() {
-    let code = "from collections import deque, Counter, defaultdict, namedtuple\n";
+    let code = r"
+from collections import deque, Counter, defaultdict, namedtuple
+from typing import Never, assert_type
+
+assert_type(Counter.fromkeys(['a']), Never)
+";
     let result = check(code, "main.py");
     assert!(result.is_none(), "expected no type errors, got: {result:?}");
 }
@@ -539,6 +643,27 @@ fn script_colliding_with_stubs_is_rejected() {
             format!("script `{script_name}` collides with the type stubs file `type_stubs.pyi`"),
         );
     }
+}
+
+#[test]
+fn previously_discovered_source_does_not_make_a_missing_package_resolve() {
+    let mut checker = TypeChecker::default();
+    let code = SourceFile::new("import pkg", "main.py");
+    let packages = BTreeMap::from([(
+        "pkg".to_owned(),
+        ModuleFile {
+            path: "/mnt/pkg/__init__.py".to_owned(),
+            source: String::new(),
+        },
+    )]);
+    assert!(
+        checker
+            .run_with_imports(&code, &TypeCheckContext::default(), &packages, concise())
+            .unwrap()
+            .is_none()
+    );
+    let diagnostics = checker.run(&code, None, concise()).unwrap().unwrap().to_string();
+    assert_snapshot!(diagnostics, @"main.py:1:8: error[import-not-found] Cannot resolve imported module `pkg`");
 }
 
 // Host module stubs and the import prelude
@@ -627,6 +752,58 @@ fn an_unresolved_import_in_the_prelude_is_not_reported_again() {
     // The snippet's own unresolved imports must still be reported.
     let wrong = render_with(&mut checker, "x = 1\nimport requests\n", &context);
     assert_snapshot!(wrong.unwrap(), @"main.py:2:8: error[import-not-found] Cannot resolve imported module `requests`");
+}
+
+/// The injected lines must not push a snippet's leading `__future__` imports off the top of the file.
+#[test]
+fn leading_future_imports_stay_first_behind_the_prelude() {
+    let context = TypeCheckContext {
+        stubs: None,
+        module_stubs: &[],
+        prelude: "import math\n",
+    };
+    let mut checker = TypeChecker::default();
+    let future = "from __future__ import annotations  # ty: ignore[import-not-found]\n";
+    let ok = render_with(
+        &mut checker,
+        &format!("\"\"\"doc\"\"\"\n{future}math.sqrt(4)\n"),
+        &context,
+    );
+    assert!(ok.is_none(), "a leading directive is still first: {ok:#?}");
+    // Diagnostics keep the snippet's own positions.
+    let wrong = render_with(&mut checker, &format!("{future}math.sqrt('4')\n"), &context);
+    assert_snapshot!(wrong.unwrap(), @r#"main.py:2:11: error[invalid-argument-type] Argument to function `sqrt` is incorrect: Expected `SupportsFloat | SupportsIndex`, found `Literal["4"]`"#);
+    // A directive after other code is still an error, as it is at runtime.
+    let late = render_with(&mut checker, &format!("x = 1\n{future}"), &context);
+    assert_snapshot!(late.unwrap(), @"main.py:2:1: error[invalid-syntax] __future__ imports must be at the top of the file");
+    // A relative `.__future__` is an ordinary import, so a directive after it is late.
+    let relative = render_with(
+        &mut checker,
+        &format!("from .__future__ import annotations  # ty: ignore[import-not-found]\n{future}"),
+        &context,
+    );
+    assert_snapshot!(relative.unwrap(), @"main.py:2:1: error[invalid-syntax] __future__ imports must be at the top of the file");
+}
+
+#[test]
+fn top_level_names_lists_what_stubs_bind() {
+    let source = "\
+import os.path, json as j
+from tools import add, sub as minus
+def time() -> int: ...
+class Clock: ...
+limit: int
+zone = 'UTC'
+type Pair = tuple[int, int]
+if limit:
+    hidden = 1
+";
+    let names: Vec<String> = top_level_names(source).into_iter().collect();
+    assert_eq!(
+        names,
+        ["Clock", "Pair", "add", "j", "limit", "minus", "os", "time", "zone"]
+    );
+    assert!(top_level_names("def (").is_empty());
 }
 
 /// Module-level branches may bind globals; function and class imports only bind locally.
@@ -786,4 +963,41 @@ assert_type(errorcode[EACCES], str)
 assert_type(errorcode.get(EACCES), str | None)
 ";
     assert_eq!(check_concise(code, "main.py"), None);
+}
+
+/// The bundled `pydantic` stub covers `TypeAdapter` and `ValidationError`, so
+/// code using them type-checks, and a misuse is reported.
+#[test]
+fn pydantic_stub() {
+    let code = "\
+from pydantic import PydanticSchemaGenerationError, PydanticUserError, TypeAdapter, ValidationError
+
+adapter = TypeAdapter(list[int])
+PydanticUserError('message', code=None)
+PydanticSchemaGenerationError('message')
+try:
+    values = adapter.validate_python(['1', 2], experimental_allow_partial=False)
+    adapter.validate_json('[1, 2]', experimental_allow_partial='off')
+except ValidationError as exc:
+    count = exc.error_count()
+    details = exc.errors(include_url=False)
+    text = exc.json(indent=2)
+    print(exc.title)
+    ";
+    assert!(check(code, "main.py").is_none());
+
+    let code = "\
+from pydantic import PydanticSchemaGenerationError, PydanticUserError, TypeAdapter
+
+adapter = TypeAdapter(int)
+adapter.validate(1)
+PydanticUserError('message')
+PydanticSchemaGenerationError()
+    ";
+    let error_diagnostics = check_concise(code, "main.py").expect("expected type errors");
+    assert_snapshot!(error_diagnostics, @"
+    main.py:4:1: error[missing-attribute] Object of type `TypeAdapter[int]` has no attribute `validate`
+    main.py:5:1: error[missing-argument] No argument provided for required parameter `code` of `PydanticUserError.__init__`
+    main.py:6:1: error[missing-argument] No argument provided for required parameter `message` of `PydanticSchemaGenerationError.__init__`
+    ");
 }

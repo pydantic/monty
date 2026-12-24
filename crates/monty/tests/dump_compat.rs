@@ -30,6 +30,9 @@ import itertools
 import pathlib
 import random
 import re
+import sys
+lazy import unresolved_dump.child
+lazy from math import isqrt as restored_isqrt
 
 big = 2**100
 neg = -7
@@ -188,10 +191,14 @@ class Pending:
 
 /// The host call the fixture is suspended on, from inside an `exec()` frame with a
 /// globals dict, a `finally` block, an `except` handler and an `__init__`.
-const FIXTURE_CALL: &str = "Pending(xs, d, b).result + 1";
+// Suspend with the prepared list.append handler on the stack.
+const FIXTURE_CALL: &str = "results = []\nresults.append(Pending(xs, d, b).result)\nresults[0] + 1";
 
 /// Fed after restoring and resuming the fixture: every value must have survived.
 const FIXTURE_CHECK: &str = r"
+assert type(Counter) is Counter.__class__ is type
+class RestoredSubclass(Counter): pass
+assert type(RestoredSubclass) is type and isinstance(RestoredSubclass(1), Counter)
 assert big == 2**100 and neg == -7 and f == 3.5 and s == 'héllo'
 assert b == b'\x00\x01bytes'
 assert xs == [1, 2.5, 'three', None, True] and t == (1, 'two')
@@ -230,6 +237,9 @@ assert gen_started.send('x') == (1, 'x') and next(gen_fresh) == 5
 assert next(gen_outer) == (7, None) and next(gen_outer) == 'gen-done' and stop_exc.value == [1]
 assert functools.reduce(lambda a, b: a + b, [1, 2, 3]) == 6
 assert add5(2) == 7
+assert restored_isqrt(81) == 9
+assert 'unresolved_dump.child' in sys.lazy_modules
+assert 'unresolved_dump' not in sys.modules
 (result, c.value)
 ";
 
@@ -352,6 +362,38 @@ fn check_fixture(bytes: &[u8]) {
     );
 }
 
+/// v1.8.0-beta.2 compiled `legacy` with the three original attribute call opcodes.
+/// Its bytecode looks up the method after `arg()` replaces it, unlike newly compiled calls.
+#[test]
+fn legacy_attribute_calls_keep_their_evaluation_order() {
+    let loaded = Dump::load(include_bytes!("fixtures/calls_v18.bin")).unwrap();
+    let Session::Idle(mut repl) = loaded.state else {
+        panic!("expected idle session");
+    };
+    repl.feed_run(
+        r"
+class C:
+    pass
+
+obj = C()
+def replace():
+    obj.method = lambda x, n=obj.method(0) + 1: n
+    return 0
+
+def current(obj, arg):
+    return obj.method(arg()), obj.method(x=arg()), obj.method(**{'x': arg()})
+
+obj.method = lambda x: 0
+assert legacy(obj, replace) == (1, 2, 3)
+obj.method = lambda x: 0
+assert current(obj, replace) == (0, 1, 2)
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+}
+
 /// Older fixtures, including the independent upstream v16, retain usable namedtuple names.
 #[test]
 fn upstream_fixtures_load_after_name_ownership_bump() {
@@ -377,6 +419,36 @@ fn upstream_fixtures_load_after_name_ownership_bump() {
         )
         .unwrap();
     }
+}
+
+/// Legacy exceptions loaded from `dump_v18.bin` retain their args and `StopIteration.value`,
+/// including after setting custom attributes on the restored exception.
+#[test]
+fn legacy_exceptions_upgrade_on_load() {
+    let bytes = fs::read(fixture_path_for(18)).expect("dump_v18.bin fixture exists");
+    let loaded = Dump::load(&bytes).expect("dump_v18.bin loads");
+    let Session::Suspended(progress) = loaded.state else {
+        panic!("fixture was dumped suspended on a host call");
+    };
+    let call = progress.into_function_call().expect("suspended on host_call");
+    let progress = call.resume(MontyObject::int(41), PrintWriter::Disabled).unwrap();
+    let (mut repl, _) = progress.into_complete().expect("host_call resumed to completion");
+    repl.feed_run(
+        "
+assert isinstance(err, ValueError)
+assert err.args == ('boom',)
+assert str(err) == 'boom'
+assert isinstance(stop_exc, StopIteration)
+assert stop_exc.value == [1]
+assert stop_exc.args == ([1],)
+stop_exc.foo = 1
+assert stop_exc.foo == 1
+assert stop_exc.value == [1]
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
 }
 
 /// The state in `names_v15.bin`, written by upstream commit 7b9c5061 (version 15).
@@ -623,7 +695,9 @@ try:
     A.__delattr__(a, 'x')
     assert False, 'expected FrozenInstanceError'
 except dataclasses.FrozenInstanceError as e:
-    assert str(e) == "cannot delete field 'x'""#,
+    assert str(e) == "cannot delete field 'x'"
+attach()
+assert type(A.__delattr__) is type and A.__delattr__(3).y == 3"#,
         vec![],
         PrintWriter::Stdout,
     )
@@ -808,6 +882,36 @@ fn types_fixture_loads_and_resumes() {
     assert_eq!(checked, MontyObject::string("done"));
 }
 
+/// A partially consumed sequence iterator keeps its index and identity as a dict key.
+#[test]
+fn sequence_iterator_round_trip() {
+    let mut repl = MontyRepl::new("sequence.py", ResourceTracker::default(), CompileOptions::default());
+    let setup = r"
+class Sequence:
+    def __getitem__(self, index):
+        return (10, 20)[index]
+
+
+seq_it = iter(Sequence())
+seq_keys = {seq_it: type(seq_it)}
+next(seq_it)
+spent = iter(Sequence())
+list(spent)
+";
+    repl.feed_run(setup, vec![], PrintWriter::Disabled).unwrap();
+    let bytes = dump("sequence.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    let checks = r"
+assert seq_keys[seq_it] is type(seq_it)
+assert type(seq_it) is not iter
+assert list(seq_it) == [20]
+assert next(spent, None) is None
+";
+    restored.feed_run(checks, vec![], PrintWriter::Disabled).unwrap();
+}
+
 /// Dict and set entries persist their hash, so the hash of every kind of key
 /// without a heap identity is part of the dump contract: a change here needs a
 /// `DUMP_VERSION` bump.
@@ -911,6 +1015,47 @@ True",
     assert_eq!(checked, MontyObject::bool(true));
 }
 
+#[test]
+fn bytes_regexes_survive_a_reload() {
+    let mut repl = MontyRepl::new("regex.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r"
+import re
+pattern = re.compile(b'(?P<high>\xff)(!)?')
+subject = bytes([97, 255])
+match = pattern.search(subject)
+valid_utf8 = re.compile(b'(ab)').match(b'ab')
+lookahead = re.search(r'(?=(?P<suffix>é))', 'aé')
+",
+        vec![],
+        PrintWriter::Stdout,
+    )
+    .unwrap();
+    let bytes = dump("regex.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    restored
+        .feed_run(
+            r"
+assert pattern.pattern == b'(?P<high>\xff)(!)?'
+assert pattern.fullmatch(b'\xff!').groups() == (b'\xff', b'!')
+assert match.string is subject
+assert match.group() == b'\xff'
+assert match.groupdict() == {'high': b'\xff'}
+assert match.span() == (1, 2)
+assert valid_utf8.groups() == (b'ab',)
+assert lookahead.group() == ''
+assert lookahead.group('suffix') == 'é'
+assert lookahead.span() == (1, 1)
+assert lookahead.span(1) == (1, 2)
+",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+}
+
 /// The fixture for the current `DUMP_VERSION`; the name carries the version so
 /// a bump creates a new fixture while older supported fixtures remain for compatibility tests.
 fn fixture_path() -> PathBuf {
@@ -999,6 +1144,62 @@ fn layout_edits_load_older_encodings() {
         let bytes = minicbor_serde::to_vec(&old).unwrap();
         assert_eq!(minicbor_serde::from_slice::<RecordV2>(&bytes).unwrap(), expected);
     }
+}
+
+/// Native and vendored modules keep their session identity through a dump.
+#[test]
+fn cached_modules_survive_a_dump() {
+    let mut repl = MontyRepl::new("imports.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r"import posixpath
+import os
+import sys
+import fnmatch
+sys.argv.append('--flag')
+assert fnmatch.fnmatch(b'a.py', b'*.py')",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    let bytes = dump("imports.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    restored
+        .feed_run(
+            r"import posixpath as path_again
+import os.path as dotted
+import sys as sys_again
+import fnmatch as fnmatch_again
+assert path_again is posixpath
+assert dotted is os.path is posixpath
+assert sys_again is sys
+assert sys_again.argv == ['imports.py', '--flag']
+assert fnmatch_again is fnmatch
+assert fnmatch_again.fnmatch(b'a.py', b'*.py')",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
+
+/// `fnmatch_v17.bin` was written by v1.7.0 with a saved native callable and its `id()`.
+#[test]
+fn legacy_native_fnmatch_alias_survives_vendoring() {
+    let bytes = include_bytes!("fixtures/fnmatch_v17.bin");
+    let Session::Idle(mut repl) = Dump::load(bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    repl.feed_run(
+        r"import fnmatch
+assert id(old_match) == old_id
+assert old_match(b'a.py', b'*.py')
+assert fnmatch.fnmatch is not old_match
+assert fnmatch.filterfalse(['a.py', 'b.txt'], '*.py') == ['b.txt']",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
 }
 
 /// Legacy wall-clock snapshots retain consumed time across a resume.
@@ -1196,4 +1397,27 @@ fn legacy_classes_default_to_descriptor_lookup() {
         vec![],
         PrintWriter::Disabled,
     ).unwrap();
+}
+
+#[test]
+fn unicode_string_access_caches_rebuild_after_dump() {
+    let mut repl = MontyRepl::new("strings.py", ResourceTracker::default(), CompileOptions::default());
+    let setup = "text = 'aé中🐍' * 4096\nfor i in range(1000):\n    assert text[(i * 7919) % len(text)] == 'aé中🐍'[(i * 7919) % 4]\n";
+    repl.feed_run(setup, vec![], PrintWriter::Stdout).unwrap();
+    let bytes = dump("strings.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected idle session");
+    };
+    restored.feed_run("for i in range(1000):\n    assert text[(i * 7919) % len(text)] == 'aé中🐍'[(i * 7919) % 4]\nassert len(text) == 16384\nassert text[-2] == '中'\nassert text.find('中🐍', 100) == 102\nassert text.rfind('中🐍') == 16382\n", vec![], PrintWriter::Stdout).unwrap();
+    let after = dump("strings.py", None, &[], SessionRef::Idle(&restored)).unwrap();
+    let Session::Idle(mut restored_again) = Dump::load(&after).unwrap().state else {
+        panic!("expected idle session after rebuilding the cursor");
+    };
+    restored_again
+        .feed_run(
+            "assert text[8190:8194] == '中🐍aé'\nassert text.find('中🐍', 8190) == 8190\n",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
 }

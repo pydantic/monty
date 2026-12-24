@@ -622,7 +622,7 @@ try:
             pass
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == 'called match pattern must be a class'
+    assert str(exc) == 'class pattern must refer to a class'
 
 
 # a repeated attribute is only reported once extraction reaches it

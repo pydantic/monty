@@ -12,7 +12,7 @@ use strum::{Display, EnumString, FromRepr, IntoStaticStr, VariantNames};
 /// Uses strum derives for automatic `Display`, `FromStr`, and `IntoStaticStr` implementations.
 /// All variants serialize to lowercase (e.g., `Print` -> "print").
 /// Explicit discriminants are bytecode operands and identity codes; never change or reuse them.
-#[monty_macros::explicit_discriminants(checksum = 0xc4fa_c02a_9ccf_14c6)]
+#[monty_macros::explicit_discriminants(checksum = 0x937a_5555_644e_80d5)]
 #[derive(
     Debug,
     Clone,
@@ -145,6 +145,14 @@ pub enum BuiltinsFunctions {
     Ascii = 43,
     /// `callable(obj, /)`, checks whether an object appears callable.
     Callable = 44,
+    /// `BaseException.__new__(cls, /, *args, **kwargs)`, reached through `BaseException` or `super()`.
+    #[strum(serialize = "BaseException.__new__")]
+    #[serde(rename = "BaseException.__new__")]
+    BaseExceptionNew = 45,
+    /// `BaseException.__init__(self, /, *args, **kwargs)`, reached through `BaseException` or `super()`.
+    #[strum(serialize = "BaseException.__init__")]
+    #[serde(rename = "BaseException.__init__")]
+    BaseExceptionInit = 46,
     /// `globals()`, returns a dictionary representing the current global symbol table.
-    Globals = 45,
+    Globals = 47,
 }

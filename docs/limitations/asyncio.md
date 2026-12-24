@@ -76,9 +76,12 @@ task returns its cached result (or re-raises its cached exception).
 `cancelled()` exist. `cancelled()` is always `False`: Monty never cancels a
 task. `cancel()` on a pending task raises `NotImplementedError` instead of
 stopping it.
-Each `exception()` call builds a new exception object, so
+Each `exception()` call builds a new exception object from the task's stored
+built-in type, string message, and basic fields, so
 `task.exception() is task.exception()` is `False`, and neither is the object an
-`await task` raises.
+`await task` raises. Custom instance attributes, non-string `args`, and
+exception chains (`__cause__` / `__context__`) on the original exception are not
+preserved.
 
 `context=` and `eager_start=` are rejected as unexpected keyword arguments;
 `create_task` accepts only `name`.
@@ -305,6 +308,6 @@ CPython nests gathers as deeply as memory allows, and the depth costs nothing be
 Monty holds a walk frame per level while it commits the nest, so awaiting a deep nest costs memory on top of what the
 nest already occupies.
 A session with `max_memory` set can therefore build a nest it cannot await: the `await` ends the run with
-`MemoryError: memory limit exceeded`, which sandboxed code cannot catch (see [resource_limits.md](resource_limits.md)).
+`MemoryError: memory limit exceeded`, which sandboxed code cannot catch (see [memory limits](../resource-limits.md#memory)).
 The nesting is not charged against the recursion limit in either interpreter, and a session with no memory limit has
 no bound to hit.

@@ -46,7 +46,9 @@ type.mro: 2098474
 delattr: 2098506
 ascii: 2098538
 callable: 2098570
-globals: 2098602
+BaseException.__new__: 2098602
+BaseException.__init__: 2098634
+globals: 2098666
 Exception: 2105354
 BaseException: 2105386
 SystemExit: 2105418
@@ -80,6 +82,7 @@ PermissionError: 2106282
 io.UnsupportedOperation: 2106314
 TimeoutError: 2106346
 BlockingIOError: 2107178
+BufferError: 2107338
 AssertionError: 2106378
 MemoryError: 2106410
 StopIteration: 2106442
@@ -105,6 +108,10 @@ decimal.Overflow: 2107050
 decimal.Underflow: 2107082
 decimal.FloatOperation: 2107114
 asyncio.exceptions.InvalidStateError: 2107146
+pydantic_core._pydantic_core.ValidationError: 2107210
+pydantic_core._pydantic_core.PydanticSerializationError: 2107242
+pydantic.errors.PydanticUserError: 2107274
+pydantic.errors.PydanticSchemaGenerationError: 2107306
 bool: 2113674
 int: 2113706
 float: 2113738
@@ -190,7 +197,6 @@ csv.reader: 2252811
 tomllib.loads: 2261003
 decimal.getcontext: 2269195
 decimal.localcontext: 2269259
-fnmatch.fnmatch: 2277387
 typing.get_type_hints: 2285579
 annotationlib.get_annotations: 2293771
 statistics.mean: 2301963

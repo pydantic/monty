@@ -1,0 +1,18 @@
+---
+source: crates/monty-refcount-lint/tests/suite/findings.rs
+expression: "Fixture::new(program).findings(policy)"
+---
+lib.rs:8:5 <impl>::drop_with: drop (Ticket)
+lib.rs:56:9 <impl>::next: Option::filter (Ticket)
+lib.rs:65:9 <impl>::next: drop (std::vec::IntoIter<Ticket>)
+lib.rs:82:1 replace_before_testing: drop (Mapped)
+lib.rs:105:5 drain_holds_ticket: drop (HoldsTicket)
+lib.rs:110:5 drain_filters: drop (Filters)
+lib.rs:115:5 drain_refills: drop (Refills)
+lib.rs:121:1 stop_early: drop (Mapped)
+lib.rs:136:1 abandon_taken: drop (std::option::Option<Ticket>)
+lib.rs:158:1 take_nonempty_default: drop (NonEmptyDefault)
+lib.rs:195:9 keep_the_other_field: drop (std::option::Option<Ticket>)
+lib.rs:201:9 keep_the_other_field: drop (std::option::Option<Ticket>)
+lib.rs:210:1 transfer_into_sibling: drop (Pair)
+lib.rs:225:1 replace_both: drop (Pair)

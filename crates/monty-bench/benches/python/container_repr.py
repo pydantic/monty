@@ -1,3 +1,7 @@
+# /// monty
+# [bench]
+# limits = true
+# ///
 # Container repr over 1,000-element containers, half of them tracked strings. Guards the
 # mutation-safe repr paths: checked iteration for list/tuple/dict, snapshots for
 # deque/set/Counter, and the amortized time polls.
