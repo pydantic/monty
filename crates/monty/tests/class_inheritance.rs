@@ -2365,3 +2365,115 @@ except MyDumpErr as e:
         .unwrap();
     assert_eq!(res, MontyObject::string("MyDumpErr('saved')".to_owned()));
 }
+
+#[test]
+fn bool_base_is_rejected_as_not_acceptable_base_type() {
+    run_err(
+        "type('Child', (bool,), {})",
+        "type 'bool' is not an acceptable base type",
+    );
+}
+
+#[test]
+#[cfg(feature = "test-hooks")]
+fn custom_exception_argument_cycle_is_collected() {
+    run(r"
+import gc
+
+class Problem(Exception):
+    pass
+
+def build_cycle():
+    args = []
+    error = Problem(args)
+    args.append(error)
+
+gc.collect()
+build_cycle()
+assert gc.collect() == 2
+");
+}
+
+#[test]
+fn uncaught_custom_exception_formatting_respects_memory_limit() {
+    let code = "class Problem(Exception):\n    def __str__(self): return 'x' * 1_000_000\nraise Problem";
+    let mut runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(500_000));
+    let err = runner.run(vec![], tracker, PrintWriter::Disabled).unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
+
+#[test]
+fn refused_custom_exception_reinitialization_keeps_original_args() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "class Problem(Exception): pass\noriginal = []\nexc = Problem(original)\ninit = BaseException.__init__",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    repl.tracker_mut()
+        .tighten_limits(&ResourceLimits::default().max_memory(0));
+    let err = repl
+        .feed_run("init(exc, original, original, original)", vec![], PrintWriter::Disabled)
+        .unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+    repl.feed_run(
+        "assert len(exc.args) == 1 and exc.args[0] is original",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+}
+
+#[test]
+fn custom_exception_in_failed_async_task_survives_dump_restore() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r"
+import asyncio
+
+class AsyncErr(ValueError):
+    pass
+
+async def fail():
+    e = AsyncErr('async-saved')
+    e.tag = 99
+    raise e
+
+async def spawn():
+    t = asyncio.create_task(fail())
+    try:
+        await t
+    except AsyncErr:
+        pass
+    return t
+
+saved_task = asyncio.run(spawn())
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session");
+    };
+    let res = restored
+        .feed_run(
+            r"
+exc = saved_task.exception()
+assert isinstance(exc, AsyncErr) and isinstance(exc, ValueError)
+assert exc.args == ('async-saved',) and exc.tag == 99
+try:
+    saved_task.result()
+except AsyncErr as reraise:
+    assert reraise is exc
+repr(exc)
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    assert_eq!(res, MontyObject::string("AsyncErr('async-saved')".to_owned()));
+}

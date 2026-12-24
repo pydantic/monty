@@ -73,9 +73,6 @@ Divergences from CPython for custom exception subclasses:
     instances.
 - **Unhandled `KeyError` quoting**: Unhandled `KeyError` (and custom subclasses) tracebacks omit string quotes around
     the message (`KeyError: missing` instead of `KeyError: 'missing'`).
-- **`asyncio.create_task` exception flattening**: When a spawned `asyncio` task fails with an unhandled custom
-    exception, awaiting the task re-raises the nearest built-in exception type without the custom class or custom
-    attributes.
 - **Bare `raise CustomError` is synchronous**: Instantiating a bare exception class inside `raise CustomError` cannot
     suspend on external/OS calls (unlike `raise CustomError()`), raising `NotImplementedError` instead.
 

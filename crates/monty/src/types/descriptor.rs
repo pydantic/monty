@@ -231,7 +231,7 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
             None if name == "__class__" => AttributeResolution::Class(class_id),
             None if name == "__module__" => AttributeResolution::DefaultModule,
             None if matches!(vm.heap.get(id), HeapData::Exception(_)) && name == "__init__" => {
-                AttributeResolution::ObjectMethod(BuiltinsFunctions::BaseExceptionInit, Some(id))
+                AttributeResolution::Missing
             }
             None if matches!(vm.heap.get(id), HeapData::Exception(_)) && name == "__new__" => {
                 AttributeResolution::ObjectMethod(BuiltinsFunctions::BaseExceptionNew, None)

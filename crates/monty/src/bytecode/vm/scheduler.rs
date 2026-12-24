@@ -14,7 +14,7 @@ use smallvec::{SmallVec, smallvec};
 use super::{FrameNamespace, GeneratorRole, exceptions::CaughtException};
 use crate::{
     asyncio::{Awaiter, CallId, TaskId},
-    exception_private::RunResult,
+    exception_private::{RunError, RunResult},
     heap::{ContainsHeap, DropWithContext, Heap, HeapId, HeapReadOutput, HeapReader},
     intern::{FunctionId, StringId},
     value::Value,
@@ -62,6 +62,9 @@ pub(crate) struct Task {
     /// `asyncio.create_task`, owned by the scheduler until it completes, fails or is cancelled.
     #[serde(default)]
     pub python_handle: Option<HeapId>,
+    /// Keeps a live custom exception alive from wakeup until this task resumes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) resume_exception: Option<Value>,
     /// Current execution state.
     state: TaskState,
 }
@@ -74,6 +77,7 @@ impl<C: ContainsHeap> DropWithContext<C> for Task {
             frame.namespace.drop_with(heap);
             frame.generator.drop_with(heap);
         }
+        self.resume_exception.drop_with(heap);
         self.state.drop_with(heap);
         if let Some(coro_id) = self.coroutine_id.take() {
             heap.dec_ref(coro_id);
@@ -133,6 +137,7 @@ impl Task {
             coroutine_id,
             awaiter,
             python_handle: None,
+            resume_exception: None,
             state: TaskState::Ready(Ok(())),
         }
     }
@@ -380,9 +385,12 @@ impl Scheduler {
     }
 
     /// Wakes a blocked task with a value already on its stack, or an exception to raise.
-    pub fn make_ready(&mut self, task_id: TaskId, result: RunResult<()>, heap: &mut HeapReader<'_>) {
+    pub fn make_ready(&mut self, task_id: TaskId, mut result: RunResult<()>, heap: &mut HeapReader<'_>) {
         let task = self.get_task_mut(task_id);
         debug_assert!(matches!(task.state, TaskState::Blocked(_)));
+        let resume_exc = result.as_mut().err().and_then(RunError::take_instance);
+        let old_resume = mem::replace(&mut task.resume_exception, resume_exc);
+        old_resume.drop_with(heap);
         let old_state = mem::replace(&mut task.state, TaskState::Ready(result));
         old_state.drop_with(heap);
         self.ready_queue.push_back(task_id);
@@ -390,9 +398,17 @@ impl Scheduler {
 
     /// Takes the selected task's resume result exactly once, before executing its context.
     pub fn take_resume_result(&mut self, task_id: TaskId) -> RunResult<()> {
-        match &mut self.get_task_mut(task_id).state {
+        let task = self.get_task_mut(task_id);
+        let resume_exc = task.resume_exception.take();
+        let result = match &mut task.state {
             TaskState::Ready(result) => mem::replace(result, Ok(())),
             TaskState::Blocked(_) => panic!("cannot resume a blocked task"),
+        };
+        if let Err(error) = result {
+            Err(error.with_instance(resume_exc))
+        } else {
+            debug_assert!(resume_exc.is_none());
+            Ok(())
         }
     }
 

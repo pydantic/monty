@@ -158,7 +158,10 @@ impl<'heap> PyAttrs<'heap> for PyTaskImpl {
                 Err(SimpleException::new_msg(ExcType::InvalidStateError, "Result is not set.").into())
             }
             TaskFutureState::Completed(value) => Ok(value.clone_with_heap(vm)),
-            TaskFutureState::Failed(error) => Err(error.clone()),
+            TaskFutureState::Failed(error) => {
+                let exc = task.get(vm.heap).exception.as_ref().map(|v| v.clone_with_heap(vm.heap));
+                Err(error.clone_without_instance().with_instance(exc))
+            }
         }
     }
 
@@ -171,6 +174,9 @@ impl<'heap> PyAttrs<'heap> for PyTaskImpl {
             }
             TaskFutureState::Completed(_) => Ok(Value::None),
             TaskFutureState::Failed(error) => {
+                if let Some(exc) = &task.get(vm.heap).exception {
+                    return Ok(exc.clone_with_heap(vm));
+                }
                 // The cached error and the exception object built from it
                 // are alive together, so preflight both copies and the new
                 // heap entry.

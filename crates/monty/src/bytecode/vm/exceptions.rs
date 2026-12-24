@@ -728,11 +728,21 @@ impl VM<'_> {
                     }
                 }
 
-                // Drop exc_value before potentially switching tasks
-                drop(exc_guard);
-
-                // For spawned tasks, fail the task instead of propagating
+                // Preserve custom exception instances when failing a spawned task so
+                // awaits, `task.exception()`, and `task.result()` keep the Python object.
                 if is_spawned {
+                    let (exc_val, vm_ref) = exc_guard.into_parts();
+                    if let Value::Ref(id) = &exc_val
+                        && matches!(
+                            vm_ref.heap.get(*id),
+                            HeapData::Exception(e) if matches!(e.class(), OwnedTypeRef::Class(_))
+                        )
+                        && let RunError::Exc(exc_raise) = &mut error
+                    {
+                        exc_raise.set_instance(exc_val);
+                    } else {
+                        exc_val.drop_with(vm_ref);
+                    }
                     return match self.handle_task_failure(error) {
                         Ok(()) => {
                             // Switched to next task - continue execution
@@ -741,6 +751,9 @@ impl VM<'_> {
                         Err(next_error) => ExceptionHandlingResult::NextTask(next_error),
                     };
                 }
+
+                // Drop exc_value before returning unhandled error
+                drop(exc_guard);
 
                 return ExceptionHandlingResult::Unhandled(error);
             }

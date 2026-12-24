@@ -1851,4 +1851,117 @@ except AttributeError:
     pass
 
 
+# Shadowed BaseException attributes can be read and written as instance attributes
+class ShadowWrite(Exception):
+    args = 'class default'
+
+
+sw = ShadowWrite('stored')
+assert sw.args == 'class default'
+sw.args = 42
+assert sw.args == 42
+assert str(sw) == 'stored'
+
+# BaseException.__init__ descriptor & ExplicitInit
+init_fn = BaseException.__init__
+assert init_fn.__objclass__ is BaseException
+
+
+class ExplicitInitErr(ValueError):
+    __init__ = init_fn
+
+
+exp_init = ExplicitInitErr('explicit', 1)
+assert exp_init.args == ('explicit', 1)
+bound_init = exp_init.__init__
+assert bound_init.__self__ is exp_init
+bound_init('updated')
+assert exp_init.args == ('updated',)
+
+assert ExplicitInitErr.__new__ is ValueError.__new__
+assert exp_init.__new__ is ValueError.__new__
+assert super(ExplicitInitErr, exp_init).__new__ is ValueError.__new__
+
+
+# yield from custom StopIteration subclass, deepcopy, sorted(key=...), Dynamic KeyError, bare NoMessage, __context__ ping-pong
+class Finished(StopIteration):
+    pass
+
+
+class EmptyDelegate:
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        raise Finished(17)
+
+
+def delegate_stop():
+    result = yield from EmptyDelegate()
+    yield result
+
+
+assert next(delegate_stop()) == 17
+
+from copy import deepcopy
+
+payload = ['done']
+stop_sub = Finished(payload)
+stop_cp = deepcopy(stop_sub)
+assert type(stop_cp) is Finished
+assert stop_cp.value == payload and stop_cp.value is not payload
+assert stop_cp.value is stop_cp.args[0]
+stop_sub.value = 'updated'
+assert stop_sub.value == 'updated'
+assert stop_sub.args == (payload,)
+
+
+class MissingSortErr(ValueError):
+    def __init__(self, path, status):
+        self.path = path
+        super().__init__(status, path)
+
+
+def bad_sort_key(item):
+    raise MissingSortErr(item, 5)
+
+
+try:
+    sorted(['alpha'], key=bad_sort_key)
+    assert False, 'expected MissingSortErr'
+except MissingSortErr as caught_sort:
+    assert caught_sort.args == (5, 'alpha')
+    assert caught_sort.path == 'alpha'
+
+DynamicKeyErr = type('DynamicKeyErr', (KeyError,), {})
+assert str(DynamicKeyErr('key')) == "'key'"
+assert DynamicKeyErr('key').args == ('key',)
+
+
+class NoMessageStr(Exception):
+    def __str__(self):
+        raise ValueError('should only format on demand')
+
+
+try:
+    raise NoMessageStr
+except NoMessageStr as caught_no_msg:
+    assert caught_no_msg.args == ()
+
+ctx_outer = ExplicitInitErr('outer')
+ctx_inner = ExplicitInitErr('inner')
+try:
+    raise ctx_outer
+except ExplicitInitErr:
+    try:
+        raise ctx_inner
+    except ExplicitInitErr:
+        assert ctx_inner.__context__ is ctx_outer
+        try:
+            raise ctx_outer
+        except ExplicitInitErr:
+            assert ctx_outer.__context__ is ctx_inner
+            assert ctx_inner.__context__ is None
+
+
 print('success')

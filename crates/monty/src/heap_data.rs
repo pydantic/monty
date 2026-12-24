@@ -727,6 +727,9 @@ impl HeapItem for Coroutine {
 
 impl HeapItem for GatherFuture {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
+        if let Some(value) = &mut self.exception {
+            value.py_dec_ref_ids(stack);
+        }
         // Decrement ref count for items the gather owns (every entry in
         // `items` is inc_ref'd at construction time).
         stack.extend(self.items.iter().copied());
@@ -769,6 +772,9 @@ impl HeapItem for ExternalFuture {
 
 impl HeapItem for TaskFuture {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
+        if let Some(value) = &mut self.exception {
+            value.py_dec_ref_ids(stack);
+        }
         stack.push(self.coroutine_id);
         stack.extend(self.awaiters.iter().filter_map(Awaiter::heap_ref));
         if let TaskFutureState::Completed(value) = &mut self.state {

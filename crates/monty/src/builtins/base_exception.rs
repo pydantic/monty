@@ -28,9 +28,11 @@ impl<'h> PyAttrs<'h> for PyBaseExceptionImpl {
         Value::Builtin(Builtins::Function(BuiltinsFunctions::BaseExceptionNew))
     }
 
-    #[pyvalue(DunderInit)]
-    fn __init__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::BaseExceptionInit))
+    #[pymethod(DunderInit)]
+    fn __init__<'h>(exc: &HeapObjectRead<'h, PyException>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (pos_vec, kwargs) = args.into_vec_parts();
+        init_exception_instance(exc.id(), pos_vec, kwargs, vm)?;
+        Ok(Value::None)
     }
 
     #[pymethod(DunderStr)]
@@ -128,7 +130,15 @@ pub(crate) fn init_exception_instance(
     }
     iter.drop_with(vm);
 
-    let new_args = ExceptionArgs::from_values(args, vm);
+    let new_args = match ExceptionArgs::from_values(args, vm) {
+        Ok(new_args) => new_args,
+        Err(err) => {
+            name_val.drop_with(vm);
+            obj_val.drop_with(vm);
+            path_val.drop_with(vm);
+            return Err(err);
+        }
+    };
     let mut attrs_to_set: Vec<(&str, Value)> = Vec::new();
     if is_attr_err {
         attrs_to_set.push(("name", name_val.take().unwrap_or(Value::None)));
@@ -252,7 +262,7 @@ pub(crate) fn builtin_base_exception_new(vm: &mut VM<'_>, args: ArgValues) -> Ru
         })
         .unwrap_or(ExcType::BaseException);
 
-    let exc_args = ExceptionArgs::from_values(pos_vec, vm);
+    let exc_args = ExceptionArgs::from_values(pos_vec, vm)?;
     let exc = PyException::from_parts(type_ref.to_owned_ref(vm.heap), exc_type, exc_args);
     let heap_id = vm.heap.allocate(HeapData::Exception(Box::new(exc)));
     Ok(Value::Ref(heap_id))

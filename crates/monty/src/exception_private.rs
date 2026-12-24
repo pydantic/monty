@@ -32,7 +32,7 @@ use crate::{
         dict::DictEntry,
         hash_table::{PyHashTable, TableCursor, TableSource},
         instance::{
-            InstanceCallee, class_instance_hash, class_instance_richcompare, instance_call_copy_hook,
+            InstanceCallee, class_dunder, class_instance_hash, class_instance_richcompare, instance_call_copy_hook,
             instance_call_str_dunder,
         },
         iter::collect_owned_iterable,
@@ -3499,15 +3499,20 @@ pub(crate) enum ExceptionArgs {
 
 impl ExceptionArgs {
     /// Constructs `ExceptionArgs` from a list of argument values.
-    pub(crate) fn from_values(mut values: Vec<Value>, vm: &mut VM<'_>) -> Self {
+    pub(crate) fn from_values(mut values: Vec<Value>, vm: &mut VM<'_>) -> RunResult<Self> {
         match values.len() {
-            0 => Self::Empty,
-            1 => Self::OneValue(values.remove(0)),
-            _ => {
+            0 => Ok(Self::Empty),
+            1 => Ok(Self::OneValue(values.remove(0))),
+            len => {
+                let estimated = len.saturating_mul(VALUE_SIZE).saturating_add(mem::size_of::<Tuple>());
+                if let Err(err) = vm.heap.tracker().check_allocation(estimated) {
+                    values.drop_with(vm);
+                    return Err(err.into());
+                }
                 let items = TupleVec::from_vec(values);
                 let tuple_val = Tuple::allocate(items, vm.heap);
                 let tuple_id = tuple_val.into_ref_id().expect("tuple is a heap reference");
-                Self::Tuple(tuple_id)
+                Ok(Self::Tuple(tuple_id))
             }
         }
     }
@@ -4381,8 +4386,12 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 return Err(exc);
             }
         }
+        let shadowed = matches!(
+            self.get(vm.heap).class,
+            OwnedTypeRef::Class(cid) if class_dunder(cid, name_str, vm).is_some()
+        );
         match name_str {
-            "args" => {
+            "args" if !shadowed => {
                 let items: TupleVec = collect_owned_iterable(value, vm)?;
                 let tuple_val = Tuple::allocate(items, vm.heap);
                 let tuple_id = tuple_val.into_ref_id().expect("tuple is a heap reference");
@@ -4393,7 +4402,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 old_args.drop_with(vm);
                 Ok(())
             }
-            "__cause__" => {
+            "__cause__" if !shadowed => {
                 let cause_id = match value {
                     Value::None => None,
                     Value::Ref(id) if matches!(vm.heap.get(id), HeapData::Exception(_)) => value.into_ref_id(),
@@ -4414,7 +4423,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 }
                 Ok(())
             }
-            "__context__" => {
+            "__context__" if !shadowed => {
                 let context_id = match value {
                     Value::None => None,
                     Value::Ref(id) if matches!(vm.heap.get(id), HeapData::Exception(_)) => value.into_ref_id(),
@@ -4434,7 +4443,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 }
                 Ok(())
             }
-            "__suppress_context__" => {
+            "__suppress_context__" if !shadowed => {
                 let suppress = match value {
                     Value::Bool(b) => b,
                     other => {
@@ -4448,7 +4457,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 }
                 Ok(())
             }
-            "__class__" => self.assign_class(value, vm),
+            "__class__" if !shadowed => self.assign_class(value, vm),
             _ => {
                 let key = Value::from_str(name_str, vm.heap);
                 let mut attrs = {
@@ -4557,7 +4566,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, PyException> {
                 descriptor::AttributeResolution::Missing => {}
                 resolution => return Ok(resolution.into_value(vm).map(CallResult::Value)),
             }
-            if matches!(attr.as_str(vm), "__str__" | "__repr__")
+            if matches!(attr.as_str(vm), "__init__" | "__str__" | "__repr__")
                 && let Some(member) = Type::BaseException.class_getattr(attr, vm)
             {
                 defer_drop!(member, vm);
@@ -4900,6 +4909,17 @@ impl ExceptionRaise {
         self.instance = Some(Box::new(instance));
     }
 
+    /// Clones the exception raise metadata without transferring ownership of `instance`.
+    fn clone_without_instance(&self) -> Self {
+        Self {
+            exc: self.exc.clone(),
+            instance: None,
+            frame: self.frame.clone(),
+            snippet_frame: self.snippet_frame.clone(),
+            hide_caret: self.hide_caret,
+        }
+    }
+
     /// Heap bytes a clone allocates for the message, structured payload, and frames.
     fn clone_allocation_size(&self) -> usize {
         self.exc
@@ -5149,6 +5169,44 @@ impl From<fmt::Error> for RunError {
 }
 
 impl RunError {
+    /// Returns a borrowed reference to the live custom exception instance, if any.
+    pub(crate) fn instance(&self) -> Option<&Value> {
+        match self {
+            Self::Exc(raise) => raise.instance.as_deref(),
+            Self::UncatchableExc(_) | Self::Internal(_) => None,
+        }
+    }
+
+    /// Takes ownership of the live custom exception instance, if any.
+    pub(crate) fn take_instance(&mut self) -> Option<Value> {
+        match self {
+            Self::Exc(raise) => raise.take_instance(),
+            Self::UncatchableExc(_) | Self::Internal(_) => None,
+        }
+    }
+
+    /// Attaches a live custom exception instance when this is a catchable `Exc`.
+    pub(crate) fn with_instance(mut self, instance: Option<Value>) -> Self {
+        if let Some(instance) = instance {
+            if let Self::Exc(raise) = &mut self {
+                debug_assert!(raise.instance.is_none());
+                raise.set_instance(instance);
+            } else {
+                unreachable!("non-Exc RunError cannot carry a live exception instance");
+            }
+        }
+        self
+    }
+
+    /// Clones this error for cached storage without cloning any live `instance`.
+    pub(crate) fn clone_without_instance(&self) -> Self {
+        match self {
+            Self::Exc(raise) => Self::Exc(raise.clone_without_instance()),
+            Self::UncatchableExc(raise) => Self::UncatchableExc(raise.clone_without_instance()),
+            Self::Internal(msg) => Self::Internal(msg.clone()),
+        }
+    }
+
     /// Heap bytes a clone allocates for its exception payload, excluding the inline value.
     pub(crate) fn clone_allocation_size(&self) -> usize {
         match self {
