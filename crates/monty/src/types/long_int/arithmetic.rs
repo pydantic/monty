@@ -404,5 +404,5 @@ fn ordered<T>(lhs: T, rhs: T, reflected: bool) -> (T, T) {
 fn shift_small(value: i64, shift: Option<u32>) -> i64 {
     shift
         .filter(|shift| *shift < 64)
-        .map_or_else(|| if value < 0 { -1 } else { 0 }, |shift| value >> shift)
+        .map_or(if value < 0 { -1 } else { 0 }, |shift| value >> shift)
 }
