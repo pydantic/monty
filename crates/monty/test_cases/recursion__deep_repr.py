@@ -39,10 +39,12 @@ for _ in range(80):
     deep_deque = deque([deep_deque])
 assert repr(deep_deque) == 'deque([' * 81 + '])' * 81
 
-deep_set = frozenset()
+deep_frozenset = frozenset()
 for _ in range(20):
-    deep_set = frozenset([deep_set])
-assert repr(deep_set) == 'frozenset({' * 20 + 'frozenset()' + '})' * 20
+    deep_frozenset = frozenset([deep_frozenset])
+expected_frozenset = 'frozenset({' * 20 + 'frozenset()' + '})' * 20
+assert repr(deep_frozenset) == expected_frozenset
+assert repr({deep_frozenset}) == '{' + expected_frozenset + '}'
 
 # === cycles still use the short placeholders ===
 cycle = []

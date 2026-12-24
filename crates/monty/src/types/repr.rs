@@ -3,15 +3,18 @@
 //! List, tuple, deque, set, dict, `functools.partial`, generic-alias, union and dataclass reprs
 //! use these, so they write items and poll the resource limits between them the same way.
 
-use std::{fmt::Write, mem::size_of};
+use std::{
+    fmt::Write,
+    mem::{self, size_of},
+};
 
 use monty_types::ResourceError;
 
 use crate::{
     bytecode::VM,
-    defer_drop,
+    defer_drop, defer_drop_mut,
     exception_private::RunResult,
-    heap::{DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
     string_builder::StringBuilder,
     types::{LazyHeapSet, PyTrait, hash_table::TableScan},
     value::{VALUE_SIZE, Value},
@@ -131,9 +134,15 @@ pub(crate) fn repr_builtin_container_fmt(
     if !is_iterative_container(id, vm) {
         return Ok(false);
     }
+    // Shallow containers keep the original recursive formatters. The explicit
+    // stack is only needed once another `recursion_guard` would fail.
+    if !vm.recursion_limit_reached() {
+        return Ok(false);
+    }
     let mut walk = ReprWalk::default();
     let result = walk_container(id, f, vm, heap_ids, &mut walk);
     walk.release(vm, heap_ids);
+    walk.drop_with(vm);
     result.map(|()| true)
 }
 
@@ -222,12 +231,47 @@ impl ReprWalk {
     }
 
     /// Pushes a frame after checking the stack can grow.
-    fn push(&mut self, frame: ReprFrame, vm: &VM<'_>) -> RunResult<()> {
-        vm.heap
-            .tracker()
-            .check_growth(self.frames.len(), self.frames.capacity(), size_of::<ReprFrame>())?;
+    fn push(&mut self, frame: ReprFrame, vm: &mut VM<'_>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
+        if let Err(err) =
+            vm.heap
+                .tracker()
+                .check_growth(self.frames.len(), self.frames.capacity(), size_of::<ReprFrame>())
+        {
+            frame.drop_owned(vm, heap_ids);
+            return Err(err.into());
+        }
         self.frames.push(frame);
         Ok(())
+    }
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for ReprWalk {
+    fn drop_with(self, ctx: &mut C) {
+        self.frames.drop_with(ctx);
+    }
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for ReprFrame {
+    fn drop_with(self, ctx: &mut C) {
+        match self {
+            Self::List { holding, .. } | Self::Tuple { holding, .. } => holding.drop_with(ctx),
+            Self::Dict { key, value, .. } => {
+                key.drop_with(ctx);
+                value.drop_with(ctx);
+            }
+            Self::Deque { items, holding, .. } | Self::Set { items, holding, .. } => {
+                holding.drop_with(ctx);
+                items.drop_with(ctx);
+            }
+        }
+    }
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for FrameAction {
+    fn drop_with(self, ctx: &mut C) {
+        if let Self::Child(child) = self {
+            child.drop_with(ctx);
+        }
     }
 }
 
@@ -315,17 +359,14 @@ impl ReprFrame {
             | Self::Tuple { holding, .. }
             | Self::Deque { holding, .. }
             | Self::Set { holding, .. } => {
-                holding.take().drop_with(vm);
-                *holding = Some(child);
+                holding.replace(child).drop_with(vm);
             }
             Self::Dict { state, key, value, .. } => match state {
                 DictReprState::AfterKey => {
-                    key.take().drop_with(vm);
-                    *key = Some(child);
+                    key.replace(child).drop_with(vm);
                 }
                 DictReprState::AfterValue => {
-                    value.take().drop_with(vm);
-                    *value = Some(child);
+                    value.replace(child).drop_with(vm);
                 }
                 DictReprState::NextPair => child.drop_with(vm),
             },
@@ -366,16 +407,16 @@ fn sequence_next(
     let Some(item) = item else {
         return Ok(FrameAction::Finished);
     };
+    let mut item_guard = DropGuard::new(item, vm);
     if *index > 0 {
-        if repr_should_truncate(*index, vm)? {
-            item.drop_with(vm);
+        if repr_should_truncate(*index, item_guard.ctx())? {
             f.write_str(", ...[timeout]")?;
             return Ok(FrameAction::Finished);
         }
         f.write_str(", ")?;
     }
     *index += 1;
-    Ok(FrameAction::Child(item))
+    Ok(FrameAction::Child(item_guard.into_inner()))
 }
 
 /// Writes the next tuple item, including the trailing comma of a one-element tuple.
@@ -421,17 +462,17 @@ fn dict_next(
             let Some((next_key, next_value)) = dict_pair(id, scan, vm) else {
                 return Ok(FrameAction::Finished);
             };
+            let mut pair_guard = DropGuard::new((next_key, next_value), vm);
             if *printed > 0 {
-                if repr_should_truncate(*printed, vm)? {
-                    next_key.drop_with(vm);
-                    next_value.drop_with(vm);
+                if repr_should_truncate(*printed, pair_guard.ctx())? {
                     f.write_str(", ...[timeout]")?;
                     return Ok(FrameAction::Finished);
                 }
                 f.write_str(", ")?;
             }
             *printed += 1;
-            *value = Some(next_value);
+            let ((next_key, next_value), vm) = pair_guard.into_parts();
+            value.replace(next_value).drop_with(vm);
             *state = DictReprState::AfterKey;
             Ok(FrameAction::Child(next_key))
         }
@@ -465,7 +506,24 @@ fn enter_container(
     if heap_ids.contains(&id) {
         return Ok(f.write_str(cycle_placeholder(id, vm))?);
     }
-    heap_ids.insert(id);
+    heap_ids.insert_checked(id, vm.heap.tracker())?;
+    match enter_container_body(id, f, vm, heap_ids, walk) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            heap_ids.remove(&id);
+            Err(err)
+        }
+    }
+}
+
+/// Writes the opening of `id` and pushes a walk frame when the container is non-empty.
+fn enter_container_body(
+    id: HeapId,
+    f: &mut impl Write,
+    vm: &mut VM<'_>,
+    heap_ids: &mut LazyHeapSet,
+    walk: &mut ReprWalk,
+) -> RunResult<()> {
     match vm.heap.get(id) {
         HeapData::List(_) => {
             f.write_char('[')?;
@@ -476,6 +534,7 @@ fn enter_container(
                     holding: None,
                 },
                 vm,
+                heap_ids,
             )
         }
         HeapData::Tuple(tuple) => {
@@ -493,6 +552,7 @@ fn enter_container(
                     holding: None,
                 },
                 vm,
+                heap_ids,
             )
         }
         HeapData::Dict(dict) => {
@@ -511,6 +571,7 @@ fn enter_container(
                     value: None,
                 },
                 vm,
+                heap_ids,
             )
         }
         HeapData::Deque(deque) => {
@@ -520,7 +581,9 @@ fn enter_container(
                 unreachable!("deque heap entry changed type");
             };
             let items = deque.clone_all_items(vm)?;
+            let items_guard = DropGuard::new(items, vm);
             f.write_char('[')?;
+            let (items, vm) = items_guard.into_parts();
             walk.push(
                 ReprFrame::Deque {
                     id,
@@ -530,11 +593,14 @@ fn enter_container(
                     maxlen,
                 },
                 vm,
+                heap_ids,
             )
         }
         HeapData::Set(_) | HeapData::FrozenSet(_) => {
             let (items, frozen) = snapshot_set(id, vm)?;
-            if items.is_empty() {
+            let mut items_guard = DropGuard::new(items, vm);
+            if items_guard.as_parts().0.is_empty() {
+                let (items, vm) = items_guard.into_parts();
                 items.drop_with(vm);
                 heap_ids.remove(&id);
                 return Ok(f.write_str(if frozen { "frozenset()" } else { "set()" })?);
@@ -543,6 +609,7 @@ fn enter_container(
                 f.write_str("frozenset(")?;
             }
             f.write_char('{')?;
+            let (items, vm) = items_guard.into_parts();
             walk.push(
                 ReprFrame::Set {
                     id,
@@ -552,6 +619,7 @@ fn enter_container(
                     frozen,
                 },
                 vm,
+                heap_ids,
             )
         }
         _ => unreachable!("iterative repr entered a non-container"),
@@ -666,7 +734,8 @@ fn snapshot_set(id: HeapId, vm: &mut VM<'_>) -> RunResult<(Vec<Value>, bool)> {
         _ => unreachable!("set snapshot of a non-set"),
     };
     vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
-    let mut items = Vec::with_capacity(len);
+    let items = Vec::with_capacity(len);
+    defer_drop_mut!(items, vm);
     match vm.heap.get(id) {
         HeapData::Set(set) => {
             for (i, value) in set.iter().enumerate() {
@@ -682,5 +751,5 @@ fn snapshot_set(id: HeapId, vm: &mut VM<'_>) -> RunResult<(Vec<Value>, bool)> {
         }
         _ => unreachable!("set snapshot of a non-set"),
     }
-    Ok((items, frozen))
+    Ok((mem::take(items), frozen))
 }
