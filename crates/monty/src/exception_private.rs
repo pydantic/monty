@@ -11,7 +11,6 @@ use monty_types::{
 
 use crate::{
     args::ArgValues,
-    builtins::{Builtins, BuiltinsFunctions, base_exception::init_exception_instance},
     bytecode::{CallResult, VM},
     defer_drop,
     fstring::{FormatError, ascii_escape},
@@ -22,6 +21,7 @@ use crate::{
         pydantic,
     },
     parse::CodeRange,
+    py_attrs::AttrDef,
     source_map::{SourceMap, StackFrameExt},
     string_builder::StringBuilder,
     types::{
@@ -1701,32 +1701,6 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::TypeError, format!("{name}() takes no keyword arguments")).into()
     }
 
-    /// `TypeError: BaseException.__new__(): not enough arguments`
-    #[must_use]
-    fn type_error_base_exception_new_not_enough_args() -> RunError {
-        SimpleException::new_msg(ExcType::TypeError, "BaseException.__new__(): not enough arguments").into()
-    }
-
-    /// `TypeError: BaseException.__new__(X): X is not a type object ({actual})`
-    #[must_use]
-    fn type_error_base_exception_new_not_type(actual: &str) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("BaseException.__new__(X): X is not a type object ({actual})"),
-        )
-        .into()
-    }
-
-    /// `TypeError: BaseException.__new__({name}): {name} is not a subtype of BaseException`
-    #[must_use]
-    fn type_error_base_exception_new_not_subtype(name: &str) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("BaseException.__new__({name}): {name} is not a subtype of BaseException"),
-        )
-        .into()
-    }
-
     /// `TypeError: descriptor '{descriptor}' of '{target}' object needs an argument`
     #[must_use]
     fn type_error_descriptor_needs_arg(descriptor: &str, target: &str) -> RunError {
@@ -3219,21 +3193,19 @@ pub(crate) fn exc_new(ty: Type, vm: &mut VM<'_>, args: ArgValues) -> RunResult<V
         let exc = pydantic::errors::new_user_error(exc_type, args, vm)?;
         return Ok(Value::allocate(PyException::from_simple_exception(&exc, vm), vm.heap));
     }
-    let (pos_vec, kwargs) = args.into_vec_parts();
-    let exc = PyException {
-        class: OwnedTypeRef::Native(ty),
-        exc_type,
-        args: ExceptionArgs::Empty,
-        data: ExcData::None,
-        chain: None,
-        attrs: None,
+    let Some((_, AttrDef::Method(init))) = ty.lookup_static_attr(StaticStrings::DunderInit) else {
+        unreachable!("every exception inherits BaseException.__init__")
     };
-    let heap_id = vm.heap.allocate(HeapData::Exception(Box::new(exc)));
-    if let Err(err) = init_exception_instance(heap_id, pos_vec, kwargs, vm) {
-        vm.heap.dec_ref(heap_id);
-        return Err(err);
+    let instance = Value::allocate(PyException::new(exc_type, None), vm.heap);
+    let result = init(&mut instance.py_value(vm), args, vm);
+    match result {
+        Ok(CallResult::Value(Value::None)) => Ok(instance),
+        Ok(_) => unreachable!("native exception initializers return None"),
+        Err(err) => {
+            instance.drop_with(vm);
+            Err(err)
+        }
     }
-    Ok(Value::Ref(heap_id))
 }
 
 /// Simple lightweight representation of an exception.
@@ -3420,12 +3392,12 @@ pub(crate) enum ExceptionArgs {
 
 impl ExceptionArgs {
     /// Constructs `ExceptionArgs` from a list of argument values.
-    pub(crate) fn from_values(mut values: Vec<Value>, vm: &mut VM<'_>) -> Self {
+    pub(crate) fn from_values(mut values: impl ExactSizeIterator<Item = Value>, vm: &mut VM<'_>) -> Self {
         match values.len() {
             0 => Self::Empty,
-            1 => Self::OneValue(values.remove(0)),
+            1 => Self::OneValue(values.next().unwrap()),
             _ => {
-                let items = TupleVec::from_vec(values);
+                let items = values.collect();
                 let tuple_val = Tuple::allocate(items, vm.heap);
                 let tuple_id = tuple_val.into_ref_id().expect("tuple is a heap reference");
                 Self::Tuple(tuple_id)
@@ -4102,11 +4074,6 @@ impl<'h> HeapObjectRead<'h, PyException> {
                     }
                     return Some(CallResult::Value(member));
                 }
-                if name_str == "__init__" {
-                    let member = Value::Builtin(Builtins::Function(BuiltinsFunctions::BaseExceptionInit));
-                    let self_val = self.clone_value(vm.heap);
-                    return Some(CallResult::Value(BoundMethod::allocate(self_val, member, vm.heap)));
-                }
                 if name_str == "value" && Type::from(exc_type).is_subclass_of(Type::StopIteration) {
                     return Some(CallResult::Value(Value::None));
                 }
@@ -4190,7 +4157,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
     }
 
     /// Sets an attribute on this exception.
-    fn set_attr_inner(&self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+    pub(crate) fn set_attr_inner(&self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         let name_str = name.as_str(vm);
         if name_str == "args" {
             let items: TupleVec = collect_owned_iterable(value, vm)?;
@@ -4329,14 +4296,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, PyException> {
             defer_drop!(member, vm);
             return call_class_member(class_id, self.id(), &attr_str, member, args, vm);
         }
-        if attr_str == "__init__" {
-            let (pos_vec, kwargs) = args.into_vec_parts();
-            init_exception_instance(self.id(), pos_vec, kwargs, vm)?;
-            Ok(CallResult::Value(Value::None))
-        } else {
-            args.drop_with(vm);
-            Err(ExcType::attribute_error(self.py_type_name(vm), &attr_str))
-        }
+        args.drop_with(vm);
+        Err(ExcType::attribute_error(self.py_type_name(vm), &attr_str))
     }
 }
 

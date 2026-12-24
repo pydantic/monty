@@ -1,276 +1,248 @@
-//! `BaseException.__new__` and `BaseException.__init__`.
+//! Native exception constructors and their inherited descriptors.
 
 use std::mem;
 
 use monty_macros::pyattrs;
 
 use crate::{
-    args::{ArgValues, KwargsValues},
-    builtins::{Builtins, BuiltinsFunctions},
+    args::{ArgPosIter, ArgValues, FromArgs},
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, ExceptionArgs, PyException, RunResult},
-    heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapReadOutput},
-    py_attrs::PyAttrs,
-    types::{OwnedTypeRef, Type, TypeRef},
+    heap::{DropWithContext, HeapObjectRead},
+    intern::StaticStrings,
+    py_attrs::{self, PyAttrs},
+    types::{Type, TypeRef, str::PyStr},
     value::Value,
 };
 
-/// Attributes inherited from BaseException by exception classes.
-pub(crate) struct PyBaseExceptionImpl;
+pub(crate) struct BaseException;
 
 #[pyattrs]
-impl<'h> PyAttrs<'h> for PyBaseExceptionImpl {
+impl<'h> PyAttrs<'h> for BaseException {
     type Receiver = HeapObjectRead<'h, PyException>;
 
-    #[pyvalue(DunderNew)]
-    fn __new__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::BaseExceptionNew))
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        exception_new(Type::BaseException, args, vm)
     }
 
-    #[pyvalue(DunderInit)]
-    fn __init__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::BaseExceptionInit))
+    #[pymethod(DunderInit)]
+    fn __init__<'a>(exc: &mut HeapObjectRead<'a, PyException>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
+        let args = positional(exc, args, vm)?;
+        exc.replace_args(args, vm);
+        Ok(Value::None)
     }
 }
 
-/// Initializes an exception instance with positional and keyword arguments.
-///
-/// Matches CPython's per-type `__init__` rules:
-/// - Subclasses of `AttributeError` accept keyword arguments `name` and `obj`.
-/// - Subclasses of `NameError` accept keyword argument `name`.
-/// - Subclasses of `ImportError` accept keyword arguments `name` and `path`.
-/// - Subclasses of `StopIteration` populate `value = args[0]` (or `None`).
-/// - Subclasses of `SystemExit` populate `code = args[0]` for 1 arg, or the `args` tuple for 2+ args.
-/// - Other exception types reject keyword arguments.
-pub(crate) fn init_exception_instance(
-    heap_id: HeapId,
-    args: Vec<Value>,
-    kwargs: KwargsValues,
-    vm: &mut VM<'_>,
-) -> RunResult<()> {
-    let (exc_type, type_name) = match vm.heap.get(heap_id) {
-        HeapData::Exception(e) => {
-            let name = match e.class {
-                OwnedTypeRef::Native(ty) => ty.name().to_owned(),
-                OwnedTypeRef::Class(id) => match vm.heap.get(id) {
-                    HeapData::Class(c) => c.name().as_str(vm.heap, vm.interns).to_owned(),
-                    _ => "Exception".to_owned(),
-                },
-            };
-            (e.exc_type, name)
+// CPython gives these types their own __new__. For example KeyError inherits
+// LookupError.__new__, so its first argument must derive from LookupError.
+macro_rules! exception_allocators {
+    ($($owner:ident),* $(,)?) => {$(
+        pub(crate) struct $owner;
+
+        #[pyattrs]
+        impl<'h> PyAttrs<'h> for $owner {
+            type Receiver = HeapObjectRead<'h, PyException>;
+
+            #[pystaticmethod(DunderNew)]
+            fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+                exception_new(Type::$owner, args, vm)
+            }
         }
-        _ => unreachable!(),
+    )*};
+}
+
+exception_allocators!(
+    Exception,
+    KeyboardInterrupt,
+    ArithmeticError,
+    AssertionError,
+    LookupError,
+    MemoryError,
+    OSError,
+    RuntimeError,
+    TypeError,
+    ValueError,
+    OverflowError,
+    ZeroDivisionError,
+    IndexError,
+    NotImplementedError,
+    RecursionError,
+    UnicodeDecodeError,
+    UnicodeEncodeError,
+);
+
+fn exception_new(owner: Type, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let name = owner.name();
+    let (cls, args) = py_attrs::take_receiver(args).map_err(|args| {
+        args.drop_with(vm);
+        ExcType::type_error(format!("{name}.__new__(): not enough arguments"))
+    })?;
+    defer_drop!(cls, vm);
+    let Some(class) = TypeRef::from_value(cls, vm.heap) else {
+        args.drop_with(vm);
+        return Err(ExcType::type_error(format!(
+            "{name}.__new__(X): X is not a type object ({})",
+            cls.py_type_name(vm)
+        )));
     };
-
-    let is_attr_err = Type::from(exc_type).is_subclass_of(Type::AttributeError);
-    let is_name_err = Type::from(exc_type).is_subclass_of(Type::NameError);
-    let is_import_err = Type::from(exc_type).is_subclass_of(Type::ImportError);
-    let is_stop_iter = Type::from(exc_type).is_subclass_of(Type::StopIteration);
-    let is_sys_exit = Type::from(exc_type).is_subclass_of(Type::SystemExit);
-
-    let mut iter = kwargs.into_iter();
-    let mut name_val: Option<Value> = None;
-    let mut obj_val: Option<Value> = None;
-    let mut path_val: Option<Value> = None;
-
-    while let Some((key, val)) = iter.next() {
-        let Some(s) = key.clone_either_str(vm.heap) else {
-            key.drop_with(vm);
-            val.drop_with(vm);
-            iter.drop_with(vm);
-            args.drop_with(vm);
-            if let Some(n) = name_val {
-                n.drop_with(vm);
-            }
-            if let Some(o) = obj_val {
-                o.drop_with(vm);
-            }
-            if let Some(p) = path_val {
-                p.drop_with(vm);
-            }
-            return Err(ExcType::type_error("keywords must be strings"));
-        };
-        let key_str = s.as_str(vm.heap, vm.interns).to_owned();
-        s.drop_with(vm);
-        key.drop_with(vm);
-
-        if (is_attr_err || is_name_err || is_import_err) && key_str == "name" {
-            name_val.replace(val).drop_with(vm);
-        } else if is_attr_err && key_str == "obj" {
-            obj_val.replace(val).drop_with(vm);
-        } else if is_import_err && key_str == "path" {
-            path_val.replace(val).drop_with(vm);
-        } else {
-            val.drop_with(vm);
-            iter.drop_with(vm);
-            args.drop_with(vm);
-            name_val.drop_with(vm);
-            obj_val.drop_with(vm);
-            path_val.drop_with(vm);
-            if is_attr_err || is_name_err || is_import_err {
-                return Err(ExcType::type_error_unexpected_keyword(&type_name, &key_str));
-            }
-            return Err(ExcType::type_error_no_kwargs(&type_name));
-        }
+    if !class.is_subclass_of(owner.into(), vm.heap) {
+        args.drop_with(vm);
+        let actual = class.name(vm.heap, vm.interns);
+        return Err(ExcType::type_error(format!(
+            "{name}.__new__({actual}): {actual} is not a subtype of {name}"
+        )));
     }
-    iter.drop_with(vm);
+    let ty = class
+        .mro(vm.heap)
+        .find_map(|base| base.native()?.exc_type())
+        .expect("validated exception class");
+    let (pos, kwargs) = args.into_parts();
+    kwargs.drop_with(vm);
+    let args = ExceptionArgs::from_values(pos, vm);
+    Ok(Value::allocate(
+        PyException::from_parts(class.to_owned_ref(vm.heap), ty, args),
+        vm.heap,
+    ))
+}
 
-    let new_args = ExceptionArgs::from_values(args, vm);
-    let mut attrs_to_set: Vec<(&str, Value)> = Vec::new();
-    if is_attr_err {
-        attrs_to_set.push(("name", name_val.take().unwrap_or(Value::None)));
-        attrs_to_set.push(("obj", obj_val.take().unwrap_or(Value::None)));
-    } else if is_name_err {
-        attrs_to_set.push(("name", name_val.take().unwrap_or(Value::None)));
-    } else if is_import_err {
-        attrs_to_set.push(("name", name_val.take().unwrap_or(Value::None)));
-        attrs_to_set.push(("path", path_val.take().unwrap_or(Value::None)));
+fn positional<'a>(exc: &HeapObjectRead<'a, PyException>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<ArgPosIter> {
+    let name = Type::from(exc.get(vm.heap).exc_type()).name();
+    args.into_pos_only(name, vm.heap)
+}
+
+impl<'h> HeapObjectRead<'h, PyException> {
+    fn set_field(&self, field: StaticStrings, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        self.set_attr_inner(&PyStr::Interned(vm.interns.intern_static(field)), value, vm)
     }
-    name_val.drop_with(vm);
-    obj_val.drop_with(vm);
-    path_val.drop_with(vm);
-    if is_stop_iter {
-        let first = match &new_args {
-            ExceptionArgs::OneValue(v) => Some(v.clone_with_heap(vm.heap)),
-            ExceptionArgs::Tuple(id) => match vm.heap.get(*id) {
-                HeapData::Tuple(t) => t.as_slice().first().map(|v| v.clone_with_heap(vm.heap)),
-                _ => None,
-            },
-            _ => None,
-        };
-        attrs_to_set.push(("value", first.unwrap_or(Value::None)));
-    } else if is_sys_exit {
-        let code = match &new_args {
-            ExceptionArgs::Empty => None,
-            ExceptionArgs::OneValue(v) => Some(v.clone_with_heap(vm.heap)),
-            ExceptionArgs::OneStr(s) => Some(Value::from_str(s.as_str(), vm.heap)),
+
+    fn replace_args(&self, args: impl ExactSizeIterator<Item = Value>, vm: &mut VM<'h>) {
+        let args = ExceptionArgs::from_values(args, vm);
+        mem::replace(&mut self.get_mut(vm.heap).args, args).drop_with(vm);
+    }
+}
+
+pub(crate) struct StopIteration;
+
+#[pyattrs]
+impl<'h> PyAttrs<'h> for StopIteration {
+    type Receiver = HeapObjectRead<'h, PyException>;
+
+    #[pymethod(DunderInit)]
+    fn __init__<'a>(exc: &mut HeapObjectRead<'a, PyException>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
+        let mut args = positional(exc, args, vm)?.peekable();
+        let value = args.peek().map_or(Value::None, |v| v.clone_with_heap(vm.heap));
+        exc.replace_args(args, vm);
+        exc.set_field(StaticStrings::Value, value, vm)?;
+        Ok(Value::None)
+    }
+}
+
+pub(crate) struct SystemExit;
+
+#[pyattrs]
+impl<'h> PyAttrs<'h> for SystemExit {
+    type Receiver = HeapObjectRead<'h, PyException>;
+
+    #[pymethod(DunderInit)]
+    fn __init__<'a>(exc: &mut HeapObjectRead<'a, PyException>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
+        let args = positional(exc, args, vm)?;
+        exc.replace_args(args, vm);
+        let code = match &exc.get(vm.heap).args {
+            ExceptionArgs::Empty => return Ok(Value::None),
+            ExceptionArgs::OneValue(v) => v.clone_with_heap(vm.heap),
             ExceptionArgs::Tuple(id) => {
                 vm.heap.inc_ref(*id);
-                Some(Value::Ref(*id))
+                Value::Ref(*id)
             }
+            ExceptionArgs::OneStr(_) => unreachable!("only Rust errors use inline strings"),
         };
-        if let Some(v) = code {
-            attrs_to_set.push(("code", v));
-        } else {
-            let has_code = match vm.heap.read(heap_id) {
-                HeapReadOutput::Exception(exc) => exc
-                    .get(vm.heap)
-                    .attrs
-                    .as_ref()
-                    .is_some_and(|a| a.get_by_str("code", vm.heap, vm.interns).is_some()),
-                _ => false,
-            };
-            if !has_code {
-                attrs_to_set.push(("code", Value::None));
-            }
-        }
+        exc.set_field(StaticStrings::Code, code, vm)?;
+        Ok(Value::None)
     }
-
-    while !attrs_to_set.is_empty() {
-        let (attr_name, val) = attrs_to_set.remove(0);
-        let key = Value::from_str(attr_name, vm.heap);
-        let mut dict = match vm.heap.read(heap_id) {
-            HeapReadOutput::Exception(exc) => exc.get_mut(vm.heap).attrs.take().unwrap_or_default(),
-            _ => unreachable!(),
-        };
-        let set_result = dict.set(key, val, vm);
-        match vm.heap.read(heap_id) {
-            HeapReadOutput::Exception(exc) => {
-                let prev = exc.get_mut(vm.heap).attrs.replace(dict);
-                prev.drop_with(vm);
-            }
-            _ => unreachable!(),
-        }
-        match set_result {
-            Ok(Some(old)) => old.drop_with(vm),
-            Ok(None) => {}
-            Err(err) => {
-                for (_, v) in attrs_to_set {
-                    v.drop_with(vm);
-                }
-                new_args.drop_with(vm);
-                return Err(err);
-            }
-        }
-    }
-
-    let old_args = match vm.heap.read(heap_id) {
-        HeapReadOutput::Exception(exc) => mem::replace(&mut exc.get_mut(vm.heap).args, new_args),
-        _ => unreachable!(),
-    };
-    old_args.drop_with(vm);
-
-    Ok(())
-    // drop-lint: ignore 3 drop std::option::Option<value::Value> -- consumed via take() and dropped above
 }
 
-/// `BaseException.__new__(cls, /, *args, **kwargs)`
-pub(crate) fn builtin_base_exception_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let (mut pos_vec, kwargs) = args.into_vec_parts();
-    kwargs.drop_with(vm);
+pub(crate) struct AttributeError;
 
-    if pos_vec.is_empty() {
-        return Err(ExcType::type_error_base_exception_new_not_enough_args());
-    }
-    let cls = pos_vec.remove(0);
-    defer_drop!(cls, vm);
-
-    let Some(type_ref) = TypeRef::from_value(cls, vm.heap) else {
-        let actual = cls.py_type_name(vm).into_owned();
-        pos_vec.drop_with(vm);
-        return Err(ExcType::type_error_base_exception_new_not_type(&actual));
-    };
-
-    let is_subclass = type_ref
-        .mro(vm.heap)
-        .any(|base| matches!(base, TypeRef::Native(Type::BaseException)));
-
-    if !is_subclass {
-        let name = type_ref.name(vm.heap, vm.interns).into_owned();
-        pos_vec.drop_with(vm);
-        return Err(ExcType::type_error_base_exception_new_not_subtype(&name));
-    }
-
-    let exc_type = type_ref
-        .mro(vm.heap)
-        .find_map(|t| match t {
-            TypeRef::Native(ty) => ty.exc_type(),
-            TypeRef::Class(_) => None,
-        })
-        .unwrap_or(ExcType::BaseException);
-
-    let exc_args = ExceptionArgs::from_values(pos_vec, vm);
-    let exc = PyException::from_parts(type_ref.to_owned_ref(vm.heap), exc_type, exc_args);
-    let heap_id = vm.heap.allocate(HeapData::Exception(Box::new(exc)));
-    Ok(Value::Ref(heap_id))
+#[derive(FromArgs)]
+#[from_args(name = "AttributeError")]
+struct AttributeErrorArgs {
+    #[from_args(varargs)]
+    args: Vec<Value>,
+    #[from_args(default = Value::None)]
+    name: Value,
+    #[from_args(default = Value::None)]
+    obj: Value,
 }
 
-/// `BaseException.__init__(self, /, *args, **kwargs)`
-pub(crate) fn builtin_base_exception_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let (mut pos_vec, kwargs) = args.into_vec_parts();
+#[pyattrs]
+impl<'h> PyAttrs<'h> for AttributeError {
+    type Receiver = HeapObjectRead<'h, PyException>;
 
-    if pos_vec.is_empty() {
-        kwargs.drop_with(vm);
-        return Err(ExcType::type_error_descriptor_needs_arg("__init__", "BaseException"));
-    }
-    let instance = pos_vec.remove(0);
-    defer_drop!(instance, vm);
-
-    let heap_id = match *instance {
-        Value::Ref(id) if matches!(vm.heap.get(id), HeapData::Exception(_)) => id,
-        _ => {
-            pos_vec.drop_with(vm);
-            kwargs.drop_with(vm);
-            let actual = instance.py_type_name(vm).into_owned();
-            return Err(ExcType::type_error_descriptor_requires(
-                "__init__",
-                "BaseException",
-                &actual,
-            ));
+    #[pymethod(DunderInit)]
+    fn __init__<'a>(exc: &mut HeapObjectRead<'a, PyException>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
+        let AttributeErrorArgs { args, name, obj } = AttributeErrorArgs::from_args(args, vm)?;
+        exc.replace_args(args.into_iter(), vm);
+        if let Err(err) = exc.set_field(StaticStrings::Name, name, vm) {
+            obj.drop_with(vm);
+            return Err(err);
         }
-    };
+        exc.set_field(StaticStrings::Obj, obj, vm)?;
+        Ok(Value::None)
+    }
+}
 
-    init_exception_instance(heap_id, pos_vec, kwargs, vm)?;
-    Ok(Value::None)
+pub(crate) struct NameError;
+
+#[derive(FromArgs)]
+#[from_args(name = "NameError")]
+struct NameErrorArgs {
+    #[from_args(varargs)]
+    args: Vec<Value>,
+    #[from_args(default = Value::None)]
+    name: Value,
+}
+
+#[pyattrs]
+impl<'h> PyAttrs<'h> for NameError {
+    type Receiver = HeapObjectRead<'h, PyException>;
+
+    #[pymethod(DunderInit)]
+    fn __init__<'a>(exc: &mut HeapObjectRead<'a, PyException>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
+        let NameErrorArgs { args, name } = NameErrorArgs::from_args(args, vm)?;
+        exc.replace_args(args.into_iter(), vm);
+        exc.set_field(StaticStrings::Name, name, vm)?;
+        Ok(Value::None)
+    }
+}
+
+pub(crate) struct ImportError;
+
+#[derive(FromArgs)]
+#[from_args(name = "ImportError")]
+struct ImportErrorArgs {
+    #[from_args(varargs)]
+    args: Vec<Value>,
+    #[from_args(default = Value::None)]
+    name: Value,
+    #[from_args(default = Value::None)]
+    path: Value,
+}
+
+#[pyattrs]
+impl<'h> PyAttrs<'h> for ImportError {
+    type Receiver = HeapObjectRead<'h, PyException>;
+
+    #[pymethod(DunderInit)]
+    fn __init__<'a>(exc: &mut HeapObjectRead<'a, PyException>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
+        let ImportErrorArgs { args, name, path } = ImportErrorArgs::from_args(args, vm)?;
+        exc.replace_args(args.into_iter(), vm);
+        if let Err(err) = exc.set_field(StaticStrings::Name, name, vm) {
+            path.drop_with(vm);
+            return Err(err);
+        }
+        exc.set_field(StaticStrings::Path, path, vm)?;
+        Ok(Value::None)
+    }
 }

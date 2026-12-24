@@ -210,7 +210,6 @@ impl<'h> HeapRead<'h, Super> {
             member,
             Value::Builtin(Builtins::Function(
                 BuiltinsFunctions::ObjectInit
-                    | BuiltinsFunctions::BaseExceptionInit
                     | BuiltinsFunctions::ObjectSetattr
                     | BuiltinsFunctions::ObjectInitSubclass
             ))

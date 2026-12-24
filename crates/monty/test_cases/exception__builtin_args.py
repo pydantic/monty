@@ -317,3 +317,36 @@ assert trap.called
 # KeyError str with non-string and bytes
 assert str(KeyError(123)) == '123'
 assert str(KeyError(b'abc')) == "b'abc'"
+
+# Static allocators validate the defining class, including when saved or inherited.
+for new in (ValueError.__new__, ValueError().__new__, KeyError.__new__):
+    try:
+        new(TypeError)
+    except TypeError:
+        pass
+    else:
+        assert False, 'unrelated exception accepted'
+assert type(KeyError.__new__(IndexError)) is IndexError
+
+# Explicit base calls only replace args. Bound calls select the concrete initializer.
+stop = StopIteration(1)
+init = stop.__init__
+BaseException.__init__(stop, 2)
+assert stop.args == (2,) and stop.value == 1
+init(3)
+assert stop.args == (3,) and stop.value == 3
+
+err = AttributeError('old', name='n', obj=42)
+BaseException.__init__(err, 'new')
+assert err.args == ('new',) and err.name == 'n' and err.obj == 42
+try:
+    BaseException.__init__(err, name='other')
+except TypeError:
+    pass
+else:
+    assert False, 'base initializer accepted subclass keywords'
+
+# A method stored on the instance shadows the native descriptor.
+stop.__init__ = lambda value: value + 1
+assert stop.__init__(4) == 5
+assert stop.value == 3
