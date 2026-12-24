@@ -104,7 +104,10 @@ pub(crate) fn install_telemetry(
     }
     let trace = py.import("opentelemetry.trace")?;
     let context = py.import("opentelemetry.context")?;
-    let logs = py.import("opentelemetry._logs")?;
+    // `opentelemetry.logs` replaced `opentelemetry._logs` in 1.46, where importing the old name warns.
+    let logs = py
+        .import("opentelemetry.logs")
+        .or_else(|_| py.import("opentelemetry._logs"))?;
     let status_code = trace.getattr("StatusCode")?;
     let empty_context = context.getattr("Context")?.call0()?;
     let set_span_in_context = trace.getattr("set_span_in_context")?;

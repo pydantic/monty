@@ -12,10 +12,19 @@ from typing import Any
 import pytest
 from inline_snapshot import snapshot
 from opentelemetry import baggage, context, trace
-from opentelemetry._logs import SeverityNumber
+
+try:
+    from opentelemetry.logs import SeverityNumber
+except ImportError:  # opentelemetry-api < 1.46
+    from opentelemetry._logs import SeverityNumber
 from opentelemetry.context import Context
-from opentelemetry.sdk._logs import LoggerProvider
-from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+
+try:
+    from opentelemetry.sdk.logs import LoggerProvider
+    from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+except ImportError:  # opentelemetry-sdk < 1.46
+    from opentelemetry.sdk._logs import LoggerProvider
+    from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace import TracerProvider
@@ -788,4 +797,24 @@ assert log.log_record.attributes['text'] == 'still logged\\n'
 """,
         ],
         check=True,
+    )
+
+
+def test_telemetry_import_avoids_deprecation_warnings():
+    """With opentelemetry-api >= 1.46, installing telemetry must not import deprecated `_logs` modules."""
+    subprocess.run(
+        [
+            sys.executable,
+            '-W',
+            'error::DeprecationWarning',
+            '-c',
+            """
+from opentelemetry.sdk.trace import TracerProvider
+from pydantic_monty import instrument_telemetry
+
+instrument_telemetry(tracer=TracerProvider().get_tracer('test'))
+""",
+        ],
+        check=True,
+        timeout=30,
     )

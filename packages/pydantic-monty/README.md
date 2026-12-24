@@ -427,14 +427,18 @@ pip install 'pydantic-monty[opentelemetry]'
 ```
 
 ```python test="skip"
-from opentelemetry import _logs, metrics, trace
+try:
+    from opentelemetry import logs
+except ImportError:  # opentelemetry-api < 1.46
+    from opentelemetry import _logs as logs
+from opentelemetry import metrics, trace
 
 from pydantic_monty import instrument_telemetry
 
 instrument_telemetry(
     tracer=trace.get_tracer('pydantic-monty'),
     meter=metrics.get_meter('pydantic-monty'),
-    logger=_logs.get_logger('pydantic-monty'),
+    logger=logs.get_logger('pydantic-monty'),
 )
 ```
 
