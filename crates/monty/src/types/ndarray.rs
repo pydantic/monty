@@ -154,7 +154,7 @@ impl<'h> HeapObjectRead<'h, NdArray> {
     /// Allocates a new array holding a copy of the elements, as `a.copy()` does.
     pub(crate) fn allocate_copy(&self, vm: &VM<'h>) -> RunResult<Value> {
         budget!(vm, budget, raise);
-        let copy = self.get(vm.heap).view(vm.heap).copy(budget).map_err(&raise)?;
+        let copy = self.get(vm.heap).view(vm.heap).copy(budget).map_err(raise)?;
         Ok(NdArray::allocate(copy, vm.heap))
     }
 
@@ -179,7 +179,7 @@ impl<'h> HeapObjectRead<'h, NdArray> {
         let layout = self.get(vm.heap).layout().clone();
         write_elements(self.owner(vm), vm, |storage, vm| {
             budget!(vm, budget, raise);
-            assign(storage, &layout, Operand::Array(source.view()), budget).map_err(&raise)
+            assign(storage, &layout, Operand::Array(source.view()), budget).map_err(raise)
         })
     }
 
@@ -285,7 +285,7 @@ impl<'a> Coerced<'a> {
         match self {
             Self::Scalar(scalar) => {
                 budget!(vm, budget, raise);
-                let array = monty_numpy::filled(Dims::new(), *scalar, budget).map_err(&raise)?;
+                let array = monty_numpy::filled(Dims::new(), *scalar, budget).map_err(raise)?;
                 f(array.view())
             }
             Self::Borrowed(view) => f(*view),
@@ -370,7 +370,7 @@ pub(crate) fn array_from_value(value: &Value, dtype: Option<DType>, vm: &VM<'_>)
     budget!(vm, budget, raise);
     if let Some(existing) = value.get_as::<NdArray>(vm.heap) {
         let view = existing.view(vm.heap);
-        return view.cast(dtype.unwrap_or(view.dtype()), budget).map_err(&raise);
+        return view.cast(dtype.unwrap_or(view.dtype()), budget).map_err(raise);
     }
     if let Some(range) = value.get_as::<Range>(vm.heap) {
         let (start, stop, step) = (
@@ -380,7 +380,7 @@ pub(crate) fn array_from_value(value: &Value, dtype: Option<DType>, vm: &VM<'_>)
         );
         // An empty range is an empty sequence, which NumPy makes a float array.
         let dtype = dtype.or(range.is_empty().then_some(DType::Float64));
-        return arange(start, stop, step, dtype, budget).map_err(&raise);
+        return arange(start, stop, step, dtype, budget).map_err(raise);
     }
     let mut shape = Dims::new();
     discover_shape(value, &mut shape, vm)?;
@@ -389,7 +389,7 @@ pub(crate) fn array_from_value(value: &Value, dtype: Option<DType>, vm: &VM<'_>)
     }
     let mut builder = ArrayBuilder::default();
     collect_elements(value, &shape, &mut builder, &mut 0, budget, &raise, vm)?;
-    builder.finish(shape, dtype, budget).map_err(&raise)
+    builder.finish(shape, dtype, budget).map_err(raise)
 }
 
 /// Follows first elements down the nesting to find the shape `value` should have.
@@ -571,7 +571,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NdArray> {
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
         budget!(vm, budget, raise);
         let view = self.get(vm.heap).view(vm.heap);
-        format_array(view, FormatStyle::Repr, f, budget).map_err(&raise)
+        format_array(view, FormatStyle::Repr, f, budget).map_err(raise)
     }
 
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -595,7 +595,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NdArray> {
                 budget!(vm, budget, raise);
                 let shape = self.get(vm.heap).layout().shape().into();
                 let unequal = Scalar::Bool(op == RichCompareOp::Ne);
-                let result = monty_numpy::filled(shape, unequal, budget).map_err(&raise)?;
+                let result = monty_numpy::filled(shape, unequal, budget).map_err(raise)?;
                 Ok(NdArray::finish(result, vm.heap))
             } else {
                 Ok(Value::NotImplemented)
@@ -611,7 +611,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NdArray> {
         };
         budget!(vm, budget, raise);
         let this = Operand::Array(self.get(vm.heap).view(vm.heap));
-        let result = compare(op, this, other.operand(), budget).map_err(&raise)?;
+        let result = compare(op, this, other.operand(), budget).map_err(raise)?;
         Ok(NdArray::finish(result, vm.heap))
     }
 
@@ -621,7 +621,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NdArray> {
         };
         budget!(vm, budget, raise);
         let this = Operand::Array(self.get(vm.heap).view(vm.heap));
-        let equal = compare(CompareOp::Eq, this, item.operand(), budget).map_err(&raise)?;
+        let equal = compare(CompareOp::Eq, this, item.operand(), budget).map_err(raise)?;
         let mut found = false;
         equal.view().for_each(|scalar| found |= scalar.as_bool());
         Ok(Some(found))
@@ -816,7 +816,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NdArray> {
             } else {
                 take(view, index, budget)
             };
-            Ok(NdArray::finish(selected.map_err(&raise)?, vm.heap))
+            Ok(NdArray::finish(selected.map_err(raise)?, vm.heap))
         } else if let Some((points, items)) = PointKey::new(key, vm)? {
             let layout = array.layout().index(&points.basic).map_err(nd_error)?;
             let indices = points.arrays.iter().map(|at| ArrayArg::new(&items[*at], vm));
@@ -824,7 +824,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NdArray> {
             let views: SmallVec<[_; 2]> = indices.iter().map(ArrayArg::view).collect();
             budget!(vm, budget, raise);
             let view = ArrayView::new(array.storage(vm.heap), &layout);
-            let taken = take_points(view, &views, points.axis(layout.ndim()), budget).map_err(&raise)?;
+            let taken = take_points(view, &views, points.axis(layout.ndim()), budget).map_err(raise)?;
             Ok(NdArray::finish(taken, vm.heap))
         } else {
             let layout = array.layout().index(&basic_key(key, vm)?).map_err(nd_error)?;
@@ -1023,7 +1023,7 @@ fn set_item<'h>(this: &HeapObjectRead<'h, NdArray>, key: &Value, value: &Value, 
                 Operand::Array(positions) => put(storage, &layout, positions, source, budget),
                 Operand::Scalar(_) => unreachable!("an index array is an array"),
             }
-            .map_err(&raise)
+            .map_err(raise)
         })
     } else if let Some((points, items)) = PointKey::new(key, vm)? {
         let layout = this.get(vm.heap).layout().index(&points.basic).map_err(nd_error)?;
@@ -1046,7 +1046,7 @@ fn set_item<'h>(this: &HeapObjectRead<'h, NdArray>, key: &Value, value: &Value, 
             let views: SmallVec<[_; 2]> = views.collect();
             budget!(vm, budget, raise);
             let source = source.operand(value, vm);
-            put_points(storage, &layout, &views, points.axis(layout.ndim()), source, budget).map_err(&raise)
+            put_points(storage, &layout, &views, points.axis(layout.ndim()), source, budget).map_err(raise)
         })
     } else {
         let target = this
@@ -1063,7 +1063,7 @@ fn set_item<'h>(this: &HeapObjectRead<'h, NdArray>, key: &Value, value: &Value, 
                 let source = Detached::new(value, owner, vm)?;
                 write_elements(owner, vm, |storage, vm| {
                     budget!(vm, budget, raise);
-                    assign(storage, &target, source.operand(value, vm), budget).map_err(&raise)
+                    assign(storage, &target, source.operand(value, vm), budget).map_err(raise)
                 })
             }
         }
@@ -1138,7 +1138,7 @@ impl Detached {
         } else if let Some(array) = value.get_as::<NdArray>(vm.heap) {
             if value.ref_id() == Some(owner) || array.base_id() == Some(owner) {
                 budget!(vm, budget, raise);
-                let copy = array.view(vm.heap).copy(budget).map_err(&raise)?;
+                let copy = array.view(vm.heap).copy(budget).map_err(raise)?;
                 Ok(Some(Self::Copied(copy)))
             } else {
                 Ok(Some(Self::InPlace))
@@ -1197,7 +1197,7 @@ fn binary_op<'h>(
     } else {
         (this, other.operand())
     };
-    let result = binary(op, lhs, rhs, budget).map_err(&raise)?;
+    let result = binary(op, lhs, rhs, budget).map_err(raise)?;
     Ok(Some(NdArray::finish(result, vm.heap)))
 }
 
@@ -1217,7 +1217,7 @@ fn inplace_op<'h>(
     let mut updated = false;
     write_elements(owner, vm, |storage, vm| {
         budget!(vm, budget, raise);
-        updated = binary_in_place(op, storage, &layout, rhs.operand(other, vm), budget).map_err(&raise)?;
+        updated = binary_in_place(op, storage, &layout, rhs.operand(other, vm), budget).map_err(raise)?;
         Ok(())
     })?;
     if updated {
@@ -1226,7 +1226,7 @@ fn inplace_op<'h>(
     let result = {
         budget!(vm, budget, raise);
         let current = this.get(vm.heap).view(vm.heap);
-        let result = binary(op, Operand::Array(current), rhs.operand(other, vm), budget).map_err(&raise)?;
+        let result = binary(op, Operand::Array(current), rhs.operand(other, vm), budget).map_err(raise)?;
         if result.view().dtype() != current.dtype() {
             return Err(ExcType::type_error(format_args!(
                 "Cannot cast ufunc '{}' output from dtype('{}') to dtype('{}') with casting rule 'same_kind'",
@@ -1251,7 +1251,7 @@ fn inplace_op<'h>(
             let layout = this.get(vm.heap).layout().clone();
             write_elements(base, vm, |storage, vm| {
                 budget!(vm, budget, raise);
-                assign(storage, &layout, Operand::Array(result.view()), budget).map_err(&raise)
+                assign(storage, &layout, Operand::Array(result.view()), budget).map_err(raise)
             })?;
         }
     }
@@ -1260,7 +1260,7 @@ fn inplace_op<'h>(
 
 fn unary_op<'h>(this: &HeapObjectRead<'h, NdArray>, op: UnaryOp, vm: &mut VM<'h>) -> RunResult<Value> {
     budget!(vm, budget, raise);
-    let result = unary(op, this.get(vm.heap).view(vm.heap), budget).map_err(&raise)?;
+    let result = unary(op, this.get(vm.heap).view(vm.heap), budget).map_err(raise)?;
     Ok(NdArray::finish(result, vm.heap))
 }
 
@@ -1289,14 +1289,14 @@ fn running<'h>(
     let view = this.get(vm.heap).view(vm.heap);
     let axis = optional_axis(axis, view.shape().len(), vm)?;
     budget!(vm, budget, raise);
-    let totals = cumulative(view, axis, product, budget).map_err(&raise)?;
+    let totals = cumulative(view, axis, product, budget).map_err(raise)?;
     Ok(NdArray::allocate(totals, vm.heap))
 }
 
 /// `np.dot(lhs, rhs)`: a scalar for two 1-D arrays.
 pub(crate) fn dot_values(lhs: ArrayView<'_>, rhs: ArrayView<'_>, vm: &VM<'_>) -> RunResult<Value> {
     budget!(vm, budget, raise);
-    let product = dot(lhs, rhs, budget).map_err(&raise)?;
+    let product = dot(lhs, rhs, budget).map_err(raise)?;
     Ok(NdArray::finish(product, vm.heap))
 }
 
@@ -1323,7 +1323,7 @@ fn reduce_all(kind: Reduce, view: ArrayView<'_>, vm: &VM<'_>) -> RunResult<Value
         Reduce::All => all(view, budget).map(Scalar::Bool),
         Reduce::Any => any(view, budget).map(Scalar::Bool),
     };
-    Ok(scalar_value(reduced.map_err(&raise)?))
+    Ok(scalar_value(reduced.map_err(raise)?))
 }
 
 /// The arguments of `ndarray.repeat(repeats, axis=None)`.
@@ -1412,7 +1412,7 @@ fn sorted_along<'h>(
         (axis, ndim) => Some(axis_index(axis, ndim, vm)?),
     };
     budget!(vm, budget, raise);
-    sorter(view, axis, budget).map_err(&raise)
+    sorter(view, axis, budget).map_err(raise)
 }
 
 /// The arguments of `ndarray.std` and `ndarray.var`: `(axis=None, *, ddof=0, keepdims=False)`.
@@ -1506,11 +1506,11 @@ pub(crate) fn reduced(
         [axis] => reduce(view, Some(axis), budget),
         _ if axes.len() == ndim => reduce(view, None, budget),
         _ => {
-            let merged = merge_axes(view, &axes, budget).map_err(&raise)?;
+            let merged = merge_axes(view, &axes, budget).map_err(raise)?;
             reduce(merged.view(), Some(ndim - axes.len()), budget)
         }
     }
-    .map_err(&raise)?;
+    .map_err(raise)?;
     if keepdims {
         let kept = |(axis, dim): (usize, &usize)| {
             if axes.is_empty() || axes.contains(&axis) {
@@ -1619,16 +1619,16 @@ pub(crate) fn clip_view(view: ArrayView<'_>, min: &Value, max: &Value, vm: &VM<'
     let (min, max) = (bound(min)?, bound(max)?);
     budget!(vm, budget, raise);
     let raised = match &min {
-        Some(min) => Some(binary(BinaryOp::Maximum, Operand::Array(view), min.operand(), budget).map_err(&raise)?),
+        Some(min) => Some(binary(BinaryOp::Maximum, Operand::Array(view), min.operand(), budget).map_err(raise)?),
         None => None,
     };
     let clipped = match (raised, &max) {
         (raised, Some(max)) => {
             let current = raised.as_ref().map_or(view, Array::view);
-            binary(BinaryOp::Minimum, Operand::Array(current), max.operand(), budget).map_err(&raise)?
+            binary(BinaryOp::Minimum, Operand::Array(current), max.operand(), budget).map_err(raise)?
         }
         (Some(raised), None) => raised,
-        (None, None) => view.copy(budget).map_err(&raise)?,
+        (None, None) => view.copy(budget).map_err(raise)?,
     };
     Ok(NdArray::finish(clipped, vm.heap))
 }
@@ -1641,7 +1641,7 @@ pub(crate) fn nonzero_tuple(view: ArrayView<'_>, vm: &VM<'_>) -> RunResult<Value
         ));
     }
     budget!(vm, budget, raise);
-    let axes = nonzero(view, budget).map_err(&raise)?;
+    let axes = nonzero(view, budget).map_err(raise)?;
     let items = axes.into_iter().map(|indices| NdArray::allocate(indices, vm.heap));
     Ok(Tuple::allocate(items.collect(), vm.heap))
 }
@@ -1850,7 +1850,7 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
     fn trace<'h>(this: &HeapObjectRead<'h, NdArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("trace", vm.heap)?;
         budget!(vm, budget, raise);
-        let total = trace(this.get(vm.heap).view(vm.heap), budget).map_err(&raise)?;
+        let total = trace(this.get(vm.heap).view(vm.heap), budget).map_err(raise)?;
         Ok(scalar_value(total))
     }
 
@@ -1874,7 +1874,7 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
         };
         let decimals = i32::try_from(*decimals).map_err(|_| ExcType::overflow_c_ssize_t())?;
         budget!(vm, budget, raise);
-        let rounded = round(this.get(vm.heap).view(vm.heap), decimals, budget).map_err(&raise)?;
+        let rounded = round(this.get(vm.heap).view(vm.heap), decimals, budget).map_err(raise)?;
         Ok(NdArray::finish(rounded, vm.heap))
     }
 
@@ -1932,7 +1932,7 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
         let layout = this.get(vm.heap).layout().clone();
         write_elements(this.owner(vm), vm, |storage, vm| {
             budget!(vm, budget, raise);
-            assign(storage, &layout, Operand::Scalar(scalar), budget).map_err(&raise)
+            assign(storage, &layout, Operand::Scalar(scalar), budget).map_err(raise)
         })?;
         Ok(Value::None)
     }
@@ -1951,7 +1951,7 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
         args.check_zero_args("flatten", vm.heap)?;
         budget!(vm, budget, raise);
         let view = this.get(vm.heap).view(vm.heap);
-        let flat = view.reshape(Dims::from_slice(&[view.size()]), budget).map_err(&raise)?;
+        let flat = view.reshape(Dims::from_slice(&[view.size()]), budget).map_err(raise)?;
         Ok(NdArray::allocate(flat, vm.heap))
     }
 
@@ -2032,7 +2032,7 @@ impl<'heap> PyAttrs<'heap> for PyNdArrayImpl {
         let dtype = dtype_from_value(dtype, vm)?.unwrap_or(DType::Float64);
         budget!(vm, budget, raise);
         let view = this.get(vm.heap).view(vm.heap);
-        let converted = view.cast(dtype, budget).map_err(&raise)?;
+        let converted = view.cast(dtype, budget).map_err(raise)?;
         Ok(NdArray::allocate(converted, vm.heap))
     }
 
@@ -2131,7 +2131,7 @@ fn reshaped<'h>(this: &HeapObjectRead<'h, NdArray>, dims: Dims, vm: &VM<'h>) -> 
         Ok(this.allocate_view(layout, vm))
     } else {
         budget!(vm, budget, raise);
-        let copy = array.view(vm.heap).reshape(dims, budget).map_err(&raise)?;
+        let copy = array.view(vm.heap).reshape(dims, budget).map_err(raise)?;
         Ok(NdArray::allocate(copy, vm.heap))
     }
 }

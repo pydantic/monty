@@ -617,7 +617,7 @@ fn call_arange(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     };
     let dtype = dtype_from_value(dtype, vm)?;
     budget!(vm, budget, raise);
-    let result = arange(start, stop, step, dtype, budget).map_err(&raise)?;
+    let result = arange(start, stop, step, dtype, budget).map_err(raise)?;
     Ok(NdArray::allocate(result, vm.heap))
 }
 
@@ -644,7 +644,7 @@ fn filled_with(vm: &mut VM<'_>, shape: Value, dtype: Value, value: Scalar) -> Ru
     let shape = shape_from_value(shape, vm)?;
     let dtype = dtype_from_value(dtype, vm)?.unwrap_or(DType::Float64);
     budget!(vm, budget, raise);
-    let result = filled(shape, value.cast(dtype), budget).map_err(&raise)?;
+    let result = filled(shape, value.cast(dtype), budget).map_err(raise)?;
     Ok(NdArray::allocate(result, vm.heap))
 }
 
@@ -672,7 +672,7 @@ fn full(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         scalar_from_value(fill_value, vm)?.ok_or_else(|| unsupported("fill_value must be a bool, int or float"))?;
     let value = dtype_from_value(dtype, vm)?.map_or(value, |dtype| value.cast(dtype));
     budget!(vm, budget, raise);
-    let result = filled(shape, value, budget).map_err(&raise)?;
+    let result = filled(shape, value, budget).map_err(raise)?;
     Ok(NdArray::allocate(result, vm.heap))
 }
 
@@ -717,7 +717,7 @@ fn call_linspace(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     };
     let endpoint = endpoint.py_bool_sync(vm)?;
     budget!(vm, budget, raise);
-    let result = linspace(start, stop, num, endpoint, budget).map_err(&raise)?;
+    let result = linspace(start, stop, num, endpoint, budget).map_err(raise)?;
     Ok(NdArray::allocate(result, vm.heap))
 }
 
@@ -727,7 +727,7 @@ fn elementwise(vm: &mut VM<'_>, args: ArgValues, name: &str, op: UnaryOp) -> Run
     defer_drop!(value, vm);
     let array = Coerced::array_like(value, vm)?;
     budget!(vm, budget, raise);
-    let result = array.with_view(vm, |view| unary(op, view, budget).map_err(&raise))?;
+    let result = array.with_view(vm, |view| unary(op, view, budget).map_err(raise))?;
     Ok(NdArray::finish(result, vm.heap))
 }
 
@@ -738,7 +738,7 @@ fn pairwise(vm: &mut VM<'_>, args: ArgValues, name: &str, op: BinaryOp) -> RunRe
     defer_drop!(b, vm);
     let (a, b) = (Coerced::array_like(a, vm)?, Coerced::array_like(b, vm)?);
     budget!(vm, budget, raise);
-    let result = binary(op, a.operand(), b.operand(), budget).map_err(&raise)?;
+    let result = binary(op, a.operand(), b.operand(), budget).map_err(raise)?;
     Ok(NdArray::finish(result, vm.heap))
 }
 
@@ -884,7 +884,7 @@ fn call_where(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             let condition = Coerced::array_like(condition, vm)?;
             let (x, y) = (Coerced::array_like(x, vm)?, Coerced::array_like(y, vm)?);
             budget!(vm, budget, raise);
-            let chosen = select(condition.operand(), x.operand(), y.operand(), budget).map_err(&raise)?;
+            let chosen = select(condition.operand(), x.operand(), y.operand(), budget).map_err(raise)?;
             Ok(NdArray::finish(chosen, vm.heap))
         }
         [_, _] => Err(ExcType::value_error(
@@ -923,7 +923,7 @@ fn join(arrays: &[ArrayArg<'_>], how: Join, vm: &VM<'_>) -> RunResult<Value> {
             .then(|| view.reshape(Dims::from_slice(&[view.size()]), budget))
             .transpose()
     };
-    let flat: Vec<Option<Array>> = arrays.iter().map(flatten).collect::<NdResult<_>>().map_err(&raise)?;
+    let flat: Vec<Option<Array>> = arrays.iter().map(flatten).collect::<NdResult<_>>().map_err(raise)?;
     let views: Vec<ArrayView<'_>> = arrays
         .iter()
         .zip(&flat)
@@ -939,7 +939,7 @@ fn join(arrays: &[ArrayArg<'_>], how: Join, vm: &VM<'_>) -> RunResult<Value> {
         .iter()
         .map(|view| at_least_layout(view.layout(), least))
         .collect::<NdResult<_>>()
-        .map_err(&raise)?;
+        .map_err(raise)?;
     let views: Vec<ArrayView<'_>> = views
         .iter()
         .zip(&layouts)
@@ -951,7 +951,7 @@ fn join(arrays: &[ArrayArg<'_>], how: Join, vm: &VM<'_>) -> RunResult<Value> {
         Join::Horizontal if ndim > 1 => 1,
         _ => 0,
     };
-    let joined = concatenate(&views, axis, budget).map_err(&raise)?;
+    let joined = concatenate(&views, axis, budget).map_err(raise)?;
     Ok(NdArray::allocate(joined, vm.heap))
 }
 
@@ -1081,7 +1081,7 @@ fn like(vm: &mut VM<'_>, args: ArgValues, name: &'static str, value: Option<Scal
     let array = ArrayArg::new(a, vm)?;
     let dtype = dtype_from_value(dtype, vm)?.unwrap_or(array.view().dtype());
     budget!(vm, budget, raise);
-    let result = filled(array.view().shape().into(), value.cast(dtype), budget).map_err(&raise)?;
+    let result = filled(array.view().shape().into(), value.cast(dtype), budget).map_err(raise)?;
     Ok(NdArray::allocate(result, vm.heap))
 }
 
@@ -1118,7 +1118,7 @@ fn call_eye(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     };
     let dtype = dtype_from_value(dtype, vm)?.unwrap_or(DType::Float64);
     budget!(vm, budget, raise);
-    let result = eye(rows, columns, *k, dtype, budget).map_err(&raise)?;
+    let result = eye(rows, columns, *k, dtype, budget).map_err(raise)?;
     Ok(NdArray::allocate(result, vm.heap))
 }
 
@@ -1139,7 +1139,7 @@ fn call_identity(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let size = dimension(n, vm)?;
     let dtype = dtype_from_value(dtype, vm)?.unwrap_or(DType::Float64);
     budget!(vm, budget, raise);
-    let result = eye(size, size, 0, dtype, budget).map_err(&raise)?;
+    let result = eye(size, size, 0, dtype, budget).map_err(raise)?;
     Ok(NdArray::allocate(result, vm.heap))
 }
 
@@ -1180,8 +1180,8 @@ fn call_flatnonzero(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let array = ArrayArg::new(value, vm)?;
     budget!(vm, budget, raise);
     let view = array.view();
-    let flat = view.reshape(Dims::from_slice(&[view.size()]), budget).map_err(&raise)?;
-    let indices = nonzero(flat.view(), budget).map_err(&raise)?.pop();
+    let flat = view.reshape(Dims::from_slice(&[view.size()]), budget).map_err(raise)?;
+    let indices = nonzero(flat.view(), budget).map_err(raise)?.pop();
     Ok(indices.map_or(Value::None, |indices| NdArray::allocate(indices, vm.heap)))
 }
 
@@ -1193,7 +1193,7 @@ fn call_array_equal(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (a, b) = (ArrayArg::new(a, vm)?, ArrayArg::new(b, vm)?);
     let (a, b) = (a.view(), b.view());
     budget!(vm, budget, raise);
-    Ok(Value::Bool(equal(a, b, budget).map_err(&raise)?))
+    Ok(Value::Bool(equal(a, b, budget).map_err(raise)?))
 }
 
 /// The arguments of `numpy.isclose(a, b, rtol=1e-05, atol=1e-08, equal_nan=False)` and `numpy.allclose`.
@@ -1235,9 +1235,9 @@ fn close(vm: &mut VM<'_>, args: ArgValues, name: &'static str) -> RunResult<Valu
     let equal_nan = equal_nan.py_bool_sync(vm)?;
     let (a, b) = (Coerced::array_like(a, vm)?, Coerced::array_like(b, vm)?);
     budget!(vm, budget, raise);
-    let result = isclose(a.operand(), b.operand(), tolerances, equal_nan, budget).map_err(&raise)?;
+    let result = isclose(a.operand(), b.operand(), tolerances, equal_nan, budget).map_err(raise)?;
     if name == "allclose" {
-        Ok(Value::Bool(all(result.view(), budget).map_err(&raise)?))
+        Ok(Value::Bool(all(result.view(), budget).map_err(raise)?))
     } else {
         Ok(NdArray::finish(result, vm.heap))
     }

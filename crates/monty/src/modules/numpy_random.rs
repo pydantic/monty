@@ -220,7 +220,7 @@ fn floats(target: RandomTarget, shape: Dims, gaussian: bool, vm: &mut VM<'_>) ->
         } else {
             uniform(shape, 0.0, 1.0, rng, budget)
         }
-        .map_err(&raise)
+        .map_err(raise)
     })
 }
 
@@ -298,7 +298,7 @@ fn call_uniform(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunRe
     let shape = shape_of(size, vm)?;
     draw(target, vm, |rng, _, vm| {
         budget!(vm, budget, raise);
-        uniform(shape, low, high, rng, budget).map_err(&raise)
+        uniform(shape, low, high, rng, budget).map_err(raise)
     })
 }
 
@@ -323,7 +323,7 @@ fn call_normal(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunRes
     let shape = shape_of(size, vm)?;
     draw(target, vm, |rng, spare, vm| {
         budget!(vm, budget, raise);
-        normal(shape, parameters, rng, spare, budget).map_err(&raise)
+        normal(shape, parameters, rng, spare, budget).map_err(raise)
     })
 }
 
@@ -392,7 +392,7 @@ fn call_integers(target: RandomTarget, args: ArgValues, name: &'static str, vm: 
     let shape = shape_of(size, vm)?;
     draw(target, vm, |rng, _, vm| {
         budget!(vm, budget, raise);
-        integers(shape, low, top.abs_diff(low), rng, budget).map_err(&raise)
+        integers(shape, low, top.abs_diff(low), rng, budget).map_err(raise)
     })
 }
 
@@ -463,9 +463,9 @@ fn call_choice(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunRes
         };
         budget!(vm, budget, raise);
         let weights = weights.as_ref().map(ArrayArg::view);
-        let positions = choice(shape, len, replace, weights, random.parts().0, budget).map_err(&raise)?;
+        let positions = choice(shape, len, replace, weights, random.parts().0, budget).map_err(raise)?;
         match &population {
-            Some(population) => take(population.view(), positions.view(), budget).map_err(&raise),
+            Some(population) => take(population.view(), positions.view(), budget).map_err(raise),
             None => Ok(positions),
         }
     })?;
@@ -497,7 +497,7 @@ fn call_shuffle(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunRe
         HeapReadOutput::NdArray(array) => {
             let mixed = target.with_generator(vm, |random, vm| {
                 budget!(vm, budget, raise);
-                shuffled(array.get(vm.heap).view(vm.heap), random.parts().0, budget).map_err(&raise)
+                shuffled(array.get(vm.heap).view(vm.heap), random.parts().0, budget).map_err(raise)
             })?;
             array.store(&mixed, vm)?;
         }
@@ -518,13 +518,13 @@ fn call_permutation(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> R
     draw(target, vm, |rng, _, vm| {
         budget!(vm, budget, raise);
         if let Value::Int(len) = x {
-            permutation(usize::try_from(*len).unwrap_or(0), rng, budget).map_err(&raise)
+            permutation(usize::try_from(*len).unwrap_or(0), rng, budget).map_err(raise)
         } else {
             let array = ArrayArg::new(x, vm)?;
             if array.view().shape().is_empty() {
                 Err(ExcType::index_error("x must be an integer or at least 1-dimensional"))
             } else {
-                shuffled(array.view(), rng, budget).map_err(&raise)
+                shuffled(array.view(), rng, budget).map_err(raise)
             }
         }
     })

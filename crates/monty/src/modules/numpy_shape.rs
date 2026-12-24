@@ -148,7 +148,7 @@ fn stack(arrays: &Value, how: Stack, vm: &VM<'_>) -> RunResult<Value> {
         .map(|(array, layout)| ArrayView::new(array.view().storage(), layout))
         .collect();
     budget!(vm, budget, raise);
-    let joined = concatenate(&views, axis, budget).map_err(&raise)?;
+    let joined = concatenate(&views, axis, budget).map_err(raise)?;
     Ok(NdArray::allocate(joined, vm.heap))
 }
 
@@ -274,7 +274,7 @@ pub(crate) fn repeated(view: ArrayView<'_>, repeats: &Value, axis: &Value, vm: &
     let axis = optional_axis(axis, view.shape().len(), vm)?;
     budget!(vm, budget, raise);
     Ok(NdArray::allocate(
-        repeat(view, count, axis, budget).map_err(&raise)?,
+        repeat(view, count, axis, budget).map_err(raise)?,
         vm.heap,
     ))
 }
@@ -288,7 +288,7 @@ pub(super) fn call_tile(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let array = ArrayArg::new(a, vm)?;
     budget!(vm, budget, raise);
     Ok(NdArray::allocate(
-        tile(array.view(), &reps, budget).map_err(&raise)?,
+        tile(array.view(), &reps, budget).map_err(raise)?,
         vm.heap,
     ))
 }
@@ -309,7 +309,7 @@ pub(super) fn call_roll(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let axis = optional_axis(axis, array.view().shape().len(), vm)?;
     budget!(vm, budget, raise);
     Ok(NdArray::allocate(
-        roll(array.view(), shift, axis, budget).map_err(&raise)?,
+        roll(array.view(), shift, axis, budget).map_err(raise)?,
         vm.heap,
     ))
 }
@@ -350,7 +350,7 @@ pub(super) fn call_pad(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let widths = pad_widths(pad_width, array.view().shape().len(), vm)?;
     budget!(vm, budget, raise);
     Ok(NdArray::allocate(
-        pad(array.view(), &widths, fill, budget).map_err(&raise)?,
+        pad(array.view(), &widths, fill, budget).map_err(raise)?,
         vm.heap,
     ))
 }
@@ -457,7 +457,7 @@ pub(super) fn call_delete(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     let positions = positions(ArrayArg::new(obj, vm)?.view(), axis, len, true, vm)?;
     budget!(vm, budget, raise);
     Ok(NdArray::allocate(
-        delete(view, &positions, axis, budget).map_err(&raise)?,
+        delete(view, &positions, axis, budget).map_err(raise)?,
         vm.heap,
     ))
 }
@@ -492,7 +492,7 @@ pub(super) fn call_insert(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
         )));
     }
     budget!(vm, budget, raise);
-    let flat = view.reshape(Dims::from_slice(&[view.size()]), budget).map_err(&raise)?;
+    let flat = view.reshape(Dims::from_slice(&[view.size()]), budget).map_err(raise)?;
     let values = values.view();
     if values.shape().len() > 1 && values.size() != 1 {
         // NumPy inserts as many elements as the first axis is long, which the other axes cannot fill.
@@ -505,11 +505,11 @@ pub(super) fn call_insert(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
         )));
     }
     // The new values take the array's dtype.
-    let values = values.cast(view.dtype(), budget).map_err(&raise)?;
+    let values = values.cast(view.dtype(), budget).map_err(raise)?;
     let values = values
         .view()
         .reshape(Dims::from_slice(&[values.view().size()]), budget)
-        .map_err(&raise)?;
+        .map_err(raise)?;
     let before = flat.layout().index(&[slice(None, Some(at))]).map_err(nd_error)?;
     let after = flat.layout().index(&[slice(Some(at), None)]).map_err(nd_error)?;
     let storage = flat.view().storage();
@@ -519,7 +519,7 @@ pub(super) fn call_insert(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
         ArrayView::new(storage, &after),
     ];
     Ok(NdArray::allocate(
-        concatenate(&parts, 0, budget).map_err(&raise)?,
+        concatenate(&parts, 0, budget).map_err(raise)?,
         vm.heap,
     ))
 }
@@ -543,13 +543,13 @@ pub(crate) fn taken(view: ArrayView<'_>, indices: &Value, axis: &Value, vm: &VM<
     let single = indices.view().shape().is_empty();
     let positions = positions(indices.view(), axis, len, false, vm)?;
     budget!(vm, budget, raise);
-    let taken = take_along(view, positions, axis, budget).map_err(&raise)?;
+    let taken = take_along(view, positions, axis, budget).map_err(raise)?;
     if single {
         // One index removes the axis.
         let mut shape = Dims::from_slice(taken.view().shape());
         shape.remove(axis.unwrap_or(0));
         Ok(NdArray::finish(
-            taken.view().reshape(shape, budget).map_err(&raise)?,
+            taken.view().reshape(shape, budget).map_err(raise)?,
             vm.heap,
         ))
     } else {
@@ -592,7 +592,7 @@ fn diagonal(
     let array = ArrayArg::new(value, vm)?;
     budget!(vm, budget, raise);
     Ok(NdArray::allocate(
-        build(array.view(), k, budget).map_err(&raise)?,
+        build(array.view(), k, budget).map_err(raise)?,
         vm.heap,
     ))
 }
@@ -603,7 +603,7 @@ pub(super) fn call_trace(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(a, vm);
     let array = ArrayArg::new(a, vm)?;
     budget!(vm, budget, raise);
-    Ok(scalar_value(trace(array.view(), budget).map_err(&raise)?))
+    Ok(scalar_value(trace(array.view(), budget).map_err(raise)?))
 }
 
 /// `np.broadcast_to(array, shape)`: a new array of `shape`; NumPy returns a read-only view.
@@ -625,7 +625,7 @@ pub(super) fn call_broadcast_to(vm: &mut VM<'_>, args: ArgValues) -> RunResult<V
         ))
     })?;
     budget!(vm, budget, raise);
-    let copy = ArrayView::new(view.storage(), &layout).copy(budget).map_err(&raise)?;
+    let copy = ArrayView::new(view.storage(), &layout).copy(budget).map_err(raise)?;
     Ok(NdArray::allocate(copy, vm.heap))
 }
 
@@ -656,7 +656,7 @@ pub(super) fn call_meshgrid(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value
         .collect::<RunResult<Vec<_>>>()?;
     let views: Vec<ArrayView<'_>> = arrays.iter().map(ArrayArg::view).collect();
     budget!(vm, budget, raise);
-    let grids = meshgrid(&views, xy, budget).map_err(&raise)?;
+    let grids = meshgrid(&views, xy, budget).map_err(raise)?;
     let grids = grids.into_iter().map(|grid| NdArray::allocate(grid, vm.heap));
     Ok(Tuple::allocate(grids.collect(), vm.heap))
 }
@@ -773,9 +773,9 @@ pub(super) fn call_logspace(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value
     let num = dimension(num, vm)?;
     let endpoint = endpoint.py_bool_sync(vm)?;
     budget!(vm, budget, raise);
-    let powers = linspace(start, stop, num, endpoint, budget).map_err(&raise)?;
+    let powers = linspace(start, stop, num, endpoint, budget).map_err(raise)?;
     let base = Operand::Scalar(Scalar::Float(base));
-    let result = binary(BinaryOp::Pow, base, Operand::Array(powers.view()), budget).map_err(&raise)?;
+    let result = binary(BinaryOp::Pow, base, Operand::Array(powers.view()), budget).map_err(raise)?;
     Ok(NdArray::allocate(result, vm.heap))
 }
 
@@ -791,7 +791,7 @@ pub(super) fn call_product(vm: &mut VM<'_>, args: ArgValues, name: &str) -> RunR
     } else {
         cross(a.view(), b.view(), budget)
     };
-    Ok(NdArray::allocate(product.map_err(&raise)?, vm.heap))
+    Ok(NdArray::allocate(product.map_err(raise)?, vm.heap))
 }
 
 arguments!(DiffArgs, "diff", (a), n = Value::Int(1), axis = Value::Int(-1));
@@ -814,7 +814,7 @@ pub(super) fn call_diff(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     }
     let axis = axis_index(axis, view.shape().len(), vm)?;
     budget!(vm, budget, raise);
-    Ok(NdArray::allocate(diff(view, n, axis, budget).map_err(&raise)?, vm.heap))
+    Ok(NdArray::allocate(diff(view, n, axis, budget).map_err(raise)?, vm.heap))
 }
 
 /// `np.unravel_index(indices, shape)`: the index along each axis of a flat index, or of an array of them.
@@ -841,12 +841,12 @@ pub(super) fn call_unravel_index(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
         )));
     }
     budget!(vm, budget, raise);
-    let mut rest = view.copy(budget).map_err(&raise)?;
+    let mut rest = view.copy(budget).map_err(raise)?;
     let mut parts = Vec::with_capacity(shape.len());
     for dim in shape.iter().rev() {
         let dim = Operand::Scalar(Scalar::Int(i64::try_from(*dim).unwrap_or(i64::MAX)));
-        parts.push(binary(BinaryOp::Mod, Operand::Array(rest.view()), dim, budget).map_err(&raise)?);
-        rest = binary(BinaryOp::FloorDiv, Operand::Array(rest.view()), dim, budget).map_err(&raise)?;
+        parts.push(binary(BinaryOp::Mod, Operand::Array(rest.view()), dim, budget).map_err(raise)?);
+        rest = binary(BinaryOp::FloorDiv, Operand::Array(rest.view()), dim, budget).map_err(raise)?;
     }
     let parts = parts.into_iter().rev().map(|part| NdArray::finish(part, vm.heap));
     Ok(Tuple::allocate(parts.collect(), vm.heap))

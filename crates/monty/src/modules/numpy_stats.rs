@@ -121,7 +121,7 @@ pub(super) fn call_quantile(vm: &mut VM<'_>, args: ArgValues, percent: bool) -> 
         }));
     }
     budget!(vm, budget, raise);
-    let found = quantiles(array.view(), &fractions, budget).map_err(&raise)?;
+    let found = quantiles(array.view(), &fractions, budget).map_err(raise)?;
     let shape = Dims::from_slice(wanted.view().shape());
     let found = Array::new(found.into(), monty_numpy::Layout::contiguous(shape));
     Ok(NdArray::finish(found, vm.heap))
@@ -141,14 +141,14 @@ pub(super) fn call_average(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
     budget!(vm, budget, raise);
     if matches!(weights, Value::None) {
         Ok(NdArray::finish(
-            reduce(Reduce::Mean, view, axis, budget).map_err(&raise)?,
+            reduce(Reduce::Mean, view, axis, budget).map_err(raise)?,
             vm.heap,
         ))
     } else if axis.is_some() && view.shape().len() > 1 {
         Err(unsupported("a weighted average along an axis is not supported"))
     } else {
         let weights = ArrayArg::new(weights, vm)?;
-        let average = weighted_average(view, weights.view(), budget).map_err(&raise)?;
+        let average = weighted_average(view, weights.view(), budget).map_err(raise)?;
         Ok(Value::Float(average))
     }
 }
@@ -176,7 +176,7 @@ pub(super) fn call_bincount(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value
     };
     budget!(vm, budget, raise);
     let weights = weights.as_ref().map(ArrayArg::view);
-    let counts = bincount(array.view(), weights, minlength, budget).map_err(&raise)?;
+    let counts = bincount(array.view(), weights, minlength, budget).map_err(raise)?;
     Ok(NdArray::allocate(counts, vm.heap))
 }
 
@@ -204,13 +204,13 @@ pub(super) fn call_histogram(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Valu
             Some(pair) if pair.len() == 2 => Some((pair.map_item(0, bound)?, pair.map_item(1, bound)?)),
             _ => return Err(ExcType::type_error("range must be a pair of numbers")),
         };
-        histogram(array.view(), bins, range, budget).map_err(&raise)?
+        histogram(array.view(), bins, range, budget).map_err(raise)?
     } else if bins.as_str(vm).is_some() {
         return Err(unsupported("histogram with a named bin rule is not supported"));
     } else {
         let edges = ArrayArg::new(bins, vm)?;
-        let counts = histogram_edges(array.view(), edges.view(), budget).map_err(&raise)?;
-        (counts, edges.view().copy(budget).map_err(&raise)?)
+        let counts = histogram_edges(array.view(), edges.view(), budget).map_err(raise)?;
+        (counts, edges.view().copy(budget).map_err(raise)?)
     };
     let parts = [counts, edges].into_iter().map(|part| NdArray::allocate(part, vm.heap));
     Ok(Tuple::allocate(parts.collect(), vm.heap))
@@ -226,7 +226,7 @@ pub(super) fn call_interp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     defer_drop!(fp, vm);
     let (x, xp, fp) = (ArrayArg::new(x, vm)?, ArrayArg::new(xp, vm)?, ArrayArg::new(fp, vm)?);
     budget!(vm, budget, raise);
-    let result = interp(x.view(), xp.view(), fp.view(), budget).map_err(&raise)?;
+    let result = interp(x.view(), xp.view(), fp.view(), budget).map_err(raise)?;
     Ok(NdArray::finish(result, vm.heap))
 }
 
@@ -253,7 +253,7 @@ pub(super) fn call_convolve(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value
     let (a, v) = (ArrayArg::new(a, vm)?, ArrayArg::new(v, vm)?);
     budget!(vm, budget, raise);
     Ok(NdArray::allocate(
-        convolve(a.view(), v.view(), mode, budget).map_err(&raise)?,
+        convolve(a.view(), v.view(), mode, budget).map_err(raise)?,
         vm.heap,
     ))
 }
@@ -291,7 +291,7 @@ pub(crate) fn searched(view: ArrayView<'_>, v: &Value, side: &Value, vm: &VM<'_>
     let v = ArrayArg::new(v, vm)?;
     budget!(vm, budget, raise);
     Ok(NdArray::finish(
-        searchsorted(view, v.view(), right, budget).map_err(&raise)?,
+        searchsorted(view, v.view(), right, budget).map_err(raise)?,
         vm.heap,
     ))
 }
@@ -306,7 +306,7 @@ pub(super) fn call_isin(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (element, test) = (ArrayArg::new(element, vm)?, ArrayArg::new(test_elements, vm)?);
     budget!(vm, budget, raise);
     Ok(NdArray::finish(
-        isin(element.view(), test.view(), budget).map_err(&raise)?,
+        isin(element.view(), test.view(), budget).map_err(raise)?,
         vm.heap,
     ))
 }
@@ -323,7 +323,7 @@ pub(super) fn call_digitize(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value
     let (x, bins) = (ArrayArg::new(x, vm)?, ArrayArg::new(bins, vm)?);
     budget!(vm, budget, raise);
     Ok(NdArray::finish(
-        digitize(x.view(), bins.view(), right, budget).map_err(&raise)?,
+        digitize(x.view(), bins.view(), right, budget).map_err(raise)?,
         vm.heap,
     ))
 }
@@ -335,7 +335,7 @@ pub(super) fn call_lexsort(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
     let keys = array_args(keys, vm)?;
     let views: Vec<ArrayView<'_>> = keys.iter().map(ArrayArg::view).collect();
     budget!(vm, budget, raise);
-    Ok(NdArray::allocate(lexsort(&views, budget).map_err(&raise)?, vm.heap))
+    Ok(NdArray::allocate(lexsort(&views, budget).map_err(raise)?, vm.heap))
 }
 
 /// `np.argwhere(a)`: one row of indices per true element.
@@ -345,7 +345,7 @@ pub(super) fn call_argwhere(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value
     let array = ArrayArg::new(a, vm)?;
     budget!(vm, budget, raise);
     Ok(NdArray::allocate(
-        argwhere(array.view(), budget).map_err(&raise)?,
+        argwhere(array.view(), budget).map_err(raise)?,
         vm.heap,
     ))
 }
@@ -387,7 +387,7 @@ pub(super) fn call_nan_to_num(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Val
     let infinities = (limit(posinf, f64::MAX, vm)?, limit(neginf, f64::MIN, vm)?);
     let array = ArrayArg::new(x, vm)?;
     budget!(vm, budget, raise);
-    let cleaned = nan_to_num(array.view(), nan, infinities, budget).map_err(&raise)?;
+    let cleaned = nan_to_num(array.view(), nan, infinities, budget).map_err(raise)?;
     Ok(NdArray::finish(cleaned, vm.heap))
 }
 
@@ -417,7 +417,7 @@ pub(super) fn call_cov(vm: &mut VM<'_>, args: ArgValues, scaled: bool) -> RunRes
     } else {
         cov(x.view(), y, budget)
     };
-    Ok(NdArray::finish(result.map_err(&raise)?, vm.heap))
+    Ok(NdArray::finish(result.map_err(raise)?, vm.heap))
 }
 
 arguments!(
@@ -449,7 +449,7 @@ pub(super) fn call_unique(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     let array = ArrayArg::new(ar, vm)?;
     budget!(vm, budget, raise);
     if wanted.contains(&true) {
-        let parts = unique_parts(array.view(), budget).map_err(&raise)?;
+        let parts = unique_parts(array.view(), budget).map_err(raise)?;
         let extras = [parts.index, parts.inverse, parts.counts].into_iter().zip(wanted);
         let mut results = vec![parts.values];
         results.extend(extras.filter(|(_, wanted)| *wanted).map(|(extra, _)| extra));
@@ -457,10 +457,7 @@ pub(super) fn call_unique(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
         Ok(Tuple::allocate(results.collect(), vm.heap))
     } else {
         // The values alone need no record of where each came from.
-        Ok(NdArray::allocate(
-            unique(array.view(), budget).map_err(&raise)?,
-            vm.heap,
-        ))
+        Ok(NdArray::allocate(unique(array.view(), budget).map_err(raise)?, vm.heap))
     }
 }
 
