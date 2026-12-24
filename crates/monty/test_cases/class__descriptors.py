@@ -982,3 +982,28 @@ class Countdown:
 c = Countdown()
 c.n = 10
 assert c.n == 0
+
+
+# === Subclass writes check descriptors per name ===
+class PerNameBase:
+    @property
+    def p(self):
+        return 'p'
+
+    @p.setter
+    def p(self, value):
+        log.append(('p', value))
+
+
+class PerNameLeaf(PerNameBase):
+    pass
+
+
+log.clear()
+per_name = PerNameLeaf()
+for i in range(3):
+    per_name.x = i
+    per_name.p = i
+assert per_name.x == 2
+assert per_name.p == 'p'
+assert log == [('p', 0), ('p', 1), ('p', 2)]

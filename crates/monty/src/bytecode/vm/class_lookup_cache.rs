@@ -1,9 +1,9 @@
-//! A global cache of class attribute lookups, keyed by class version and name.
+//! A global cache of class attribute lookups, keyed by class and name.
 //!
 //! Reading, writing or calling `obj.name` on an instance otherwise hashes the name into
 //! each namespace along the class's MRO, every time. This is the same scheme as CPython's
 //! type attribute cache: a small direct-mapped table whose keys are a
-//! [`Class::version`](crate::types::Class::version) tag and the name's [`StringId`].
+//! [`Class::lookup_cache_id`](crate::types::Class::lookup_cache_id) and the name's [`StringId`].
 
 use std::cell::{Cell, OnceCell};
 
@@ -18,10 +18,10 @@ use crate::{
 /// Number of slots; a power of two so the index is a shift.
 const SLOTS: usize = 256;
 
-/// Maps `(class version, name)` to the class in the MRO whose namespace defines the
+/// Maps `(lookup cache id, name)` to the class in the MRO whose namespace defines the
 /// name, or to a miss.
 ///
-/// Holds no references. A class version names one class and is never reused, and an
+/// Holds no references. A lookup cache id names one class and is never reused, and an
 /// entry is valid only while no class namespace has been written since it was stored,
 /// so on a hit the owner is still in the live class's MRO and still defines the name.
 /// Lives on the VM and is never dumped.
@@ -42,11 +42,12 @@ impl ClassLookupCache {
             return None;
         };
         let name_str = vm.interns.get_str(name);
-        let version = class.version();
+        let class_key = class.lookup_cache_id();
         let epoch = namespace_epoch();
-        let slot = &self.slots.get_or_init(|| (0..SLOTS).map(|_| Cell::new(None)).collect())[slot_index(version, name)];
+        let slot =
+            &self.slots.get_or_init(|| (0..SLOTS).map(|_| Cell::new(None)).collect())[slot_index(class_key, name)];
         if let Some(hit) = slot.get()
-            && hit.version == version
+            && hit.class_key == class_key
             && hit.name == name
             && hit.epoch == epoch
         {
@@ -72,7 +73,7 @@ impl ClassLookupCache {
                 })
             });
         slot.set(Some(Slot {
-            version,
+            class_key,
             name,
             epoch,
             owner: found.map(|(owner, _)| owner),
@@ -86,8 +87,8 @@ impl ClassLookupCache {
     clippy::cast_possible_truncation,
     reason = "the shift leaves at most log2(SLOTS) bits"
 )]
-fn slot_index(version: u64, name: StringId) -> usize {
-    let key = version ^ ((name.index() as u64) << 32);
+fn slot_index(class_key: u64, name: StringId) -> usize {
+    let key = class_key ^ ((name.index() as u64) << 32);
     let shift = u64::BITS - SLOTS.trailing_zeros();
     (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> shift) as usize
 }
@@ -95,7 +96,8 @@ fn slot_index(version: u64, name: StringId) -> usize {
 /// One cache entry.
 #[derive(Debug, Clone, Copy)]
 struct Slot {
-    version: u64,
+    /// The [`Class::lookup_cache_id`](crate::types::Class::lookup_cache_id) of the looked-up class.
+    class_key: u64,
     name: StringId,
     /// The class namespace epoch when the entry was stored.
     epoch: u64,

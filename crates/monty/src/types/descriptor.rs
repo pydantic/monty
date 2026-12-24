@@ -17,8 +17,8 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
-    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
-    intern::StaticStrings,
+    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput},
+    intern::{StaticStrings, StringId},
     modules::{ModuleFunctions, dataclasses},
     py_value::PyValue,
     types::{PyTrait, Tuple, TypeRef},
@@ -128,7 +128,52 @@ pub(crate) fn may_be_data_descriptor(value: &Value, heap: &Heap) -> bool {
 
 /// Whether namespace values can be read without checking descriptor hooks.
 pub(crate) fn class_descriptor_free(class: HeapId, vm: &VM<'_>) -> bool {
-    matches!(vm.heap.get(class), HeapData::Class(class) if class.descriptor_hints(vm.heap).descriptor_free)
+    matches!(vm.heap.get(class), HeapData::Class(class) if class.descriptor_free())
+}
+
+/// `obj.name = value` as a statement on instance `object`, with one class lookup.
+///
+/// `class_descriptor_free` only holds for classes without a user-defined base, so for the rest
+/// the class lookup cache finds this name's data descriptor, if any, in the MRO. Otherwise the
+/// value is stored directly; `Instance::set_attr` still applies a frozen dataclass's `__setattr__`.
+pub(crate) fn store_instance_attr(
+    object: &Value,
+    name: StringId,
+    value: Value,
+    vm: &mut VM<'_>,
+) -> RunResult<CallResult> {
+    let Value::Ref(id) = object else {
+        unreachable!("instance store requires an instance")
+    };
+    let class = match vm.heap.get(*id) {
+        HeapData::Instance(instance) => instance.class(),
+        _ => unreachable!("instance store requires an instance"),
+    };
+    let member = if class_descriptor_free(class, vm) {
+        None
+    } else {
+        vm.class_lookup_cache
+            .lookup(class, name, vm)
+            .filter(|member| is_data(member, vm))
+            .map(|member| member.clone_with_heap(vm.heap))
+    };
+    // The setter may run Python, so it is called without holding the instance read guard.
+    if let Some(member) = member {
+        defer_drop!(member, vm);
+        if let Some(error) = dataclasses::frozen_assignment_error(class, &Value::InternString(name), vm) {
+            value.drop_with(vm);
+            Err(error)
+        } else {
+            call_setter_direct(member, object, value, vm)
+        }
+    } else {
+        let HeapReadOutput::Instance(instance) = vm.heap.read(*id) else {
+            unreachable!("instance store requires an instance")
+        };
+        let replaced = instance.set_attr(Value::InternString(name), value, vm)?;
+        replaced.drop_with(vm);
+        Ok(CallResult::Value(Value::None))
+    }
 }
 
 /// Selection without executing Python; the owning object keeps borrowed members alive.
@@ -209,8 +254,7 @@ pub(crate) fn resolve_instance_with<'a>(
         unreachable!("instance owns its class")
     };
     let stored = instance.attrs().get_by_str(name, vm.heap, vm.interns);
-    let hints = class.descriptor_hints(vm.heap);
-    if (hints.descriptor_free || hints.data_descriptor_free)
+    if (class.descriptor_free() || class.data_descriptor_free())
         && let Some(value) = stored
     {
         return AttributeResolution::Value(value);
@@ -222,7 +266,7 @@ pub(crate) fn resolve_instance_with<'a>(
         "__module__" => class.namespace().get_by_str(name, vm.heap, vm.interns),
         _ => class_member(class_id),
     };
-    let getter = !hints.descriptor_free && member.is_some_and(|member| has_get(member, vm));
+    let getter = !class.descriptor_free() && member.is_some_and(|member| has_get(member, vm));
     // A setter alone never overrides a read; only a data descriptor with a getter does.
     if getter
         && let Some(member) = member

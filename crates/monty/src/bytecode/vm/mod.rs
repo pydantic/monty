@@ -901,7 +901,7 @@ pub struct VM<'h> {
     /// `call_sync_function`, so one shared buffer is safe under recursion.
     namespace_scratch: Vec<Value>,
 
-    /// Attribute lookups through user classes' MROs, keyed by class version and name.
+    /// Attribute lookups through user classes' MROs, keyed by class and name.
     /// Holds no references, so it needs no cleanup and is never dumped.
     pub(crate) class_lookup_cache: ClassLookupCache,
     /// Remaining native stack budget for `evaluate_function`, partials and callable-instance dispatch.
