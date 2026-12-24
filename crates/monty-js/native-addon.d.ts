@@ -8,6 +8,8 @@ export declare function _installTelemetry(
 
 export declare function _defaultMaxCheckoutsPerWorker(): number
 
+export declare function _osFunctionNames(): string[]
+
 export declare function _montyVersion(): string
 
 export declare function _setTelemetryMetricsEnabled(enabled: boolean): void

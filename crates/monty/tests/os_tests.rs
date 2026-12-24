@@ -779,6 +779,21 @@ fn open_name_and_target_survive_chdir() {
     );
 }
 
+/// Hosts without a path type, such as JavaScript, answer these calls with a `str`.
+#[test]
+fn resolve_and_absolute_return_paths_for_str_replies() {
+    for method in ["resolve", "absolute"] {
+        for reply in [
+            MontyObject::string("/a/b".to_owned()),
+            MontyObject::path("/a/b".to_owned()),
+        ] {
+            let code = format!("from pathlib import Path\nPath('b').{method}()");
+            let (_, _, result) = run_oscall_with_result(&code, reply);
+            assert_eq!(result, MontyObject::path("/a/b".to_owned()));
+        }
+    }
+}
+
 /// Malformed host replies must not leak values or bypass result postprocessing.
 #[test]
 fn filesystem_result_effects_reject_invalid_replies() {
@@ -786,6 +801,8 @@ fn filesystem_result_effects_reject_invalid_replies() {
         ("open('./file.txt')", "open"),
         ("import os\nos.listdir('.')", "os.listdir"),
         ("from pathlib import Path\nPath('.').iterdir()", "Path.iterdir"),
+        ("from pathlib import Path\nPath('.').resolve()", "Path.resolve"),
+        ("from pathlib import Path\nPath('.').absolute()", "Path.absolute"),
         ("import os\nos.scandir('.')", "os.scandir"),
         ("import os\nos.walk('.')", "os.walk"),
         ("from pathlib import Path\nPath('.').walk()", "Path.walk"),

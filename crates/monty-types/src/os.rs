@@ -50,59 +50,67 @@ pub const IMPORT_STUBS_CALL_ID: u32 = u32::MAX;
 /// via [`OsFunctionCall::to_args`].
 ///
 /// See the module docs for how to add a new variant.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, strum::IntoStaticStr)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, strum::EnumDiscriminants)]
+#[strum_discriminants(
+    name(OsFunctionKind),
+    derive(Hash, strum::EnumIter, strum::IntoStaticStr),
+    doc = "Which OS call an [`OsFunctionCall`] is, without its arguments.",
+    doc = "",
+    doc = "Carries what the bindings' handwritten handler types are tested against:",
+    doc = "each call's [`name`](Self::name) and [`delivery`](Self::delivery)."
+)]
 pub enum OsFunctionCall {
     // ---- FS read / check (single path) ------------------------------------
     /// Check if a path exists.
-    #[strum(serialize = "Path.exists")]
+    #[strum_discriminants(strum(serialize = "Path.exists"))]
     Exists(MontyPath),
     /// Check if path is a regular file.
-    #[strum(serialize = "Path.is_file")]
+    #[strum_discriminants(strum(serialize = "Path.is_file"))]
     IsFile(MontyPath),
     /// Check if path is a directory.
-    #[strum(serialize = "Path.is_dir")]
+    #[strum_discriminants(strum(serialize = "Path.is_dir"))]
     IsDir(MontyPath),
     /// Check if path is a symbolic link.
-    #[strum(serialize = "Path.is_symlink")]
+    #[strum_discriminants(strum(serialize = "Path.is_symlink"))]
     IsSymlink(MontyPath),
     /// Read file contents as text.
-    #[strum(serialize = "Path.read_text")]
+    #[strum_discriminants(strum(serialize = "Path.read_text"))]
     ReadText(MontyPath),
     /// Read file contents as bytes.
-    #[strum(serialize = "Path.read_bytes")]
+    #[strum_discriminants(strum(serialize = "Path.read_bytes"))]
     ReadBytes(MontyPath),
     /// `stat()` — return a stat result tuple.
-    #[strum(serialize = "Path.stat")]
+    #[strum_discriminants(strum(serialize = "Path.stat"))]
     Stat(MontyPath),
     /// List directory contents.
-    #[strum(serialize = "Path.iterdir")]
+    #[strum_discriminants(strum(serialize = "Path.iterdir"))]
     Iterdir(MontyPath),
     /// Read a bounded subtree in one call, for `os.scandir`, `os.walk`,
     /// `Path.walk`, `Path.glob` and `Path.rglob` (see [`crate::scan`]).
-    #[strum(serialize = "Path.scan")]
+    #[strum_discriminants(strum(serialize = "Path.scan"))]
     Scan(ScanArgs),
     /// Resolve symlinks and return absolute path.
-    #[strum(serialize = "Path.resolve")]
+    #[strum_discriminants(strum(serialize = "Path.resolve"))]
     Resolve(MontyPath),
     /// Absolute path without symlink resolution.
-    #[strum(serialize = "Path.absolute")]
+    #[strum_discriminants(strum(serialize = "Path.absolute"))]
     Absolute(MontyPath),
 
     // ---- FS write (path + data) -------------------------------------------
     /// Write text to file (truncating).
-    #[strum(serialize = "Path.write_text")]
+    #[strum_discriminants(strum(serialize = "Path.write_text"))]
     WriteText(PathStringDataArgs),
     /// Append text to file.
-    #[strum(serialize = "Path.append_text")]
+    #[strum_discriminants(strum(serialize = "Path.append_text"))]
     AppendText(PathStringDataArgs),
     /// Write bytes to file (truncating).
-    #[strum(serialize = "Path.write_bytes")]
+    #[strum_discriminants(strum(serialize = "Path.write_bytes"))]
     WriteBytes(PathBytesDataArgs),
     /// Append bytes to file.
-    #[strum(serialize = "Path.append_bytes")]
+    #[strum_discriminants(strum(serialize = "Path.append_bytes"))]
     AppendBytes(PathBytesDataArgs),
     /// Overwrite bytes at an absolute offset in an existing file.
-    #[strum(serialize = "Path.write_bytes_at")]
+    #[strum_discriminants(strum(serialize = "Path.write_bytes_at"))]
     WriteBytesAt(WriteBytesAtArgs),
 
     // ---- FS mutate (custom shapes) ----------------------------------------
@@ -110,56 +118,56 @@ pub enum OsFunctionCall {
     /// `w`/`w+`, create-if-missing for `a`/`a+`, existence check for `r`/`r+`)
     /// and returns a [`MontyFileHandle`](crate::MontyFileHandle) — it never holds a live OS
     /// handle across calls.
-    #[strum(serialize = "open")]
+    #[strum_discriminants(strum(serialize = "open"))]
     Open(OpenCallArgs),
     /// Create a new empty file, refusing every existing entry, and return its file handle.
-    #[strum(serialize = "Path.create_exclusive")]
+    #[strum_discriminants(strum(serialize = "Path.create_exclusive"))]
     CreateExclusive(CreateExclusiveCallArgs),
     /// Create directory (`parents`/`exist_ok` kwargs).
-    #[strum(serialize = "Path.mkdir")]
+    #[strum_discriminants(strum(serialize = "Path.mkdir"))]
     Mkdir(MkdirCallArgs),
     /// Remove file.
-    #[strum(serialize = "Path.unlink")]
+    #[strum_discriminants(strum(serialize = "Path.unlink"))]
     Unlink(MontyPath),
     /// Remove directory.
-    #[strum(serialize = "Path.rmdir")]
+    #[strum_discriminants(strum(serialize = "Path.rmdir"))]
     Rmdir(MontyPath),
     /// Rename / move (src → dst).
-    #[strum(serialize = "Path.rename")]
+    #[strum_discriminants(strum(serialize = "Path.rename"))]
     Rename(RenameCallArgs),
 
     // ---- Non-FS -----------------------------------------------------------
     /// Get an environment variable value.
-    #[strum(serialize = "os.getenv")]
+    #[strum_discriminants(strum(serialize = "os.getenv"))]
     Getenv(GetenvArgs),
     /// Get the entire environment as a dictionary.
-    #[strum(serialize = "os.environ")]
+    #[strum_discriminants(strum(serialize = "os.environ"))]
     GetEnviron,
     /// Get today's date from the host system (for `date.today()`).
-    #[strum(serialize = "date.today")]
+    #[strum_discriminants(strum(serialize = "date.today"))]
     DateToday,
     /// Get the current date/time from the host system (for `datetime.now(tz=...)`).
     /// Carries the timezone argument, `None` for a naive result.
-    #[strum(serialize = "datetime.now")]
+    #[strum_discriminants(strum(serialize = "datetime.now"))]
     DateTimeNow(Option<MontyTimeZone>),
     /// Read `size` bytes of entropy from the host (for `os.urandom(size)`, and
     /// how the `random` module seeds an unseeded generator).
-    #[strum(serialize = "os.urandom")]
+    #[strum_discriminants(strum(serialize = "os.urandom"))]
     Urandom(UrandomArgs),
     /// Read the host clock as `time.time()` does: seconds since the Unix
     /// epoch, answered with [`MontyObject::float`]. Every clock-reading `time`
     /// function arrives here; [`TimeCaller`], the call's only argument, says which.
-    #[strum(serialize = "time.time")]
+    #[strum_discriminants(strum(serialize = "time.time"))]
     Time(TimeCaller),
     /// `time.sleep(seconds)` under `SleepMode::CallHost` — the host's `os`
     /// handler waits, then answers with any value (`time.sleep` discards it
     /// and evaluates to `None`).
-    #[strum(serialize = "time.sleep")]
+    #[strum_discriminants(strum(serialize = "time.sleep"))]
     Sleep(Duration),
     /// `time.sleep(seconds)` under `SleepMode::System`, capped at its maximum.
     /// The host charges `max_total_sleep`, waits and returns `None` without its
     /// `os` handler. The distinct name identifies the policy for the host.
-    #[strum(serialize = "system.sleep")]
+    #[strum_discriminants(strum(serialize = "system.sleep"))]
     SystemSleep(Duration),
     /// `asyncio.sleep(delay)` — like [`Sleep`](Self::Sleep), except the
     /// sandbox turns the answer into an awaitable, so a host that runs an
@@ -167,12 +175,12 @@ pub enum OsFunctionCall {
     /// and resolve it when the delay elapses, letting sibling tasks run
     /// meanwhile. The answer's value is ignored: the sandbox keeps the
     /// `result` argument itself and produces it from the `await`.
-    #[strum(serialize = "asyncio.sleep")]
+    #[strum_discriminants(strum(serialize = "asyncio.sleep"))]
     AsyncSleep(Duration),
     /// `asyncio.sleep(delay)` under `SleepMode::System`: the awaitable form of
     /// [`SystemSleep`](Self::SystemSleep), which a host running an event loop
     /// answers with a future it resolves once the delay elapses.
-    #[strum(serialize = "system.async_sleep")]
+    #[strum_discriminants(strum(serialize = "system.async_sleep"))]
     AsyncSystemSleep(Duration),
 
     // ---- Host modules ------------------------------------------------------
@@ -181,20 +189,20 @@ pub enum OsFunctionCall {
     /// value, the module's [`ModuleFile`](crate::ModuleFile) from its search
     /// path, an exception, or `not_found` / `not_handled` for `ModuleNotFoundError`.
     /// A host module's own submodules are its attributes and are never requested.
-    #[strum(serialize = "import")] // IMPORT_CALL
+    #[strum_discriminants(strum(serialize = "import"))] // IMPORT_CALL
     Import(ImportArgs),
     /// Requests stubs for previously unrequested top-level imports before type-checking a feed.
     /// The host returns a dict of dotted module paths to stub source (or `None`),
     /// or `not_found` / `not_handled` for no stubs.
-    #[strum(serialize = "import_stubs")] // IMPORT_STUBS_CALL
+    #[strum_discriminants(strum(serialize = "import_stubs"))] // IMPORT_STUBS_CALL
     ImportStubs(Vec<String>),
     /// The file-search form of `import_stubs`; the host returns a `.pyi` or `.py` file for the checker.
-    #[strum(serialize = "import_stubs")]
+    #[strum_discriminants(strum(serialize = "import_stubs"))]
     ImportTypeFile(ImportArgs),
     /// `typing.get_type_hints()` of a host function or host class. The host
     /// answers with a dict of hints, which the call returns as is; a host
     /// that does not handle it gives `{}`.
-    #[strum(serialize = "typing.get_type_hints")] // GET_TYPE_HINTS_CALL
+    #[strum_discriminants(strum(serialize = "typing.get_type_hints"))] // GET_TYPE_HINTS_CALL
     GetTypeHints(TypeHintsTarget),
 }
 
@@ -209,10 +217,10 @@ impl OsFunctionCall {
 
     /// Stable string name for this OS function — surfaces in
     /// [`Self::on_no_handler`] errors, host `os` callbacks, and serialised
-    /// snapshots. The strum `serialize` string on each variant.
+    /// snapshots. Declared once per variant on [`OsFunctionKind`].
     #[must_use]
     pub fn name(&self) -> &'static str {
-        self.into()
+        OsFunctionKind::from(self).name()
     }
 
     /// Projects this call's args into the [`CallArgs`] delivered to a host
