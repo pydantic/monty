@@ -67,7 +67,10 @@ fn upgrade_legacy_exceptions(heap: &mut Heap, interns: &mut Interns) {
                 unreachable!()
             };
             let (arg, value) = mem::take(legacy.as_mut());
-            let item = value.or_else(|| arg.map(|s| Value::from_str(s, heap.heap())));
+            let item = match value {
+                Some(v) => Some(v),
+                None => arg.map(|s| Value::from_str(s, heap.heap())),
+            };
             let ty = Type::from(exc.get(heap).exc_type);
             let field = if ty.is_subclass_of(Type::StopIteration) {
                 Some(StaticStrings::Value)
@@ -82,13 +85,13 @@ fn upgrade_legacy_exceptions(heap: &mut Heap, interns: &mut Interns) {
                 heap.protect_mut(&mut dict)
                     .set_interned_str(interns.intern_static(field), value, heap, interns)
                     .drop_with(heap);
-                exc.get_mut(heap).attrs = Some(dict);
+                exc.get_mut(heap).attrs.replace(dict).drop_with(heap);
             }
             let tuple = match item {
                 None => heap.heap().get_empty_tuple(),
                 Some(v) => Tuple::one(v, heap.heap()),
             };
-            exc.get_mut(heap).args = ExceptionArgs::tuple(tuple);
+            mem::replace(&mut exc.get_mut(heap).args, ExceptionArgs::tuple(tuple)).drop_with(heap);
         }
     });
 }

@@ -50,7 +50,7 @@ pub(crate) fn init_exception_instance(
         unreachable!()
     };
     let old = mem::replace(&mut exc.get_mut(vm.heap).args, ExceptionArgs::tuple(tuple));
-    vm.heap.dec_ref(old.id());
+    old.drop_with(vm);
     Ok(())
 }
 

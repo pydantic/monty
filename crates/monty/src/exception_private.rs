@@ -3410,6 +3410,15 @@ pub(crate) enum ExceptionArgs {
     Legacy(Box<(Option<String>, Option<Value>)>),
 }
 
+impl<C: ContainsHeap> DropWithContext<C> for ExceptionArgs {
+    fn drop_with(self, ctx: &mut C) {
+        match self {
+            Self::Tuple(id) => ctx.dec_ref(id),
+            Self::Legacy(args) => args.1.drop_with(ctx),
+        }
+    }
+}
+
 impl ExceptionArgs {
     pub(crate) fn tuple(value: Value) -> Self {
         Self::Tuple(value.into_ref_id().expect("tuple is a heap reference"))
@@ -3501,9 +3510,10 @@ impl From<DumpedPyException> for PyException {
         let class = dumped
             .class
             .unwrap_or_else(|| OwnedTypeRef::Native(Type::from(dumped.exc_type)));
-        let args = match dumped.args {
-            Some(id) => ExceptionArgs::Tuple(id),
-            None => ExceptionArgs::Legacy(Box::new((dumped.arg, dumped.value.map(|v| *v)))),
+        let args = match (dumped.args, dumped.value) {
+            (Some(id), None) => ExceptionArgs::Tuple(id),
+            (_, Some(value)) => ExceptionArgs::Legacy(Box::new((None, Some(*value)))),
+            (None, None) => ExceptionArgs::Legacy(Box::new((dumped.arg, None))),
         };
         Self {
             class,
@@ -3590,17 +3600,20 @@ impl PyException {
             [item] if let Some(s) = item.as_str(vm) => return Ok(Some(s.to_owned())),
             _ => {}
         }
-        match args_str(args, ty, vm) {
-            Ok(text) => {
-                defer_drop!(text, vm);
-                Ok(text.as_str(vm).map(str::to_owned))
+        let text = match args_str(args, ty, vm) {
+            Ok(text) => text,
+            Err(err) => {
+                return match err {
+                    RunError::Exc(exc) => {
+                        exc.drop_with(vm);
+                        Ok(Some("<exception str() failed>".to_owned()))
+                    }
+                    terminal => Err(terminal),
+                };
             }
-            Err(RunError::Exc(exc)) => {
-                exc.drop_with(vm);
-                Ok(Some("<exception str() failed>".to_owned()))
-            }
-            Err(terminal) => Err(terminal),
-        }
+        };
+        defer_drop!(text, vm);
+        Ok(text.as_str(vm).map(str::to_owned))
     }
 
     #[must_use]
@@ -3907,7 +3920,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 Tuple::allocate(collect_owned_iterable(value, vm)?, vm.heap)
             };
             let old = mem::replace(&mut self.get_mut(vm.heap).args, ExceptionArgs::tuple(tuple));
-            vm.heap.dec_ref(old.id());
+            old.drop_with(vm);
             Ok(())
         } else if name_str == "__cause__" {
             let cause_id = match value {
@@ -4100,7 +4113,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, PyException> {
             exc_mut.data = data;
             mem::replace(&mut exc_mut.args, copied_args)
         };
-        vm.heap.dec_ref(prev_args.id());
+        prev_args.drop_with(vm);
 
         // 2. Deep-copy attrs if any
         if let Some(expected_len) = attrs_len {

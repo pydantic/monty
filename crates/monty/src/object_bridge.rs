@@ -394,7 +394,7 @@ impl GraphExporter {
                     match PyException::format_arg(args, exc_type, vm) {
                         Ok(s) => s,
                         Err(err) => {
-                            self.error = Some(err);
+                            self.error.replace(err).drop_with(vm);
                             None
                         }
                     }
