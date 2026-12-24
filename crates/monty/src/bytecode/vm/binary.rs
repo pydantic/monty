@@ -64,7 +64,7 @@ impl VM<'_> {
             |lhs, rhs| {
                 // Larger integers need exact division before rounding to a float.
                 (lhs.unsigned_abs() <= 1 << f64::MANTISSA_DIGITS && rhs.unsigned_abs() <= 1 << f64::MANTISSA_DIGITS)
-                    .then(|| Value::Float(lhs as f64 / rhs as f64))
+                    .then_some(Value::Float(lhs as f64 / rhs as f64))
             },
             |lhs, rhs| lhs / rhs,
         ) {
