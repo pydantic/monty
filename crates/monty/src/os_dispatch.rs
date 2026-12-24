@@ -224,7 +224,7 @@ impl PreConversionEffect {
             Self::RenamePath { target } | Self::ReplacePath { target } => Ok(MontyObject::path(target)),
             Self::Unlink { .. } => Ok(MontyObject::none()),
             Self::IterdirPaths { path } => iterdir_paths(value, &path, vm.heap.tracker()),
-            Self::ReadTextNewlines => Ok(read_text_reply(value)),
+            Self::ReadTextNewlines => read_text_reply(value, vm.heap.tracker()),
             Self::UrandomLength { size } => urandom_reply(value, size),
             Self::Chdir { path, spelled } => {
                 check_chdir_stat(&value, &spelled)?;
@@ -535,10 +535,16 @@ pub(crate) fn listdir_names(value: MontyObject) -> Result<MontyObject, RunError>
 /// Translates `\r\n` and lone `\r` in a `Path.read_text` reply to `\n`, like
 /// `open()` with the default `newline=None`. Any other reply is left for the
 /// normal conversion to handle.
-fn read_text_reply(value: MontyObject) -> MontyObject {
+///
+/// The translated copy is at most as long as the reply and lives alongside it
+/// until import, so its size is preflighted against `tracker` first.
+fn read_text_reply(value: MontyObject, tracker: &ResourceTracker) -> Result<MontyObject, RunError> {
     match unstable::root_node(&value) {
-        MontyNode::String(text) if text.contains('\r') => MontyObject::string(translate_newlines(text)),
-        _ => value,
+        MontyNode::String(text) if text.contains('\r') => {
+            tracker.check_allocation(text.len())?;
+            Ok(MontyObject::string(translate_newlines(text)))
+        }
+        _ => Ok(value),
     }
 }
 
