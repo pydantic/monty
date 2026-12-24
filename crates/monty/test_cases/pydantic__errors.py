@@ -579,3 +579,12 @@ for call, message in [
         assert False, 'expected TypeError'
     except TypeError as exc:
         assert str(exc) == message
+
+# A plain ValueError allocator cannot construct a native pydantic error.
+try:
+    ValueError.__new__(ValidationError)
+except TypeError as exc:
+    qualified = 'pydantic_core._pydantic_core.ValidationError'
+    assert str(exc) == f'ValueError.__new__({qualified}) is not safe, use {qualified}.__new__()'
+else:
+    assert False, 'bypassed the ValidationError allocator'

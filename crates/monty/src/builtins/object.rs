@@ -161,7 +161,7 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
         Some(TypeRef::Native(Type::Object)) => return new_object(excess, vm),
         Some(TypeRef::Native(ty)) => {
             let name = ty.dunder_name();
-            return Err(ExcType::type_error_unsafe_object_new(name, name));
+            return Err(ExcType::type_error_unsafe_new("object", name, name));
         }
         Some(ty @ TypeRef::Class(id)) if matches!(vm.heap.get(id), HeapData::Class(_)) && !ty.is_metaclass(vm.heap) => {
             id
@@ -178,7 +178,7 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
                     .find_map(TypeRef::native)
                     .map_or("object", Type::dunder_name),
             };
-            return Err(ExcType::type_error_unsafe_object_new(&name, base));
+            return Err(ExcType::type_error_unsafe_new("object", &name, base));
         }
         None => {
             return Err(ExcType::type_error(format!(

@@ -1191,10 +1191,12 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
-    /// Reports which constructor to use when `object.__new__` rejects a type.
+    /// Reports which constructor to use when an allocator rejects a subtype.
     #[must_use]
-    fn type_error_unsafe_object_new(name: &str, base: &str) -> RunError {
-        Self::type_error(format_args!("object.__new__({name}) is not safe, use {base}.__new__()"))
+    fn type_error_unsafe_new(owner: &str, name: &str, base: &str) -> RunError {
+        Self::type_error(format_args!(
+            "{owner}.__new__({name}) is not safe, use {base}.__new__()"
+        ))
     }
 
     /// Creates a TypeError for `__init__` returning a value other than `None`.

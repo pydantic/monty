@@ -1433,7 +1433,10 @@ native_types! {
         .iterator()
         .sync_iterable()
         .attrs(IteratorMethods::TABLE),
-    BufferError("BufferError", Exception).builtin().exc(ExcType::BufferError),
+    BufferError("BufferError", Exception)
+        .attrs(<base_exception::BufferError as PyAttrs<'static>>::TABLE)
+        .builtin()
+        .exc(ExcType::BufferError),
 }
 
 #[cfg(test)]

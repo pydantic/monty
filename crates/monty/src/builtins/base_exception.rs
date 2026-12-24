@@ -41,7 +41,7 @@ macro_rules! exception_allocators {
     ($($owner:ident),* $(,)?) => {$(
         pub(crate) struct $owner;
 
-        // drop-lint: ignore 17 call ArgValues -- Each generated static method forwards args to exception_new via __new__.
+        // drop-lint: ignore 18 call ArgValues -- Each generated static method forwards args to exception_new via __new__.
         #[pyattrs]
         impl<'h> PyAttrs<'h> for $owner {
             type Receiver = HeapObjectRead<'h, PyException>;
@@ -59,6 +59,7 @@ exception_allocators!(
     KeyboardInterrupt,
     ArithmeticError,
     AssertionError,
+    BufferError,
     LookupError,
     MemoryError,
     OSError,
@@ -106,10 +107,30 @@ fn exception_new(owner: Type, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Val
         .mro(vm.heap)
         .find_map(|base| base.native()?.exc_type())
         .expect("validated exception class");
-    // Only positional arguments populate .args. Each __init__ handles its own keywords.
-    let (pos, kwargs) = args.into_parts();
-    kwargs.drop_with(vm);
-    let args = ExceptionArgs::from_values(pos, vm);
+    // CPython checks the underlying tp_new slot as well as the subtype.
+    // Most exception descriptors share BaseException's allocator. OSError
+    // subclasses, including io.UnsupportedOperation, use OSError's instead.
+    let unsafe_target = match Type::from(ty) {
+        // Pydantic's native types have their own allocators and qualified tp_name.
+        target @ (Type::ValidationError | Type::PydanticSerializationError) => Some(target.name()),
+        Type::MemoryError if owner != Type::MemoryError => Some(Type::MemoryError.name()),
+        target if owner != Type::OSError && target.is_subclass_of(Type::OSError) => Some(target.dunder_name()),
+        _ => None,
+    };
+    if let Some(target) = unsafe_target {
+        args.drop_with(vm);
+        return Err(ExcType::type_error_unsafe_new(name, target, target));
+    }
+    // MemoryError leaves argument storage to __init__. Other allocators
+    // populate .args from positional arguments alone.
+    let args = if owner == Type::MemoryError {
+        args.drop_with(vm);
+        ExceptionArgs::Empty
+    } else {
+        let (pos, kwargs) = args.into_parts();
+        kwargs.drop_with(vm);
+        ExceptionArgs::from_values(pos, vm)
+    };
     Ok(Value::allocate(
         PyException::from_parts(class.to_owned_ref(vm.heap), ty, args),
         vm.heap,

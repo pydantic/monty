@@ -371,3 +371,36 @@ for cls, owner, field in (
         cls.__init__(instance, 'updated')
         assert getattr(instance, field) == 'updated'
     assert instance.args == ('updated',)
+
+# BufferError owns its descriptor but shares the ordinary exception allocator.
+assert BufferError.__new__ is not Exception.__new__
+assert Exception.__new__(BufferError, 'x').args == ('x',)
+assert BufferError.__new__(BufferError, 'x').args == ('x',)
+try:
+    BufferError.__new__(TypeError)
+except TypeError as exc:
+    assert str(exc) == 'BufferError.__new__(TypeError): TypeError is not a subtype of BufferError'
+else:
+    assert False, 'BufferError allocator accepted an unrelated exception'
+
+# An ancestor cannot bypass a specialized allocator, even through a second base.
+from io import UnsupportedOperation
+
+for owner, target in (
+    (BaseException, MemoryError),
+    (Exception, OSError),
+    (BaseException, FileNotFoundError),
+    (ValueError, UnsupportedOperation),
+):
+    new = owner.__new__
+    try:
+        new(target, [], extra={})
+    except TypeError as exc:
+        assert str(exc) == f'{owner.__name__}.__new__({target.__name__}) is not safe, use {target.__name__}.__new__()'
+    else:
+        assert False, 'bypassed a specialized allocator'
+
+assert type(OSError.__new__(FileNotFoundError)) is FileNotFoundError
+assert type(OSError.__new__(UnsupportedOperation)) is UnsupportedOperation
+assert MemoryError.__new__(MemoryError, 'ignored').args == ()
+assert MemoryError('message').args == ('message',)
