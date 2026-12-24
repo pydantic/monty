@@ -315,13 +315,11 @@ impl MontyRuntimeError {
     #[expect(clippy::needless_pass_by_value, reason = "required by macro")]
     fn __str__(slf: PyRef<'_, Self>) -> String {
         let parent = slf.as_super();
-        let exc_type_name = parent.exc_type();
-        if let Some(msg) = parent.message()
-            && !msg.is_empty()
-        {
-            return format!("{exc_type_name}: {msg}");
+        if parent.message().is_some() {
+            parent.exc.summary()
+        } else {
+            parent.exc_type().to_string()
         }
-        format!("{exc_type_name}")
     }
 
     #[expect(clippy::needless_pass_by_value, reason = "required by macro")]

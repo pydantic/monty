@@ -20,7 +20,7 @@ use crate::{
     builtins::Builtins,
     bytecode::VM,
     defer_drop,
-    exception_private::{PyException, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, PyException, RunError, RunResult, SimpleException},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
     intern::StringId,
     modules::dataclasses,
@@ -385,17 +385,17 @@ impl GraphExporter {
                 })
             }
             HeapReadOutput::Exception(exc) => {
-                let (exc_type, args_copy) = {
+                let (exc_type, args_copy, key_error_string) = {
                     let exc_ref = exc.get(vm.heap);
                     let args = exc_ref.args.clone_with_heap(vm.heap);
-                    (exc_ref.exc_type(), args)
+                    (exc_ref.exc_type(), args, exc_ref.key_error_string)
                 };
                 let args = args_copy;
                 let arg = if self.error.is_some() {
                     None
                 } else {
-                    match args.format_arg(exc_type, vm) {
-                        Ok(s) => s,
+                    match args.format_arg(exc_type, key_error_string, vm) {
+                        Ok((s, _)) => s,
                         Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => {
                             // drop-lint: ignore drop std::option::Option<exception_private::RunError> -- self.error is None before first error
                             self.error = Some(err);
@@ -1103,7 +1103,13 @@ fn import_node(
             }
         }
         MontyNode::Exception { exc_type, arg } => {
-            let exc = PyException::from_simple_exception(&SimpleException::new(exc_type, arg), vm);
+            let simple = SimpleException::new(exc_type, arg);
+            let simple = if exc_type == ExcType::KeyError && simple.arg.is_some() {
+                simple.with_key_error_string()
+            } else {
+                simple
+            };
+            let exc = PyException::from_simple_exception(&simple, vm);
             Ok(Value::allocate(exc, vm.heap))
         }
         // A sandbox class the host hands back resolves to the class object

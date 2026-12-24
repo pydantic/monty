@@ -394,6 +394,7 @@ pub(crate) trait ExcTypeExt: Sized {
     /// An uncatchable error (a resource limit hit inside a user `__str__`) is
     /// returned as is, so it cannot become a catchable `KeyError`.
     fn key_error(key: &Value, vm: &mut VM<'_>) -> RunError {
+        let string_key = key.as_str(vm).is_some();
         match key.py_str(vm) {
             Ok(key_value) => {
                 // `key_value` is a heap `str` `Value`; extract its text and drop it.
@@ -403,10 +404,13 @@ pub(crate) trait ExcTypeExt: Sized {
                 } else {
                     format!("<{}>", key.py_type_name(vm))
                 };
-                SimpleException::new_msg(ExcType::KeyError, key_str).into()
+                let exc = SimpleException::new_msg(ExcType::KeyError, key_str);
+                if string_key { exc.with_key_error_string() } else { exc }.into()
             }
             Err(err @ RunError::UncatchableExc(_)) => err,
-            Err(_) => SimpleException::new_msg(ExcType::KeyError, format!("<{}>", key.py_type_name(vm))).into(),
+            Err(_) => SimpleException::new_msg(ExcType::KeyError, format!("<{}>", key.py_type_name(vm)))
+                .with_key_error_string()
+                .into(),
             // drop-lint: ignore drop exception_private::RunError -- TODO: triage RunError discard
         }
     }
@@ -416,7 +420,9 @@ pub(crate) trait ExcTypeExt: Sized {
     /// Matches CPython's error format: `KeyError: 'pop from an empty set'`
     #[must_use]
     fn key_error_pop_empty_set() -> RunError {
-        SimpleException::new_msg(ExcType::KeyError, "pop from an empty set").into()
+        SimpleException::new_msg(ExcType::KeyError, "pop from an empty set")
+            .with_key_error_string()
+            .into()
     }
 
     /// Creates a TypeError for when a function receives the wrong number of arguments.
@@ -1808,12 +1814,15 @@ pub(crate) trait ExcTypeExt: Sized {
             "valid values for signals are:\n  [InvalidOperation, FloatOperation, DivisionByZero,\n   \
              Overflow, Underflow, Subnormal, Inexact, Rounded,\n   Clamped]",
         )
+        .with_key_error_string()
         .into()
     }
 
     /// The `KeyError` for a dict assigned to `flags` / `traps` without exactly the nine signals.
     fn decimal_invalid_signal_dict() -> RunError {
-        SimpleException::new_msg(ExcType::KeyError, "invalid signal dict").into()
+        SimpleException::new_msg(ExcType::KeyError, "invalid signal dict")
+            .with_key_error_string()
+            .into()
     }
 
     /// Unpacking a sequence of the wrong length: `not enough values to unpack
@@ -2631,7 +2640,9 @@ pub(crate) trait ExcTypeExt: Sized {
     /// Matches CPython's format: `KeyError: 'popitem(): dictionary is empty'`
     #[must_use]
     fn key_error_popitem_empty_dict() -> RunError {
-        SimpleException::new_msg(ExcType::KeyError, "'popitem(): dictionary is empty'").into()
+        SimpleException::new_msg(ExcType::KeyError, "popitem(): dictionary is empty")
+            .with_key_error_string()
+            .into()
     }
 
     /// Creates a LookupError for unknown encoding.
@@ -3227,6 +3238,7 @@ pub(crate) fn exc_new(ty: Type, vm: &mut VM<'_>, args: ArgValues) -> RunResult<V
         data: ExcData::None,
         chain: None,
         attrs: None,
+        key_error_string: false,
     };
     let heap_id = vm.heap.allocate(HeapData::Exception(Box::new(exc)));
     if let Err(err) = init_exception_instance(heap_id, pos_vec, kwargs, vm) {
@@ -3255,6 +3267,18 @@ pub(crate) struct SimpleException {
         reason = "thin pointer keeps RunError wrappers under the result_large_err limit"
     )]
     pub(crate) name: Option<Box<String>>,
+    /// Whether a `KeyError`'s `arg` is its single string argument, which `str()`
+    /// and tracebacks render with `repr()` quoting.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) key_error_string: bool,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "signature required by serde's skip_serializing_if"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// An exception's `__cause__`, `__context__` and `__suppress_context__`.
@@ -3290,6 +3314,7 @@ impl From<MontyException> for SimpleException {
     fn from(mut exc: MontyException) -> Self {
         Self {
             exc_type: exc.exc_type(),
+            key_error_string: exc.is_key_error_string(),
             data: exc.take_data(),
             arg: exc.into_message(),
             name: None,
@@ -3306,6 +3331,7 @@ impl SimpleException {
             arg,
             data: ExcData::None,
             name: None,
+            key_error_string: false,
         }
     }
 
@@ -3317,6 +3343,7 @@ impl SimpleException {
             arg: Some(arg.to_string()),
             data: ExcData::None,
             name: None,
+            key_error_string: false,
         }
     }
 
@@ -3328,7 +3355,15 @@ impl SimpleException {
             arg: None,
             data: ExcData::None,
             name: None,
+            key_error_string: false,
         }
+    }
+
+    /// Marks a `KeyError` message as its single string argument.
+    #[must_use]
+    pub(crate) fn with_key_error_string(mut self) -> Self {
+        self.key_error_string = true;
+        self
     }
 
     /// Attaches a structured payload — see [`ExcData`].
@@ -3446,14 +3481,20 @@ impl ExceptionArgs {
         }
     }
 
-    /// Formats the exception arguments into a message string.
-    pub(crate) fn format_arg(&self, exc_type: ExcType, vm: &mut VM<'_>) -> RunResult<Option<String>> {
+    /// Formats the exception arguments into a message string and reports whether
+    /// it is a `KeyError`'s single string argument (which tracebacks repr-quote).
+    pub(crate) fn format_arg(
+        &self,
+        exc_type: ExcType,
+        one_str_key_error: bool,
+        vm: &mut VM<'_>,
+    ) -> RunResult<(Option<String>, bool)> {
         match self {
-            Self::Empty => Ok(None),
-            Self::OneStr(s) => Ok(Some(s.clone())),
+            Self::Empty => Ok((None, false)),
+            Self::OneStr(s) => Ok((Some(s.clone()), exc_type == ExcType::KeyError && one_str_key_error)),
             Self::OneValue(v) => {
                 if let Some(s) = v.as_str(vm) {
-                    Ok(Some(s.to_owned()))
+                    Ok((Some(s.to_owned()), exc_type == ExcType::KeyError))
                 } else {
                     let v_clone = v.clone_with_heap(vm.heap);
                     defer_drop!(v_clone, vm);
@@ -3465,12 +3506,12 @@ impl ExceptionArgs {
                     match res {
                         Ok(s_val) => {
                             defer_drop!(s_val, vm);
-                            Ok(s_val.as_str(vm).map(ToOwned::to_owned))
+                            Ok((s_val.as_str(vm).map(ToOwned::to_owned), false))
                         }
                         Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => Err(err),
                         Err(RunError::Exc(exc)) => {
                             exc.drop_with(vm);
-                            Ok(Some("<exception str() failed>".to_owned()))
+                            Ok((Some("<exception str() failed>".to_owned()), false))
                         }
                     }
                 }
@@ -3482,7 +3523,7 @@ impl ExceptionArgs {
                     _ => 0,
                 };
                 match slice_len {
-                    0 => Ok(None),
+                    0 => Ok((None, false)),
                     1 => {
                         let item = match vm.heap.get(tuple_id) {
                             HeapData::Tuple(t) => t.as_slice()[0].clone_with_heap(vm.heap),
@@ -3490,7 +3531,7 @@ impl ExceptionArgs {
                         };
                         defer_drop!(item, vm);
                         if let Some(s) = item.as_str(vm) {
-                            Ok(Some(s.to_owned()))
+                            Ok((Some(s.to_owned()), exc_type == ExcType::KeyError))
                         } else {
                             let res = if exc_type == ExcType::KeyError {
                                 item.py_repr(vm)
@@ -3500,12 +3541,12 @@ impl ExceptionArgs {
                             match res {
                                 Ok(s_val) => {
                                     defer_drop!(s_val, vm);
-                                    Ok(s_val.as_str(vm).map(ToOwned::to_owned))
+                                    Ok((s_val.as_str(vm).map(ToOwned::to_owned), false))
                                 }
                                 Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => Err(err),
                                 Err(RunError::Exc(exc)) => {
                                     exc.drop_with(vm);
-                                    Ok(Some("<exception str() failed>".to_owned()))
+                                    Ok((Some("<exception str() failed>".to_owned()), false))
                                 }
                             }
                         }
@@ -3517,12 +3558,12 @@ impl ExceptionArgs {
                         match tuple_val.py_str(vm) {
                             Ok(s_val) => {
                                 defer_drop!(s_val, vm);
-                                Ok(s_val.as_str(vm).map(ToOwned::to_owned))
+                                Ok((s_val.as_str(vm).map(ToOwned::to_owned), false))
                             }
                             Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => Err(err),
                             Err(RunError::Exc(exc)) => {
                                 exc.drop_with(vm);
-                                Ok(Some("<exception str() failed>".to_owned()))
+                                Ok((Some("<exception str() failed>".to_owned()), false))
                             }
                         }
                     }
@@ -3563,6 +3604,9 @@ pub(crate) struct PyException {
     /// Instance `__dict__`, allocated on first attribute write.
     #[serde(rename = "I", default)]
     pub(crate) attrs: Option<Dict>,
+    /// Whether `args`'s `OneStr` is a `KeyError`'s single string argument.
+    #[serde(rename = "K", default, skip_serializing_if = "is_false")]
+    pub(crate) key_error_string: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -3579,6 +3623,8 @@ struct DumpedPyException {
     chain: Option<Box<ExceptionChain>>,
     #[serde(rename = "I", default)]
     attrs: Option<Dict>,
+    #[serde(rename = "K", default)]
+    key_error_string: bool,
     #[serde(default)]
     arg: Option<String>,
     #[serde(rename = "V", default)]
@@ -3606,6 +3652,7 @@ impl From<DumpedPyException> for PyException {
             data: dumped.data,
             chain: dumped.chain,
             attrs: dumped.attrs,
+            key_error_string: dumped.key_error_string,
         }
         // drop-lint: ignore drop std::boxed::Box<value::Value> -- *value moved into ExceptionArgs::OneValue
     }
@@ -3625,6 +3672,7 @@ impl PyException {
             data: ExcData::None,
             chain: None,
             attrs: None,
+            key_error_string: false,
         }
     }
 
@@ -3638,6 +3686,7 @@ impl PyException {
             data: ExcData::None,
             chain: None,
             attrs: None,
+            key_error_string: false,
         }
     }
 
@@ -3680,6 +3729,7 @@ impl PyException {
             data: exc.data.clone(),
             chain: None,
             attrs,
+            key_error_string: exc.key_error_string && exc.arg.is_some(),
         }
     }
 
@@ -3688,15 +3738,16 @@ impl PyException {
         exc_type: ExcType,
         args: ExceptionArgs,
         data: ExcData,
+        one_str_key_error: bool,
         vm: &mut VM<'_>,
     ) -> RunResult<SimpleException> {
-        let res = args.format_arg(exc_type, vm);
+        let res = args.format_arg(exc_type, one_str_key_error, vm);
         args.drop_with(vm);
-        let arg = match res {
-            Ok(s) => s,
+        let (arg, key_error_string) = match res {
+            Ok((s, key_error_string)) => (s, key_error_string),
             Err(RunError::Exc(exc)) => {
                 exc.drop_with(vm);
-                Some("<exception str() failed>".to_owned())
+                (Some("<exception str() failed>".to_owned()), false)
             }
             Err(terminal) => return Err(terminal),
         };
@@ -3705,6 +3756,7 @@ impl PyException {
             arg,
             data,
             name: None,
+            key_error_string,
         })
     }
 
@@ -3837,6 +3889,7 @@ impl PyException {
             data: ExcData::None,
             chain: None,
             attrs,
+            key_error_string: false,
         }
     }
 }
@@ -3882,6 +3935,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
             data: exc.data.clone(),
             chain: None,
             attrs,
+            key_error_string: exc.key_error_string,
         })
     }
 
@@ -4198,6 +4252,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
             let tuple_id = tuple_val.into_ref_id().expect("tuple is a heap reference");
             let old_args = {
                 let exc = self.get_mut(vm.heap);
+                exc.key_error_string = false;
                 mem::replace(&mut exc.args, ExceptionArgs::Tuple(tuple_id))
             };
             old_args.drop_with(vm);
@@ -4712,7 +4767,13 @@ impl ExceptionRaise {
             traceback.push(*frame);
         }
 
-        MontyException::with_traceback(self.exc.exc_type, self.exc.arg, traceback).with_data(self.exc.data)
+        let key_error_string = self.exc.key_error_string;
+        let mut exc =
+            MontyException::with_traceback(self.exc.exc_type, self.exc.arg, traceback).with_data(self.exc.data);
+        if key_error_string {
+            exc = exc.with_key_error_string();
+        }
+        exc
         // drop-lint: ignore drop std::option::Option<std::boxed::Box<value::Value>> -- instance is None when escaping sandbox
     }
 }

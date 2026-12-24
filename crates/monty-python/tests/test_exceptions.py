@@ -221,7 +221,12 @@ def test_index_error(monty_run: RunMonty):
 def test_key_error(monty_run: RunMonty):
     with pytest.raises(MontyRuntimeError) as exc_info:
         monty_run("{'a': 1}['b']")
-    assert isinstance(exc_info.value.exception(), KeyError)
+    assert str(exc_info.value) == snapshot("KeyError: 'b'")
+    assert exc_info.value.display('type-msg') == snapshot("KeyError: 'b'")
+    assert exc_info.value.display().endswith("KeyError: 'b'")
+    inner = exc_info.value.exception()
+    assert isinstance(inner, KeyError)
+    assert inner.args == snapshot(('b',))
 
 
 def test_attribute_error(monty_run: RunMonty):

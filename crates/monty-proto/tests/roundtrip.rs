@@ -455,6 +455,20 @@ fn exception_without_traceback_round_trips() {
     assert_eq!(back, exc);
 }
 
+#[test]
+fn key_error_string_arg_round_trips() {
+    let quoted =
+        MontyException::with_traceback(ExcType::KeyError, Some("missing".to_owned()), vec![]).with_key_error_string();
+    let back = MontyException::try_from(pb::RaisedException::from(&quoted)).unwrap();
+    assert_eq!(back, quoted);
+    assert_eq!(back.summary(), "KeyError: 'missing'");
+
+    let plain = MontyException::with_traceback(ExcType::KeyError, Some("1".to_owned()), vec![]);
+    let back = MontyException::try_from(pb::RaisedException::from(&plain)).unwrap();
+    assert_eq!(back, plain);
+    assert_eq!(back.summary(), "KeyError: 1");
+}
+
 /// A raised exception whose type a newer peer added decodes as `Exception`, its message led by the name.
 #[test]
 fn unknown_raised_exception_falls_back_to_exception() {

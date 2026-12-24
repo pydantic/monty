@@ -372,6 +372,9 @@ message ExcData {
   oneof kind {
     UnicodeErrorData unicode = 1;
     JsonErrorData json = 2;
+    // A `KeyError` whose message is its single string argument, which Python
+    // renders with repr() quoting. Carries no other payload.
+    Unit key_error_string = 3;
   }
 }
 

@@ -139,11 +139,16 @@ impl VM<'_> {
 
     /// Converts an exception instance on the heap to a `SimpleException`.
     pub(crate) fn exception_to_simple_exception(&mut self, id: HeapId) -> RunResult<Option<SimpleException>> {
-        let (exc_type, args, data) = match self.heap.get(id) {
-            HeapData::Exception(e) => (e.exc_type, e.args.clone_with_heap(self.heap), e.data.clone()),
+        let (exc_type, args, data, key_error_string) = match self.heap.get(id) {
+            HeapData::Exception(e) => (
+                e.exc_type,
+                e.args.clone_with_heap(self.heap),
+                e.data.clone(),
+                e.key_error_string,
+            ),
             _ => return Ok(None),
         };
-        PyException::to_simple_exception_from_parts(exc_type, args, data, self).map(Some)
+        PyException::to_simple_exception_from_parts(exc_type, args, data, key_error_string, self).map(Some)
     }
 
     /// Creates a RunError from a Value that should be an exception.
@@ -163,7 +168,12 @@ impl VM<'_> {
                         ExceptionArgs::OneStr(s) => Some(s.clone()),
                         _ => None,
                     };
-                    SimpleException::new(e.exc_type, arg).with_data(e.data.clone())
+                    let exc = SimpleException::new(e.exc_type, arg).with_data(e.data.clone());
+                    if e.key_error_string {
+                        exc.with_key_error_string()
+                    } else {
+                        exc
+                    }
                 }
                 _ => SimpleException::new_msg(ExcType::TypeError, "exceptions must derive from BaseException"),
             },

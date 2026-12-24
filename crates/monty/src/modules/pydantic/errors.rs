@@ -751,7 +751,8 @@ fn line_from_dict(entry: &Value, loc_text_since_check: &mut usize, vm: &mut VM<'
             .get_by_str(name, vm.heap, vm.interns)
             .map(|value| value.clone_with_heap(vm.heap))
     };
-    let type_value = get("type", vm).ok_or_else(|| SimpleException::new_msg(ExcType::KeyError, "type"))?;
+    let type_value =
+        get("type", vm).ok_or_else(|| SimpleException::new_msg(ExcType::KeyError, "type").with_key_error_string())?;
     defer_drop!(type_value, vm);
     let type_name = type_value
         .as_str(vm)
