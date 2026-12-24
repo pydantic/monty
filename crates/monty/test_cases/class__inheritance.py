@@ -1693,7 +1693,7 @@ assert isinstance(new_exc, BareErr) and new_exc.args == ('third',)
 
 # Exception before Mixin in MRO: BaseException beats Mixin
 class LateMixin:
-    def __init__(self, x):
+    def __init__(self, x):  # pyright: ignore[reportInconsistentConstructor]
         self.from_mixin = x
 
     def __new__(cls, *args):
@@ -1752,14 +1752,14 @@ class TrackCause(Exception):
 
 
 try:
-    raise 123 from TrackCause  # pyright: ignore[reportGeneralTypeIssues]
+    raise 123 from TrackCause
     assert False, 'expected TypeError'
 except TypeError:
     assert cause_called == []
 
 
 class NoneReturningNew(Exception):
-    def __new__(cls):
+    def __new__(cls):  # pyright: ignore[reportInconsistentConstructor]
         return None
 
 
@@ -1808,8 +1808,33 @@ try:
 except TypeError:
     pass
 
+
+class ShadowArgsErr(Exception):
+    args = 1
+
+
 try:
-    _ = BareErr('q').__qualname__  # pyright: ignore[reportAttributeAccessIssue]
+    del ShadowArgsErr().args
+    assert False, 'expected AttributeError for shadowed del e.args'
+except AttributeError:
+    pass
+
+assert BareErr('x').__str__() == 'x'
+assert BareErr('x').__repr__() == "BareErr('x')"
+f_str = BareErr('x').__str__
+assert f_str() == 'x'
+
+
+@dataclass
+class DcBaseArgsErr(Exception):
+    args: tuple[str, ...]
+
+
+assert DcBaseArgsErr(('a',)) == DcBaseArgsErr(('a',))
+assert DcBaseArgsErr(('a',)) != DcBaseArgsErr(('b',))
+
+try:
+    _ = BareErr('q').__qualname__
     assert False, 'expected AttributeError for instance.__qualname__'
 except AttributeError:
     pass

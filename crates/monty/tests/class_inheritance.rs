@@ -2314,13 +2314,16 @@ raise EmptyStrErr("ignored")
 fn custom_exception_unhandled_str_skips_args_formatting_and_dump_roundtrips() {
     let mut runner = MontyRun::new(
         r#"
+boom_called = []
+
 class Boom:
     def __str__(self):
+        boom_called.append(True)
         return "BOOM"
 
 class CustomStrErr(Exception):
     def __str__(self):
-        return "custom_only"
+        return "FAILED" if boom_called else "custom_only"
 
 raise CustomStrErr(Boom())
 "#

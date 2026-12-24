@@ -32,7 +32,7 @@ use crate::{
         dict::DictEntry,
         hash_table::{PyHashTable, TableCursor, TableSource},
         instance::{
-            class_instance_hash, class_instance_richcompare, instance_call_attr, instance_call_copy_hook,
+            InstanceCallee, class_instance_hash, class_instance_richcompare, instance_call_copy_hook,
             instance_call_str_dunder,
         },
         iter::collect_owned_iterable,
@@ -4557,6 +4557,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, PyException> {
                 descriptor::AttributeResolution::Missing => {}
                 resolution => return Ok(resolution.into_value(vm).map(CallResult::Value)),
             }
+            if matches!(attr.as_str(vm), "__str__" | "__repr__")
+                && let Some(member) = Type::BaseException.class_getattr(attr, vm)
+            {
+                defer_drop!(member, vm);
+                return descriptor::get(member, Some(self.id()), class_id, vm).map(Some);
+            }
         }
         Ok(self.getattr_inner(attr, vm))
     }
@@ -4578,26 +4584,41 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, PyException> {
 
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         if matches!(self.get(vm.heap).class, OwnedTypeRef::Class(_)) {
-            return instance_call_attr(self.id(), attr, args, vm);
+            let callee = InstanceCallee::resolve(self.id(), attr.as_str(vm), vm);
+            if !matches!(callee, InstanceCallee::Missing) {
+                return callee.call(self.id(), attr, args, vm);
+            }
         }
         let attr_str = attr.as_str(vm).to_owned();
-        if let Some(callable) = self
-            .get(vm.heap)
-            .attrs
-            .as_ref()
-            .and_then(|attrs| attrs.get_by_str(&attr_str, vm.heap, vm.interns))
+        if matches!(self.get(vm.heap).class, OwnedTypeRef::Native(_))
+            && let Some(callable) = self
+                .get(vm.heap)
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get_by_str(&attr_str, vm.heap, vm.interns))
         {
             let callable = callable.clone_with_heap(vm.heap);
             defer_drop!(callable, vm);
             return vm.call_function(callable, args);
         }
-        if attr_str == "__init__" {
-            let (pos_vec, kwargs) = args.into_vec_parts();
-            init_exception_instance(self.id(), pos_vec, kwargs, vm)?;
-            Ok(CallResult::Value(Value::None))
-        } else {
-            args.drop_with(vm);
-            Err(ExcType::attribute_error(self.py_type_name(vm), &attr_str))
+        match attr_str.as_str() {
+            "__init__" => {
+                let (pos_vec, kwargs) = args.into_vec_parts();
+                init_exception_instance(self.id(), pos_vec, kwargs, vm)?;
+                Ok(CallResult::Value(Value::None))
+            }
+            "__str__" => {
+                args.check_zero_args("__str__", vm.heap)?;
+                self.base_str_value(vm).map(CallResult::Value)
+            }
+            "__repr__" => {
+                args.check_zero_args("__repr__", vm.heap)?;
+                self.base_repr_value(vm).map(CallResult::Value)
+            }
+            _ => {
+                args.drop_with(vm);
+                Err(ExcType::attribute_error(self.py_type_name(vm), &attr_str))
+            }
         }
     }
 }

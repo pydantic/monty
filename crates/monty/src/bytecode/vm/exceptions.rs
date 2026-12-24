@@ -140,7 +140,7 @@ impl VM<'_> {
 
     /// Converts an exception instance on the heap to a `SimpleException`.
     pub(crate) fn exception_to_simple_exception(&mut self, id: HeapId) -> RunResult<Option<SimpleException>> {
-        let (exc_type, args, data, custom_type_name, has_custom_str) = match self.heap.get(id) {
+        let (exc_type, args, data, custom_type_name) = match self.heap.get(id) {
             HeapData::Exception(e) => {
                 let (name, has_custom_str) = match e.class {
                     OwnedTypeRef::Class(cid) => {
@@ -153,21 +153,21 @@ impl VM<'_> {
                     OwnedTypeRef::Native(_) => (None, false),
                 };
                 let args = (!has_custom_str).then(|| e.args.clone_with_heap(self.heap));
-                (e.exc_type, args, e.data.clone(), name, has_custom_str)
+                (e.exc_type, args, e.data.clone(), name)
             }
             _ => return Ok(None),
         };
-        if has_custom_str {
+        if let Some(args) = args {
+            let simple = PyException::to_simple_exception_from_parts(exc_type, args, data, self)?;
+            Ok(Some(simple.with_custom_type_name(custom_type_name)))
+        } else {
             let arg = format_custom_exc_str(id, self)?;
-            return Ok(Some(
+            Ok(Some(
                 SimpleException::new(exc_type, arg)
                     .with_data(data)
                     .with_custom_type_name(custom_type_name),
-            ));
+            ))
         }
-        let args = args.expect("args cloned when no custom __str__");
-        let simple = PyException::to_simple_exception_from_parts(exc_type, args, data, self)?;
-        Ok(Some(simple.with_custom_type_name(custom_type_name)))
     }
 
     /// Creates a RunError from a Value that should be an exception.

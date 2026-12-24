@@ -31,6 +31,7 @@ use crate::{
         instance::{class_dunder, class_name, instance_attr, instance_class},
         key_hash::plain_hash,
         py_trait::PyObjectIdentity,
+        str::PyStr,
     },
     value::Value,
 };
@@ -748,9 +749,9 @@ pub(crate) fn dataclass_eq(
         let field_name = vm.interns.get_str(*name_id).to_owned();
         // Both reads are guarded so a failing comparison below (or an early
         // return) cannot strand either value.
-        let a = instance_attr(self_id, &field_name, vm)?;
+        let a = dataclass_eq_field_attr(self_id, *name_id, &field_name, vm)?;
         defer_drop!(a, vm);
-        let b = instance_attr(other_id, &field_name, vm)?;
+        let b = dataclass_eq_field_attr(other_id, *name_id, &field_name, vm)?;
         defer_drop!(b, vm);
         match (a, b) {
             (Some(a), Some(b)) if !a.py_eq_operator(b, vm)? => return Ok(Some(false)),
@@ -764,6 +765,26 @@ pub(crate) fn dataclass_eq(
         }
     }
     Ok(Some(true))
+}
+
+/// Reads a dataclass field from an ordinary instance or a class-backed exception
+/// (including `BaseException` slots such as `args`, `__cause__`, and `__context__`).
+fn dataclass_eq_field_attr(
+    id: HeapId,
+    name_id: StringId,
+    field_name: &str,
+    vm: &mut VM<'_>,
+) -> RunResult<Option<Value>> {
+    match vm.heap.read(id) {
+        HeapReadOutput::Instance(_) => instance_attr(id, field_name, vm),
+        HeapReadOutput::Exception(exc) => {
+            let attr = PyStr::Interned(name_id);
+            exc.py_getattr(&attr, vm)?
+                .map(|result| result.require_synchronous(vm))
+                .transpose()
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Generated `__hash__` for `eq=True, frozen=True`: the hash of the field values

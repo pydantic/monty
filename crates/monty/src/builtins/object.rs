@@ -16,7 +16,9 @@ use crate::{
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead},
     py_attrs::PyAttrs,
     types::{
-        BoundMethod, Dict, Instance, PyTrait, Type, TypeRef, instance::class_defines, str::PyStr,
+        BoundMethod, Dict, Instance, PyTrait, Type, TypeRef,
+        instance::{class_defines, namespace_member},
+        str::PyStr,
         r#type::bind_init_subclass,
     },
     value::Value,
@@ -170,7 +172,7 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
                 for (index, ancestor) in ty.mro(vm.heap).enumerate() {
                     vm.heap.tracker().check_time_every(index)?;
                     let found = match ancestor {
-                        TypeRef::Class(anc_id) => !class_defines(anc_id, "__new__", vm),
+                        TypeRef::Class(anc_id) => namespace_member(anc_id, "__new__", vm.heap, vm.interns).is_none(),
                         TypeRef::Native(_) => true,
                     };
                     if found {
