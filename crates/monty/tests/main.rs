@@ -1110,6 +1110,44 @@ assert se_init.code == 5
     ex.run_no_limits(vec![]).unwrap();
 }
 
+/// Keep this Monty-only because CPython 3.15.3 crashes when yield from
+/// consumes a StopIteration allocated without running its initializer.
+#[test]
+fn yield_from_uninitialized_stop_iteration() {
+    let code = "
+class EmptyDelegate:
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        raise StopIteration.__new__(StopIteration)
+
+def delegate_result():
+    result = yield from EmptyDelegate()
+    yield result
+
+assert list(delegate_result()) == [None]
+";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    ex.run_no_limits(vec![]).unwrap();
+}
+
+/// A terminal error formatting an exception argument must abort export.
+#[test]
+fn export_preserves_memory_error_from_exception_argument() {
+    let code = "
+class Arg:
+    def __str__(self):
+        return 'x' * 2_000_000
+
+ValueError(Arg())
+";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(100_000));
+    let err = ex.run(vec![], tracker, PrintWriter::Disabled).unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
+
 #[test]
 fn export_preserves_terminal_error_from_carried_exception_repr() {
     let code = "

@@ -19,7 +19,8 @@ use crate::{
     defer_drop,
     fstring::{FormatError, ascii_escape},
     heap::{
-        ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadOutput,
+        ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapObjectRead, HeapPayload, HeapRead,
+        HeapReadOutput,
     },
     intern::{Interns, StaticStrings, StringId},
     modules::{
@@ -3438,10 +3439,9 @@ impl ExceptionArgs {
     }
 
     pub(crate) fn items<'a>(&self, heap: &'a Heap) -> &'a [Value] {
-        let HeapData::Tuple(tuple) = heap.get(self.id()) else {
-            unreachable!("exception args are a tuple")
-        };
-        tuple.as_slice()
+        Tuple::from_heap_data(heap.get(self.id()))
+            .expect("exception args are a tuple")
+            .as_slice()
     }
 }
 
@@ -3782,13 +3782,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
     fn repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         vm.heap.tracker().check_memory_time()?;
         let exc = self.get(vm.heap);
-        let name = match exc.class {
-            OwnedTypeRef::Native(ty) => ty.name().to_owned(),
-            OwnedTypeRef::Class(id) => match vm.heap.get(id) {
-                HeapData::Class(c) => c.name().as_str(vm.heap, vm.interns).to_owned(),
-                _ => "Exception".to_owned(),
-            },
-        };
+        let name = exc.class.borrow().name(vm.heap, vm.interns);
         let items = exc.args.items(vm.heap);
         if exc.exc_type == ExcType::ValidationError
             && let [item] = items
@@ -4091,9 +4085,9 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, PyException> {
         // unpacked and copied elementwise into a new tuple rather than deep-copying
         // the tuple container itself.
         let copied_args = {
-            let HeapReadOutput::Tuple(tuple) = vm.heap.read(args_to_copy.ref_id().unwrap()) else {
-                unreachable!()
-            };
+            let tuple = args_to_copy
+                .read_as::<Tuple>(vm.heap)
+                .expect("exception args are a tuple");
             let items = deep_copy_slots(
                 tuple.get(vm.heap).as_slice().len(),
                 memo,
@@ -4642,7 +4636,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        defer_drop,
+        defer_drop, dump_upgrade,
         heap::{Heap, HeapReader},
         modules::copy::{Memo, deep_copy},
         run::{CompileOptions, Executor},
@@ -4728,6 +4722,10 @@ mod tests {
                 let exc_val = Value::Ref(vm.heap.allocate(HeapData::Exception(Box::new(exc))));
                 defer_drop!(exc_val, vm);
 
+                let repr = exc_val.py_repr(vm).unwrap();
+                defer_drop!(repr, vm);
+                assert_eq!(repr.as_str(vm), Some("CustomExc('boom')"));
+
                 let attr_val = Value::from_str("kind", vm.heap);
                 defer_drop!(attr_val, vm);
                 let attr = PyStr::from_value(attr_val, vm).unwrap();
@@ -4794,5 +4792,28 @@ mod tests {
         let stop_exc: PyException = minicbor_serde::from_slice(&stop_bytes).unwrap();
         assert_eq!(stop_exc.exc_type(), ExcType::StopIteration);
         assert!(matches!(stop_exc.args, ExceptionArgs::Legacy(ref args) if matches!(args.1, Some(Value::Int(42)))));
+
+        // An empty legacy SystemExit needs both an empty args tuple and a code field.
+        let exit_bytes = minicbor_serde::to_vec(&LegacyException {
+            exc_type: ExcType::SystemExit,
+            arg: None,
+            chain: None,
+            value: None,
+        })
+        .unwrap();
+        let exit: PyException = minicbor_serde::from_slice(&exit_bytes).unwrap();
+        let mut heap = Heap::new(16);
+        let mut interns = Interns::default();
+        let id = heap.allocate(HeapData::Exception(Box::new(exit)));
+        dump_upgrade::upgrade(18, &mut heap, &mut interns);
+        HeapReader::with(&mut heap, &ResourceTracker::default(), &mut (), |heap, ()| {
+            let exit = PyException::from_heap_data(heap.get(id)).unwrap();
+            assert!(exit.args.items(heap).is_empty());
+            assert!(matches!(
+                exit.attrs.as_ref().unwrap().get_by_str("code", heap, &interns),
+                Some(Value::None)
+            ));
+            heap.dec_ref(id);
+        });
     }
 }

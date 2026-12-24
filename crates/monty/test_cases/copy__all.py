@@ -736,3 +736,14 @@ try:
     assert False, 'expected TypeError'
 except TypeError as exc:
     assert str(exc) == "cannot pickle 'module' object"
+
+# An uncopyable argument aborts the copy without changing the original tuple.
+source_error = ValueError([], copy)
+original_args = source_error.args
+try:
+    copy.deepcopy(source_error)
+except TypeError as exc:
+    assert str(exc) == "cannot pickle 'module' object"
+else:
+    assert False, 'expected TypeError'
+assert source_error.args is original_args

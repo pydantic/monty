@@ -10,9 +10,9 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, ExceptionArgs, PyException, RunResult},
-    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapReadOutput},
+    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapPayload, HeapReadOutput},
     py_attrs::PyAttrs,
-    types::{Type, TypeRef},
+    types::{Tuple, Type, TypeRef},
     value::Value,
 };
 
@@ -46,9 +46,7 @@ pub(crate) fn init_exception_instance(
     let (tuple, vm) = pending.as_parts();
     init_exception_fields(heap_id, tuple.ref_id().unwrap(), kwargs, vm)?;
     let (tuple, vm) = pending.into_parts();
-    let HeapReadOutput::Exception(exc) = vm.heap.read(heap_id) else {
-        unreachable!()
-    };
+    let exc = vm.heap.read_as::<PyException>(heap_id).expect("exception receiver");
     let old = mem::replace(&mut exc.get_mut(vm.heap).args, ExceptionArgs::tuple(tuple));
     old.drop_with(vm);
     Ok(())
@@ -69,9 +67,7 @@ pub(crate) fn init_exception_fields(
     kwargs: KwargsValues,
     vm: &mut VM<'_>,
 ) -> RunResult<()> {
-    let HeapData::Exception(exc) = vm.heap.get(heap_id) else {
-        unreachable!()
-    };
+    let exc = PyException::from_heap_data(vm.heap.get(heap_id)).expect("exception receiver");
     let exc_type = exc.exc_type;
     let class = exc.class.borrow();
     let is_attr_err = Type::from(exc_type).is_subclass_of(Type::AttributeError);
@@ -139,10 +135,9 @@ pub(crate) fn init_exception_fields(
     name_val.drop_with(vm);
     obj_val.drop_with(vm);
     path_val.drop_with(vm);
-    let HeapData::Tuple(tuple) = vm.heap.get(args) else {
-        unreachable!()
-    };
-    let items = tuple.as_slice();
+    let items = Tuple::from_heap_data(vm.heap.get(args))
+        .expect("exception args are a tuple")
+        .as_slice();
     if is_stop_iter {
         let first = items.first().map_or(Value::None, |v| v.clone_with_heap(vm.heap));
         attrs_to_set.push(("value", first));

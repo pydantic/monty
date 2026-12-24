@@ -414,6 +414,33 @@ fn input_exception() {
     );
 }
 
+/// Import preserves the special fields and export formats the entire argument tuple.
+#[test]
+fn exception_fields_and_tuple_export() {
+    let code = "
+assert stop.value is stop.args[0]
+assert exit_error.code is exit_error.args[0]
+ValueError(stop.value, exit_error.code)
+";
+    let mut ex = MontyRun::new(
+        code.to_owned(),
+        "test.py",
+        vec!["stop".to_owned(), "exit_error".to_owned()],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let result = ex
+        .run_no_limits(vec![
+            MontyObject::exception(ExcType::StopIteration, Some("done".to_owned())),
+            MontyObject::exception(ExcType::SystemExit, Some("bye".to_owned())),
+        ])
+        .unwrap();
+    assert_eq!(
+        result,
+        MontyObject::exception(ExcType::ValueError, Some("('done', 'bye')".to_owned()))
+    );
+}
+
 #[test]
 fn input_exception_no_arg() {
     let mut ex = MontyRun::new(

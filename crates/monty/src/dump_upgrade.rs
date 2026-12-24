@@ -23,8 +23,8 @@ use monty_types::ResourceTracker;
 use ruff_python_parser::parse_module;
 
 use crate::{
-    exception_private::ExceptionArgs,
-    heap::{Heap, HeapData, HeapReadOutput, HeapReader},
+    exception_private::{ExceptionArgs, PyException},
+    heap::{Heap, HeapData, HeapReader},
     heap_traits::{ContainsHeap, DropWithContext},
     intern::{Interns, StaticStrings, StringId},
     modules::dataclasses,
@@ -60,9 +60,7 @@ fn upgrade_legacy_exceptions(heap: &mut Heap, interns: &mut Interns) {
     let ids = heap.ids_where(|data| matches!(data, HeapData::Exception(_)));
     HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         for id in ids {
-            let HeapReadOutput::Exception(exc) = heap.read(id) else {
-                unreachable!()
-            };
+            let exc = heap.read_as::<PyException>(id).expect("filtered to exceptions");
             let ExceptionArgs::Legacy(legacy) = &mut exc.get_mut(heap).args else {
                 unreachable!()
             };
