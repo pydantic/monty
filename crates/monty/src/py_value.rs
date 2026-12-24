@@ -33,6 +33,7 @@ use crate::{
         long_int::{PyInt, arithmetic::float_binary, is_int_numeric_member},
         numeric::{round_digits, round_float},
         py_trait::PyObjectIdentity,
+        repr::repr_builtin_container_fmt,
         str::{PyStr, string_repr_fmt},
     },
     value::{Marker, Value, float_divmod_tuple, float_pow_value, py_float_divmod, py_float_mod},
@@ -674,6 +675,13 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
+        // Builtin containers are formatted iteratively so nesting deeper than
+        // `max_recursion_depth` still matches CPython instead of writing `[...]`.
+        if let Some(id) = self.repr_heap_id()
+            && repr_builtin_container_fmt(id, f, vm, heap_ids)?
+        {
+            return Ok(());
+        }
         if let Some(id) = self.repr_heap_id() {
             if heap_ids.contains(&id) {
                 Ok(f.write_str(match self {
