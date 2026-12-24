@@ -749,9 +749,9 @@ pub(crate) fn dataclass_eq(
         let field_name = vm.interns.get_str(*name_id).to_owned();
         // Both reads are guarded so a failing comparison below (or an early
         // return) cannot strand either value.
-        let a = dataclass_eq_field_attr(self_id, *name_id, &field_name, vm)?;
+        let a = dataclass_field_attr(self_id, *name_id, &field_name, vm)?;
         defer_drop!(a, vm);
-        let b = dataclass_eq_field_attr(other_id, *name_id, &field_name, vm)?;
+        let b = dataclass_field_attr(other_id, *name_id, &field_name, vm)?;
         defer_drop!(b, vm);
         match (a, b) {
             (Some(a), Some(b)) if !a.py_eq_operator(b, vm)? => return Ok(Some(false)),
@@ -769,12 +769,7 @@ pub(crate) fn dataclass_eq(
 
 /// Reads a dataclass field from an ordinary instance or a class-backed exception
 /// (including `BaseException` slots such as `args`, `__cause__`, and `__context__`).
-fn dataclass_eq_field_attr(
-    id: HeapId,
-    name_id: StringId,
-    field_name: &str,
-    vm: &mut VM<'_>,
-) -> RunResult<Option<Value>> {
+fn dataclass_field_attr(id: HeapId, name_id: StringId, field_name: &str, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
     match vm.heap.read(id) {
         HeapReadOutput::Instance(_) => instance_attr(id, field_name, vm),
         HeapReadOutput::Exception(exc) => {
@@ -802,7 +797,7 @@ pub(crate) fn dataclass_hash(self_id: HeapId, field_names: &[StringId], vm: &mut
     let mut hasher = DefaultHasher::new();
     for name_id in field_names {
         let field_name = vm.interns.get_str(*name_id).to_owned();
-        let value = instance_attr(self_id, &field_name, vm)?;
+        let value = dataclass_field_attr(self_id, *name_id, &field_name, vm)?;
         defer_drop!(value, vm);
         let Some(value) = value else {
             let class_name = class_name(class_id, vm.heap, vm.interns).into_owned();
@@ -834,8 +829,9 @@ pub(crate) fn dataclass_repr_fmt(
     // whose `__repr__` mutates a later one is observed, exactly as CPython's
     // generated f-string does. A field that resolves nowhere raises.
     let result = write_dataclass_repr(f, &name, field_names.len(), vm, heap_ids, |i, vm| {
-        let field_name = vm.interns.get_str(field_names[i]).to_owned();
-        match instance_attr(self_id, &field_name, vm)? {
+        let name_id = field_names[i];
+        let field_name = vm.interns.get_str(name_id).to_owned();
+        match dataclass_field_attr(self_id, name_id, &field_name, vm)? {
             Some(value) => Ok((field_name, Some(value))),
             None => Err(ExcType::attribute_error(&name, &field_name)),
         }

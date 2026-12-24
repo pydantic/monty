@@ -1833,6 +1833,17 @@ class DcBaseArgsErr(Exception):
 assert DcBaseArgsErr(('a',)) == DcBaseArgsErr(('a',))
 assert DcBaseArgsErr(('a',)) != DcBaseArgsErr(('b',))
 
+
+@dataclass(frozen=True)
+class DcBaseArgsFrozenErr(Exception):
+    args: tuple[str, ...]
+
+
+daf = DcBaseArgsFrozenErr(('a',))
+assert daf == DcBaseArgsFrozenErr(('a',))
+assert hash(daf) == hash(DcBaseArgsFrozenErr(('a',)))
+assert repr(daf) == "DcBaseArgsFrozenErr(args=('a',))"
+
 try:
     _ = BareErr('q').__qualname__
     assert False, 'expected AttributeError for instance.__qualname__'
