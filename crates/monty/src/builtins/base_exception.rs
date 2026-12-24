@@ -10,7 +10,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, ExceptionArgs, PyException, RunResult},
-    heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapReadOutput},
+    heap::{DropWithContext, HeapData, HeapId, HeapObjectRead},
     py_attrs::PyAttrs,
     types::{Type, TypeRef},
     value::Value,
@@ -49,10 +49,8 @@ pub(crate) fn init_exception_instance(
     kwargs: KwargsValues,
     vm: &mut VM<'_>,
 ) -> RunResult<()> {
-    let HeapData::Exception(exc) = vm.heap.get(heap_id) else {
-        unreachable!()
-    };
-    let ty = Type::from(exc.exc_type);
+    let exc = vm.heap.read_as::<PyException>(heap_id).expect("exception receiver");
+    let ty = Type::from(exc.get(vm.heap).exc_type);
     let type_name = ty.name();
     let is_attr_err = ty.is_subclass_of(Type::AttributeError);
     let is_name_err = ty.is_subclass_of(Type::NameError);
@@ -144,14 +142,11 @@ pub(crate) fn init_exception_instance(
         if let Some(v) = code {
             attrs_to_set.push(("code", v));
         } else {
-            let has_code = match vm.heap.read(heap_id) {
-                HeapReadOutput::Exception(exc) => exc
-                    .get(vm.heap)
-                    .attrs
-                    .as_ref()
-                    .is_some_and(|a| a.get_by_str("code", vm.heap, vm.interns).is_some()),
-                _ => false,
-            };
+            let has_code = exc
+                .get(vm.heap)
+                .attrs
+                .as_ref()
+                .is_some_and(|a| a.get_by_str("code", vm.heap, vm.interns).is_some());
             if !has_code {
                 attrs_to_set.push(("code", Value::None));
             }
@@ -161,18 +156,9 @@ pub(crate) fn init_exception_instance(
     while !attrs_to_set.is_empty() {
         let (attr_name, val) = attrs_to_set.remove(0);
         let key = Value::from_str(attr_name, vm.heap);
-        let mut dict = match vm.heap.read(heap_id) {
-            HeapReadOutput::Exception(exc) => exc.get_mut(vm.heap).attrs.take().unwrap_or_default(),
-            _ => unreachable!(),
-        };
+        let mut dict = exc.get_mut(vm.heap).attrs.take().unwrap_or_default();
         let set_result = dict.set(key, val, vm);
-        match vm.heap.read(heap_id) {
-            HeapReadOutput::Exception(exc) => {
-                let prev = exc.get_mut(vm.heap).attrs.replace(dict);
-                prev.drop_with(vm);
-            }
-            _ => unreachable!(),
-        }
+        exc.get_mut(vm.heap).attrs.replace(dict).drop_with(vm);
         match set_result {
             Ok(Some(old)) => old.drop_with(vm),
             Ok(None) => {}
@@ -186,10 +172,7 @@ pub(crate) fn init_exception_instance(
         }
     }
 
-    let old_args = match vm.heap.read(heap_id) {
-        HeapReadOutput::Exception(exc) => mem::replace(&mut exc.get_mut(vm.heap).args, new_args),
-        _ => unreachable!(),
-    };
+    let old_args = mem::replace(&mut exc.get_mut(vm.heap).args, new_args);
     old_args.drop_with(vm);
 
     Ok(())
