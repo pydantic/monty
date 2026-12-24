@@ -565,14 +565,8 @@ fn path_glob(
     glob_call(base, &pattern_text, case_sensitive, recurse_symlinks.bool())
 }
 
-/// Extracts a string from a Value for use as a path.
-fn extract_path_string<'a>(val: &'a Value, vm: &'a VM<'_>) -> RunResult<&'a str> {
-    value_as_path_str(val, vm.heap, vm.interns)
-        .ok_or_else(|| ExcType::type_error(format!("expected str or Path, got {}", val.py_type_name(vm))))
-}
-
 /// Extracts a path-like string (`str`, `Path`, or `DirEntry`), raising CPython's `PurePath` `TypeError`.
-fn extract_pure_path_str<'a>(val: &'a Value, vm: &'a VM<'_>) -> RunResult<&'a str> {
+fn extract_path_string<'a>(val: &'a Value, vm: &'a VM<'_>) -> RunResult<&'a str> {
     value_as_path_str(val, vm.heap, vm.interns).ok_or_else(|| ExcType::type_error_pathlike_str(&val.py_type_name(vm)))
 }
 
@@ -820,7 +814,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
             Value::None => true,
             value => value.py_bool_sync(vm)?,
         };
-        let pattern_text = extract_pure_path_str(path_pattern, vm)?;
+        let pattern_text = extract_path_string(path_pattern, vm)?;
         let matched = this.get(vm.heap).match_pattern(pattern_text, case_sensitive)?;
         Ok(Value::Bool(matched))
     }
@@ -829,7 +823,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
     fn is_relative_to<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let PathIsRelativeToArgs { other } = PathIsRelativeToArgs::from_args(args, vm)?;
         defer_drop!(other, vm);
-        let other_path = Path::new(extract_pure_path_str(other, vm)?.to_owned());
+        let other_path = Path::new(extract_path_string(other, vm)?.to_owned());
         Ok(Value::Bool(this.get(vm.heap).is_relative_to(&other_path)))
     }
 
@@ -838,7 +832,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
         let PathRelativeToArgs { other, walk_up } = PathRelativeToArgs::from_args(args, vm)?;
         defer_drop!(other, vm);
         defer_drop!(walk_up, vm);
-        let other_path = Path::new(extract_pure_path_str(other, vm)?.to_owned());
+        let other_path = Path::new(extract_path_string(other, vm)?.to_owned());
         let relative = if let Some(subpath) = this.get(vm.heap).subpath_of(&other_path) {
             subpath.to_owned()
         } else {
