@@ -10,7 +10,7 @@ use monty_types::{
 };
 
 use crate::{
-    args::ArgValues,
+    args::{ArgPosIter, ArgValues},
     bytecode::{CallResult, VM},
     defer_drop,
     fstring::{FormatError, ascii_escape},
@@ -3392,7 +3392,7 @@ pub(crate) enum ExceptionArgs {
 
 impl ExceptionArgs {
     /// Constructs `ExceptionArgs` from a list of argument values.
-    pub(crate) fn from_values(mut values: impl ExactSizeIterator<Item = Value>, vm: &mut VM<'_>) -> Self {
+    pub(crate) fn from_values(mut values: ArgPosIter, vm: &mut VM<'_>) -> Self {
         match values.len() {
             0 => Self::Empty,
             1 => Self::OneValue(values.next().unwrap()),

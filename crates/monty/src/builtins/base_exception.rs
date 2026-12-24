@@ -41,6 +41,7 @@ macro_rules! exception_allocators {
     ($($owner:ident),* $(,)?) => {$(
         pub(crate) struct $owner;
 
+        // drop-lint: ignore 17 call ArgValues -- Each generated static method forwards args to exception_new via __new__.
         #[pyattrs]
         impl<'h> PyAttrs<'h> for $owner {
             type Receiver = HeapObjectRead<'h, PyException>;
@@ -125,7 +126,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
         self.set_attr_inner(&PyStr::Interned(vm.interns.intern_static(field)), value, vm)
     }
 
-    fn replace_args(&self, args: impl ExactSizeIterator<Item = Value>, vm: &mut VM<'h>) {
+    fn replace_args(&self, args: ArgPosIter, vm: &mut VM<'h>) {
         let args = ExceptionArgs::from_values(args, vm);
         mem::replace(&mut self.get_mut(vm.heap).args, args).drop_with(vm);
     }
@@ -139,8 +140,11 @@ impl<'h> PyAttrs<'h> for StopIteration {
 
     #[pymethod(DunderInit)]
     fn __init__<'a>(exc: &mut HeapObjectRead<'a, PyException>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
-        let mut args = positional(exc, args, vm)?.peekable();
-        let value = args.peek().map_or(Value::None, |v| v.clone_with_heap(vm.heap));
+        let args = positional(exc, args, vm)?;
+        let value = args
+            .as_slice()
+            .first()
+            .map_or(Value::None, |v| v.clone_with_heap(vm.heap));
         exc.replace_args(args, vm);
         exc.set_field(StaticStrings::Value, value, vm)?;
         Ok(Value::None)
@@ -191,7 +195,7 @@ impl<'h> PyAttrs<'h> for AttributeError {
     #[pymethod(DunderInit)]
     fn __init__<'a>(exc: &mut HeapObjectRead<'a, PyException>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
         let AttributeErrorArgs { args, name, obj } = AttributeErrorArgs::from_args(args, vm)?;
-        exc.replace_args(args.into_iter(), vm);
+        exc.replace_args(ArgPosIter::Vec(args.into_iter()), vm);
         if let Err(err) = exc.set_field(StaticStrings::Name, name, vm) {
             obj.drop_with(vm);
             return Err(err);
@@ -219,7 +223,7 @@ impl<'h> PyAttrs<'h> for NameError {
     #[pymethod(DunderInit)]
     fn __init__<'a>(exc: &mut HeapObjectRead<'a, PyException>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
         let NameErrorArgs { args, name } = NameErrorArgs::from_args(args, vm)?;
-        exc.replace_args(args.into_iter(), vm);
+        exc.replace_args(ArgPosIter::Vec(args.into_iter()), vm);
         exc.set_field(StaticStrings::Name, name, vm)?;
         Ok(Value::None)
     }
@@ -245,7 +249,7 @@ impl<'h> PyAttrs<'h> for ImportError {
     #[pymethod(DunderInit)]
     fn __init__<'a>(exc: &mut HeapObjectRead<'a, PyException>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
         let ImportErrorArgs { args, name, path } = ImportErrorArgs::from_args(args, vm)?;
-        exc.replace_args(args.into_iter(), vm);
+        exc.replace_args(ArgPosIter::Vec(args.into_iter()), vm);
         if let Err(err) = exc.set_field(StaticStrings::Name, name, vm) {
             path.drop_with(vm);
             return Err(err);
