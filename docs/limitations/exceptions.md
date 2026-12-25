@@ -83,10 +83,9 @@ class and its `PosixPath` instances (see [pathlib.md](pathlib.md)).
 
 ## Exceptions from Python host functions
 
-A custom exception raised by a Python host function can lose its class name in the sandbox.
-For example, define `class LedgerError(ValueError): pass` on the host and raise `LedgerError("overdrawn")`.
-In `except ValueError as exc:`, `str(exc)` returns `"overdrawn"` in both Monty and CPython.
-`type(exc).__name__` is `"ValueError"` in Monty and `"LedgerError"` in CPython.
+Suppose the host defines `class LedgerError(ValueError): pass`.
+A [Python host function](../host-functions.md#raising-into-the-sandbox) raises `LedgerError("overdrawn")`.
+In `except ValueError as exc:`, `type(exc).__name__` is `"ValueError"` in Monty and `"LedgerError"` in CPython.
 
 ## Traceback behaviour
 
