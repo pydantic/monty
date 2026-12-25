@@ -28,31 +28,34 @@ use crate::{
 pub(super) enum CaughtException {
     /// An exception handled by user code, retaining its existing dump representation.
     Value(Value),
-    /// An exception with the traceback it was caught with, so a re-raise (bare
-    /// `raise` or an unmatched `except`) reports the original raise location.
-    Frozen {
-        value: Value,
-        error: Box<ExceptionRaise>,
-        /// Caught by user code rather than an internal handler, so it becomes the
-        /// `__context__` of exceptions raised while it is handled. Omitted when
-        /// false, so internal entries serialize as before and older dumps load.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        user_handler: bool,
-    },
+    /// An internal handler must not replace the original traceback when its match fails.
+    Frozen { value: Value, error: Box<ExceptionRaise> },
+    /// An exception handled by user code, with the traceback it was caught with,
+    /// so a re-raise (bare `raise` or an unmatched `except`) reports where it was
+    /// raised. Dumps store it as a plain [`Value`](Self::Value): the traceback is
+    /// dropped and a restored handler re-raises as before.
+    #[serde(serialize_with = "serialize_traced", skip_deserializing)]
+    Traced { value: Value, error: Box<ExceptionRaise> },
+}
+
+/// Writes a [`CaughtException::Traced`] in the shape of [`CaughtException::Value`].
+// Generic over the traceback field, which serde passes as `&Box<ExceptionRaise>`.
+fn serialize_traced<S: serde::Serializer, E>(value: &Value, _error: &E, serializer: S) -> Result<S::Ok, S::Error> {
+    serde::Serialize::serialize(value, serializer)
 }
 
 impl CaughtException {
     /// Borrows the exception object without exposing its internal traceback metadata.
     pub(super) fn value(&self) -> &Value {
         match self {
-            Self::Value(value) | Self::Frozen { value, .. } => value,
+            Self::Value(value) | Self::Frozen { value, .. } | Self::Traced { value, .. } => value,
         }
     }
 
     /// Mutably borrows the exception object, for a saved generator frame's cleanup.
     pub(super) fn value_mut(&mut self) -> &mut Value {
         match self {
-            Self::Value(value) | Self::Frozen { value, .. } => value,
+            Self::Value(value) | Self::Frozen { value, .. } | Self::Traced { value, .. } => value,
         }
     }
 }
@@ -61,7 +64,7 @@ impl<C: ContainsHeap> DropWithContext<C> for CaughtException {
     fn drop_with(self, ctx: &mut C) {
         match self {
             Self::Value(value) => value.drop_with(ctx),
-            Self::Frozen { value, error, .. } => {
+            Self::Frozen { value, error } | Self::Traced { value, error } => {
                 error.drop_with(ctx);
                 value.drop_with(ctx);
             }
@@ -275,10 +278,8 @@ impl VM<'_> {
     fn attach_context(&mut self, raised: &Value) -> Result<(), ResourceError> {
         let handled = self.exception_stack.iter().rev().find_map(|caught| match caught {
             CaughtException::Value(Value::Ref(id))
-            | CaughtException::Frozen {
-                value: Value::Ref(id),
-                user_handler: true,
-                ..
+            | CaughtException::Traced {
+                value: Value::Ref(id), ..
             } => Some(*id),
             _ => None,
         });
@@ -332,7 +333,17 @@ impl VM<'_> {
     pub(super) fn reraise_exception(&mut self) -> (RunError, Option<Value>) {
         if let Some(caught) = self.exception_stack.last() {
             let raised = caught.value().clone_with_heap(self.heap);
-            let error = if let CaughtException::Frozen { error, .. } = caught {
+            let stored = match caught {
+                CaughtException::Frozen { error, .. } | CaughtException::Traced { error, .. } => Some(error),
+                CaughtException::Value(_) => None,
+            };
+            // Each re-raise from a deeper frame appends that frame's callers, so a
+            // script re-raising in a loop could grow the chain without bound. Past
+            // the recursion limit, start a fresh traceback here instead.
+            let error = if let Some(error) = stored.filter(|error| {
+                let depth = error.frame.as_ref().map_or(0, RawStackFrame::depth);
+                self.heap.tracker().check_recursion_depth(depth).is_ok()
+            }) {
                 RunError::Exc((**error).clone())
             } else {
                 self.make_exception(&raised, true)
@@ -601,11 +612,17 @@ impl VM<'_> {
                 let RunError::Exc(error) = error else {
                     unreachable!("only catchable exceptions enter handlers")
                 };
-                let user_handler = !this.current_frame_is_frozen();
-                let caught = CaughtException::Frozen {
-                    value: exc_value,
-                    error: Box::new(error),
-                    user_handler,
+                let error = Box::new(error);
+                let caught = if this.current_frame_is_frozen() {
+                    CaughtException::Frozen {
+                        value: exc_value,
+                        error,
+                    }
+                } else {
+                    CaughtException::Traced {
+                        value: exc_value,
+                        error,
+                    }
                 };
                 this.exception_stack.push(caught);
 
