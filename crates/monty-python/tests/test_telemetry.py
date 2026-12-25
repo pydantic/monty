@@ -38,7 +38,9 @@ try:
     from opentelemetry.logs import SeverityNumber
     from opentelemetry.sdk.logs import LoggerProvider
     from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
-except ModuleNotFoundError:  # OpenTelemetry < 1.46
+except ModuleNotFoundError as exc:  # OpenTelemetry < 1.46
+    if exc.name != 'opentelemetry.logs':
+        raise
     from opentelemetry._logs import SeverityNumber
     from opentelemetry.sdk._logs import LoggerProvider
     from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
