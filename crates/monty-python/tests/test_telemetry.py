@@ -7,7 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from threading import Barrier
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from inline_snapshot import snapshot
@@ -34,16 +34,21 @@ from pydantic_monty import (
     instrument_telemetry,
 )
 
-try:
-    from opentelemetry.logs import SeverityNumber
-    from opentelemetry.sdk.logs import LoggerProvider
-    from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
-except ModuleNotFoundError as exc:  # OpenTelemetry < 1.46
-    if exc.name != 'opentelemetry.logs':
-        raise
+if TYPE_CHECKING:
     from opentelemetry._logs import SeverityNumber
     from opentelemetry.sdk._logs import LoggerProvider
     from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+else:
+    try:
+        from opentelemetry.logs import SeverityNumber
+        from opentelemetry.sdk.logs import LoggerProvider
+        from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+    except ModuleNotFoundError as exc:  # OpenTelemetry < 1.46
+        if exc.name != 'opentelemetry.logs':
+            raise
+        from opentelemetry._logs import SeverityNumber
+        from opentelemetry.sdk._logs import LoggerProvider
+        from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 
 
 class RecordingTracer:
