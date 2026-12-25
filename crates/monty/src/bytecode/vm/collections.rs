@@ -26,7 +26,7 @@ impl VM<'_> {
     ///
     /// Reuses the empty tuple singleton when `count` is zero and stores short tuples inline.
     pub(super) fn build_tuple(&mut self, count: usize) {
-        let value = Tuple::allocate(self.stack.drain(self.stack.len() - count..), self.heap);
+        let value = Tuple::allocate_stack_tail(&mut self.stack, count, self.heap);
         self.push(value);
     }
 
