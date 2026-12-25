@@ -1525,7 +1525,10 @@ fn syntax_errors_raise_syntax_error_with_type_check() {
     }));
     let (bytes, outcome) = dispatch_frame(&mut worker, &request);
     assert_eq!(outcome, HandleOutcome::Continue);
-    assert!(matches!(decode_events(&bytes).as_slice(), [pb::worker_event::Kind::Ok(_)]));
+    assert!(matches!(
+        decode_events(&bytes).as_slice(),
+        [pb::worker_event::Kind::Ok(_)]
+    ));
 
     for (code, expected) in [
         ("for in x:\n    pass\n", "Expected an identifier"),

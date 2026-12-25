@@ -400,8 +400,10 @@ pub fn type_check_parse_exception(
         ParseError::too_deeply_nested(code_range(StringId::default(), range)).into_python_exc(script_name, code)
     })?;
     if let Some(e) = parsed.errors().first() {
-        return Err(ParseError::syntax(e.error.to_string(), code_range(StringId::default(), e.range()))
-            .into_python_exc(script_name, code));
+        return Err(
+            ParseError::syntax(e.error.to_string(), code_range(StringId::default(), e.range()))
+                .into_python_exc(script_name, code),
+        );
     }
     match ast_depth_exceeded_in(parsed.syntax(), code, MAX_NESTING_DEPTH) {
         Some(range) => {
