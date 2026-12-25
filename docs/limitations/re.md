@@ -103,6 +103,9 @@ parser memory, even if the compiled pattern would be small.
 When the backtracking engine exceeds its limit of 1,000,000 backtracks in one search, Monty raises `re.PatternError`.
 CPython has no backtracking limit.
 
+In `str` patterns, `\w`, `\W`, `\b` and `\B` use Unicode 16.0 character categories.
+CPython 3.15 also treats letters and numbers added in Unicode 17.0, such as `\u088f`, as word characters.
+
 In `str` patterns, `\s` follows Unicode's `White_Space` property, so it does not match `\x1c`–`\x1f`, which CPython's `\s` does.
 Case-insensitive backreferences in `str` patterns compare by Unicode case folding, so `(?i)(σ)\1` matches `Σς`, which CPython does not.
 

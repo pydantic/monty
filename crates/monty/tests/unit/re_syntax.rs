@@ -13,7 +13,7 @@ fn named_capture_budgets_key_and_bucket_growth_together() {
         names.insert(format!("g{i}"), i + 1);
     }
     let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(2 * names.allocation_size()));
-    let mut translator = Translator::new(ReInput::Bytes(b""), 0, &tracker).unwrap();
+    let mut translator = Translator::new(ReInput::Bytes(b""), 0, false, &tracker).unwrap();
     translator.group_widths.reserve(1);
     translator.group_names = names;
 
