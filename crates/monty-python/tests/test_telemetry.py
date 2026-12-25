@@ -789,3 +789,139 @@ assert log.log_record.attributes['text'] == 'still logged\\n'
         ],
         check=True,
     )
+
+
+def test_instrument_telemetry_prefers_public_otel_logs_module():
+    subprocess.run(
+        [
+            sys.executable,
+            '-c',
+            """
+import importlib.abc
+import sys
+import types
+import warnings
+
+from opentelemetry import trace
+
+fake_logs = types.ModuleType('opentelemetry.logs')
+fake_logs.SeverityNumber = lambda value: ('public', value)
+sys.modules['opentelemetry.logs'] = fake_logs
+sys.modules.pop('opentelemetry._logs', None)
+
+class ForbidPrivateLogs(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        if fullname == 'opentelemetry._logs':
+            raise AssertionError('unexpected fallback to opentelemetry._logs')
+        return None
+
+sys.meta_path.insert(0, ForbidPrivateLogs())
+
+from pydantic_monty import Monty, instrument_telemetry
+
+class RecordingLogger:
+    def __init__(self):
+        self.records = []
+
+    def emit(self, **kwargs):
+        self.records.append(kwargs)
+
+logger = RecordingLogger()
+with warnings.catch_warnings():
+    warnings.simplefilter('error', DeprecationWarning)
+    instrument_telemetry(tracer=trace.get_tracer('test'), logger=logger)
+with Monty() as pool:
+    with pool.checkout() as session:
+        assert session.feed_run("print('hi')\\n1 + 1") == 2
+assert len(logger.records) == 1
+assert logger.records[0]['severity_number'] == ('public', 9)
+""",
+        ],
+        check=True,
+    )
+
+
+def test_instrument_telemetry_falls_back_to_private_otel_logs_module():
+    subprocess.run(
+        [
+            sys.executable,
+            '-c',
+            """
+import sys
+
+from opentelemetry import trace
+from opentelemetry._logs import SeverityNumber
+from pydantic_monty import Monty, instrument_telemetry
+
+sys.modules['opentelemetry.logs'] = None
+
+class RecordingLogger:
+    def __init__(self):
+        self.records = []
+
+    def emit(self, **kwargs):
+        self.records.append(kwargs)
+
+logger = RecordingLogger()
+instrument_telemetry(tracer=trace.get_tracer('test'), logger=logger)
+with Monty() as pool:
+    with pool.checkout() as session:
+        assert session.feed_run("print('fallback')\\n1 + 1") == 2
+assert len(logger.records) == 1
+assert logger.records[0]['severity_number'] == SeverityNumber.INFO
+""",
+        ],
+        check=True,
+    )
+
+
+@pytest.mark.parametrize(
+    'error_expr,expected_type,expected_name',
+    [
+        (
+            "ModuleNotFoundError(\"No module named 'missing_dep'\", name='missing_dep')",
+            'ModuleNotFoundError',
+            'missing_dep',
+        ),
+        ("ModuleNotFoundError('unnamed import error')", 'ModuleNotFoundError', None),
+        ("RuntimeError('broken opentelemetry.logs')", 'RuntimeError', None),
+    ],
+)
+def test_instrument_telemetry_propagates_errors_from_otel_logs(
+    error_expr: str,
+    expected_type: str,
+    expected_name: str | None,
+):
+    subprocess.run(
+        [
+            sys.executable,
+            '-c',
+            f"""
+import importlib.abc
+import sys
+
+from opentelemetry import trace
+from pydantic_monty import instrument_telemetry
+
+sys.modules.pop('opentelemetry.logs', None)
+
+class BrokenPublicLogs(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        if fullname == 'opentelemetry.logs':
+            raise {error_expr}
+        return None
+
+sys.meta_path.insert(0, BrokenPublicLogs())
+
+try:
+    instrument_telemetry(tracer=trace.get_tracer('test'))
+except Exception as exc:
+    assert type(exc).__name__ == {expected_type!r}
+    if isinstance(exc, ModuleNotFoundError):
+        assert exc.name == {expected_name!r}
+else:
+    raise AssertionError('expected error from opentelemetry.logs to propagate')
+""",
+        ],
+        check=True,
+    )
