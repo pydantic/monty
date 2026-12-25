@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from inline_snapshot import snapshot
 from opentelemetry import baggage, context, trace
+from opentelemetry._logs import SeverityNumber
 from opentelemetry.context import Context
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
@@ -35,11 +36,6 @@ from pydantic_monty import (
     NameLookupSnapshot,
     instrument_telemetry,
 )
-
-try:
-    from opentelemetry.logs import SeverityNumber
-except ModuleNotFoundError:
-    from opentelemetry._logs import SeverityNumber
 
 
 class RecordingTracer:
@@ -879,12 +875,28 @@ assert logger.records[0]['severity_number'] == SeverityNumber.INFO
     )
 
 
-def test_instrument_telemetry_propagates_transitive_import_error_from_otel_logs():
+@pytest.mark.parametrize(
+    'error_expr,expected_type,expected_name',
+    [
+        (
+            "ModuleNotFoundError(\"No module named 'missing_dep'\", name='missing_dep')",
+            'ModuleNotFoundError',
+            'missing_dep',
+        ),
+        ("ModuleNotFoundError('unnamed import error')", 'ModuleNotFoundError', None),
+        ("RuntimeError('broken opentelemetry.logs')", 'RuntimeError', None),
+    ],
+)
+def test_instrument_telemetry_propagates_errors_from_otel_logs(
+    error_expr: str,
+    expected_type: str,
+    expected_name: str | None,
+):
     subprocess.run(
         [
             sys.executable,
             '-c',
-            """
+            f"""
 import importlib.abc
 import sys
 
@@ -896,17 +908,19 @@ sys.modules.pop('opentelemetry.logs', None)
 class BrokenPublicLogs(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path, target=None):
         if fullname == 'opentelemetry.logs':
-            raise ModuleNotFoundError("No module named 'missing_dep'", name='missing_dep')
+            raise {error_expr}
         return None
 
 sys.meta_path.insert(0, BrokenPublicLogs())
 
 try:
     instrument_telemetry(tracer=trace.get_tracer('test'))
-except ModuleNotFoundError as exc:
-    assert exc.name == 'missing_dep'
+except Exception as exc:
+    assert type(exc).__name__ == {expected_type!r}
+    if isinstance(exc, ModuleNotFoundError):
+        assert exc.name == {expected_name!r}
 else:
-    raise AssertionError('expected transitive ModuleNotFoundError to propagate')
+    raise AssertionError('expected error from opentelemetry.logs to propagate')
 """,
         ],
         check=True,

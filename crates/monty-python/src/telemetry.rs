@@ -157,7 +157,7 @@ fn is_missing_module(py: Python<'_>, err: &PyErr, module_name: &str) -> bool {
     err.value(py)
         .getattr("name")
         .and_then(|name| name.extract::<Option<String>>())
-        .is_ok_and(|name| name.is_none_or(|missing| missing == module_name))
+        .is_ok_and(|name| name.as_deref() == Some(module_name))
 }
 
 /// Resolves a native callback parent to a host span, set as current in the returned context.
