@@ -63,8 +63,11 @@ impl VM<'_> {
         if self.binary_numeric_division(
             |lhs, rhs| {
                 // Larger integers need exact division before rounding to a float.
-                (lhs.unsigned_abs() <= 1 << f64::MANTISSA_DIGITS && rhs.unsigned_abs() <= 1 << f64::MANTISSA_DIGITS)
-                    .then_some(Value::Float(lhs as f64 / rhs as f64))
+                if lhs.unsigned_abs() <= 1 << f64::MANTISSA_DIGITS && rhs.unsigned_abs() <= 1 << f64::MANTISSA_DIGITS {
+                    Some(Value::Float(lhs as f64 / rhs as f64))
+                } else {
+                    None
+                }
             },
             |lhs, rhs| lhs / rhs,
         ) {
