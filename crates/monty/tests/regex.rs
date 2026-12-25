@@ -108,6 +108,36 @@ assert re.findall('a{5000}', 'a' * 5000) == ['a' * 5000], 'oversize pattern find
 }
 
 #[test]
+fn ascii_boundary_search_can_reuse_the_existing_engine() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r"import re
+pattern = re.compile(r'\b')",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+
+    // The pattern is already compiled. The budget cannot fit another regex parser.
+    *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(64));
+    let result = repl
+        .feed_run("pattern.search('   ') is None", vec![], PrintWriter::Disabled)
+        .unwrap();
+    assert_eq!(result, MontyObject::bool(true));
+
+    // A later search with enough memory can still use native boundaries for long gaps.
+    *repl.tracker_mut() = ResourceTracker::default();
+    let result = repl
+        .feed_run(
+            "pattern.search(' ' * 500000 + 'x') is not None",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    assert_eq!(result, MontyObject::bool(true));
+}
+
+#[test]
 fn inline_capture_does_not_need_a_copy_budget() {
     for (pattern, subject, inline) in [
         ("'.*'", r"'abcdefghijklmno\n'", true),

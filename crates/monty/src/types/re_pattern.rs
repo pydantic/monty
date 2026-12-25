@@ -179,8 +179,19 @@ impl RePattern {
         let ascii = if let Some(ascii) = cache.get() {
             ascii
         } else {
-            let ascii = self.compile_ascii(tracker)?;
-            cache.get_or_init(|| ascii)
+            match self.compile_ascii(tracker) {
+                Ok(ascii) => cache.get_or_init(|| ascii),
+                // A refused allocation can leave enough room for the existing engine.
+                // Recheck actual usage and leave the cache empty so a later call can retry.
+                Err(RunError::UncatchableExc(error))
+                    if error.exc.exc_type() == ExcType::MemoryError && error.instance.is_none() =>
+                {
+                    tracker.check_memory_time()?;
+                    return Ok(&self.compiled);
+                    // drop-lint: ignore drop exception_private::ExceptionRaise -- the guard excludes owned instances
+                }
+                Err(err) => return Err(err),
+            }
         };
         Ok(ascii.as_deref().unwrap_or(&self.compiled))
     }
