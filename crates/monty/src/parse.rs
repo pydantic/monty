@@ -390,6 +390,9 @@ pub fn type_check_nesting_exception(
 /// # Errors
 /// A located `SyntaxError` if source exceeds `u32::MAX` UTF-8 bytes, fails to
 /// parse, or exceeds its nesting/depth limit.
+///
+/// # Panics
+/// Panics if Ruff fails to produce a module AST when called with `Mode::Module`.
 pub fn type_check_parse_exception(
     code: &str,
     script_name: &str,
