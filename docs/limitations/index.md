@@ -78,7 +78,6 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 - `compile` and `__import__` — both raise `NameError`.
     `eval` and `exec` exist (source text only), and so do `globals()` and `locals()`; see [eval_exec.md](eval_exec.md).
 - The Python 3.15 builtins `frozendict` and `sentinel` are not defined.
->>>>>>> origin/main
 - Third-party packages.
     There is no `sys.path` and no site-packages.
 
