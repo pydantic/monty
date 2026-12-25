@@ -38,19 +38,8 @@ pub(crate) fn defaultdict_missing<'h>(
     };
     factory.drop_with(vm);
 
-    // Insert `key -> value` and return the same value (CPython stores and
-    // returns the one object the factory produced).
-    let key_clone = key.clone_with_heap(vm.heap);
-    let value_ret = value.clone_with_heap(vm.heap);
-    // A `set` failure (e.g. a key `__eq__` raising during collision) must
-    // release the cloned `value_ret`, which the `?` early-return would leak.
-    match dict.set(key_clone, value, vm) {
-        Ok(Some(old)) => old.drop_with(vm),
-        Ok(None) => {}
-        Err(e) => {
-            value_ret.drop_with(vm);
-            return Err(e);
-        }
-    }
-    Ok(value_ret)
+    // Insert only if `key` is still absent, matching CPython's
+    // `PyDict_SetDefault` in `defaultdict.__missing__`: if a re-entrant
+    // `default_factory` already populated `key`, keep and return that value.
+    dict.set_default(key.clone_with_heap(vm.heap), value, vm)
 }
