@@ -24,7 +24,7 @@ use opentelemetry::{
 };
 use opentelemetry_sdk::{logs::SdkLogRecord, trace::SpanData};
 use pyo3::{
-    exceptions::{PyImportError, PyRuntimeError, PyValueError},
+    exceptions::{PyImportError, PyModuleNotFoundError, PyRuntimeError, PyValueError},
     prelude::*,
     types::{PyBytes, PyDict, PyList},
 };
@@ -104,7 +104,7 @@ pub(crate) fn install_telemetry(
     }
     let trace = py.import("opentelemetry.trace")?;
     let context = py.import("opentelemetry.context")?;
-    let logs = py.import("opentelemetry._logs")?;
+    let logs = import_otel_logs(py)?;
     let status_code = trace.getattr("StatusCode")?;
     let empty_context = context.getattr("Context")?.call0()?;
     let set_span_in_context = trace.getattr("set_span_in_context")?;
@@ -135,6 +135,29 @@ pub(crate) fn install_telemetry(
     BRIDGE
         .set(InstalledBridge { bridge, handle })
         .map_err(|_| PyRuntimeError::new_err("Monty telemetry is already configured"))
+}
+
+/// Imports Python's OpenTelemetry logs module, preferring the public `opentelemetry.logs`
+/// introduced in `opentelemetry-api` 1.46 and falling back to `opentelemetry._logs` on older
+/// versions.
+fn import_otel_logs(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    match py.import("opentelemetry.logs") {
+        Ok(module) => Ok(module),
+        Err(err) if is_missing_module(py, &err, "opentelemetry.logs") => py.import("opentelemetry._logs"),
+        Err(err) => Err(err),
+    }
+}
+
+/// Returns whether `err` is a `ModuleNotFoundError` for `module_name` itself rather than
+/// a transitive import failure inside that module.
+fn is_missing_module(py: Python<'_>, err: &PyErr, module_name: &str) -> bool {
+    if !err.is_instance_of::<PyModuleNotFoundError>(py) {
+        return false;
+    }
+    err.value(py)
+        .getattr("name")
+        .and_then(|name| name.extract::<Option<String>>())
+        .is_ok_and(|name| name.is_none_or(|missing| missing == module_name))
 }
 
 /// Resolves a native callback parent to a host span, set as current in the returned context.
