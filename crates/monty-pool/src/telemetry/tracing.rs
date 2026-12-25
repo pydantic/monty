@@ -1584,6 +1584,7 @@ mod tests {
             max_feed_duration_micros: None,
             max_turn_duration_micros: None,
             max_total_sleep_micros: None,
+            applied_limits: None,
         }
     }
 
@@ -1992,6 +1993,7 @@ mod tests {
             max_feed_duration_micros: None,
             max_turn_duration_micros: None,
             max_total_sleep_micros: None,
+            applied_limits: None,
         });
         recorder.begin_turn(&request(pb::client_request::Kind::Dump(pb::Dump {})));
         recorder.event(&event(pb::worker_event::Kind::DumpResult(pb::DumpResult {
@@ -2048,6 +2050,7 @@ mod tests {
             max_feed_duration_micros: None,
             max_turn_duration_micros: None,
             max_total_sleep_micros: None,
+            applied_limits: None,
         });
         recorder.begin_turn(&request(pb::client_request::Kind::Feed(pb::Feed {
             code: "1".to_owned(),
