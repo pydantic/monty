@@ -81,6 +81,13 @@ class, which differs from CPython's for one builtin: `pathlib.Path` reports
 `PosixPath`, because Monty has a single type where CPython has the `Path`
 class and its `PosixPath` instances (see [pathlib.md](pathlib.md)).
 
+## Exceptions from Python host functions
+
+A custom exception raised by a Python host function can lose its class name in the sandbox.
+For example, define `class LedgerError(ValueError): pass` on the host and raise `LedgerError("overdrawn")`.
+In `except ValueError as exc:`, `str(exc)` returns `"overdrawn"` in both Monty and CPython.
+`type(exc).__name__` is `"ValueError"` in Monty and `"LedgerError"` in CPython.
+
 ## Traceback behaviour
 
 Tracebacks are formatted to match CPython, including the
