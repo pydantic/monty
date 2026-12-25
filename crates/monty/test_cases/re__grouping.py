@@ -345,3 +345,76 @@ assert m.group('n') is None
 assert m.groupdict() == {'n': None}
 assert re.findall('(?P<n>a){0}b', 'ab b') == ['', '']
 assert re.sub('(?P<n>a){0}b', 'X', 'abb') == 'aXX'
+
+# === m.expand(template) ===
+m = re.match(r'(?P<first>\w+) (?P<opt>\w+)?(\w+)', 'hello world')
+assert m is not None
+assert m.expand('plain') == 'plain'
+assert m.expand('') == ''
+assert m.expand(r'\1-\3') == 'hello-d'
+assert m.expand(r'\g<first>-\2-\3-\g<opt>') == 'hello-worl-d-worl'
+assert m.expand(r'<\g<0>>') == '<hello world>'
+assert m.expand(r'\g<01>') == 'hello'
+assert m.expand(template=r'\g<first>') == 'hello'
+assert re.Match.expand(m, r'\g<first>') == 'hello'
+assert m.expand(r'a\nb\tc\\d\0\101\!') == 'a\nb\tc\\d\x00A\\!'
+
+# Unmatched optional groups expand to empty
+m_opt = re.match(r'(a)?(b)(?P<opt>c)?', 'b')
+assert m_opt is not None
+assert m_opt.expand(r'[\1][\2][\3][\g<opt>]') == '[][b][][]'
+
+# Non-ASCII str captures
+m_uni = re.match(r'(café) (日本語)', 'café 日本語')
+assert m_uni is not None
+assert m_uni.expand(r'\2-\1') == '日本語-café'
+
+# Bytes matches and bytes templates (including non-UTF-8 bytes)
+m_bytes = re.match(rb'(?P<hi>\xff)(a)?(\xfe)', b'\xff\xfe')
+assert m_bytes is not None
+assert m_bytes.expand(b'plain') == b'plain'
+assert m_bytes.expand(rb'\3\2\1-\g<hi>') == b'\xfe\xff-\xff'
+assert m_bytes.expand(rb'[\2]') == b'[]'
+
+# Mixed str/bytes templates: literals and unmatched groups succeed, matched groups raise TypeError
+assert m_opt.expand(b'hi') == b'hi'
+assert m_opt.expand(rb'[\1]') == b'[]'
+assert m_bytes.expand('hi') == 'hi'
+assert m_bytes.expand(r'[\2]') == '[]'
+
+for call, message in [
+    (lambda: m_opt.expand(rb'\2'), 'sequence item 1: expected a bytes-like object, str found'),
+    (lambda: m_opt.expand(rb'a\2'), 'sequence item 1: expected a bytes-like object, str found'),
+    (lambda: m_opt.expand(rb'a\1\2'), 'sequence item 1: expected a bytes-like object, str found'),
+    (lambda: m_opt.expand(rb'a\1b\2'), 'sequence item 2: expected a bytes-like object, str found'),
+    (lambda: m_opt.expand(rb'\1b\2'), 'sequence item 2: expected a bytes-like object, str found'),
+    (lambda: m_bytes.expand(r'a\2b\3'), 'sequence item 2: expected str instance, bytes found'),
+    (lambda: m_opt.expand(123), 'decoding to str: need a bytes-like object, int found'),
+    (lambda: m_bytes.expand(None), 'decoding to str: need a bytes-like object, NoneType found'),
+    (lambda: m_opt.expand(), "expand() missing required argument 'template' (pos 1)"),
+    (lambda: m_opt.expand(wrong=r'\2'), "expand() missing required argument 'template' (pos 1)"),
+    (lambda: m_opt.expand(r'\2', wrong=1), 'expand() takes at most 1 argument (2 given)'),
+    (lambda: m_opt.expand(r'\2', template=r'\2'), 'expand() takes at most 1 argument (2 given)'),
+    (lambda: m_opt.expand(r'\2', r'\2'), 'expand() takes at most 1 argument (2 given)'),
+]:
+    try:
+        call()
+        assert False, f'expected TypeError: {message}'
+    except TypeError as e:
+        assert str(e) == message, f'expected {message!r}, got {str(e)!r}'
+
+for bad_template, exc_type, message in [
+    ('\\', re.PatternError, 'bad escape (end of pattern) at position 0'),
+    (r'\q', re.PatternError, 'bad escape \\q at position 0'),
+    (r'\9', re.PatternError, 'invalid group reference 9 at position 1'),
+    (r'\g<9>', re.PatternError, 'invalid group reference 9 at position 3'),
+    (r'\g<>', re.PatternError, 'missing group name at position 3'),
+    (r'\g1', re.PatternError, 'missing < at position 2'),
+    (r'\g<1', re.PatternError, 'missing >, unterminated name at position 3'),
+    (r'\g<nope>', IndexError, "unknown group name 'nope'"),
+]:
+    try:
+        m_opt.expand(bad_template)
+        assert False, f'expected {exc_type.__name__} for {bad_template!r}'
+    except exc_type as e:
+        assert str(e) == message, f'expected {message!r}, got {str(e)!r}'

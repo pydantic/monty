@@ -34,7 +34,7 @@ use crate::{
     string_builder::{BytesBuilder, StringBuilder},
     types::{
         LazyHeapSet, List, PyTrait, ReMatch, Tuple, Type, TypeRef,
-        re_syntax::{self, Replacement},
+        re_syntax::{self, CaptureGroups, Replacement},
         re_text::{ReInput, ReText},
         str::{InlineStr, PyStr, clamped_range},
         tuple::{TupleVec, tuple_items_allocation_size},
@@ -293,7 +293,7 @@ impl RePattern {
             .ok_or_else(|| ExcType::type_error_decoding_need_bytes(template.py_type_name(vm)))?;
         let heap = &*vm.heap;
         let tracker = heap.tracker();
-        let replacement = Replacement::parse(repl, &self.compiled, tracker)?;
+        let replacement = Replacement::parse(repl, CaptureGroups::Regex(&self.compiled), tracker)?;
         let text = self.subject_input(subject, vm)?;
         let Some(count) = count else {
             return text.unchanged_result(subject, heap);
@@ -309,11 +309,11 @@ impl RePattern {
             let caps = caps?;
             let (start, end) = full_span(&caps);
             if mixed {
-                check_mixed_expansion(&replacement, &caps, repl.is_bytes(), tracker)?;
+                check_mixed_expansion(&replacement, |g| caps.get(g), repl.is_bytes(), tracker)?;
                 mixed_at.get_or_insert(usize::from(start != 0));
             } else {
                 output.push_slice(&bytes[last_end..start])?;
-                append_replacement(&replacement, &caps, bytes, &mut output, tracker)?;
+                append_replacement(&replacement, |g| caps.get(g), bytes, &mut output, tracker)?;
             }
             last_end = end;
             // drop-lint: ignore drop std::result::Result<fancy_regex::Captures<'_, types::re_text::ReText<&str, &[u8]>>, exception_private::RunError> --
@@ -605,9 +605,9 @@ fn allocate_slices(
 }
 
 /// Writes cooked literals and matched groups in template order.
-fn append_replacement(
+pub(super) fn append_replacement(
     replacement: &Replacement<'_>,
-    caps: &ReCaptures<'_>,
+    mut get_group: impl FnMut(usize) -> Option<Span>,
     subject: &[u8],
     output: &mut BytesBuilder<'_>,
     tracker: &ResourceTracker,
@@ -616,7 +616,7 @@ fn append_replacement(
     for (i, &(end, group)) in replacement.groups.iter().enumerate() {
         tracker.check_time_every(i)?;
         output.push_slice(&replacement.literals[start..end])?;
-        if let Some((start, end)) = caps.get(group) {
+        if let Some((start, end)) = get_group(group) {
             output.push_slice(&subject[start..end])?;
         }
         start = end;
@@ -628,9 +628,9 @@ fn append_replacement(
 /// unmatched captures and empty intervening literals, as in [CPython's `expand_template`].
 ///
 /// [CPython's `expand_template`]: https://github.com/python/cpython/blob/b703b2c5e704341d61e367b9b940b77ed11dded0/Modules/_sre/sre.c#L3024-L3075
-fn check_mixed_expansion(
+pub(super) fn check_mixed_expansion(
     replacement: &Replacement<'_>,
-    caps: &ReCaptures<'_>,
+    mut get_group: impl FnMut(usize) -> Option<Span>,
     bytes: bool,
     tracker: &ResourceTracker,
 ) -> RunResult<()> {
@@ -641,7 +641,7 @@ fn check_mixed_expansion(
         if last.is_some_and(|start| start != offset) {
             index += 1;
         }
-        if caps.get(group).is_some() {
+        if get_group(group).is_some() {
             return Err(sub_join_error(bytes, index));
         }
         last = Some(offset);
