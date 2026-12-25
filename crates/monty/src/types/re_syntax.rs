@@ -505,6 +505,10 @@ struct Translator<'t> {
     out: StringBuilder<'t>,
     /// The `flags=` argument plus any global inline flags.
     flags: u16,
+    /// Flags in effect at the current point, including scoped groups.
+    scope_flags: u16,
+    /// Saved scope_flags for each enclosing scoped flag group.
+    scope_stack: Vec<u16>,
     /// Widths of closed groups by number; `None` while open. Index 0 stands for the whole pattern.
     group_widths: Vec<Option<Width>>,
     group_names: HashMap<String, usize, RandomState>,
@@ -523,6 +527,8 @@ impl<'t> Translator<'t> {
             source: Tokenizer::new(pattern, tracker)?,
             out: StringBuilder::with_capacity(pattern.len(), tracker)?,
             flags,
+            scope_flags: flags,
+            scope_stack: Vec::new(),
             group_widths: vec![None],
             group_names: HashMap::default(),
             lookbehind_groups: None,
@@ -622,7 +628,7 @@ impl<'t> Translator<'t> {
                     push_checked(&mut items, Item::AT, tracker)?;
                 }
                 Token::Char(c) => {
-                    push_literal(&mut self.out, u32::from(c), self.source.is_bytes)?;
+                    self.push_literal(u32::from(c))?;
                     push_checked(&mut items, Item::UNIT, tracker)?;
                 }
             }
@@ -654,7 +660,7 @@ impl<'t> Translator<'t> {
                     None if c.is_ascii_alphabetic() => return Err(self.source.error(format!("bad escape \\{c}"), 2)),
                     None => u32::from(c),
                 };
-                push_literal(&mut self.out, cp, self.source.is_bytes)?;
+                self.push_literal(cp)?;
                 Item::UNIT
             }
         })
@@ -675,7 +681,7 @@ impl<'t> Translator<'t> {
                     let msg = format!("octal escape value \\{digits} outside of range 0-0o377");
                     return Err(self.source.error(msg, digits.len() + 1));
                 }
-                push_literal(&mut self.out, cp, self.source.is_bytes)?;
+                self.push_literal(cp)?;
                 return Ok(Item::UNIT);
             }
         }
@@ -783,7 +789,7 @@ impl<'t> Translator<'t> {
                 }
             }
         }
-        push_class(&mut self.out, negate, &members, self.source.is_bytes, tracker)
+        self.push_class(negate, &members, tracker)
     }
 
     /// One class member from its first token, port of `_class_escape` for escapes.
@@ -1182,7 +1188,11 @@ impl<'t> Translator<'t> {
                 }
                 self.out.push(':')?;
                 let verbose = (verbose || add & VERBOSE != 0) && del & VERBOSE == 0;
-                self.group_body(start, verbose, nested, None)
+                self.scope_stack.push(self.scope_flags);
+                self.scope_flags = (self.scope_flags | add) & !del;
+                let result = self.group_body(start, verbose, nested, None);
+                self.scope_flags = self.scope_stack.pop().expect("scoped flags");
+                result
             }
         }
     }
@@ -1234,6 +1244,7 @@ impl<'t> Translator<'t> {
         }
         if current == Token::Char(')') {
             self.flags |= add;
+            self.scope_flags |= add;
             let letters = flag_letters(add);
             if !letters.is_empty() {
                 self.out.push_fmt(format_args!("(?{letters})"))?;
@@ -1332,6 +1343,51 @@ fn push_checked<T>(items: &mut Vec<T>, item: T, tracker: &ResourceTracker) -> Ru
 }
 
 /// Appends `cp` as a literal, in a form `fancy-regex` cannot read as syntax.
+impl Translator<'_> {
+    fn unicode_ignorecase(&self) -> bool {
+        !self.source.is_bytes && self.scope_flags & IGNORECASE != 0 && self.scope_flags & ASCII == 0
+    }
+
+    fn push_literal(&mut self, cp: u32) -> RunResult<()> {
+        if self.unicode_ignorecase() && is_dotted_i(cp) {
+            self.out.push_str("[iI\\x{130}\\x{131}]")?;
+            return Ok(());
+        }
+        push_literal(&mut self.out, cp, self.source.is_bytes)
+    }
+
+    fn push_class(&mut self, negate: bool, members: &[ClassItem], tracker: &ResourceTracker) -> RunResult<()> {
+        if !self.unicode_ignorecase() || !class_has_dotted_i(members) {
+            return push_class(&mut self.out, negate, members, self.source.is_bytes, tracker);
+        }
+        let mut expanded = members.to_vec();
+        for cp in [u32::from('i'), u32::from('I'), 0x130, 0x131] {
+            if !class_covers(members, cp) {
+                expanded.push(ClassItem::Literal(cp));
+            }
+        }
+        push_class(&mut self.out, negate, &expanded, self.source.is_bytes, tracker)
+    }
+}
+
+fn is_dotted_i(cp: u32) -> bool {
+    matches!(cp, 0x69 | 0x49 | 0x130 | 0x131)
+}
+
+fn class_covers(members: &[ClassItem], cp: u32) -> bool {
+    members.iter().any(|member| match *member {
+        ClassItem::Literal(value) => value == cp,
+        ClassItem::Range(lo, hi) => lo <= cp && cp <= hi,
+        ClassItem::Category(_) => false,
+    })
+}
+
+fn class_has_dotted_i(members: &[ClassItem]) -> bool {
+    [u32::from('i'), u32::from('I'), 0x130, 0x131]
+        .into_iter()
+        .any(|cp| class_covers(members, cp))
+}
+
 fn push_literal(out: &mut StringBuilder<'_>, cp: u32, is_bytes: bool) -> RunResult<()> {
     if let Some(c) = char::from_u32(cp) {
         push_literal_char(out, c, is_bytes)
