@@ -31,7 +31,7 @@ use crate::{
         LazyHeapSet, Slice, Type, TypeRef,
         repr::repr_sequence_fmt,
         sequence::SequenceItems,
-        slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator, slice_len},
+        slice::{normalize_sequence_index, sequence_index_args, slice_len},
     },
     value::{VALUE_SIZE, Value},
     vec_builder::VecBuilder,
@@ -161,6 +161,18 @@ impl List {
         SequenceItems::from_slice(&self.items)
     }
 
+    /// A concrete integer index needs no Python dispatch or mutable heap access.
+    #[inline]
+    pub(crate) fn getitem_at(&self, index: i64, heap: &HeapReader<'_>) -> RunResult<Value> {
+        let len = i64::try_from(self.len()).expect("list length exceeds i64::MAX");
+        let index = if index < 0 { index + len } else { index };
+        let index = usize::try_from(index).map_err(|_| ExcType::list_index_error())?;
+        self.items
+            .get(index)
+            .map(|item| item.clone_with_heap(heap))
+            .ok_or_else(ExcType::list_index_error)
+    }
+
     pub(crate) fn swap(&mut self, i: usize, j: usize) {
         self.items.swap(i, j);
     }
@@ -187,15 +199,28 @@ impl List {
 }
 
 impl<'h> HeapReadMut<'h, List> {
-    /// Collects replacements before assignment to support self-assignment and avoid
-    /// partial writes on iterator failure. Bounds are normalized after collection
-    /// because the iterator may have resized the target.
-    fn setitem_slice(&self, slice: &super::Slice, value: &Value, vm: &mut VM<'h>) -> RunResult<()> {
+    /// Copy an equal-sized list directly into a contiguous slice. Otherwise collect
+    /// before writing, since the source can alias the target or fail during iteration.
+    fn setitem_slice(&self, slice: &Slice, value: &Value, vm: &mut VM<'h>) -> RunResult<()> {
         // Reject a zero step before executing the replacement iterator.
-        slice.indices(self.get(vm.heap).len())?;
+        let (start, stop, step) = slice.indices(self.get(vm.heap).len())?;
 
-        // Collect replacements before mutation to support self-assignment.
         let items = match value.read_heap(vm) {
+            // A list cannot run Python during the copy. A same-size contiguous
+            // self-assignment necessarily covers the entire list in order.
+            Some(HeapReadOutput::List(list))
+                if step == 1 && list.get(vm.heap).len() == slice_len(start, stop, step) =>
+            {
+                let start = usize::try_from(start).expect("positive slice start is non-negative");
+                let len = list.get(vm.heap).len();
+                let contains_refs = list.get(vm.heap).contains_refs;
+                self.get_mut(vm.heap).contains_refs |= contains_refs;
+                for i in 0..len {
+                    let item = list.clone_item(i, vm);
+                    mem::replace(&mut self.get_mut(vm.heap).items[start + i], item).drop_with(vm);
+                }
+                return Ok(());
+            }
             Some(HeapReadOutput::List(list)) => list.clone_all_items(vm)?,
             Some(HeapReadOutput::Tuple(tuple)) => tuple.cloned_items(vm)?,
             _ => {
@@ -407,14 +432,21 @@ impl List {
 }
 
 impl<'h> HeapRead<'h, List> {
-    /// Handles slice-based indexing for lists.
-    ///
-    /// Returns a new list containing the selected elements.
-    fn getitem_slice(&self, slice: &super::Slice, vm: &VM<'h>) -> RunResult<Value> {
-        let items = slice_collect_iterator(vm, slice, self.get(vm.heap).items.iter(), |item| {
-            item.clone_with_heap(vm.heap)
-        })?;
-        Ok(List::allocate(items, vm.heap))
+    /// Allocate the exact number of selected items and walk the normalized indices directly.
+    fn getitem_slice(&self, slice: &Slice, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (mut index, stop, step) = slice.indices(self.get(vm.heap).len())?;
+        let count = slice_len(index, stop, step);
+        vm.heap.tracker().check_allocation(count.saturating_mul(VALUE_SIZE))?;
+        let mut result = DropGuard::new(try_vec_with_capacity(count)?, vm.heap);
+        let (items, heap) = result.as_parts_mut();
+        let source = self.get(heap).items();
+        for i in 0..count {
+            heap.tracker().check_time_every(i)?;
+            let slot = usize::try_from(index).expect("normalized slice index is non-negative");
+            items.push(source.clone_item(slot, heap));
+            index = index.saturating_add(step);
+        }
+        Ok(List::allocate(result.into_inner(), vm.heap))
     }
 
     /// Clones the item at the given index with proper refcount management.
@@ -615,26 +647,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
         // Check for slice first (Value::Ref pointing to HeapData::Slice)
-        if let Some(slice) = key.get_as::<Slice>(vm.heap) {
-            return self.getitem_slice(slice, vm);
+        if let Some(slice) = key.get_as::<Slice>(vm.heap).cloned() {
+            return self.getitem_slice(&slice, vm);
         }
 
         // Extract integer index, accepting Int, Bool (True=1, False=0), and LongInt
         let index = key.as_index(vm, Type::List)?;
 
-        // Convert to usize, handling negative indices (Python-style: -1 = last element)
-        let len = i64::try_from(self.get(vm.heap).len()).expect("list length exceeds i64::MAX");
-        let normalized_index = if index < 0 { index + len } else { index };
-
-        // Bounds check
-        if normalized_index < 0 || normalized_index >= len {
-            return Err(ExcType::list_index_error());
-        }
-
-        // Return clone of the item with proper refcount increment
-        // Safety: normalized_index is validated to be in [0, len) above
-        let idx = usize::try_from(normalized_index).expect("list index validated non-negative");
-        Ok(self.get(vm.heap).items[idx].clone_with_heap(vm))
+        self.get(vm.heap).getitem_at(index, vm.heap)
     }
 
     fn py_setitem(&mut self, key: Value, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
