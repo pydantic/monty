@@ -1237,9 +1237,8 @@ impl<'h> HeapObjectRead<'h, DateTime> {
 
 /// Optional positional-or-keyword arguments for `datetime.replace()`.
 ///
-/// Absent fields inherit the existing datetime component via `map_or_else` at
-/// the call site. `tzinfo` uses `Option<Value>` to distinguish an omitted
-/// argument (preserve existing) from `None` (clear). `fold` is keyword-only and
+/// Omitted date and time fields keep their current values. Omitting `tzinfo`
+/// preserves the time zone, while passing `None` clears it. `fold` is keyword-only and
 /// validated (0 or 1) for CPython parity, though Monty does not store it.
 #[derive(FromArgs)]
 #[from_args(name = "replace", style = c_named, at_most_total)]

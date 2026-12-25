@@ -2259,7 +2259,7 @@ fn grouped_digit_count(ndigits: usize, group_size: usize, min_width: usize) -> u
 /// can bail with a parse error rather than silently clamping to 0.
 fn consume_decimal_usize(chars: &mut Peekable<impl Iterator<Item = char>>) -> Result<Option<usize>, ()> {
     let mut value: Option<usize> = None;
-    while let Some((_, digit)) = chars.next_if_map(|c| decimal_digit_value(c).map_or(Err(c), |d| Ok((c, d)))) {
+    while let Some((_, digit)) = chars.next_if_map(|c| decimal_digit_value(c).map(|d| (c, d)).ok_or(c)) {
         let next = value
             .unwrap_or(0)
             .checked_mul(10)

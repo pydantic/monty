@@ -16,6 +16,7 @@ use std::sync::{Arc, OnceLock};
 use std::{
     fs,
     future::{Ready, pending, ready},
+    pin::pin,
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc,
@@ -3779,7 +3780,7 @@ async fn closing_a_pool_keeps_the_remote_close_bounded() {
         wait_for_release.recv().unwrap();
     });
     let (pool, checkout) = remote_checkout(&url).await;
-    assert!(futures_util::poll!(std::pin::pin!(pool.close())).is_ready());
+    assert!(futures_util::poll!(pin!(pool.close())).is_ready());
     checkout.finish().await.unwrap();
     end_seen.await.unwrap();
     let mut close = Box::pin(pool.close());
