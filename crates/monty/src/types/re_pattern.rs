@@ -34,6 +34,7 @@ use crate::{
     string_builder::{BytesBuilder, StringBuilder},
     types::{
         LazyHeapSet, List, PyTrait, ReMatch, Tuple, Type, TypeRef,
+        re_match::capturing_group_parents,
         re_syntax::{self, Replacement},
         re_text::{ReInput, ReText},
         str::{InlineStr, PyStr, clamped_range},
@@ -69,6 +70,8 @@ pub(crate) struct RePattern {
     /// The `delegate_size_limit` also applies to the lazy `fullmatch()` variant.
     /// `None` uses the engine's default limit. Restored patterns use that default.
     delegate_size_limit: Option<usize>,
+    /// Parent capturing-group index for each group, filled on the first match.
+    group_parents: OnceCell<Vec<u16>>,
 }
 
 impl PartialEq for RePattern {
@@ -149,6 +152,7 @@ impl RePattern {
             compiled_fullmatch: OnceCell::new(),
             compiled_nonempty: delegate_size_limit.is_none().then(OnceCell::new),
             delegate_size_limit,
+            group_parents: OnceCell::new(),
         }
     }
 
@@ -202,7 +206,16 @@ impl RePattern {
 
     /// Builds a match from spans and keeps its original subject alive by refcount.
     fn build_match(&self, spans: &[Option<Span>], subject: &Value, byte_offsets: bool, heap: &HeapReader<'_>) -> Value {
-        let m = ReMatch::from_spans(spans, subject.clone_with_heap(heap), byte_offsets, &self.compiled);
+        let parents = self
+            .group_parents
+            .get_or_init(|| capturing_group_parents(self.pattern.as_input(), self.flags));
+        let m = ReMatch::from_spans(
+            spans,
+            subject.clone_with_heap(heap),
+            byte_offsets,
+            &self.compiled,
+            parents,
+        );
         Value::allocate(m, heap)
     }
 

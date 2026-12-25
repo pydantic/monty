@@ -298,6 +298,62 @@ try:
 except OverflowError as e:
     assert str(e) == 'Python int too large to convert to C ssize_t'
 
+# === lastindex and lastgroup ===
+m = re.match(r'(a)(b)', 'ab')
+assert m is not None
+assert m.lastindex == 2
+assert m.lastgroup is None
+assert re.Match.lastindex.__get__(m) == 2
+assert type(re.Match.lastindex).__name__ == 'getset_descriptor'
+assert re.Match.lastindex.__name__ == 'lastindex'
+assert repr(re.Match.lastindex) == "<attribute 'lastindex' of 're.Match' objects>"
+
+m = re.match(r'((a)(b))', 'ab')
+assert m is not None
+assert m.lastindex == 1
+assert m.groups() == ('ab', 'a', 'b')
+
+m = re.match(r'(a)|(b)', 'b')
+assert m is not None
+assert m.lastindex == 2
+assert m.groups() == (None, 'b')
+
+m = re.match(r'(a)?b', 'b')
+assert m is not None
+assert m.lastindex is None
+assert m.lastgroup is None
+
+m = re.match(r'ab', 'ab')
+assert m is not None
+assert m.lastindex is None
+
+m = re.match(r'(?P<x>a)(?P<y>b)', 'ab')
+assert m is not None
+assert m.lastindex == 2
+assert m.lastgroup == 'y'
+
+m = re.match(r'(?P<x>a)(b)', 'ab')
+assert m is not None
+assert m.lastindex == 2
+assert m.lastgroup is None
+
+m = re.match(r'(?P<outer>(?P<inner>a))', 'a')
+assert m is not None
+assert m.lastindex == 1
+assert m.lastgroup == 'outer'
+
+m = re.match(rb'(a)(b)', b'ab')
+assert m is not None
+assert m.lastindex == 2
+
+m = re.compile(r'(a) (b)', re.X).match('ab')
+assert m is not None
+assert m.lastindex == 2
+
+m = re.match('(?x)(a) #comment\n(b)', 'ab')
+assert m is not None
+assert m.lastindex == 2
+
 # === findall and finditer take string by keyword ===
 p = re.compile('x')
 assert p.findall(string='xax') == ['x', 'x']

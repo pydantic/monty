@@ -2243,6 +2243,10 @@ pub enum StaticStrings {
     Lambd,
     /// `last_node` parameter of `hashlib.blake2b()`.
     LastNode,
+    /// `match.lastgroup` attribute.
+    Lastgroup,
+    /// `match.lastindex` attribute.
+    Lastindex,
     #[strum(serialize = "lazy_modules")]
     LazyModules,
     /// `math.lcm()` function.
