@@ -1541,8 +1541,9 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         value.drop_with(heap);
         let s = s?;
 
-        // An ISO week date part (`YYYY-Www[-D]`) is rewritten as `YYYY-MM-DD` before parsing the rest.
-        let date_len = if s.as_bytes().get(8) == Some(&b'-') { 10 } else { 8 };
+        // An ISO week date part (`YYYY-Www[-D]` or the compact `YYYYWww[D]`) is
+        // rewritten as `YYYY-MM-DD` before parsing the rest.
+        let date_len = date::iso_week_date_len(&s).unwrap_or(8);
         let rewritten = match s.get(..date_len).and_then(date::parse_iso_week_date) {
             Some(date) => Some(format!("{}{}", date?, &s[date_len..])),
             None => None,

@@ -676,6 +676,11 @@ assert datetime.date.fromisoformat('2020-W53-7') == datetime.date(2021, 1, 3)
 assert datetime.date.fromisoformat('0001-W01-1') == datetime.date(1, 1, 1)
 assert datetime.date.fromisoformat('9999-W52-5') == datetime.date(9999, 12, 31)
 
+# ISO week dates: compact `YYYYWwwD`, and `YYYYWww` for day 1
+assert datetime.date.fromisoformat('2024W011') == datetime.date(2024, 1, 1)
+assert datetime.date.fromisoformat('2024W01') == datetime.date(2024, 1, 1)
+assert datetime.date.fromisoformat('2020W537') == datetime.date(2021, 1, 3)
+
 for bad in [
     '2021-W53-1',
     '2024-W00-1',
@@ -685,6 +690,12 @@ for bad in [
     '2024-W1-1',
     '0000-W01-1',
     '2024-W01-1x',
+    '2021W531',
+    '2024W00-1',
+    '2024W018',
+    '2024W53-1',
+    '2024W01x',
+    '2024W011x',
 ]:
     try:
         datetime.date.fromisoformat(bad)
@@ -718,7 +729,14 @@ assert datetime.datetime.fromisoformat('2024-W01-1 10:00:05+01:00') == datetime.
     2024, 1, 1, 10, 0, 5, tzinfo=datetime.timezone(datetime.timedelta(hours=1))
 )
 
-for bad in ['2024-W01x', '2024-W01-1x', '0000-W01-1']:
+# Compact week date as the date part
+assert datetime.datetime.fromisoformat('2024W011') == datetime.datetime(2024, 1, 1)
+assert datetime.datetime.fromisoformat('2024W01T10:00') == datetime.datetime(2024, 1, 1, 10, 0)
+assert datetime.datetime.fromisoformat('2024W011 10:00:05+01:00') == datetime.datetime(
+    2024, 1, 1, 10, 0, 5, tzinfo=datetime.timezone(datetime.timedelta(hours=1))
+)
+
+for bad in ['2024-W01x', '2024-W01-1x', '0000-W01-1', '2024W01x', '2024W011x']:
     try:
         datetime.datetime.fromisoformat(bad)
         assert False, 'expected ValueError'
