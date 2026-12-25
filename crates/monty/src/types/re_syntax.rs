@@ -32,6 +32,9 @@ const UNICODE: u16 = 32;
 /// The flags that pick how character classes behave; at most one may be set.
 const TYPE_FLAGS: u16 = ASCII | LOCALE | UNICODE;
 
+/// Keep the engine's multiline handling and allow one final LF without consuming it.
+const DOLLAR: &str = r"(?=$|\n\z)";
+
 /// CPython's `MAXREPEAT`: repeat counts must be below it, and it stands for "unbounded".
 const MAXREPEAT: u64 = 4_294_967_295;
 /// CPython's `MAXGROUPS`; a conditional naming a group at or above it is invalid.
@@ -452,6 +455,8 @@ enum ItemKind {
     At,
     /// Already repeated: another quantifier is a "multiple repeat".
     Repeat,
+    /// Output offset of the body of a noncapturing group.
+    NonCapturing(usize),
     Other,
 }
 
@@ -617,10 +622,8 @@ impl<'t> Translator<'t> {
                     GroupOutcome::Nothing => {}
                     GroupOutcome::GlobalFlags => verbose = self.flags & VERBOSE != 0,
                 },
-                Token::Char(c @ ('^' | '$')) => {
-                    self.out.push(c)?;
-                    push_checked(&mut items, Item::AT, tracker)?;
-                }
+                Token::Char('^') => push_checked(&mut items, self.push_at("^")?, tracker)?,
+                Token::Char('$') => push_checked(&mut items, self.push_at(DOLLAR)?, tracker)?,
                 Token::Char(c) => {
                     push_literal(&mut self.out, u32::from(c), self.source.is_bytes)?;
                     push_checked(&mut items, Item::UNIT, tracker)?;
@@ -835,6 +838,18 @@ impl<'t> Translator<'t> {
         if item.kind == ItemKind::Repeat {
             return Err(self.source.error("multiple repeat", offset));
         }
+        // fancy-regex strips noncapturing groups and rejects a repeat on the resulting
+        // lookahead. Wrap it once, only for repeats, so searches like a+$ retain the engine's
+        // trailing-lookahead optimization.
+        if let ItemKind::NonCapturing(start) = item.kind
+            && item.width == (0, 0)
+            && let Some(offset) = self.out.as_str()[start..].find(DOLLAR)
+            && !self.out.as_str()[start..start + offset].ends_with("(?>")
+        {
+            let anchor = start + offset;
+            self.out.insert_str(anchor + DOLLAR.len(), ")")?;
+            self.out.insert_str(anchor, "(?>")?;
+        }
         self.out.push_str(&quantifier(min, max))?;
         if self.source.matches('?')? {
             self.out.push('?')?;
@@ -994,15 +1009,16 @@ impl<'t> Translator<'t> {
         nested: usize,
         group: Option<usize>,
     ) -> RunResult<GroupOutcome> {
+        let body = self.out.len();
         let width = self.nested(start, |this| this.parse_sub(verbose, nested + 1))?;
         self.close(start)?;
-        if let Some(group) = group {
+        let kind = if let Some(group) = group {
             self.group_widths[group] = Some(width);
-        }
-        Ok(GroupOutcome::Item(Item {
-            kind: ItemKind::Other,
-            width,
-        }))
+            ItemKind::Other
+        } else {
+            ItemKind::NonCapturing(body)
+        };
+        Ok(GroupOutcome::Item(Item { kind, width }))
     }
 
     /// Consumes and emits the `)` closing the construct opened at `start`.
