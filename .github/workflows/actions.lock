@@ -28,6 +28,7 @@ workflows:
         - 'samuelcolvin/check-python-version@v5.1'
         - 'swatinem/rust-cache@v2.9.3'
         - 'taiki-e/install-action@v2.90.8'
+        - 'taiki-e/install-action@v2.91.2'
         - 'uraimo/run-on-arch-action@v3.3'
     '.github/workflows/codspeed.yml':
         - 'actions/checkout@v7.0.1'
@@ -173,6 +174,11 @@ dependencies:
     'taiki-e/install-action@v2.90.8':
         ref: 'v2.90.8'
         commit: 'sha1-fe3acb53a98b62c772db35de75ce0e4595e7ca8c'
+        owner_id: 43724913
+        repo_id: 442947557
+    'taiki-e/install-action@v2.91.2':
+        ref: 'v2.91.2'
+        commit: 'sha1-796b71f44efba433c90f3fb578eeb2fc2e0c364c'
         owner_id: 43724913
         repo_id: 442947557
     'uraimo/run-on-arch-action@v3.3':

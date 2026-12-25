@@ -1325,10 +1325,10 @@ jobs:
           version: 0.15.2
           use-cache: false
 
-      - uses: taiki-e/install-action@v2.90.8
+      - uses: taiki-e/install-action@v2.91.2
         if: matrix.settings.cross-compile
         with:
-          tool: cargo-zigbuild@0.23.3
+          tool: cargo-zigbuild@0.25.0
 
       - uses: Swatinem/rust-cache@v2.9.3
         if: ${{ !startsWith(github.ref, 'refs/tags/') && !inputs.run_release }}
