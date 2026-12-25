@@ -72,7 +72,7 @@ pub use crate::{
         DUMP_VERSION, Dump, DumpDecodeError, DumpEncodeError, DumpError, MIN_SUPPORTED_DUMP_VERSION, Session,
         SessionRef, dump,
     },
-    parse::type_check_nesting_exception,
+    parse::{type_check_nesting_exception, type_check_parse_exception},
     repl::{
         CheckedSource, MontyRepl, ReplContinuationMode, ReplFunctionCall, ReplNameLookup, ReplOsCall, ReplProgress,
         ReplResolveFutures, ReplStartError, detect_repl_continuation_mode,

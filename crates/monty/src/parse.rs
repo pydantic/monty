@@ -26,7 +26,7 @@ use crate::{
     fstring::{ConversionFlag, FStringPart, FormatSpec, ParsedFormatSpec, encode_format_spec},
     intern::{CompileInterns, StringId},
     source_map::{SourceMap, StackFrameExt},
-    source_nesting::{ast_depth_exceeded, ast_too_deep, nesting_bound_exceeded, parse_shallow},
+    source_nesting::{ast_depth_exceeded, ast_depth_exceeded_in, ast_too_deep, nesting_bound_exceeded, parse_shallow},
     stringize::stringize_annotation,
     types::long_int::{INT_MAX_STR_DIGITS, bigint_cmp_f64, check_bigint_str_digits_limit},
 };
@@ -375,6 +375,35 @@ pub fn type_check_nesting_exception(
 ) -> Result<(), MontyException> {
     source_nesting_exception(code, script_name, source_scan_threshold)?;
     match ast_depth_exceeded(code, MAX_NESTING_DEPTH) {
+        Some(range) => {
+            Err(ParseError::too_deeply_nested(code_range(StringId::default(), range))
+                .into_python_exc(script_name, code))
+        }
+        None => Ok(()),
+    }
+}
+
+/// [`type_check_nesting_exception`] for a snippet about to be type-checked,
+/// also rejecting parser syntax errors so hosts receive `SyntaxError` instead
+/// of `invalid-syntax` mixed into type-checker diagnostics from a recovered AST.
+///
+/// # Errors
+/// A located `SyntaxError` if source exceeds `u32::MAX` UTF-8 bytes, fails to
+/// parse, or exceeds its nesting/depth limit.
+pub fn type_check_parse_exception(
+    code: &str,
+    script_name: &str,
+    source_scan_threshold: usize,
+) -> Result<(), MontyException> {
+    source_nesting_exception(code, script_name, source_scan_threshold)?;
+    let parsed = parse_shallow(code, Mode::Module).map_err(|range| {
+        ParseError::too_deeply_nested(code_range(StringId::default(), range)).into_python_exc(script_name, code)
+    })?;
+    if let Some(e) = parsed.errors().first() {
+        return Err(ParseError::syntax(e.error.to_string(), code_range(StringId::default(), e.range()))
+            .into_python_exc(script_name, code));
+    }
+    match ast_depth_exceeded_in(parsed.syntax(), code, MAX_NESTING_DEPTH) {
         Some(range) => {
             Err(ParseError::too_deeply_nested(code_range(StringId::default(), range))
                 .into_python_exc(script_name, code))
