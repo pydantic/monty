@@ -1222,7 +1222,7 @@ impl<'h> HeapObjectRead<'h, DateTime> {
             hour.map_or_else(|| i32::from(naive.hour()), |CInt(new)| new),
             minute.map_or_else(|| i32::from(naive.minute()), |CInt(new)| new),
             second.map_or_else(|| i32::from(naive.second()), |CInt(new)| new),
-            microsecond.map_or(naive.subsec_nanosecond() / 1_000, |CInt(new)| new),
+            microsecond.map_or_else(|| naive.subsec_nanosecond() / 1_000, |CInt(new)| new),
             fold.map_or(0, |CInt(new)| new),
         )?;
         let (new_tz, new_tz_ref) = match &*tzinfo {
