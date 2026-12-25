@@ -24,7 +24,7 @@ use opentelemetry::{
 };
 use opentelemetry_sdk::{logs::SdkLogRecord, trace::SpanData};
 use pyo3::{
-    exceptions::{PyImportError, PyRuntimeError, PyValueError},
+    exceptions::{PyImportError, PyModuleNotFoundError, PyRuntimeError, PyValueError},
     prelude::*,
     types::{PyBytes, PyDict, PyList},
 };
@@ -104,7 +104,17 @@ pub(crate) fn install_telemetry(
     }
     let trace = py.import("opentelemetry.trace")?;
     let context = py.import("opentelemetry.context")?;
-    let logs = py.import("opentelemetry._logs")?;
+    let logs = match py.import("opentelemetry.logs") {
+        Ok(logs) => logs,
+        Err(err)
+            if err.is_instance_of::<PyModuleNotFoundError>(py)
+                && err.value(py).getattr("name")?.extract::<Option<String>>()?.as_deref()
+                    == Some("opentelemetry.logs") =>
+        {
+            py.import("opentelemetry._logs")?
+        }
+        Err(err) => return Err(err),
+    };
     let status_code = trace.getattr("StatusCode")?;
     let empty_context = context.getattr("Context")?.call0()?;
     let set_span_in_context = trace.getattr("set_span_in_context")?;
