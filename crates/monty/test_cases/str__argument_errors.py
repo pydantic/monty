@@ -1,6 +1,7 @@
 import math
 import random
 import re
+from collections import namedtuple
 
 
 def raises(error_type, call):
@@ -152,3 +153,48 @@ def accept_keywords(**kwargs):
 
 
 raises(TypeError, lambda: accept_keywords(existing=1, **{42: 2}))
+
+
+# str methods name the wrong argument type as CPython does.
+class Custom:
+    pass
+
+
+def error_message(call):
+    try:
+        call()
+    except TypeError as error:
+        return str(error)
+    assert False, 'expected TypeError'
+
+
+Point = namedtuple('Point', 'x')
+for invalid, name in [(1, 'int'), (b'x', 'bytes'), (Custom(), 'Custom'), (Point(1), 'Point'), (None, 'NoneType')]:
+    arg_name = 'None' if invalid is None else name
+    for method in ['removeprefix', 'removesuffix']:
+        message = error_message(lambda: getattr('abc', method)(invalid))
+        assert message == f'{method}() argument must be str, not {arg_name}'
+    for method in ['find', 'rfind', 'index', 'rindex', 'count']:
+        message = error_message(lambda: getattr('abc', method)(invalid))
+        assert message == f'{method}() argument 1 must be str, not {arg_name}'
+    for method in ['partition', 'rpartition']:
+        assert error_message(lambda: getattr('abc', method)(invalid)) == f'must be str, not {name}'
+    for method in ['ljust', 'rjust', 'center']:
+        message = error_message(lambda: getattr('abc', method)(5, invalid))
+        assert message == f'The fill character must be a unicode character, not {name}'
+    if invalid is not None:
+        for method in ['strip', 'lstrip', 'rstrip']:
+            assert error_message(lambda: getattr('abc', method)(invalid)) == f'{method} arg must be None or str'
+
+
+# Only `None` itself reads `None`: a user class named `NoneType` keeps its name.
+class NoneType:
+    pass
+
+
+assert error_message(lambda: 'abc'.find(NoneType())) == 'find() argument 1 must be str, not NoneType'
+
+for method in ['ljust', 'rjust', 'center']:
+    for fill in ['', '--']:
+        message = error_message(lambda: getattr('abc', method)(5, fill))
+        assert message == 'The fill character must be exactly one character long'
