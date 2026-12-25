@@ -1222,7 +1222,7 @@ impl<'h> HeapObjectRead<'h, DateTime> {
             hour.map_or_else(|| i32::from(naive.hour()), |CInt(new)| new),
             minute.map_or_else(|| i32::from(naive.minute()), |CInt(new)| new),
             second.map_or_else(|| i32::from(naive.second()), |CInt(new)| new),
-            microsecond.map_or_else(|| naive.subsec_nanosecond() / 1_000, |CInt(new)| new),
+            microsecond.map_or(naive.subsec_nanosecond() / 1_000, |CInt(new)| new),
             fold.map_or(0, |CInt(new)| new),
         )?;
         let (new_tz, new_tz_ref) = match &*tzinfo {
@@ -1237,9 +1237,8 @@ impl<'h> HeapObjectRead<'h, DateTime> {
 
 /// Optional positional-or-keyword arguments for `datetime.replace()`.
 ///
-/// Absent fields inherit the existing datetime component via `map_or_else` at
-/// the call site. `tzinfo` uses `Option<Value>` to distinguish an omitted
-/// argument (preserve existing) from `None` (clear). `fold` is keyword-only and
+/// Omitted date and time fields keep their current values. Omitting `tzinfo`
+/// preserves the time zone, while passing `None` clears it. `fold` is keyword-only and
 /// validated (0 or 1) for CPython parity, though Monty does not store it.
 #[derive(FromArgs)]
 #[from_args(name = "replace", style = c_named, at_most_total)]
