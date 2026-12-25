@@ -423,8 +423,9 @@ pub fn type_check_parse_exception(
     let mut parser = Parser::new(code, StringId::default(), &mut interner, class_keyword_offsets, false);
     parser
         .parse_statements(parsed.into_syntax().body)
-        .map(|_| ())
-        .map_err(|e| e.into_python_exc(script_name, code))
+        .map_err(|e| e.into_python_exc(script_name, code))?;
+    Ok(())
+    // drop-lint: ignore drop intern::compile::CompileInterns<'_> — Validation-only interner; no heap refs are created.
 }
 
 /// Rejects source lengths that Ruff's 32-bit offsets cannot represent.
