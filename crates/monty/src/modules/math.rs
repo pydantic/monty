@@ -903,9 +903,14 @@ fn math_ulp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         // CPython returns the smallest positive subnormal: 5e-324
         return Ok(Value::Float(f64::from_bits(1)));
     }
-    // ULP = nextafter(f, inf) - f
     let next = libm::nextafter(f, f64::INFINITY);
-    Ok(Value::Float(next - f))
+    let ulp = if next.is_infinite() {
+        // `f` is the largest float, so measure the gap below it, as CPython does.
+        f - libm::nextafter(f, f64::NEG_INFINITY)
+    } else {
+        next - f
+    };
+    Ok(Value::Float(ulp))
 }
 
 // ==========================
