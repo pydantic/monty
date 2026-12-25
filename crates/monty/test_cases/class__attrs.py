@@ -131,6 +131,38 @@ assert read_x(left) == 2
 assert read_x(right) == 3
 
 
+# The two reads can each call a getter. Never restart a completed read.
+def read_chain(obj):
+    return obj.x.x
+
+
+class Getter:
+    def __init__(self, value):
+        self.value = value
+        self.reads = 0
+
+    @property
+    def x(self):
+        self.reads += 1
+        return self.value
+
+
+assert read_chain(Point(Point(q))) is q
+first_getter = Getter(Point(q))
+second_getter = Getter(q)
+assert read_chain(first_getter) is q
+assert read_chain(Point(second_getter)) is q
+assert first_getter.reads == second_getter.reads == 1
+
+for missing in (object(), Point(object())):
+    try:
+        read_chain(missing)
+    except AttributeError:
+        pass
+    else:
+        raise AssertionError('missing field in chain')
+
+
 # === __doc__ ===
 class Documented:
     """the docs"""

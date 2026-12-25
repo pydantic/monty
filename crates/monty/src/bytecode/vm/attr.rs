@@ -6,7 +6,7 @@ use super::VM;
 use crate::{
     bytecode::{Opcode, vm::CallResult},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapReadOutput},
     intern::StringId,
     types::{Instance, Module, descriptor, str::PyStr},
@@ -86,6 +86,31 @@ impl VM<'_> {
             return None;
         }
         instance.attrs().get_by_interned(name, self.heap, self.interns)
+    }
+
+    /// Read `local.first.second` without pushing either receiver. No Python
+    /// code runs while the intermediate value is borrowed from the first field.
+    pub(super) fn load_local_attr_chain(&mut self) -> RunResult<()> {
+        let [slot, op1, lo1, hi1, op2, lo2, hi2] = self.current_frame.fetch_array();
+        debug_assert_eq!([op1, op2], [Opcode::LoadAttr as u8; 2]);
+        let index = self.current_frame.stack_base() + usize::from(slot);
+        let first = StringId::from_index(u16::from_le_bytes([lo1, hi1]));
+        let Some(receiver) = self.instance_field(&self.stack[index], first) else {
+            // Leave both reads for normal dispatch, including a possible unbound local.
+            self.current_frame.ip -= 6;
+            return self.load_local(u16::from(slot));
+        };
+
+        let second = StringId::from_index(u16::from_le_bytes([lo2, hi2]));
+        if let Some(value) = self.instance_field(receiver, second) {
+            self.push(value.clone_with_heap(self.heap));
+        } else {
+            // Only the second read needs normal dispatch. Keep its receiver alive.
+            let receiver = receiver.clone_with_heap(self.heap);
+            self.current_frame.ip -= 3;
+            self.push(receiver);
+        }
+        Ok(())
     }
 
     /// Replace the receiver in place on a direct field read, leaving it untouched on a miss.
