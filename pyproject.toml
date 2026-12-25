@@ -149,6 +149,7 @@ known-first-party = ["pydantic_monty"]
     "F701", # break outside loop - needed for testing break error handling
     "F702", # continue not properly in loop - needed for testing continue error handling
     "F704", # await outside function - needed for testing top-level async/await
+    "F706", # return outside function - needed for testing return error handling
     "F811", # Redefinition of unused variable
     "F821", # traceback undefined call test intentionally uses undefined name
     "F823", # chained-assign test intentionally reads a local before its first assignment
@@ -236,6 +237,8 @@ exclude = [
     "crates/monty/test_cases/loop__continue_in_function_error.py",
     "crates/monty/test_cases/loop__break_in_if_error.py",
     "crates/monty/test_cases/loop__continue_in_if_error.py",
+    # `return` outside a function is the SyntaxError under test
+    "crates/monty/test_cases/return__outside_function_error.py",
     # invalid `match` patterns whose compile-time SyntaxError is the point of the test
     "crates/monty/test_cases/match__error_as_duplicate.py",
     "crates/monty/test_cases/match__error_capture_unreachable.py",
