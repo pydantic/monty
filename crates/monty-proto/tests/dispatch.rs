@@ -1534,6 +1534,10 @@ fn syntax_errors_raise_syntax_error_with_type_check() {
         ("for in x:\n    pass\n", "Expected an identifier"),
         ("x = 1 +* 2\n", "Starred expression cannot be used here"),
         ("x := 1\n", "Expected a statement"),
+        (
+            "x = 1\nfrom __future__ import annotations\n",
+            "from __future__ imports must occur at the beginning of the file",
+        ),
     ] {
         let (_, event) = feed(&mut worker, code);
         let pb::worker_event::Kind::Error(error) = event else {
