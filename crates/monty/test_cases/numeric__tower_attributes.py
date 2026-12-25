@@ -216,3 +216,57 @@ for val in [1, INTERNED_LONG, 10**30, True, 1.5]:
         )
     else:
         raise AssertionError('expected AttributeError for setattr nonexistent')
+
+# --- class descriptors ---
+assert repr(int.real) == "<attribute 'real' of 'int' objects>"
+assert repr(int.imag) == "<attribute 'imag' of 'int' objects>"
+assert repr(int.numerator) == "<attribute 'numerator' of 'int' objects>"
+assert repr(int.denominator) == "<attribute 'denominator' of 'int' objects>"
+assert repr(bool.real) == "<attribute 'real' of 'int' objects>"
+assert repr(float.real) == "<attribute 'real' of 'float' objects>"
+assert repr(float.imag) == "<attribute 'imag' of 'float' objects>"
+assert type(int.real).__name__ == 'getset_descriptor'
+assert type(float.real).__name__ == 'getset_descriptor'
+assert int.real.__name__ == 'real'
+assert int.real.__objclass__ is int
+assert bool.real.__objclass__ is int
+assert float.imag.__objclass__ is float
+assert int.real.__qualname__ == 'int.real'
+assert bool.numerator.__qualname__ == 'int.numerator'
+assert float.real.__qualname__ == 'float.real'
+assert int.real.__doc__ == 'the real part of a complex number'
+assert int.imag.__doc__ == 'the imaginary part of a complex number'
+assert int.numerator.__doc__ == 'the numerator of a rational number in lowest terms'
+assert int.denominator.__doc__ == 'the denominator of a rational number in lowest terms'
+assert float.real.__doc__ == 'the real part of a complex number'
+assert float.imag.__doc__ == 'the imaginary part of a complex number'
+assert hasattr(int, 'real')
+assert hasattr(bool, 'denominator')
+assert hasattr(float, 'imag')
+assert int.real.__get__(3) == 3
+assert int.real.__get__(3, int) == 3
+assert int.imag.__get__(True) == 0
+assert int.numerator.__get__(True) == 1
+assert int.denominator.__get__(False) == 1
+assert bool.real.__get__(True) == 1
+assert float.real.__get__(1.5) == 1.5
+assert float.imag.__get__(-0.0) == 0.0
+assert int.real.__get__(10**30) == 10**30
+
+try:
+    int.real.__get__(1.5)
+    raise AssertionError('expected TypeError for int.real on float')
+except TypeError as e:
+    assert str(e) == "descriptor 'real' for 'int' objects doesn't apply to a 'float' object"
+
+try:
+    float.real.__get__(1)
+    raise AssertionError('expected TypeError for float.real on int')
+except TypeError as e:
+    assert str(e) == "descriptor 'real' for 'float' objects doesn't apply to a 'int' object"
+
+try:
+    float.numerator
+    raise AssertionError('expected AttributeError for float.numerator')
+except AttributeError as e:
+    assert str(e) == "type object 'float' has no attribute 'numerator'"
