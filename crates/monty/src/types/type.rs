@@ -173,9 +173,9 @@ impl Type {
             Some((_, AttrDef::StaticMethod(call))) if !matches!(self, Self::Type | Self::Super | Self::Module) => {
                 call(args, vm)
             }
-            Some((_, AttrDef::Accessor(accessor))) => {
+            Some((owner, AttrDef::Accessor(accessor))) => {
                 let mut pending = DropGuard::new(args, vm);
-                let callable = (accessor.get)(obj, pending.ctx())?;
+                let callable = py_attrs::get_accessor(owner, accessor, obj, pending.ctx())?;
                 let (args, vm) = pending.into_parts();
                 defer_drop!(callable, vm);
                 vm.call_function(callable, args)

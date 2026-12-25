@@ -277,6 +277,16 @@ impl<'heap> PyAttrs<'heap> for PyFloatImpl {
         Ok(Value::Float(value))
     }
 
+    #[pyget(Real)]
+    fn real(value: f64, _vm: &mut VM<'_>) -> Value {
+        Value::Float(value)
+    }
+
+    #[pyget(Imag)]
+    fn imag(_value: f64, _vm: &mut VM<'_>) -> Value {
+        Value::Float(0.0)
+    }
+
     #[pyclassmethod(Fromhex)]
     fn fromhex(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let args = args.reject_kwargs("float.fromhex", vm.heap)?;

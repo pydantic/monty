@@ -57,6 +57,9 @@ It differs from CPython's:
 - **Call-only builtin methods.** Reading `list.__class_getitem__` raises `AttributeError`,
     even though `list.__class_getitem__(int)` works.
     Direct calls to registered special methods include `list.__getitem__(items, 0)` and `str.__format__('x', '>5')`.
+- **Numeric class descriptors.** `int.real`, `int.imag`, `int.numerator`, `int.denominator`, `float.real` and `float.imag`
+    return fresh descriptors, so `int.real is int.real` is `False`.
+    `bool` inherits the `int` descriptors.
 - **Counter methods.** Counter's Python-defined methods have additional receiver restrictions (see [collections.md](collections.md#counter)).
 - **`__contains__` exists only on `dict`, `set` and `frozenset`.** Reading it raises `AttributeError` on `list`,
     `tuple`, named tuples, `str`, `bytes`, `range`, `collections.deque` and dict key and item views, where CPython
