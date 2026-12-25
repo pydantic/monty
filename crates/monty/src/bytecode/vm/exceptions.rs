@@ -28,8 +28,17 @@ use crate::{
 pub(super) enum CaughtException {
     /// An exception handled by user code, retaining its existing dump representation.
     Value(Value),
-    /// An internal handler must not replace the original traceback when its match fails.
-    Frozen { value: Value, error: Box<ExceptionRaise> },
+    /// An exception with the traceback it was caught with, so a re-raise (bare
+    /// `raise` or an unmatched `except`) reports the original raise location.
+    Frozen {
+        value: Value,
+        error: Box<ExceptionRaise>,
+        /// Caught by user code rather than an internal handler, so it becomes the
+        /// `__context__` of exceptions raised while it is handled. Omitted when
+        /// false, so internal entries serialize as before and older dumps load.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        user_handler: bool,
+    },
 }
 
 impl CaughtException {
@@ -52,7 +61,7 @@ impl<C: ContainsHeap> DropWithContext<C> for CaughtException {
     fn drop_with(self, ctx: &mut C) {
         match self {
             Self::Value(value) => value.drop_with(ctx),
-            Self::Frozen { value, error } => {
+            Self::Frozen { value, error, .. } => {
                 error.drop_with(ctx);
                 value.drop_with(ctx);
             }
@@ -265,7 +274,12 @@ impl VM<'_> {
     /// equivalent CPython code is C and leaves the user's handled exception in place.
     fn attach_context(&mut self, raised: &Value) -> Result<(), ResourceError> {
         let handled = self.exception_stack.iter().rev().find_map(|caught| match caught {
-            CaughtException::Value(Value::Ref(id)) => Some(*id),
+            CaughtException::Value(Value::Ref(id))
+            | CaughtException::Frozen {
+                value: Value::Ref(id),
+                user_handler: true,
+                ..
+            } => Some(*id),
             _ => None,
         });
         let Some(handled_id) = handled else {
@@ -314,13 +328,11 @@ impl VM<'_> {
         previous.map(Value::Ref).drop_with(self);
     }
 
-    /// Re-raises the active exception without replacing a user traceback with an internal handler.
+    /// Re-raises the active exception with the traceback it was caught with.
     pub(super) fn reraise_exception(&mut self) -> (RunError, Option<Value>) {
         if let Some(caught) = self.exception_stack.last() {
             let raised = caught.value().clone_with_heap(self.heap);
-            let error = if self.current_frame_is_frozen()
-                && let CaughtException::Frozen { error, .. } = caught
-            {
+            let error = if let CaughtException::Frozen { error, .. } = caught {
                 RunError::Exc((**error).clone())
             } else {
                 self.make_exception(&raised, true)
@@ -583,16 +595,17 @@ impl VM<'_> {
                 // Push exception onto the exception_stack for bare raise.
                 // This allows nested except handlers to restore outer
                 // exception context.
-                let caught = if this.current_frame_is_frozen() {
-                    let RunError::Exc(error) = error else {
-                        unreachable!("only catchable exceptions enter handlers")
-                    };
-                    CaughtException::Frozen {
-                        value: exc_value,
-                        error: Box::new(error),
-                    }
-                } else {
-                    CaughtException::Value(exc_value)
+                // Keep the traceback so a re-raise (bare `raise` or an
+                // unmatched `except`) reports where the exception was raised,
+                // as CPython does, not where it was re-raised.
+                let RunError::Exc(error) = error else {
+                    unreachable!("only catchable exceptions enter handlers")
+                };
+                let user_handler = !this.current_frame_is_frozen();
+                let caught = CaughtException::Frozen {
+                    value: exc_value,
+                    error: Box::new(error),
+                    user_handler,
                 };
                 this.exception_stack.push(caught);
 
