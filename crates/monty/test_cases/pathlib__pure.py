@@ -2,7 +2,6 @@
 # skip-cpython-windows = true  # pathlib uses POSIX paths in Monty's sandbox, Windows CPython resolves differently
 # ///
 # === Path constructor ===
-import sys
 from pathlib import Path
 
 p = Path('/usr/local/bin/python')
@@ -15,6 +14,16 @@ assert str(Path('start', '/absolute', 'end')) == '/absolute/end'
 
 # Constructor with no arguments
 assert str(Path()) == '.'
+
+for bad in (1, b'/a', None, ['a']):
+    try:
+        Path(bad)
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == (
+            'argument should be a str or an os.PathLike object where __fspath__ returns a str, not '
+            f"'{type(bad).__name__}'"
+        )
 
 # === name property ===
 assert p.name == 'python'
@@ -603,9 +612,8 @@ try:
 except TypeError as e:
     assert str(e) == "PurePath.relative_to() got multiple values for argument 'other'"
 
-if sys.platform == 'monty':
-    try:
-        Path('/a').joinpath(123)
-        assert False, 'expected TypeError'
-    except TypeError as e:
-        assert str(e) == 'expected str or Path, got int'
+try:
+    Path('/a').joinpath(123)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'"
