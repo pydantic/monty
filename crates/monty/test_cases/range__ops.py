@@ -260,6 +260,16 @@ assert small == wide and wide == small and hash(small) == hash(wide)
 assert {small: 1}[wide] == {wide: 1}[small] == 1
 assert range(2**32)[:3] == range(3)
 
+
+# A range defers equality to the other operand when it is not a range.
+class MatchesRange:
+    def __eq__(self, other):
+        return isinstance(other, range)
+
+
+assert small == MatchesRange()
+assert wide == MatchesRange()
+
 # A float probe at the i64 boundary must not saturate into the range: 2**63 has
 # no i64 representation, so a naive bounds check truncates it onto the first member.
 big_desc = range(2**63 - 1, 2**63 - 4, -1)

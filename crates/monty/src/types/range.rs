@@ -574,3 +574,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, RangeIterator> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/range.rs"]
+mod tests;
