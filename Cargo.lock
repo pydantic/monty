@@ -2453,6 +2453,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "monty-differential"
+version = "1.8.0-beta.2"
+dependencies = [
+ "clap",
+ "fastrand",
+ "futures-util",
+ "insta",
+ "monty-pool",
+ "monty-types",
+ "regex",
+ "ruff_python_ast",
+ "ruff_python_codegen",
+ "ruff_python_parser",
+ "ruff_source_file",
+ "tokio",
+]
+
+[[package]]
 name = "monty-doctest"
 version = "1.8.0-beta.2"
 dependencies = [
