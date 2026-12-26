@@ -91,9 +91,9 @@ $ monty -c "from datetime import datetime; print(datetime.now())"
 The CLI has no `os.urandom()` handler.
 It raises `NotImplementedError: OS function 'os.urandom' not implemented with standard execution`, or
 `RuntimeError: 'os.urandom' is not supported in this environment` when mounts or `--max-total-sleep` require a host loop.
-See [`limitations/datetime.md`](https://github.com/pydantic/monty/blob/main/limitations/datetime.md),
-[`limitations/time.md`](https://github.com/pydantic/monty/blob/main/limitations/time.md) and
-[`limitations/random.md`](https://github.com/pydantic/monty/blob/main/limitations/random.md).
+See [`limitations/datetime.md`](https://github.com/pydantic/monty/blob/main/docs/limitations/datetime.md),
+[`limitations/time.md`](https://github.com/pydantic/monty/blob/main/docs/limitations/time.md) and
+[`limitations/random.md`](https://github.com/pydantic/monty/blob/main/docs/limitations/random.md).
 
 ## Worker mode
 
