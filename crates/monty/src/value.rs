@@ -29,7 +29,7 @@ use crate::{
     py_value::PyValue,
     string_builder::StringBuilder,
     types::{
-        ByteArray, Bytes, BytesIterator, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Tuple, Type,
+        ByteArray, Bytes, BytesIterator, Complex, HeapStr, LazyHeapSet, List, LongInt, Property, PyTrait, Tuple, Type,
         TypeRef,
         bytes::PyBytes,
         instance::{class_defines, instance_getattr, instance_str, subclass_overrides},
@@ -702,6 +702,11 @@ impl<'h> PyTrait<'h> for Value {
     }
 
     fn py_getitem(&self, key: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
+        if let Self::Int(index) = key
+            && let Some(list) = self.get_as::<List>(vm.heap)
+        {
+            return list.getitem_at(*index, vm.heap);
+        }
         self.py_value(vm).subscript(key, vm)
     }
 

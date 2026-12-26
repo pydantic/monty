@@ -12,6 +12,18 @@ assert a == [3, 4, 'x', 'y', 3, 2, 1, 0, 0]
 a[:] = []
 assert a == []
 
+# A reversed prefix copies references. Replacing a subrange must leave the source intact.
+a = [[0], [1], [2], [3]]
+prefix = a[2::-1]
+a[:3] = prefix
+assert a == [[2], [1], [0], [3]]
+a[1:4] = prefix
+assert a[0] is a[1] is prefix[0]
+assert prefix == [[2], [1], [0]]
+assert a == [[2], [2], [1], [0]]
+a[:] = a
+assert a[-1] is prefix[2]
+
 for container in [list, tuple, iter]:
     for step in [1, 2, -1, -2, 10**30, -(10**30)]:
         a = [[0], [1], [2], [3], [4]]
