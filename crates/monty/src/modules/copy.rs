@@ -388,6 +388,7 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
         | HeapReadOutput::DictKeysView(_)
         | HeapReadOutput::DictItemsView(_)
         | HeapReadOutput::DictValuesView(_)
+        | HeapReadOutput::MappingProxy(_)
         | HeapReadOutput::ListIterator(_)
         | HeapReadOutput::DequeIterator(_)
         | HeapReadOutput::TupleIterator(_)

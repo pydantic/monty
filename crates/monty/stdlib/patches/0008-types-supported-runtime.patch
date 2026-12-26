@@ -2,7 +2,7 @@ Use the pure-Python fallback and export the type aliases and class helpers Monty
 
 --- a/types.py
 +++ b/types.py
-@@ -7,64 +7,24 @@
+@@ -7,64 +7,26 @@
  # iterator.  Don't check the type!  Use hasattr to check for both
  # "__iter__" and "__next__" attributes instead.
  
@@ -25,6 +25,8 @@ Use the pure-Python fallback and export the type aliases and class helpers Monty
 -            nonlocal a
 -        return f.__closure__[0]
 -    CellType = type(_cell_factory())
++    class _C: pass
++    MappingProxyType = type(_C.__dict__)  # Monty's `type` has no `__dict__`.
  
      def _g():
          yield 1
@@ -69,7 +71,7 @@ Use the pure-Python fallback and export the type aliases and class helpers Monty
  
      GenericAlias = type(list[int])
      UnionType = type(int | str)
-@@ -73,13 +33,7 @@
+@@ -73,13 +35,7 @@
      NoneType = type(None)
      NotImplementedType = type(NotImplemented)
  
@@ -80,11 +82,11 @@ Use the pure-Python fallback and export the type aliases and class helpers Monty
 -    # without overriding the filter, so there is no fallback.
 -
 -    del sys, _f, _g, _C, _c, _ag, _cell_factory  # Not for export
-+    del sys, _f, _g, _c  # Not for export
++    del sys, _f, _g, _c, _C  # Not for export
  
  
  # Provide a PEP 3115 compliant mechanism for class creation
-@@ -95,21 +49,17 @@
+@@ -95,21 +51,17 @@
  
  def resolve_bases(bases):
      """Resolve MRO entries dynamically as specified by PEP 560."""
@@ -115,7 +117,7 @@ Use the pure-Python fallback and export the type aliases and class helpers Monty
      if not updated:
          return bases
      return tuple(new_bases)
-@@ -185,171 +135,15 @@
+@@ -185,171 +137,15 @@
          assert get_original_bases(int) == (object,)
      """
      try:
@@ -290,6 +292,6 @@ Use the pure-Python fallback and export the type aliases and class helpers Monty
 -__all__ = [n for n in globals() if not n.startswith('_')]  # for pydoc
 +__all__ = ["BuiltinFunctionType", "BuiltinMethodType", "CoroutineType",
 +           "EllipsisType", "FunctionType", "GeneratorType", "GenericAlias",
-+           "LambdaType", "ModuleType", "NoneType", "NotImplementedType",
++           "LambdaType", "MappingProxyType", "ModuleType", "NoneType", "NotImplementedType",
 +           "UnionType", "new_class", "resolve_bases", "prepare_class",
 +           "get_original_bases"]

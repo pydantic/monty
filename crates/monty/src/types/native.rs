@@ -486,6 +486,7 @@ impl Type {
             Self::ByteArray => 182,
             Self::ByteArrayIterator => 183,
             Self::BufferError => 184,
+            Self::MappingProxy => 185,
         }
     }
 
@@ -765,6 +766,12 @@ native_types! {
     DictValues("dict_values")
         .attrs(<super::dict_view::DictValuesView as PyAttrs<'static>>::TABLE)
         .sync_iterable(),
+    /// `types.MappingProxyType`, the type of `cls.__dict__`.
+    MappingProxy("mappingproxy")
+        .attrs(<super::mapping_proxy::PyMappingProxyImpl as PyAttrs<'static>>::TABLE)
+        .class_getitem()
+        .sync_iterable()
+        .ctor(Constructor::Call(super::mapping_proxy::init)),
     Set("set")
         .attrs(<super::set::PySetImpl as PyAttrs<'static>>::TABLE)
         .builtin()

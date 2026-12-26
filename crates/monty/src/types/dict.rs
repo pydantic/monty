@@ -8,7 +8,9 @@ use std::{
 use monty_macros::pyattrs;
 use serde::ser::SerializeStruct;
 
-use super::{DictItemsView, DictKeysView, DictValuesView, LazyHeapSet, PyTrait, repr::repr_should_truncate};
+use super::{
+    DictItemsView, DictKeysView, DictValuesView, LazyHeapSet, PyTrait, mapping_proxy, repr::repr_should_truncate,
+};
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     builtins::Builtins,
@@ -871,6 +873,14 @@ impl Dict {
         let Some(source) = source else {
             return Self::init_sync(vm, None, extras).map(CallResult::Value);
         };
+        // A `mappingproxy` copies like the dict it reads.
+        let source = match mapping_proxy::resolve_mapping(source, vm) {
+            Ok(source) => source,
+            Err(error) => {
+                extras.drop_with(vm);
+                return Err(error);
+            }
+        };
 
         let mut inputs = DropGuard::new((source, extras), vm);
         let ((source, extras), vm) = inputs.as_parts_mut();
@@ -1052,6 +1062,7 @@ impl<'h> HeapReadMut<'h, Dict> {
     /// For dict sources, uses HeapReader::read() to access the source dict through
     /// the heap, enabling self-referential updates like `d.update(d)`.
     fn merge_from_value(&self, other_value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        let other_value = mapping_proxy::resolve_mapping(other_value, vm)?;
         let mut guard = DropGuard::new(other_value, vm);
         let (other_value, vm) = guard.as_parts_mut();
         if let Value::Ref(id) = other_value {
@@ -1815,6 +1826,7 @@ struct DictUpdateArgs {
 /// This is shared between `dict()` construction and `dict.update()` so both
 /// entry points follow identical positional-source semantics.
 fn dict_merge_from_value(dict: &mut Dict, other_value: Value, vm: &mut VM<'_>) -> RunResult<()> {
+    let other_value = mapping_proxy::resolve_mapping(other_value, vm)?;
     let mut other_value_guard = DropGuard::new(other_value, vm);
     {
         let (other_value, vm) = other_value_guard.as_parts();
