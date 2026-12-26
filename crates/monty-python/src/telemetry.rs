@@ -24,7 +24,7 @@ use opentelemetry::{
 };
 use opentelemetry_sdk::{logs::SdkLogRecord, trace::SpanData};
 use pyo3::{
-    exceptions::{PyImportError, PyRuntimeError, PyValueError},
+    exceptions::{PyImportError, PyModuleNotFoundError, PyRuntimeError, PyValueError},
     prelude::*,
     types::{PyBytes, PyDict, PyList},
 };
@@ -104,10 +104,7 @@ pub(crate) fn install_telemetry(
     }
     let trace = py.import("opentelemetry.trace")?;
     let context = py.import("opentelemetry.context")?;
-    // `opentelemetry.logs` replaced `opentelemetry._logs` in 1.46, where importing the old name warns.
-    let logs = py
-        .import("opentelemetry.logs")
-        .or_else(|_| py.import("opentelemetry._logs"))?;
+    let logs = import_logs(py)?;
     let status_code = trace.getattr("StatusCode")?;
     let empty_context = context.getattr("Context")?.call0()?;
     let set_span_in_context = trace.getattr("set_span_in_context")?;
@@ -138,6 +135,29 @@ pub(crate) fn install_telemetry(
     BRIDGE
         .set(InstalledBridge { bridge, handle })
         .map_err(|_| PyRuntimeError::new_err("Monty telemetry is already configured"))
+}
+
+/// Imports OpenTelemetry's logs API, falling back to the pre-1.46 private module
+/// only when `opentelemetry.logs` itself does not exist.
+///
+/// `opentelemetry.logs` replaced `opentelemetry._logs` in 1.46, where importing the old name warns.
+/// A broken `opentelemetry` installation must surface its own error instead of being masked by the fallback.
+fn import_logs<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyModule>> {
+    match py.import("opentelemetry.logs") {
+        Ok(logs) => Ok(logs),
+        Err(err) if is_missing_module(py, &err, "opentelemetry.logs") => py.import("opentelemetry._logs"),
+        Err(err) => Err(err),
+    }
+}
+
+/// Whether `err` is Python's `ModuleNotFoundError` for exactly `module`.
+fn is_missing_module(py: Python<'_>, err: &PyErr, module: &str) -> bool {
+    err.is_instance_of::<PyModuleNotFoundError>(py)
+        && err
+            .value(py)
+            .getattr("name")
+            .and_then(|name| name.extract::<String>())
+            .is_ok_and(|missing| missing == module)
 }
 
 /// Resolves a native callback parent to a host span, set as current in the returned context.
