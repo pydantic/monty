@@ -2304,6 +2304,8 @@ pub(crate) trait ExcTypeExt: Sized {
     /// For `+` or `+=` with str/list on the left side, uses CPython's special format:
     /// `can only concatenate {type} (not "{other}") to {type}`
     ///
+    /// Bytes and bytearray use `can't concat {other} to {type}` for the same operators.
+    ///
     /// For other cases, uses the generic format:
     /// `unsupported operand type(s) for {op}: '{left}' and '{right}'`
     #[must_use]
@@ -2314,6 +2316,8 @@ pub(crate) trait ExcTypeExt: Sized {
             format!("can only concatenate deque (not \"{rhs_name}\") to deque")
         } else if (op == "+" || op == "+=") && matches!(lhs_type.native(), Some(Type::Str | Type::List)) {
             format!("can only concatenate {lhs_name} (not \"{rhs_name}\") to {lhs_name}")
+        } else if (op == "+" || op == "+=") && matches!(lhs_type.native(), Some(Type::Bytes | Type::ByteArray)) {
+            format!("can't concat {rhs_name} to {lhs_name}")
         } else {
             format!("unsupported operand type(s) for {op}: '{lhs_name}' and '{rhs_name}'")
         };

@@ -377,3 +377,36 @@ try:
     assert False, 'expected TypeError for a float probe'
 except TypeError as exc:
     assert str(exc) == "a bytes-like object is required, not 'float'"
+
+# === Concatenation TypeError wording ===
+# CPython's bytes.__add__ returns NotImplemented for a non-buffer, then raises
+# this after the right operand's __radd__ also declines.
+assert b'ab' + b'c' == b'abc'
+assert b'ab' + bytearray(b'c') == b'abc'
+
+
+class _BytesRAdd:
+    def __radd__(self, other):
+        return ('radd', type(other).__name__)
+
+
+assert b'a' + _BytesRAdd() == ('radd', 'bytes')
+
+for left, right, message in (
+    (b'a', 'b', "can't concat str to bytes"),
+    (b'a', 1, "can't concat int to bytes"),
+    (b'a', None, "can't concat NoneType to bytes"),
+    (bytes(b'a'), 'b', "can't concat str to bytes"),
+):
+    try:
+        left + right
+        assert False, 'expected TypeError for bytes concat'
+    except TypeError as exc:
+        assert str(exc) == message
+
+try:
+    value = b'a'
+    value += 'b'
+    assert False, 'expected TypeError for bytes +='
+except TypeError as exc:
+    assert str(exc) == "can't concat str to bytes"
