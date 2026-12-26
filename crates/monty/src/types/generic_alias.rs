@@ -10,13 +10,9 @@
 //! `__parameters__` is looked up on the origin. Nothing inspects the
 //! arguments, so `list[int]` and `list[3.5]` are equally valid, as in CPython.
 
-use std::{
-    fmt::Write,
-    hash::{Hash, Hasher},
-    mem,
-};
+use std::{fmt::Write, mem};
 
-use ahash::{AHashMap, AHasher};
+use ahash::AHashMap;
 use serde::{Deserialize, Serialize};
 use smallvec::{SmallVec, smallvec};
 
@@ -26,7 +22,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException, unhashable_type_message},
-    hash::HashValue,
+    hash::{HashValue, hash_one},
     heap::{
         ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput,
         HeapReader,
@@ -300,15 +296,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
         let Some(args_hash) = args_hash else {
             return Ok(None);
         };
-        let mut hasher = AHasher::default();
-        // Dicts and sets persist hashes: a builtin origin hashes by Type's
-        // original discriminant, a form by its name, which never move.
-        match origin {
-            AliasOrigin::Builtin(origin) => origin.hash(&mut hasher),
-            AliasOrigin::Special(form) => <&str>::from(form.0).hash(&mut hasher),
-        }
-        args_hash.hash(&mut hasher);
-        Ok(Some(HashValue::new(hasher.finish())))
+        // Dicts and sets persist hashes, so the origin hashes by name.
+        let origin_name = match origin {
+            AliasOrigin::Builtin(origin) => origin.name(),
+            AliasOrigin::Special(form) => form.0.into(),
+        };
+        Ok(Some(hash_one((origin_name, args_hash))))
     }
 
     /// `dict[str, int]`, `tuple[int, ...]`, `tuple[()]`.
@@ -726,10 +719,11 @@ fn literal_hash(args: &Value, vm: &mut VM<'_>) -> RunResult<Option<HashValue>> {
         let Some(hash) = item.py_hash(vm)? else {
             return Ok(None);
         };
-        let mut hasher = AHasher::default();
-        item.py_type(vm).hash(&mut hasher);
-        hash.hash(&mut hasher);
-        combined = combined.wrapping_add(hasher.finish());
+        let item_hash = match item.py_type(vm) {
+            TypeRef::Native(ty) => hash_one((ty.name(), hash)),
+            TypeRef::Class(id) => hash_one((id, hash)),
+        };
+        combined = combined.wrapping_add(item_hash.raw());
     }
     Ok(Some(HashValue::new(combined)))
 }
