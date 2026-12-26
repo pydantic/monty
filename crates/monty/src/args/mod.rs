@@ -690,7 +690,7 @@ pub enum ArgExprs {
     /// Generalized call with PEP 448 unpacking.
     ///
     /// Used when a call has multiple `*args` unpacks, positional arguments
-    /// after a `*unpack`, or multiple `**kwargs` unpacks. The compiler
+    /// after a `*unpack`, or any keyword after a `**kwargs` unpack. The compiler
     /// builds the args tuple incrementally using `BuildList(0)` +
     /// `ListAppend`/`ListExtend` + `ListToTuple`, and the kwargs dict
     /// using `BuildDict(0)` + `DictMerge` (which raises `TypeError` on
@@ -702,11 +702,11 @@ pub enum ArgExprs {
 }
 
 impl ArgExprs {
-    /// Creates a `GeneralizedCall` for PEP 448 calls with multiple unpacks.
+    /// Creates a `GeneralizedCall` for PEP 448 calls the simple form cannot represent.
     ///
     /// Use this when a function call has multiple `*args` unpacks, positional
-    /// arguments after a `*unpack`, or multiple `**kwargs` unpacks. The compiler
-    /// will emit `BuildList(0)` + `ListAppend`/`ListExtend` + `ListToTuple` for
+    /// arguments after a `*unpack`, or any keyword after a `**kwargs` unpack. The
+    /// compiler will emit `BuildList(0)` + `ListAppend`/`ListExtend` + `ListToTuple` for
     /// the args tuple, and `BuildDict(0)` + `DictMerge` for the kwargs dict.
     pub(crate) fn new_generalized(args: Vec<CallArg>, kwargs: Vec<CallKwarg>) -> Self {
         Self::GeneralizedCall { args, kwargs }
