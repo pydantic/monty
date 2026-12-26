@@ -20,8 +20,9 @@ calls = [
     # Allocation moves the payload into the heap; protect_mut only lends existing storage.
     '''(?:heap::)?HeapReader::<'_>::allocate_as::<(?:types::dict::)?Dict>''',
     '''(?:heap::)?HeapReader::<'_>::protect_mut::<(?:(?:types::dict::)?Dict|SetStorage)>''',
-    # These standard collections exhaust the positional iterator into the result.
-    '''<&?(?:mut )?(?:args::)?ArgPosIter as (?:std::iter::)?Iterator>::collect::<(?:smallvec::)?SmallVec<\[value::Value; 2\]>>''',
+    # Tuple construction transfers every item of these exact-size sources into the result.
+    '''(?:types::tuple::)?Tuple::allocate::<(?:std::vec::Vec<value::Value>|(?:args::)?ArgPosIter|\[value::Value; 3\])>''',
+    '''(?:types::tuple::)?TupleItems::from_exact_iter::<std::vec::(?:IntoIter<value::Value>|Drain<'_, value::Value>)>''',
 ]
 
 storage_calls = [

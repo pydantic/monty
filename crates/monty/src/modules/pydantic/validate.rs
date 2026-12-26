@@ -10,7 +10,6 @@
 use std::{mem, sync::Arc};
 
 use monty_types::LocItem;
-use smallvec::SmallVec;
 
 use crate::{
     args::ArgValues,
@@ -498,7 +497,7 @@ fn validate_tuple<I: Input>(
         }
         let ((output, errors), vm) = collected.into_parts();
         if errors.is_empty() {
-            Ok(Tuple::allocate(SmallVec::from_vec(output), vm.heap))
+            Ok(Tuple::allocate(output, vm.heap))
         } else {
             output.drop_with(vm);
             Err(ValError::Lines(errors))

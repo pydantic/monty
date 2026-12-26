@@ -1835,6 +1835,11 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("s = b'x' * 400_000\nb'%s%s' % (s, s)", 1_253_085),
         ("b'x' * 10_000_000", 10_052_735),
         ("[None] * 1_000_000", 16_044_535),
+        // The descriptor queue needs a pair tuple per candidate plus the outer tuple's buffer.
+        (
+            "p = property()\nns = {str(i): p for i in range(4_000)}\njunk = b'x' * 200_000\ntype('C', (), ns)",
+            1_173_867,
+        ),
         ("2 ** 10_000_000", 10_044_500),
         ("1 << 10_000_000", 1_294_501),
         // `int / int` scales one operand before dividing; both shift directions are
@@ -1856,10 +1861,12 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "from datetime import datetime, timezone, timedelta\ntz = timezone(timedelta(0), 'n' * 100_000)\ndatetime(2024, 1, 1, tzinfo=tz).strftime('%Z' * 5_000)",
             1_157_497,
         ),
-        // Bulk container clones: `+=` preflights the temp clone plus the target
-        // growth, `+` preflights each side's clone.
+        // Bulk container clones: list `+=` preflights the temp clone plus the target
+        // growth. Tuple `+` checks the full result before cloning either operand.
         ("x = [None] * 40_000\nx += x", 1_964_739),
-        ("t = (None,) * 40_000\nt + t", 1_324_867),
+        ("t = (None,) * 40_000\nt + t", 1_964_883),
+        // A reverse slice preflights its selected items before retaining any references.
+        ("t = (None,) * 45_000\nt[::-1]", 1_484_883),
         ("x = [None] * 40_000\nx.copy()", 1_324_869),
         // Tuple elements take the index-sort path.
         ("x = [()] * 45_000\nx.sort()", 1_124_869),
@@ -1917,16 +1924,17 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // parameter list; both copies are preflighted.
         ("from typing import Literal\nLiteral[(None,) * 40_000]", 1_328_451),
         ("from typing import Callable\nCallable[[None] * 40_000, int]", 1_328_489),
-        // `__metadata__` copies an `Annotated` alias's metadata, preflighted too.
+        // `__metadata__` preflights its copy. The input tuple uses an exactly
+        // sized buffer after concatenation, so there is no rounded capacity to charge.
         (
             "from typing import Annotated\nmeta = (None,) * 12_000\na = Annotated[(int,) + meta]\njunk = [None] * 30_000\na.__metadata__",
-            1_175_222,
+            1_105_144,
         ),
         // Flattening a nested `Annotated` copies both aliases' arguments into
         // one buffer, preflighted as a whole.
         (
             "from typing import Annotated\nmeta = (None,) * 12_000\ninner = Annotated[(int,) + meta]\nAnnotated[(inner,) + meta]",
-            1_411_475,
+            1_201_139,
         ),
         // Comparing or hashing a `Literal` copies its values again, so an alias
         // that fits is refused when the copy would not.
@@ -3655,6 +3663,50 @@ fn closed_bytes_io_write_reports_closure_before_memory() {
     assert_eq!(error.exc_type, "ValueError");
     assert_eq!(error.message.as_deref(), Some("I/O operation on closed file."));
     child.shutdown();
+}
+
+#[test]
+fn regex_capture_buffers_respect_memory_limit() {
+    const LIMIT: u64 = 1024 * 1024;
+    const PROBE_BYTES: u64 = 2_000_000;
+
+    for (setup, spare, expression, invalid) in [
+        (
+            "import re\nm = re.match('x' + '()' * 512 + '|', '')",
+            4_096,
+            "m.groups()",
+            None,
+        ),
+        (
+            "import re\nm = re.match('', '')\nargs = (0,) * 8191",
+            320 * 1024,
+            "m.group(0, *args)",
+            Some("m.group(-1, *args)"),
+        ),
+    ] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(LIMIT));
+        child.feed_complete(setup);
+
+        // Size the padding from the worker's live usage so platform differences
+        // in regex compilation do not affect the headroom available to the call.
+        let probe = format!("'x' * {PROBE_BYTES}");
+        let (_, event) = child.feed(&probe);
+        let error = expect_error(event);
+        assert_eq!(error.exc_type, "MemoryError");
+        let live = reported_usage(&error.message.expect("memory usage"), &probe) - PROBE_BYTES;
+        child.feed_complete(&format!("padding = 'x' * {}", LIMIT - live - spare));
+
+        if let Some(invalid) = invalid {
+            // Argument packing still fits, so an invalid first group is rejected before reservation.
+            let (_, event) = child.feed(invalid);
+            assert_eq!(expect_error(event).exc_type, "IndexError");
+        }
+        let (_, event) = child.feed(expression);
+        assert_eq!(expect_error(event).exc_type, "MemoryError", "{expression}");
+        assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2));
+        child.shutdown();
+    }
 }
 
 /// Assert a `memory limit exceeded` message reports roughly `expected` bytes

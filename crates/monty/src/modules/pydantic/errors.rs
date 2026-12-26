@@ -22,7 +22,6 @@ use monty_types::{
 };
 use num_bigint::Sign;
 use num_traits::ToPrimitive;
-use smallvec::SmallVec;
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -563,14 +562,10 @@ fn errors_list(data: &ValidationErrorData, includes: &Includes, vm: &mut VM<'_>)
 /// The `errors()` dict for one line error.
 fn line_dict(line: &ValidationLineError, includes: &Includes, vm: &mut VM<'_>) -> RunResult<Value> {
     let key = |ss: StaticStrings, vm: &VM<'_>| Value::InternString(vm.interns.intern_static(ss));
-    let loc: SmallVec<[Value; 2]> = line
-        .loc
-        .iter()
-        .map(|item| match item {
-            LocItem::Key(key) => Value::from_str(key.clone(), vm.heap),
-            LocItem::Index(index) => Value::Int(*index),
-        })
-        .collect();
+    let loc = line.loc.iter().map(|item| match item {
+        LocItem::Key(key) => Value::from_str(key.clone(), vm.heap),
+        LocItem::Index(index) => Value::Int(*index),
+    });
     let pairs = vec![
         (
             key(StaticStrings::TypeKey, vm),

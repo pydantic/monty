@@ -101,7 +101,7 @@ pub(crate) use slice::Slice;
 pub(crate) use str::{HeapStr, StringIterator};
 pub(crate) use timedelta::TimeDelta;
 pub(crate) use timezone::TimeZone;
-pub(crate) use tuple::{Tuple, TupleIterator, TupleVec};
+pub(crate) use tuple::{Tuple, TupleIterator};
 pub(crate) use r#type::Type;
 pub(crate) use type_adapter::TypeAdapter;
 pub(crate) use type_ref::{OwnedTypeRef, TypeRef};

@@ -83,6 +83,21 @@ assert tuple('abc') == ('a', 'b', 'c')
 assert tuple(b'abc') == (97, 98, 99)
 assert tuple({'a': 1, 'b': 2}) == ('a', 'b')
 
+
+def failing_tuple_items(count):
+    for index in range(count):
+        yield [index]
+    raise ValueError('tuple source failed')
+
+
+for count in (2, 5):
+    try:
+        tuple(failing_tuple_items(count))
+    except ValueError as exc:
+        assert str(exc) == 'tuple source failed'
+    else:
+        assert False, 'tuple() accepted a failing iterator'
+
 # non-ASCII strings (multi-byte UTF-8)
 assert tuple('héllo') == ('h', 'é', 'l', 'l', 'o')
 assert tuple('日本') == ('日', '本')

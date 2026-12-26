@@ -9,8 +9,8 @@ use crate::{
     heap::{DropGuard, DropWithContext, HeapId, HeapReadMut},
     resource_checks::check_estimated_size,
     types::{
-        Tuple, TupleVec,
         itertools::{ItertoolsIter, step::next_source},
+        tuple::TupleBuilder,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -75,23 +75,23 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
     // Still not preallocated to `n`: the preflight above bounds an exact-hint
     // source, but `n` is an arbitrary user integer and a hint-less source gets
     // no estimate. The batch grows with what the source actually yields.
-    let mut batch_guard = DropGuard::new(TupleVec::new(), vm);
+    let mut batch_guard = DropGuard::new(TupleBuilder::default(), vm);
     let (batch, vm) = batch_guard.as_parts_mut();
-    while batch.len() < n {
+    while batch.as_slice().len() < n {
         // A large `n` fills for a long time without reaching the VM's dispatch
         // checkpoint, so both limits are only enforceable from in here. Memory
         // as well as time because a hint-less source (`count()`) gets no
         // preflight above, and a Rust-side source reaches no checkpoint of its
         // own. `batch.len()` is monotonic, so it keys the amortization.
-        vm.heap.tracker().check_memory_time_every(batch.len())?;
+        vm.heap.tracker().check_memory_time_every(batch.as_slice().len())?;
         let Some(item) = next_source(source, vm)? else {
             break;
         };
         batch.push(item);
     }
 
-    let empty = batch.is_empty();
-    let short = batch.len() < n;
+    let empty = batch.as_slice().is_empty();
+    let short = batch.as_slice().len() < n;
     // An empty batch means the source is spent on a batch boundary, and under
     // `strict` a short one is about to raise. Both release the source here
     // rather than at destruction; a short batch on its own does NOT, so a
@@ -110,7 +110,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
     }
 
     let (batch, vm) = batch_guard.into_parts();
-    Ok(Some(Tuple::allocate(batch, vm.heap)))
+    Ok(Some(batch.finish(vm.heap)))
 }
 
 /// Latches the adaptor, releasing the source as soon as it stops being reachable.

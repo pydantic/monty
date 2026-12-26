@@ -25,15 +25,16 @@ use crate::{
     source_map::{SourceMap, StackFrameExt},
     string_builder::StringBuilder,
     types::{
-        BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Tuple, TupleVec, Type, TypeRef,
+        BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Tuple, Type, TypeRef,
         dict::DictEntry,
         hash_table::{PyHashTable, TableCursor, TableSource},
         instance::{call_class_member, class_lookup, implicit_receiver, is_method_value},
         iter::collect_owned_iterable,
         long_int::INT_MAX_STR_DIGITS,
         str::{PyStr, StringRepr, string_repr_fmt},
+        tuple::{TupleBuilder, tuple_items_allocation_size},
     },
-    value::{VALUE_SIZE, Value},
+    value::Value,
 };
 
 /// Result type alias for operations that can produce a runtime error.
@@ -3425,8 +3426,7 @@ impl ExceptionArgs {
             0 => Self::Empty,
             1 => Self::OneValue(values.remove(0)),
             _ => {
-                let items = TupleVec::from_vec(values);
-                let tuple_val = Tuple::allocate(items, vm.heap);
+                let tuple_val = Tuple::allocate(values, vm.heap);
                 let tuple_id = tuple_val.into_ref_id().expect("tuple is a heap reference");
                 Self::Tuple(tuple_id)
             }
@@ -4140,7 +4140,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 ExcData::Validation(_) => return Some(CallResult::Value(vm.heap.get_empty_tuple())),
                 ExcData::PydanticUser(data) => {
                     let msg = Value::from_str(data.message.as_str(), vm.heap);
-                    return Some(CallResult::Value(Tuple::allocate(smallvec::smallvec![msg], vm.heap)));
+                    return Some(CallResult::Value(Tuple::one(msg, vm.heap)));
                 }
                 _ => {}
             }
@@ -4168,7 +4168,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
             }
             ExceptionArgs::OneStr(s) => {
                 let str_val = Value::from_str(s, vm.heap);
-                let t = Tuple::allocate(smallvec::smallvec![str_val], vm.heap);
+                let t = Tuple::one(str_val, vm.heap);
                 if let Value::Ref(id) = t {
                     let exc = self.get_mut(vm.heap);
                     mem::replace(&mut exc.args, ExceptionArgs::Tuple(id)).drop_with(vm);
@@ -4177,7 +4177,7 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 t
             }
             ExceptionArgs::OneValue(val) => {
-                let t = Tuple::allocate(smallvec::smallvec![val], vm.heap);
+                let t = Tuple::one(val, vm.heap);
                 if let Value::Ref(id) = t {
                     let exc = self.get_mut(vm.heap);
                     mem::replace(&mut exc.args, ExceptionArgs::Tuple(id)).drop_with(vm);
@@ -4193,8 +4193,8 @@ impl<'h> HeapObjectRead<'h, PyException> {
     fn set_attr_inner(&self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         let name_str = name.as_str(vm);
         if name_str == "args" {
-            let items: TupleVec = collect_owned_iterable(value, vm)?;
-            let tuple_val = Tuple::allocate(items, vm.heap);
+            let items: TupleBuilder = collect_owned_iterable(value, vm)?;
+            let tuple_val = items.finish(vm.heap);
             let tuple_id = tuple_val.into_ref_id().expect("tuple is a heap reference");
             let old_args = {
                 let exc = self.get_mut(vm.heap);
@@ -4386,8 +4386,10 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, PyException> {
                     HeapData::Tuple(t) => t.as_slice().len(),
                     _ => 0,
                 };
-                vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
-                let mut copied_items = TupleVec::with_capacity(len);
+                vm.heap
+                    .tracker()
+                    .check_pending_allocation(tuple_items_allocation_size(len))?;
+                let mut copied_items = TupleBuilder::try_with_capacity(len)?;
                 for i in 0..len {
                     if let Err(err) = vm.heap.tracker().check_memory_time_every(i) {
                         copied_items.drop_with(vm);
@@ -4407,7 +4409,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, PyException> {
                         }
                     }
                 }
-                let tuple_val = Tuple::allocate(copied_items, vm.heap);
+                let tuple_val = copied_items.finish(vm.heap);
                 let copied_id = tuple_val.into_ref_id().expect("tuple is a heap reference");
                 ExceptionArgs::Tuple(copied_id)
             }

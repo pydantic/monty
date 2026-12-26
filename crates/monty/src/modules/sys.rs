@@ -306,11 +306,10 @@ fn int_max_str_digits() -> Value {
 
 /// Lists built-in imports from the same registry used by the import opcode.
 fn builtin_module_names(vm: &VM<'_>) -> Value {
-    let values = BUILTIN_MODULE_NAMES
-        .iter()
-        .map(|&name| Value::from_str(name, vm.heap))
-        .collect();
-    Tuple::allocate(values, vm.heap)
+    Tuple::allocate(
+        BUILTIN_MODULE_NAMES.iter().map(|&name| Value::from_str(name, vm.heap)),
+        vm.heap,
+    )
 }
 
 /// Dispatches a `sys` module function call.
