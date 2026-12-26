@@ -829,6 +829,13 @@ fn is_suspension(event: &pb::WorkerEvent) -> bool {
     )
 }
 
+/// Ends the feed at its current suspension with an uncatchable exception.
+fn abort_request(exception: &MontyException) -> pb::ClientRequest {
+    request(pb::client_request::Kind::AbortFeed(pb::AbortFeed {
+        exception: Some(exception.into()),
+    }))
+}
+
 /// Recognizes the turn-enders a worker may answer `AbortFeed` with: the
 /// uncatchable exception's `Error`, or the announcement that it died.
 fn is_abort_reply(event: &pb::WorkerEvent) -> bool {
@@ -1455,6 +1462,36 @@ impl Checkout {
         self.expect_turn(&request, on_print).await
     }
 
+    /// Ends the suspended feed without running any more sandbox code, including exception handlers.
+    /// The session keeps changes made before the suspension. Host work already started may still finish.
+    /// Awaiting an unresolved host future from the aborted feed raises `RuntimeError` in a later feed.
+    /// The type checker omits the aborted snippet from later checks.
+    pub async fn abort_feed(&mut self) -> Result<(), PoolError> {
+        self.ensure_ready()?;
+        if self.pending.is_none() {
+            return Err(PoolError::Protocol("no suspended feed to abort".into()));
+        }
+        // The worker acknowledges AbortFeed by returning the supplied exception with a traceback.
+        let reason = MontyException::new(ExcType::RuntimeError, Some("feed aborted by host".to_owned()));
+        let abort = abort_request(&reason);
+        let mut no_print = on_print_sync(|_, _| {});
+        let deadline = self.pool.config.request_timeout;
+        match self
+            .request_turn(TurnRequest::new(&abort), deadline, &mut no_print)
+            .await
+        {
+            Err(PoolError::Runtime(exc))
+                if self.pending.is_none()
+                    && exc.exc_type() == reason.exc_type()
+                    && exc.message() == reason.message() =>
+            {
+                Ok(())
+            }
+            Err(err) => Err(err),
+            Ok(_) => Err(self.protocol_violation("worker answered AbortFeed without an error")),
+        }
+    }
+
     /// Installs third-party Python packages into the session, making them
     /// importable by subsequent feeds. Session-scoped and repeatable; an empty
     /// `requirements` list is a no-op.
@@ -1822,11 +1859,19 @@ impl Checkout {
     ) -> Result<bool, PoolError> {
         let was_suspended = self.pending_load_budget.unwrap_or(self.budget).cpu_feed_suspended;
         let was_aborting = self.abort_in_flight;
-        let is_print = is_mid_turn(event);
-        if !is_print && mem::take(&mut self.abort_in_flight) && !is_abort_reply(event) {
-            return Err(self.protocol_violation("worker answered AbortFeed with something other than an Error"));
+        // An abort may flush prints, but it cannot start another host call.
+        if was_aborting && !matches!(event.kind, Some(pb::worker_event::Kind::Print(_))) {
+            if !is_abort_reply(event) {
+                return Err(self.protocol_violation("worker answered AbortFeed with something other than an Error"));
+            }
+            if matches!(event.kind, Some(pb::worker_event::Kind::Error(_))) && event.feed_suspended == Some(true) {
+                return Err(self.protocol_violation("worker left the feed suspended after AbortFeed"));
+            }
+            self.abort_in_flight = false;
         }
-        if !is_print && let Some(saved) = self.pending_load_budget.take() {
+        if !is_mid_turn(event)
+            && let Some(saved) = self.pending_load_budget.take()
+        {
             if matches!(event.kind, Some(pb::worker_event::Kind::Ok(_))) || is_suspension(event) {
                 // Restore seeds saved VM usage. Live turns use OS measurements.
                 self.budget.observed_feed_execution = Duration::from_micros(event.feed_execution_micros);
@@ -1866,9 +1911,7 @@ impl Checkout {
         {
             return Err(self.protocol_violation(format!("invalid OS call payload: {err}")));
         }
-        let abort = request(pb::client_request::Kind::AbortFeed(pb::AbortFeed {
-            exception: Some((&exception).into()),
-        }));
+        let abort = abort_request(&exception);
         let Some(worker) = self.worker.as_mut() else {
             return Err(PoolError::Finished);
         };
@@ -2207,16 +2250,14 @@ impl Checkout {
                     self.adopt_execution_clock(&event)?;
                 }
             }
-            let explicit_abort = matches!(request.kind, Some(pb::client_request::Kind::AbortFeed(_)));
-            let aborting = self.abort_in_flight || explicit_abort;
+            let aborting = self.abort_in_flight;
             let feed_ended = is_execution_turn(request)
                 && event.feed_suspended == Some(false)
                 && matches!(
                     event.kind,
                     Some(pb::worker_event::Kind::Error(_) | pb::worker_event::Kind::TypingError(_))
                 );
-            let preserve_suspension = !explicit_abort && !feed_ended;
-            if self.abort_if_over_budget(&mut event, preserve_suspension).await? {
+            if self.abort_if_over_budget(&mut event, !feed_ended).await? {
                 continue;
             }
             if is_suspension(&event)
@@ -2704,6 +2745,7 @@ impl Checkout {
         match worker.send(request, opening).await {
             Ok(()) => {
                 self.request_sent = true;
+                self.abort_in_flight = matches!(request.message.kind, Some(pb::client_request::Kind::AbortFeed(_)));
                 // prints in the turn an answer starts are not part of the answered suspension
                 if is_execution_turn(request.message) {
                     self.suspension_traceparent = None;

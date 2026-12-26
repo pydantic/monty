@@ -136,6 +136,27 @@ fn write_fake_monty(dir: &Path, script: &str) -> PathBuf {
 // Happy path
 // =============================================================================
 
+/// Aborting consumes the pending call without closing the session.
+#[tokio::test]
+async fn abort_feed_requires_a_suspension() {
+    let pool = Pool::new(config()).await.unwrap();
+    let mut session = pool.checkout(&ReplConfig::default()).await.unwrap();
+    assert!(matches!(session.abort_feed().await, Err(PoolError::Protocol(_))));
+    let event = session
+        .feed("x = 41; x = f()", vec![], vec![], false, &mut no_print)
+        .await
+        .unwrap();
+    assert!(matches!(event, TurnEvent::FunctionCall { .. }));
+    session.abort_feed().await.unwrap();
+    assert!(matches!(session.abort_feed().await, Err(PoolError::Protocol(_))));
+    let done = session
+        .feed("x + 1", vec![], vec![], false, &mut no_print)
+        .await
+        .unwrap();
+    assert_eq!(expect_complete(done), MontyObject::int(42));
+    session.finish().await.unwrap();
+}
+
 /// Rejected eager answers leave the checkout and worker at the same call.
 #[tokio::test]
 async fn allow_eager_await_validates_replies_before_sending() {

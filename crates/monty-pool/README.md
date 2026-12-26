@@ -35,6 +35,13 @@ request never configures its worker.
 the reply. The first request's duration backstop also covers a freshly spawned worker's start-up:
 the process is spawned before the checkout, but it may still be loading when the request goes out.
 
+Use `Checkout::abort_feed` at any suspension to end the snippet and keep the session.
+Changes made before the suspension persist at runtime.
+The type checker omits the aborted snippet from later checks.
+Aborting skips sandbox exception handlers and cleanup blocks.
+Host work already started can still finish.
+Awaiting an unresolved host future from the aborted feed raises `RuntimeError` in a later feed.
+
 Use `Checkout::terminate` when cleanup must wait for subprocess exit.
 It discards the worker and returns `Some(ExitStatus)` only after the OS confirms exit.
 A remote worker or an unconfirmed subprocess exit returns `None`.

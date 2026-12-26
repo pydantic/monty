@@ -13,7 +13,7 @@
 //! `monty-pool` [`Checkout`] turn primitives. The execution state lives in the
 //! worker, so a snapshot is a *cursor* on a live suspended session rather than
 //! owned, freely-copyable state: only one suspension is live per session, each
-//! snapshot resumes at most once, and `resume` advances that worker forward.
+//! snapshot can be resumed or aborted once.
 //!
 //! Every suspension surfaces, OS calls included — `feed_start` never answers
 //! one for you, so a mounted file read comes back as a `FunctionSnapshot` with
@@ -26,13 +26,7 @@
 //! suspended feed with `load_snapshot` re-establishes those mounts — the caller
 //! re-supplies them, as they are never part of the dump.
 
-use std::{
-    convert::Infallible,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::{convert::Infallible, sync::Arc};
 
 use monty_pool::{Checkout, OnPrint, PoolError, ResumeValue, TurnEvent};
 use monty_proto::python::{InstanceStore, exc_py_to_monty, py_to_monty_value, uuid_to_py};
@@ -45,7 +39,7 @@ use pyo3::{
     sync::PyOnceLock,
     types::{PyBytes, PyDict, PyTuple},
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard, TryLockError};
 
 #[cfg(test)]
 mod tests;
@@ -339,35 +333,28 @@ pub(crate) fn build_snapshot(
 // =============================================================================
 
 /// The live-cursor state every snapshot carries: the drive context plus a
-/// single-use latch enforcing "resume at most once".
+/// single-use latch shared by resume and abort.
 struct SnapshotState {
     ctx: DriveContext,
-    resumed: AtomicBool,
+    /// An abort holds this lock while queued. Cancellation releases the
+    /// reservation without consuming the snapshot or dropping host answers.
+    consumed: Mutex<Option<&'static str>>,
 }
 
 impl SnapshotState {
     fn new(ctx: DriveContext) -> Self {
         Self {
             ctx,
-            resumed: AtomicBool::new(false),
+            consumed: Mutex::new(None),
         }
     }
 
     /// Returns the suspension's OTel context without activating it or consuming the snapshot.
     fn trace_context(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        if self.resumed.load(Ordering::SeqCst) {
-            return Err(PyRuntimeError::new_err("snapshot has already been resumed"));
-        }
         let native = {
+            let _claim = self.lock_live()?;
             // Never block an event loop on a turn running in another task.
-            let checkout = self
-                .ctx
-                .checkout
-                .try_lock()
-                .map_err(|_| PyRuntimeError::new_err("snapshot session is busy"))?;
-            if self.resumed.load(Ordering::SeqCst) {
-                return Err(PyRuntimeError::new_err("snapshot has already been resumed"));
-            }
+            let checkout = self.ctx.checkout.try_lock().map_err(snapshot_busy)?;
             checkout
                 .as_ref()
                 .ok_or_else(|| PyRuntimeError::new_err("snapshot session is closed"))?
@@ -376,8 +363,32 @@ impl SnapshotState {
         snapshot_trace_context(py, &native, self.ctx.trace_context.as_ref())
     }
 
-    /// Claims the single resume for this snapshot, returning a fresh
-    /// [`DriveContext`] for the continuation. Errors if already resumed.
+    /// Reserve the snapshot without waiting for a competing resume or abort.
+    fn lock_live(&self) -> PyResult<MutexGuard<'_, Option<&'static str>>> {
+        let claim = self.consumed.try_lock().map_err(snapshot_busy)?;
+        if let Some(action) = *claim {
+            return Err(PyRuntimeError::new_err(format!("snapshot has already been {action}")));
+        }
+        Ok(claim)
+    }
+
+    /// End the feed and release the driver's handles to any outstanding host answers.
+    async fn abort(&self) -> PyResult<()> {
+        let result = {
+            let mut claim = self.lock_live()?;
+            let mut checkout = self.ctx.checkout.lock().await;
+            self.ctx.pending_futures.lock().await.clear();
+            *claim = Some("aborted");
+            drop(claim);
+            match checkout.as_mut() {
+                Some(checkout) => checkout.abort_feed().await,
+                None => Err(PoolError::Finished),
+            }
+        };
+        result.map_err(|e| Python::attach(|py| pool_err_to_py(py, e)))
+    }
+
+    /// Claims the single resume for this snapshot, returning a fresh drive context.
     fn claim(&self, py: Python<'_>) -> PyResult<DriveContext> {
         self.claim_with(py, |_| Ok(())).map(|(ctx, ())| ctx)
     }
@@ -387,45 +398,70 @@ impl SnapshotState {
         py: Python<'_>,
         prepare: impl FnOnce(&DriveContext) -> PyResult<T>,
     ) -> PyResult<(DriveContext, T)> {
-        if self.resumed.load(Ordering::SeqCst) {
-            return Err(PyRuntimeError::new_err("snapshot has already been resumed"));
-        }
+        drop(self.lock_live()?);
         let ctx = self.ctx.clone_ref(py);
         let prepared = prepare(&ctx)?;
         // Preparation can release Python or re-enter it, so another caller may have claimed meanwhile.
-        if self.resumed.swap(true, Ordering::SeqCst) {
-            Err(PyRuntimeError::new_err("snapshot has already been resumed"))
-        } else {
-            Ok((ctx, prepared))
+        *self.lock_live()? = Some("resumed");
+        Ok((ctx, prepared))
+    }
+
+    /// Reject stale snapshots before converting host values or waiting for host work.
+    /// A busy checkout will be checked again by the turn once it has the lock.
+    fn check_checkout(&self) -> PyResult<()> {
+        if self.ctx.checkout.try_lock().is_ok_and(|slot| slot.is_none()) {
+            return Err(PyRuntimeError::new_err(PoolError::Finished.to_string()));
         }
+        Ok(())
+    }
+
+    /// Conversion can re-enter Python. Publish the answer's host permissions only
+    /// after validation, with the claim held until publication succeeds.
+    fn claim_answer<T>(
+        &self,
+        py: Python<'_>,
+        convert: impl FnOnce(&InstanceStore) -> PyResult<T>,
+    ) -> PyResult<(DriveContext, T)> {
+        drop(self.lock_live()?);
+        self.check_checkout()?;
+        let ctx = self.ctx.clone_ref(py);
+        let (mut claim, answer) = ctx.instances.with_pending_registrations(py, |instances| {
+            let answer = convert(instances)?;
+            Ok((self.lock_live()?, answer))
+        })?;
+        *claim = Some("resumed");
+        Ok((ctx, answer))
     }
 
     fn dump(&self, py: Python<'_>) -> PyResult<Py<PyBytes>> {
-        // Check resumed only under the checkout lock
-        let checkout = SharedCheckout::clone(&self.ctx.checkout);
-        let resumed = &self.resumed;
         let turn = capture_turn_options(py);
+        // An async turn needs the calling event loop to release the checkout.
+        // Hold the claim until we have the checkout so we cannot dump a later feed.
+        let mut checkout = {
+            let claim = self.consumed.try_lock().map_err(snapshot_busy)?;
+            if let Some(action) = *claim {
+                return Err(PyRuntimeError::new_err(format!(
+                    "cannot dump a snapshot that has already been {action}"
+                )));
+            }
+            self.ctx.checkout.try_lock().map_err(snapshot_busy)?
+        };
         let state = py
             .detach(|| {
-                block_on_sync(async {
-                    let mut guard = checkout.lock().await;
-                    if resumed.load(Ordering::SeqCst) {
-                        return Ok(None);
-                    }
-                    match guard.as_mut() {
-                        Some(checkout) => checkout.dump_with(turn).await.map(Some),
+                block_on_sync(async move {
+                    match checkout.as_mut() {
+                        Some(checkout) => checkout.dump_with(turn).await,
                         None => Err(PoolError::Finished),
                     }
                 })
             })?
             .map_err(|e| pool_err_to_py(py, e))?;
-        match state {
-            Some(state) => Ok(PyBytes::new(py, &state).unbind()),
-            None => Err(PyRuntimeError::new_err(
-                "cannot dump a snapshot that has already been resumed",
-            )),
-        }
+        Ok(PyBytes::new(py, &state).unbind())
     }
+}
+
+fn snapshot_busy(_: TryLockError) -> PyErr {
+    PyRuntimeError::new_err("snapshot session is busy")
 }
 
 /// An optional receiver uuid as a Python `uuid.UUID | None`.
@@ -529,8 +565,9 @@ impl FunctionSnapshot {
         Ok(self.py_arguments(py)?.1.bind(py).clone())
     }
 
-    fn resume_value(&self, py: Python<'_>, result: &Bound<'_, PyDict>) -> PyResult<ResumeValue> {
-        parse_external_result(py, result, &self.snapshot.ctx.instances)
+    fn claim_result(&self, py: Python<'_>, result: &Bound<'_, PyDict>) -> PyResult<(DriveContext, ResumeValue)> {
+        self.snapshot
+            .claim_answer(py, |instances| parse_external_result(py, result, instances))
     }
 
     /// `ResumeValue::NotHandled` for an OS-call snapshot: the sandbox raises
@@ -608,8 +645,7 @@ impl PyFunctionSnapshot {
     /// Resumes execution with an `ExternalResult` (return value, exception, or
     /// future), returning the next snapshot or [`MontyComplete`]. Resumes once.
     fn resume(&self, py: Python<'_>, result: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-        let value = self.0.resume_value(py, result)?;
-        let ctx = self.0.snapshot.claim(py)?;
+        let (ctx, value) = self.0.claim_result(py, result)?;
         drive_sync(py, ctx, turn_fn(move |c, p| Box::pin(c.resume(value, p))))
     }
 
@@ -631,15 +667,7 @@ impl PyFunctionSnapshot {
     /// externals need `AsyncMonty`). Consumes the snapshot.
     fn resume_auto(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let (ctx, guard) = self.0.snapshot.claim_with(py, |ctx| {
-            let native = py.detach(|| {
-                block_on_sync(async {
-                    ctx.checkout
-                        .lock()
-                        .await
-                        .as_ref()
-                        .map_or_default(Checkout::callback_context)
-                })
-            })?;
+            let native = py.detach(|| block_on_sync(ctx.checkout.callback_context()))??;
             Ok(callback_context::enter(py, &native))
         })?;
         let call = &self.0.call;
@@ -699,6 +727,11 @@ impl PyFunctionSnapshot {
         };
         drop(guard);
         drive_sync(py, ctx, turn_fn(move |c, p| Box::pin(c.resume(value, p))))
+    }
+
+    /// End this feed at the suspension, keeping changes already made to the session.
+    fn abort(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| block_on_sync(self.0.snapshot.abort()))?
     }
 
     fn dump(&self, py: Python<'_>) -> PyResult<Py<PyBytes>> {
@@ -773,9 +806,9 @@ impl PyAsyncFunctionSnapshot {
     }
 
     fn resume<'py>(slf: Py<Self>, py: Python<'py>, result: &Bound<'_, PyDict>) -> PyResult<Bound<'py, PyAny>> {
-        let value = slf.get().0.resume_value(py, result)?;
+        let result = result.clone().unbind();
         future_into_py(py, async move {
-            let ctx = Python::attach(|py| slf.get().0.snapshot.claim(py))?;
+            let (ctx, value) = Python::attach(|py| slf.get().0.claim_result(py, result.bind(py)))?;
             drive_async(ctx, turn_fn(move |c, p| Box::pin(c.resume(value, p)))).await
         })
     }
@@ -821,6 +854,14 @@ impl PyAsyncFunctionSnapshot {
         })
     }
 
+    /// End this feed at the suspension, keeping changes already made to the session.
+    fn abort(slf: Py<Self>, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+        future_into_py(py, async move {
+            slf.get().0.snapshot.abort().await?;
+            Ok(None::<()>)
+        })
+    }
+
     fn dump(&self, py: Python<'_>) -> PyResult<Py<PyBytes>> {
         self.0.snapshot.dump(py)
     }
@@ -857,31 +898,28 @@ struct NameLookupSnapshot {
 /// "omitted" case. Capturing the object here keeps `None` a real value, while
 /// the unit `Unset` default — which needs no `py` token, unlike any Python
 /// object — marks omission.
-enum MaybeValue<'py> {
+enum MaybeValue {
     Unset,
-    Set(Bound<'py, PyAny>),
+    Set(Py<PyAny>),
 }
 
-impl<'a, 'py> FromPyObject<'a, 'py> for MaybeValue<'py> {
+impl<'a, 'py> FromPyObject<'a, 'py> for MaybeValue {
     type Error = Infallible;
 
     fn extract(obj: Borrowed<'a, 'py, PyAny>) -> Result<Self, Self::Error> {
-        Ok(MaybeValue::Set(obj.to_owned()))
+        Ok(Self::Set(obj.to_owned().unbind()))
     }
 }
 
 impl NameLookupSnapshot {
-    /// Converts the `resume` argument into the name's binding: an omitted value
-    /// (`Unset`) leaves the lookup unanswered — the sandbox raises `NameError`
-    /// for a plain name, or `AttributeError` when `object_id` marks a lazy host
-    /// attribute — while a supplied value (**including `None`**) binds it.
-    fn resume_value(&self, py: Python<'_>, value: MaybeValue<'_>) -> PyResult<Option<MontyObject>> {
-        match value {
+    /// An omitted binding leaves the name undefined. An explicit `None` binds it.
+    fn claim_value(&self, py: Python<'_>, value: MaybeValue) -> PyResult<(DriveContext, Option<MontyObject>)> {
+        self.snapshot.claim_answer(py, |instances| match value {
             MaybeValue::Unset => Ok(None),
-            MaybeValue::Set(value) => py_to_monty_value(&value, &self.snapshot.ctx.instances)
+            MaybeValue::Set(value) => py_to_monty_value(value.bind(py), instances)
                 .map(Some)
                 .map_err(|e| MontyError::new_err(py, e)),
-        }
+        })
     }
 }
 
@@ -923,9 +961,8 @@ impl PyNameLookupSnapshot {
     }
 
     #[pyo3(signature = (*, value=MaybeValue::Unset))]
-    fn resume(&self, py: Python<'_>, value: MaybeValue<'_>) -> PyResult<Py<PyAny>> {
-        let value = self.0.resume_value(py, value)?;
-        let ctx = self.0.snapshot.claim(py)?;
+    fn resume(&self, py: Python<'_>, value: MaybeValue) -> PyResult<Py<PyAny>> {
+        let (ctx, value) = self.0.claim_value(py, value)?;
         drive_sync(py, ctx, turn_fn(move |c, p| Box::pin(c.resume_name_lookup(value, p))))
     }
 
@@ -936,15 +973,7 @@ impl PyNameLookupSnapshot {
     /// Consumes the snapshot.
     fn resume_auto(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let (ctx, guard) = self.0.snapshot.claim_with(py, |ctx| {
-            let native = py.detach(|| {
-                block_on_sync(async {
-                    ctx.checkout
-                        .lock()
-                        .await
-                        .as_ref()
-                        .map_or_default(Checkout::callback_context)
-                })
-            })?;
+            let native = py.detach(|| block_on_sync(ctx.checkout.callback_context()))??;
             Ok(callback_context::enter(py, &native))
         })?;
         let lookup = ExternalLookup::new(py, &ctx.names, &ctx.instances);
@@ -957,6 +986,11 @@ impl PyNameLookupSnapshot {
         };
         drop(guard);
         drive_sync(py, ctx, turn_fn(move |c, p| Box::pin(c.resume_name_lookup(value, p))))
+    }
+
+    /// End this feed at the suspension, keeping changes already made to the session.
+    fn abort(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| block_on_sync(self.0.snapshot.abort()))?
     }
 
     fn dump(&self, py: Python<'_>) -> PyResult<Py<PyBytes>> {
@@ -1003,10 +1037,9 @@ impl PyAsyncNameLookupSnapshot {
     }
 
     #[pyo3(signature = (*, value=MaybeValue::Unset))]
-    fn resume<'py>(slf: Py<Self>, py: Python<'py>, value: MaybeValue<'_>) -> PyResult<Bound<'py, PyAny>> {
-        let value = slf.get().0.resume_value(py, value)?;
+    fn resume(slf: Py<Self>, py: Python<'_>, value: MaybeValue) -> PyResult<Bound<'_, PyAny>> {
         future_into_py(py, async move {
-            let ctx = Python::attach(|py| slf.get().0.snapshot.claim(py))?;
+            let (ctx, value) = Python::attach(|py| slf.get().0.claim_value(py, value))?;
             drive_async(ctx, turn_fn(move |c, p| Box::pin(c.resume_name_lookup(value, p)))).await
         })
     }
@@ -1016,10 +1049,18 @@ impl PyAsyncNameLookupSnapshot {
         future_into_py(py, async move {
             let lookup = &slf.get().0;
             let ctx = Python::attach(|py| lookup.snapshot.claim(py))?;
-            let native = ctx.checkout.callback_context().await;
+            let native = ctx.checkout.callback_context().await?;
             let answer = answer_name(&lookup.name, lookup.object_id, &ctx.names, &ctx.instances, &native);
             let answer = discard_on_answer_error(&ctx.checkout, answer).await?;
             drive_async(ctx, turn_fn(move |c, p| Box::pin(answer.resume(c, p)))).await
+        })
+    }
+
+    /// End this feed at the suspension, keeping changes already made to the session.
+    fn abort(slf: Py<Self>, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+        future_into_py(py, async move {
+            slf.get().0.snapshot.abort().await?;
+            Ok(None::<()>)
         })
     }
 
@@ -1044,29 +1085,31 @@ struct FutureSnapshot {
 }
 
 impl FutureSnapshot {
-    /// Parses the `{call_id: result}` mapping into `ResumeValue`s, rejecting a
-    /// pending `future` answer up front: a future must settle to a return value
-    /// or exception, not to another future. Validating here — before `resume`
-    /// calls `claim()` — means an invalid resolution fails with a `PyTypeError`
-    /// without consuming the (single-use) snapshot or stranding the worker.
-    fn resume_values(&self, py: Python<'_>, results: &Bound<'_, PyDict>) -> PyResult<Vec<(u32, ResumeValue)>> {
-        let mut resolved = Vec::with_capacity(results.len());
-        for (key, value) in results {
-            let call_id: u32 = key
-                .extract()
-                .map_err(|_| PyTypeError::new_err("future result keys must be int call ids"))?;
-            let dict = value
-                .cast_into::<PyDict>()
-                .map_err(|_| PyTypeError::new_err("future result values must be ExternalResult dicts"))?;
-            let resume = parse_external_result(py, &dict, &self.snapshot.ctx.instances)?;
-            if matches!(resume, ResumeValue::Future) {
-                return Err(PyTypeError::new_err(format!(
-                    "future {call_id} cannot resolve to another future; provide a return value or exception"
-                )));
+    /// Validate the whole batch before claiming the snapshot or publishing any host objects.
+    fn claim_results(
+        &self,
+        py: Python<'_>,
+        results: &Bound<'_, PyDict>,
+    ) -> PyResult<(DriveContext, Vec<(u32, ResumeValue)>)> {
+        self.snapshot.claim_answer(py, |instances| {
+            let mut resolved = Vec::with_capacity(results.len());
+            for (key, value) in results {
+                let call_id: u32 = key
+                    .extract()
+                    .map_err(|_| PyTypeError::new_err("future result keys must be int call ids"))?;
+                let dict = value
+                    .cast_into::<PyDict>()
+                    .map_err(|_| PyTypeError::new_err("future result values must be ExternalResult dicts"))?;
+                let resume = parse_external_result(py, &dict, instances)?;
+                if matches!(resume, ResumeValue::Future) {
+                    return Err(PyTypeError::new_err(format!(
+                        "future {call_id} cannot resolve to another future; provide a return value or exception"
+                    )));
+                }
+                resolved.push((call_id, resume));
             }
-            resolved.push((call_id, resume));
-        }
-        Ok(resolved)
+            Ok(resolved)
+        })
     }
 }
 
@@ -1099,8 +1142,7 @@ impl PyFutureSnapshot {
     }
 
     fn resume(&self, py: Python<'_>, results: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-        let resolved = self.0.resume_values(py, results)?;
-        let ctx = self.0.snapshot.claim(py)?;
+        let (ctx, resolved) = self.0.claim_results(py, results)?;
         drive_sync(py, ctx, turn_fn(move |c, p| Box::pin(c.resume_futures(resolved, p))))
     }
 
@@ -1110,6 +1152,11 @@ impl PyFutureSnapshot {
     #[expect(clippy::unused_self, reason = "a pyclass instance method must take &self")]
     fn resume_auto(&self) -> PyResult<Py<PyAny>> {
         Err(PyRuntimeError::new_err("async external functions require AsyncMonty"))
+    }
+
+    /// End this feed at the suspension, keeping changes already made to the session.
+    fn abort(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| block_on_sync(self.0.snapshot.abort()))?
     }
 
     fn dump(&self, py: Python<'_>) -> PyResult<Py<PyBytes>> {
@@ -1149,9 +1196,9 @@ impl PyAsyncFutureSnapshot {
     }
 
     fn resume<'py>(slf: Py<Self>, py: Python<'py>, results: &Bound<'_, PyDict>) -> PyResult<Bound<'py, PyAny>> {
-        let resolved = slf.get().0.resume_values(py, results)?;
+        let results = results.clone().unbind();
         future_into_py(py, async move {
-            let ctx = Python::attach(|py| slf.get().0.snapshot.claim(py))?;
+            let (ctx, resolved) = Python::attach(|py| slf.get().0.claim_results(py, results.bind(py)))?;
             drive_async(ctx, turn_fn(move |c, p| Box::pin(c.resume_futures(resolved, p)))).await
         })
     }
@@ -1164,10 +1211,12 @@ impl PyAsyncFutureSnapshot {
     fn resume_auto(slf: Py<Self>, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
         future_into_py(py, async move {
             let (ctx, mut join_set) = Python::attach(|py| {
-                slf.get().0.snapshot.claim_with(py, |ctx| {
+                let snapshot = &slf.get().0.snapshot;
+                snapshot.claim_with(py, |ctx| {
+                    snapshot.check_checkout()?;
                     let join_set = Arc::clone(&ctx.pending_futures)
                         .try_lock_owned()
-                        .map_err(|_| PyRuntimeError::new_err("snapshot session is busy"))?;
+                        .map_err(snapshot_busy)?;
                     if join_set.is_empty() {
                         Err(PyRuntimeError::new_err(
                             "No pending async tasks but ResolveFutures requested",
@@ -1181,6 +1230,14 @@ impl PyAsyncFutureSnapshot {
             drop(join_set);
             let answer = discard_on_answer_error(&ctx.checkout, answer).await?;
             drive_async(ctx, turn_fn(move |c, p| Box::pin(answer.resume(c, p)))).await
+        })
+    }
+
+    /// End this feed at the suspension, keeping changes already made to the session.
+    fn abort(slf: Py<Self>, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+        future_into_py(py, async move {
+            slf.get().0.snapshot.abort().await?;
+            Ok(None::<()>)
         })
     }
 

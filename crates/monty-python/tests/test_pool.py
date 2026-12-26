@@ -56,6 +56,15 @@ def test_session_state_persists_across_feeds(pool: Monty):
         assert session.feed_run('x + 2') == snapshot(42)
 
 
+def test_nested_entry_keeps_the_active_checkout(pool: Monty):
+    with pool.checkout() as session:
+        session.feed_run('x = 40')
+        with pytest.raises(RuntimeError) as exc_info:
+            session.__enter__()
+        assert str(exc_info.value) == snapshot('session is already entered')
+        assert session.feed_run('x + 2') == snapshot(42)
+
+
 def test_sessions_are_isolated(pool: Monty):
     with pool.checkout() as session:
         session.feed_run('leaky = 1')

@@ -59,6 +59,8 @@ pub struct InstanceStore {
     /// by `clone_ref` handles (the GIL serializes access); alias checks
     /// compare wrapped objects by identity, never a metaclass `__eq__`.
     objects: Py<PyDict>,
+    /// Registrations from the current conversion, visible only to its encoder.
+    pending: Option<Py<PyDict>>,
 }
 
 impl InstanceStore {
@@ -67,6 +69,7 @@ impl InstanceStore {
     pub fn new(py: Python<'_>) -> Self {
         Self {
             objects: PyDict::new(py).unbind(),
+            pending: None,
         }
     }
 
@@ -78,7 +81,25 @@ impl InstanceStore {
     pub fn clone_ref(&self, py: Python<'_>) -> Self {
         Self {
             objects: self.objects.clone_ref(py),
+            pending: self.pending.as_ref().map(|d| d.clone_ref(py)),
         }
+    }
+
+    /// Publish wrapper policies only if the whole answer is accepted. A failed
+    /// conversion or a lost snapshot claim discards just this answer's registrations.
+    pub fn with_pending_registrations<T>(
+        &self,
+        py: Python<'_>,
+        prepare: impl FnOnce(&Self) -> PyResult<T>,
+    ) -> PyResult<T> {
+        let pending = PyDict::new(py);
+        let staged = Self {
+            objects: self.objects.clone_ref(py),
+            pending: Some(pending.clone().unbind()),
+        };
+        let result = prepare(&staged)?;
+        self.objects.bind(py).update(pending.as_mapping())?;
+        Ok(result)
     }
 
     /// Calls `wrapper.call_method(name, args, kwargs)` on the object
@@ -120,6 +141,10 @@ impl InstanceStore {
         }
     }
 
+    fn registrations(&self) -> &Py<PyDict> {
+        self.pending.as_ref().unwrap_or(&self.objects)
+    }
+
     /// Registers a `ClassInstance` / `ClassType` wrapper under its uuid, for
     /// routing and identity round-trips. Re-sending the same object with a
     /// new wrapper overwrites the entry (last policy wins); an id already
@@ -127,7 +152,7 @@ impl InstanceStore {
     pub(super) fn register(&self, uuid: &MontyUuid, wrapper: &Bound<'_, PyAny>) -> PyResult<()> {
         let py = wrapper.py();
         self.check_no_alias(uuid, wrapper)?;
-        self.objects
+        self.registrations()
             .bind(py)
             .set_item(PyBytes::new(py, uuid.as_bytes()), wrapper)
     }
@@ -140,9 +165,10 @@ impl InstanceStore {
     pub(super) fn register_class_type_if_absent(&self, uuid: &MontyUuid, wrapper: &Bound<'_, PyAny>) -> PyResult<()> {
         let py = wrapper.py();
         self.check_no_alias(uuid, wrapper)?;
-        self.objects
-            .bind(py)
-            .set_default(PyBytes::new(py, uuid.as_bytes()), wrapper)?;
+        let key = PyBytes::new(py, uuid.as_bytes());
+        if self.pending.is_none() || !self.objects.bind(py).contains(&key)? {
+            self.registrations().bind(py).set_default(key, wrapper)?;
+        }
         Ok(())
     }
 
@@ -154,8 +180,8 @@ impl InstanceStore {
     fn check_no_alias(&self, uuid: &MontyUuid, wrapper: &Bound<'_, PyAny>) -> PyResult<()> {
         let py = wrapper.py();
         let value_str = intern!(py, "value");
-        if let Some(existing) = self.objects.bind(py).get_item(PyBytes::new(py, uuid.as_bytes()))?
-            && !existing.getattr(value_str)?.is(&wrapper.getattr(value_str)?)
+        if let Some(existing) = self.get(py, uuid)?
+            && !existing.bind(py).getattr(value_str)?.is(&wrapper.getattr(value_str)?)
         {
             return Err(PyValueError::new_err(format!(
                 "wrapper id {uuid} already identifies a different object in this session"
@@ -166,11 +192,13 @@ impl InstanceStore {
 
     /// Looks up the wrapper registered for `uuid` (instance or class type).
     pub fn get(&self, py: Python<'_>, uuid: &MontyUuid) -> PyResult<Option<Py<PyAny>>> {
-        Ok(self
-            .objects
-            .bind(py)
-            .get_item(PyBytes::new(py, uuid.as_bytes()))?
-            .map(Bound::unbind))
+        let key = PyBytes::new(py, uuid.as_bytes());
+        if let Some(pending) = &self.pending
+            && let Some(wrapper) = pending.bind(py).get_item(&key)?
+        {
+            return Ok(Some(wrapper.unbind()));
+        }
+        Ok(self.objects.bind(py).get_item(key)?.map(Bound::unbind))
     }
 
     /// Looks up the class registered for `uuid`: the `value` of its

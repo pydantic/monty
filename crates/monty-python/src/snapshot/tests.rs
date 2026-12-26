@@ -1,5 +1,6 @@
-use std::sync::Arc;
+use std::{future::pending, sync::Arc};
 
+use futures_util::FutureExt;
 use monty_proto::python::InstanceStore;
 use pyo3::{exceptions::PyMemoryError, prelude::*};
 use tokio::sync::Mutex;
@@ -46,5 +47,28 @@ fn reentrant_claim_wins_over_pending_preparation() {
             .expect("the inner claim consumed the snapshot");
         assert_eq!(error.to_string(), "RuntimeError: snapshot has already been resumed");
         assert!(snapshot.claim(py).is_err());
+    });
+}
+
+#[test]
+fn cancelling_a_queued_abort_preserves_the_snapshot_and_host_answers() {
+    Python::initialize();
+    Python::attach(|py| {
+        let snapshot = snapshot(py);
+        snapshot
+            .ctx
+            .pending_futures
+            .try_lock()
+            .unwrap()
+            .push(Box::pin(pending()));
+        let checkout = snapshot.ctx.checkout.try_lock().unwrap();
+        {
+            let mut abort = Box::pin(snapshot.abort());
+            assert!(abort.as_mut().now_or_never().is_none());
+            assert!(snapshot.claim(py).is_err());
+        }
+        drop(checkout);
+        assert_eq!(snapshot.ctx.pending_futures.try_lock().unwrap().len(), 1);
+        assert!(snapshot.claim(py).is_ok());
     });
 }

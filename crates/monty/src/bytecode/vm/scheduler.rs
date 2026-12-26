@@ -14,7 +14,7 @@ use smallvec::{SmallVec, smallvec};
 use super::{FrameNamespace, GeneratorRole, exceptions::CaughtException};
 use crate::{
     asyncio::{Awaiter, CallId, TaskId},
-    exception_private::RunResult,
+    exception_private::{ExcType, RunResult, SimpleException},
     heap::{ContainsHeap, DropWithContext, Heap, HeapId, HeapReadOutput, HeapReader},
     intern::{FunctionId, StringId},
     value::Value,
@@ -499,8 +499,17 @@ impl Scheduler {
     /// Cleans up all scheduler resources: the pending-future inc_refs and
     /// every remaining task (via [`Scheduler::cancel_task`]).
     pub fn cleanup(&mut self, heap: &mut HeapReader<'_>) {
-        // Release the inc_refs the scheduler holds on each pending future.
+        // A global can retain a future after its feed ends. No later scheduler
+        // can settle it, even if a new call reuses its call ID.
         for (_, future_id) in mem::take(&mut self.pending_externals) {
+            let HeapReadOutput::ExternalFuture(future) = heap.read(future_id) else {
+                panic!("pending_externals entry doesn't point to an ExternalFuture");
+            };
+            let error = SimpleException::new_msg(ExcType::RuntimeError, "the feed ended before this future resolved");
+            let (awaiter, sleep_result) = future.get_mut(heap).fail(error.into());
+            drop(future);
+            awaiter.drop_with(heap);
+            sleep_result.drop_with(heap);
             heap.dec_ref(future_id);
         }
         let task_ids: Vec<TaskId> = self.tasks.keys().copied().collect();

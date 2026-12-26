@@ -1115,9 +1115,12 @@ async def test_cancelled_feed_run_discards_the_worker(apool: AsyncMonty):
         with pytest.raises(RuntimeError) as exc_info:
             await session.feed_run('1 + 1')
         assert exc_info.value.args[0] == snapshot('this checkout has already been finished')
+        with pytest.raises(RuntimeError) as nested:
+            await session.__aenter__()
+        assert str(nested.value) == snapshot('session is already entered')
 
-    # the discarded worker's capacity was released; a fresh session works
-    async with apool.checkout() as session:
+    # The same context manager can acquire a fresh worker once the block exits.
+    async with session:
         assert await session.feed_run('1 + 1') == snapshot(2)
 
 
