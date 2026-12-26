@@ -1,5 +1,7 @@
 //! Attribute access helpers for the VM.
 
+use std::mem;
+
 use super::VM;
 use crate::{
     bytecode::{Opcode, vm::CallResult},
@@ -7,7 +9,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError},
     heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapReadOutput},
     intern::StringId,
-    types::{Module, descriptor, str::PyStr},
+    types::{Instance, Module, descriptor, str::PyStr},
     value::Value,
 };
 
@@ -72,6 +74,36 @@ impl<C: ContainsHeap> DropWithContext<C> for PendingLookupEffect {
 }
 
 impl VM<'_> {
+    /// Borrow the receiver only while reading its field. A possible data descriptor
+    /// or an absent field needs the normal attribute machinery.
+    #[inline]
+    pub(super) fn instance_field(&self, obj: &Value, name: StringId) -> Option<&Value> {
+        let instance = obj.get_as::<Instance>(self.heap)?;
+        let HeapData::Class(class) = self.heap.get(instance.class()) else {
+            unreachable!("instance owns its class")
+        };
+        if !class.data_descriptor_free() {
+            return None;
+        }
+        // A shared dictionary may contain keys that the implicit data descriptors shadow.
+        if matches!(self.interns.get_str(name), "__class__" | "__dict__") {
+            return None;
+        }
+        instance.attrs(self.heap).get_by_interned(name, self.heap, self.interns)
+    }
+
+    /// Replace the receiver in place on a direct field read, leaving it untouched on a miss.
+    #[inline]
+    pub(super) fn try_load_instance_attr(&mut self, name: StringId) -> bool {
+        let Some(value) = self.instance_field(self.peek(), name) else {
+            return false;
+        };
+        let value = value.clone_with_heap(self.heap);
+        let obj = self.stack.last_mut().expect("stack underflow");
+        mem::replace(obj, value).drop_with(self.heap);
+        true
+    }
+
     /// Loads an attribute from an object and pushes it onto the stack.
     ///
     /// Returns an AttributeError if the attribute doesn't exist.

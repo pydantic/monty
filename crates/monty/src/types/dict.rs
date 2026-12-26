@@ -556,6 +556,18 @@ impl Dict {
             .map(|slot| &self.table.entry(&slot).value)
     }
 
+    /// Looks up a compiled name by cached hash and ID. A computed attribute name
+    /// can also be stored as an inline or heap string, which still compares by text.
+    #[inline]
+    pub(crate) fn get_by_interned(&self, key: StringId, heap: &Heap, interns: &Interns) -> Option<&Value> {
+        self.table
+            .find(interns.str_hash(key).raw(), |entry| match &entry.key {
+                Value::InternString(id) => *id == key,
+                other => json_key_equals_str(other, interns.get_str(key), heap, interns),
+            })
+            .map(|slot| &self.table.entry(&slot).value)
+    }
+
     /// Sets a key-value pair in the dict.
     ///
     /// The caller transfers ownership of `key` and `value` to the dict. Their refcounts
