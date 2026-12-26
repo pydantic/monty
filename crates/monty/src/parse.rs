@@ -500,9 +500,10 @@ struct ComprehensionContext {
 
 /// The scope a `yield` would belong to, tracked so the enclosing `def` or `lambda`
 /// learns it is a generator and misplaced yields get CPython's `SyntaxError`s.
+/// It also marks where `return` is valid: only directly in a function body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum YieldScope {
-    /// Module or class body, where `yield` is an error.
+    /// Module or class body, where `yield` and `return` are errors.
     Outside,
     /// A `def` or `lambda` body; `yields` records whether one has been seen, and
     /// `is_async` rejects `yield from`.
@@ -805,10 +806,18 @@ impl<'a, 'i> Parser<'a, 'i> {
                 Ok(Node::FunctionDef { def, decorators })
             }
             Stmt::ClassDef(c) => self.parse_class_def(c),
-            Stmt::Return(ast::StmtReturn { value, .. }) => Ok(Node::Return(match value {
-                Some(value) => Some(self.parse_expression(*value)?),
-                None => None,
-            })),
+            Stmt::Return(ast::StmtReturn { value, range, .. }) => {
+                if !matches!(self.yield_scope, YieldScope::Function { .. }) {
+                    return Err(ParseError::syntax(
+                        "'return' outside function",
+                        self.convert_range(range),
+                    ));
+                }
+                Ok(Node::Return(match value {
+                    Some(value) => Some(self.parse_expression(*value)?),
+                    None => None,
+                }))
+            }
             Stmt::Delete(d) => self.parse_delete(d.targets),
             Stmt::TypeAlias(t) => Err(ParseError::not_implemented("type aliases", self.convert_range(t.range))),
             Stmt::Assign(ast::StmtAssign {
@@ -1737,6 +1746,13 @@ impl<'a, 'i> Parser<'a, 'i> {
                 | Stmt::ImportFrom(ast::StmtImportFrom { is_lazy: true, .. }) => {
                     self.parse_statement(stmt)?;
                     unreachable!("lazy imports are invalid in class bodies");
+                }
+                // CPython's own error comes before Monty's class-body restriction.
+                Stmt::Return(ast::StmtReturn { range, .. }) => {
+                    return Err(ParseError::syntax(
+                        "'return' outside function",
+                        self.convert_range(range),
+                    ));
                 }
                 // CPython's own error comes before Monty's class-body restriction.
                 Stmt::ImportFrom(ast::StmtImportFrom { names, .. })
