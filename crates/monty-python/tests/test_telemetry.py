@@ -15,14 +15,18 @@ from opentelemetry import baggage, context, trace
 
 try:
     from opentelemetry.logs import SeverityNumber
-except ImportError:  # opentelemetry-api < 1.46
+except ModuleNotFoundError as exc:  # opentelemetry-api < 1.46
+    if exc.name != "opentelemetry.logs":
+        raise
     from opentelemetry._logs import SeverityNumber
 from opentelemetry.context import Context
 
 try:
     from opentelemetry.sdk.logs import LoggerProvider
     from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
-except ImportError:  # opentelemetry-sdk < 1.46
+except ModuleNotFoundError as exc:  # opentelemetry-sdk < 1.46
+    if exc.name not in ("opentelemetry.sdk.logs", "opentelemetry.sdk.logs.export"):
+        raise
     from opentelemetry.sdk._logs import LoggerProvider
     from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider

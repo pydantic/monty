@@ -142,7 +142,7 @@ pub(crate) fn install_telemetry(
 ///
 /// `opentelemetry.logs` replaced `opentelemetry._logs` in 1.46, where importing the old name warns.
 /// A broken `opentelemetry` installation must surface its own error instead of being masked by the fallback.
-fn import_logs<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyModule>> {
+fn import_logs(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     match py.import("opentelemetry.logs") {
         Ok(logs) => Ok(logs),
         Err(err) if is_missing_module(py, &err, "opentelemetry.logs") => py.import("opentelemetry._logs"),
