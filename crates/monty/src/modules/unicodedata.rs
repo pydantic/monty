@@ -137,11 +137,30 @@ fn uni_name(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn uni_lookup(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("lookup", vm.heap)?;
     defer_drop!(value, vm);
-    let name = value.try_as_str(vm)?;
-    match unicode_names2::character(name) {
-        Some(c) => Ok(Value::from_str(c.to_string(), vm.heap)),
-        None => Err(SimpleException::new_msg(ExcType::KeyError, format!("undefined character name '{name}'")).into()),
+    let name = if let Some(text) = value.as_str(vm) {
+        text.as_bytes()
+    } else if let Some(bytes) = value.as_bytes(vm) {
+        bytes
+    } else if value.as_buffer(vm).is_some() {
+        return Err(ExcType::type_error(
+            "lookup() argument must be read-only bytes-like object, not bytearray",
+        ));
+    } else {
+        return Err(ExcType::type_error_bytes_like(value.py_type_name(vm)));
+    };
+    // CPython's Unicode name table accepts at most 256 bytes.
+    if name.len() > 256 {
+        return Err(SimpleException::new_msg(ExcType::KeyError, "name too long").into());
     }
+    if let Ok(text) = std::str::from_utf8(name)
+        && let Some(c) = unicode_names2::character(text)
+    {
+        return Ok(Value::from_str(c.to_string(), vm.heap));
+    }
+    // CPython formats the unknown name as a NUL-terminated UTF-8 string.
+    let end = name.iter().position(|&byte| byte == 0).unwrap_or(name.len());
+    let text = String::from_utf8_lossy(&name[..end]);
+    Err(SimpleException::new_msg(ExcType::KeyError, format!("undefined character name '{text}'")).into())
 }
 
 /// `unicodedata.combining(chr)` — the canonical combining class as an int.
