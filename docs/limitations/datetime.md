@@ -31,14 +31,13 @@ dates (`'2024-W01-1'`, `'2024-W01'`) as CPython does. Apart from those,
 all parse with [speedate](https://docs.rs/speedate), which accepts a
 narrower grammar than CPython 3.11+:
 
-- The compact forms are rejected (`time.fromisoformat('123005')`,
-    `datetime.fromisoformat('20200101T123005')`).
-- A leading `T` is rejected (`time.fromisoformat('T12:30')`).
+- The compact forms are rejected by `date` and `datetime`
+    (`datetime.fromisoformat('20200101T123005')`).
 - Sub-minute UTC offsets are rejected
     (`'12:30:05+01:00:30'`), even though the same offset is accepted from
     the `timezone` constructor.
-- More than 6 fractional-second digits are rejected rather than
-    truncated (`'12:30:05.1234567'`).
+- More than 6 fractional-second digits are rejected by `datetime` rather than
+    truncated (`'2020-01-01T12:30:05.1234567'`).
 
 Every rejection raises `ValueError: Invalid isoformat string: '...'`.
 CPython instead reports the offending component for a syntactically
