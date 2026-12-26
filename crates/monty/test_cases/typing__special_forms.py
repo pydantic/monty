@@ -61,6 +61,11 @@ assert Callable[[], str].__args__ == (str,)
 assert repr(Callable[[], str]) == 'typing.Callable[[], str]'
 assert Callable[int, str] == Callable[[int], str]
 assert repr(Callable[int, str]) == 'typing.Callable[[int], str]'
+assert Callable[(int, str), bool] == Callable[[int, str], bool]
+assert Callable[(int, str), bool].__args__ == (int, str, bool)
+assert repr(Callable[(), str]) == 'typing.Callable[[], str]'
+assert typing.get_args(Callable[(int, str), None]) == ([int, str], type(None))
+assert typing.get_args(Callable[(), int]) == ([], int)
 assert Callable[[int], str] != Callable[[str], str]
 assert Literal['a', 1].__args__ == ('a', 1)
 assert ClassVar[int].__args__ == (int,)

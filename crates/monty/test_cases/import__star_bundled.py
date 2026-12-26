@@ -328,6 +328,8 @@ IMPLEMENTED = [
             'assert_never',
             'assert_type',
             'cast',
+            'get_args',
+            'get_origin',
             'get_type_hints',
         ],
     ),
