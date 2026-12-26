@@ -191,6 +191,9 @@ help()
 Exception().add_note('context')
 OSError().errno
 SyntaxError().lineno
+Exception().__setstate__({})
+Exception().__traceback__
+BlockingIOError(11, 'would block', 4).characters_written
 raise ImportCycleError()
 ";
     assert_snapshot!(check_concise(code, "unsupported.py").expect("expected type errors"), @"
@@ -221,7 +224,10 @@ raise ImportCycleError()
     unsupported.py:49:1: error[missing-attribute] Object of type `Exception` has no attribute `add_note`
     unsupported.py:50:1: error[missing-attribute] Object of type `OSError` has no attribute `errno`
     unsupported.py:51:1: error[missing-attribute] Object of type `SyntaxError` has no attribute `lineno`
-    unsupported.py:52:7: error[unresolved-reference] Name `ImportCycleError` used when not defined
+    unsupported.py:52:1: error[missing-attribute] Object of type `Exception` has no attribute `__setstate__`
+    unsupported.py:53:1: error[missing-attribute] Object of type `Exception` has no attribute `__traceback__`
+    unsupported.py:54:1: error[missing-attribute] Object of type `BlockingIOError` has no attribute `characters_written`
+    unsupported.py:55:7: error[unresolved-reference] Name `ImportCycleError` used when not defined
     ");
 }
 

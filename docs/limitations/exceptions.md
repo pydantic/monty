@@ -15,7 +15,7 @@ these built-ins; `raise MyClass()` on a plain user class raises
 `RecursionError`, `AttributeError`, `NameError`,
 `UnboundLocalError`, `ValueError`, `UnicodeDecodeError`, `UnicodeEncodeError`,
 `ImportError`, `ModuleNotFoundError`, `OSError`, `FileNotFoundError`, `FileExistsError`,
-`IsADirectoryError`, `NotADirectoryError`, `PermissionError`,
+`BlockingIOError`, `IsADirectoryError`, `NotADirectoryError`, `PermissionError`,
 `AssertionError`, `MemoryError`, `StopIteration`, `SyntaxError`,
 `TimeoutError`, `TypeError`.
 
@@ -32,7 +32,7 @@ under CPython's defining-module name, `asyncio.exceptions.InvalidStateError`.
 `BufferError`, `EOFError`, `FloatingPointError`, `GeneratorExit`,
 `ConnectionError` and subclasses (`ConnectionAbortedError`,
 `ConnectionRefusedError`, `ConnectionResetError`,
-`BrokenPipeError`), `BlockingIOError`, `ChildProcessError`,
+`BrokenPipeError`), `ChildProcessError`,
 `InterruptedError`, `ProcessLookupError`, `ReferenceError`,
 `StopAsyncIteration`, `SystemError`, `TabError`, `IndentationError`,
 `UnicodeError` (parent), `UnicodeTranslateError`,
@@ -61,7 +61,7 @@ An exception from it is replaced by the type name (`KeyError('<K>')`), but a res
 
 The dotted exception classes — `json.JSONDecodeError`, `tomllib.TOMLDecodeError`, `re.PatternError`, `binascii.Error`, `binascii.Incomplete`, `_csv.Error`, `statistics.StatisticsError`, `asyncio.exceptions.InvalidStateError` — repr under their qualified name: `binascii.Error('bad')` where CPython gives `Error('bad')`.
 
-**Not implemented:** `__traceback__`, `with_traceback()`, `__notes__`, `add_note()`.
+**Not implemented:** `__traceback__`, `with_traceback()`, `__notes__`, `add_note()`, `__setstate__()`.
 A traceback printed for an exception with a `__cause__` or `__context__` shows that exception alone: CPython's chained output (`The above exception was the direct cause of the following exception:`) is not produced, inside the sandbox or at the host boundary.
 
 ## Custom subclasses

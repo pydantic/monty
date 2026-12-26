@@ -36,7 +36,7 @@ from _typeshed import (
 )
 from collections.abc import Awaitable, Callable, Hashable, Iterable, Iterator, MutableSet, Set as AbstractSet, Sized
 from io import BufferedRandom, BufferedReader, BufferedWriter, TextIOWrapper
-from types import CellType, CodeType, GenericAlias, TracebackType
+from types import CellType, CodeType, GenericAlias
 
 # mypy crashes if any of {ByteString, Sequence, MutableSequence, Mapping, MutableMapping}
 # are imported from collections.abc in builtins.pyi
@@ -1998,10 +1998,8 @@ class BaseException:
     __cause__: BaseException | None
     __context__: BaseException | None
     __suppress_context__: bool
-    __traceback__: TracebackType | None
     def __init__(self, *args: object) -> None: ...
     def __new__(cls, /, *args: Any, **kwds: Any) -> Self: ...
-    def __setstate__(self, state: dict[str, Any] | None, /) -> None: ...
     # Necessary for security-focused static analyzers (e.g, pysa)
     # See https://github.com/python/typeshed/pull/14900
     def __str__(self) -> str: ...  # noqa: Y029
@@ -2078,8 +2076,7 @@ class IndexError(LookupError): ...
 class KeyError(LookupError): ...
 class UnboundLocalError(NameError): ...
 
-class BlockingIOError(OSError):
-    characters_written: int
+class BlockingIOError(OSError): ...
 
 class FileExistsError(OSError): ...
 class FileNotFoundError(OSError): ...

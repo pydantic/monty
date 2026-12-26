@@ -9,6 +9,15 @@ Remove names installed by site and exception members the sandbox does not expose
  import _typeshed
  import sys
  import types
+@@ -37,7 +36,7 @@
+ )
+ from collections.abc import Awaitable, Callable, Hashable, Iterable, Iterator, MutableSet, Set as AbstractSet, Sized
+ from io import BufferedRandom, BufferedReader, BufferedWriter, TextIOWrapper
+-from types import CellType, CodeType, GenericAlias, TracebackType
++from types import CellType, CodeType, GenericAlias
+ 
+ # mypy crashes if any of {ByteString, Sequence, MutableSequence, Mapping, MutableMapping}
+ # are imported from collections.abc in builtins.pyi
 @@ -1455,9 +1454,6 @@
      class _SupportsSynchronousAnext(Protocol[_AwaitableT_co]):
          def __anext__(self) -> _AwaitableT_co: ...
@@ -55,10 +64,14 @@ Remove names installed by site and exception members the sandbox does not expose
  @type_check_only
  class _SupportsReversed(Protocol[_T_co]):
      def __reversed__(self) -> _T_co: ...
-@@ -2014,15 +2002,10 @@
+@@ -2010,19 +1998,12 @@
+     __cause__: BaseException | None
+     __context__: BaseException | None
+     __suppress_context__: bool
+-    __traceback__: TracebackType | None
      def __init__(self, *args: object) -> None: ...
      def __new__(cls, /, *args: Any, **kwds: Any) -> Self: ...
-     def __setstate__(self, state: dict[str, Any] | None, /) -> None: ...
+-    def __setstate__(self, state: dict[str, Any] | None, /) -> None: ...
 -    def with_traceback(self, tb: TracebackType | None, /) -> Self: ...
      # Necessary for security-focused static analyzers (e.g, pysa)
      # See https://github.com/python/typeshed/pull/14900
@@ -71,7 +84,7 @@ Remove names installed by site and exception members the sandbox does not expose
  
  class KeyboardInterrupt(BaseException): ...
  
-@@ -2037,14 +2020,7 @@
+@@ -2037,14 +2018,7 @@
      value: Any
  
  @disjoint_base
@@ -87,7 +100,7 @@ Remove names installed by site and exception members the sandbox does not expose
  
  EnvironmentError = OSError
  IOError = OSError
-@@ -2078,17 +2054,6 @@
+@@ -2078,17 +2052,6 @@
  
  @disjoint_base
  class SyntaxError(Exception):
@@ -105,3 +118,13 @@ Remove names installed by site and exception members the sandbox does not expose
      @overload
      def __init__(self) -> None: ...
      @overload
+@@ -2113,8 +2076,7 @@
+ class KeyError(LookupError): ...
+ class UnboundLocalError(NameError): ...
+ 
+-class BlockingIOError(OSError):
+-    characters_written: int
++class BlockingIOError(OSError): ...
+ 
+ class FileExistsError(OSError): ...
+ class FileNotFoundError(OSError): ...
