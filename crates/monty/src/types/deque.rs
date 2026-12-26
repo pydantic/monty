@@ -417,7 +417,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
         let mut iter = DequeIter::new(deque, 0..deque.len());
         while let Some((_, el)) = iter.next(self.get(vm.heap), vm)? {
             defer_drop!(el, vm);
-            if item.py_eq(el, vm)? {
+            if el.py_eq(item, vm)? {
                 return Ok(Some(true));
             }
         }

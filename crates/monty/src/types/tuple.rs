@@ -723,7 +723,7 @@ impl<'heap> PyAttrs<'heap> for PyTupleImpl {
                 // No further matches possible inside [start, end).
                 break;
             }
-            if value.py_eq(item, vm)? {
+            if item.py_eq(value, vm)? {
                 let idx_i64 = i64::try_from(idx).expect("index exceeds i64::MAX");
                 return Ok(Value::Int(idx_i64));
             }
@@ -744,7 +744,7 @@ impl<'heap> PyAttrs<'heap> for PyTupleImpl {
         let iter = tuple.iter(vm)?;
         defer_drop_mut!(iter, vm);
         while let Some(item) = iter.next(vm)? {
-            if value.py_eq(item, vm)? {
+            if item.py_eq(value, vm)? {
                 count += 1;
             }
         }
