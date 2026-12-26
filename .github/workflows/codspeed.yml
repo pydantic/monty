@@ -83,7 +83,7 @@ jobs:
           save-if: ${{ env.SAVE_CI_CACHE }}
 
       - name: Install cargo-codspeed
-        uses: taiki-e/install-action@v2.90.8
+        uses: taiki-e/install-action@v2.91.2
         with:
           tool: cargo-codspeed@5.0.1
 
@@ -184,7 +184,7 @@ jobs:
           save-if: ${{ env.SAVE_CI_CACHE }}
 
       - name: Install cargo-codspeed
-        uses: taiki-e/install-action@v2.90.8
+        uses: taiki-e/install-action@v2.91.2
         with:
           tool: cargo-codspeed@5.0.1
 
