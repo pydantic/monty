@@ -173,7 +173,7 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
 +        self.assertEqual(e.colno, 2)  # ty: ignore[missing-attribute]
 --- a/test/test_unicode_identifiers.py
 +++ b/test/test_unicode_identifiers.py
-@@ -15,7 +15,7 @@
+@@ -15,15 +15,15 @@
  
      def test_non_bmp_normalized(self):
          𝔘𝔫𝔦𝔠𝔬𝔡𝔢 = 1
@@ -182,3 +182,13 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
  
      def test_invalid(self):
          try:
+             from test.tokenizedata import badsyntax_3131  # noqa: F401
+         except SyntaxError as err:
+             self.assertEqual(str(err),
+               "invalid character '€' (U+20AC) (badsyntax_3131.py, line 2)")
+-            self.assertEqual(err.lineno, 2)
+-            self.assertEqual(err.offset, 1)
++            self.assertEqual(err.lineno, 2)  # ty: ignore[missing-attribute]
++            self.assertEqual(err.offset, 1)  # ty: ignore[missing-attribute]
+         else:
+             self.fail("expected exception didn't occur")

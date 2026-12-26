@@ -1,6 +1,5 @@
 # Modified from python/typeshed: Monty removes unsupported builtins.
 
-import _sitebuiltins
 import _typeshed
 import sys
 import types
@@ -1455,9 +1454,6 @@ if sys.version_info >= (3, 10):
     class _SupportsSynchronousAnext(Protocol[_AwaitableT_co]):
         def __anext__(self) -> _AwaitableT_co: ...
 
-copyright: _sitebuiltins._Printer
-credits: _sitebuiltins._Printer
-
 def delattr(obj: object, name: str, /) -> None: ...
 
 @overload
@@ -1512,8 +1508,6 @@ else:
         /,
     ) -> None: ...
 
-exit: _sitebuiltins.Quitter
-
 @disjoint_base
 class filter(Generic[_T]):
     @overload
@@ -1549,8 +1543,6 @@ def getattr(o: object, name: str, default: _T, /) -> Any | _T: ...
 def hasattr(obj: object, name: str, /) -> bool: ...
 def hash(obj: object, /) -> int: ...
 
-help: _sitebuiltins._Helper
-
 if sys.version_info >= (3, 15):
     def hex(integer: SupportsIndex, /) -> str: ...
 
@@ -1576,8 +1568,6 @@ _ClassInfo: TypeAlias = type | types.UnionType | tuple[_ClassInfo, ...]
 def isinstance(obj: object, class_or_tuple: _ClassInfo, /) -> bool: ...
 def issubclass(cls: type, class_or_tuple: _ClassInfo, /) -> bool: ...
 def len(obj: Sized, /) -> int: ...
-
-license: _sitebuiltins._Printer
 
 def locals() -> dict[str, Any]: ...
 
@@ -1882,8 +1872,6 @@ def pow(base: _SupportsSomeKindOfPow, exp: float | int, mod: None = None) -> Any
 @overload
 def pow(base: _SupportsSomeKindOfPow, exp: complex, mod: None = None) -> complex: ...
 
-quit: _sitebuiltins.Quitter
-
 @type_check_only
 class _SupportsReversed(Protocol[_T_co]):
     def __reversed__(self) -> _T_co: ...
@@ -2014,15 +2002,10 @@ class BaseException:
     def __init__(self, *args: object) -> None: ...
     def __new__(cls, /, *args: Any, **kwds: Any) -> Self: ...
     def __setstate__(self, state: dict[str, Any] | None, /) -> None: ...
-    def with_traceback(self, tb: TracebackType | None, /) -> Self: ...
     # Necessary for security-focused static analyzers (e.g, pysa)
     # See https://github.com/python/typeshed/pull/14900
     def __str__(self) -> str: ...  # noqa: Y029
     def __repr__(self) -> str: ...  # noqa: Y029
-    if sys.version_info >= (3, 11):
-        # only present after add_note() is called
-        __notes__: list[str]
-        def add_note(self, note: str, /) -> None: ...
 
 class KeyboardInterrupt(BaseException): ...
 
@@ -2037,14 +2020,7 @@ class StopIteration(Exception):
     value: Any
 
 @disjoint_base
-class OSError(Exception):
-    errno: int | None
-    strerror: str | None
-    # filename, filename2 are actually str | bytes | None
-    filename: Any
-    filename2: Any
-    if sys.platform == "win32":
-        winerror: int
+class OSError(Exception): ...
 
 EnvironmentError = OSError
 IOError = OSError
@@ -2078,17 +2054,6 @@ class RuntimeError(Exception): ...
 
 @disjoint_base
 class SyntaxError(Exception):
-    msg: str
-    filename: str | None
-    lineno: int | None
-    offset: int | None
-    text: str | None
-    # Errors are displayed differently if this attribute exists on the exception.
-    # The value is always None.
-    print_file_and_line: None
-    end_lineno: int | None
-    end_offset: int | None
-
     @overload
     def __init__(self) -> None: ...
     @overload

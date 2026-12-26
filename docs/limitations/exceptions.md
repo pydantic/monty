@@ -41,7 +41,16 @@ under CPython's defining-module name, `asyncio.exceptions.InvalidStateError`.
 
 ## Constructor and attribute divergences
 
-Sandbox-side instances of `OSError` (`errno`, `strerror`, `filename`), `SyntaxError` (`msg`, `filename`, `lineno`, `offset`, `text`), `UnicodeDecodeError`/`UnicodeEncodeError` (`encoding`, `object`, `start`, `end`, `reason`), and `JSONDecodeError`/`TOMLDecodeError` (`msg`, `doc`, `pos`, `lineno`, `colno`) do not validate CPython's specific constructor signatures or expose those per-type attributes inside the sandbox.
+For the exceptions below, Monty does not enforce CPython's constructor signatures or set the listed attributes in the sandbox.
+
+- `OSError` lacks `errno`, `strerror`, `filename` and `filename2`.
+- `SyntaxError` lacks `msg`, `filename`, `lineno`, `offset`, `end_lineno`, `end_offset`, `text` and `print_file_and_line`.
+- `UnicodeDecodeError` and `UnicodeEncodeError` lack `encoding`, `object`, `start`, `end` and `reason`.
+- `JSONDecodeError` and `TOMLDecodeError` lack `msg`, `doc`, `pos`, `lineno` and `colno`.
+
+You can assign attributes to an exception at runtime. For example, after `err = OSError()`, `err.errno = 2` works,
+but the type checker reports `missing-attribute` on both the assignment and a later read of `err.errno`.
+
 VM-raised `AttributeError` leaves `.name` and `.obj` as `None`, and VM-raised `ImportError` / `ModuleNotFoundError` leave `.path` as `None` (though `.name` is populated).
 
 `KeyError` carries the missing key's `str()` text rather than the key itself, so `str(exc)` and `repr(exc)` quote non-string keys: `{}[1]` gives `KeyError('1')` where CPython gives `KeyError(1)`, and a `bytes` key gives `KeyError("b'a'")`.
@@ -52,7 +61,7 @@ An exception from it is replaced by the type name (`KeyError('<K>')`), but a res
 
 The dotted exception classes — `json.JSONDecodeError`, `tomllib.TOMLDecodeError`, `re.PatternError`, `binascii.Error`, `binascii.Incomplete`, `_csv.Error`, `statistics.StatisticsError`, `asyncio.exceptions.InvalidStateError` — repr under their qualified name: `binascii.Error('bad')` where CPython gives `Error('bad')`.
 
-**Not implemented:** `__traceback__`, `__notes__`, `add_note()`.
+**Not implemented:** `__traceback__`, `with_traceback()`, `__notes__`, `add_note()`.
 A traceback printed for an exception with a `__cause__` or `__context__` shows that exception alone: CPython's chained output (`The above exception was the direct cause of the following exception:`) is not produced, inside the sandbox or at the host boundary.
 
 ## Custom subclasses

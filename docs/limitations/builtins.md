@@ -25,7 +25,7 @@ These raise `NameError`:
 
 - **Code objects and imports**: `compile`, `__import__`.
 - **Namespace introspection**: `globals`, `vars`, `dir`.
-- **Interactive**: `input`, `breakpoint`, `help`.
+- **Interactive**: `input`, `breakpoint`, `help`, `exit`, `quit`, `copyright`, `credits`, `license`.
 - **Construction / coercion**: `frozendict`, `memoryview`, `sentinel`.
 - **Other**: `aiter`, `anext`.
 
