@@ -332,6 +332,49 @@ assert time.fromisoformat('12:30:05-03:30') == time(12, 30, 5, tzinfo=timezone(t
 # a `Z` suffix canonicalizes to the `timezone.utc` singleton, as it does in CPython
 assert repr(time.fromisoformat('12:30:05Z')) == 'datetime.time(12, 30, 5, tzinfo=datetime.timezone.utc)'
 assert time.fromisoformat('12:30:05Z').tzinfo is utc
+# a leading `T`, the compact clock and a bare hour
+assert time.fromisoformat('T12:30') == time(12, 30)
+assert time.fromisoformat('T123005') == time(12, 30, 5)
+assert time.fromisoformat('12') == time(12)
+assert time.fromisoformat('1230') == time(12, 30)
+assert time.fromisoformat('123005') == time(12, 30, 5)
+assert time.fromisoformat('123005.25') == time(12, 30, 5, 250000)
+# a comma can start the fraction, and digits after the sixth are cut off
+assert time.fromisoformat('12:30:05,5') == time(12, 30, 5, 500000)
+assert time.fromisoformat('12:30:05.1234567') == time(12, 30, 5, 123456)
+assert time.fromisoformat('123005,999999999Z') == time(12, 30, 5, 999999, tzinfo=utc)
+# offsets can be compact or hour-only
+assert time.fromisoformat('12Z') == time(12, tzinfo=utc)
+assert time.fromisoformat('1230+01') == time(12, 30, tzinfo=timezone(timedelta(hours=1)))
+assert time.fromisoformat('12:30-0330') == time(12, 30, tzinfo=timezone(timedelta(hours=-3, minutes=-30)))
+for bad in (
+    '',
+    'T',
+    '1',
+    '123',
+    '12300',
+    '1230051',
+    '12:3005',
+    '1230:05',
+    '12.5',
+    '1230.5',
+    '12:30.5',
+    '12:30:05.',
+    '123005.',
+    '12:30:05.1234567x',
+    '1230 ',
+    '1230+',
+    '1230+1',
+    '1230Z1',
+    'TT12',
+    't12',
+    '\u0661\u0662',
+):
+    try:
+        time.fromisoformat(bad)
+        assert False, f'expected ValueError for {bad!r}'
+    except ValueError as e:
+        assert str(e) == f'Invalid isoformat string: {bad!r}', bad
 # round-tripping isoformat() is exact
 assert time.fromisoformat(time(1, 2, 3, 4, tzinfo=utc).isoformat()) == time(1, 2, 3, 4, tzinfo=utc)
 
