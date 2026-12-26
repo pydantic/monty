@@ -2061,7 +2061,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // doubling like the formatter cases above.
         (
             "import csv\nclass S:\n    def write(self, t):\n        pass\ns = 'x' * 400_000\ncsv.writer(S()).writerow([s, s])",
-            1_252_826,
+            1_263_418,
         ),
         // A `DictReader` row's dict is sized from `fieldnames` up front, preflighted like a
         // dict copy.
@@ -2073,18 +2073,18 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // the `extrasaction='raise'` check: both bulk copies are preflighted.
         (
             "import csv\nclass S:\n    def write(self, t):\n        pass\nnames = [None] * 40_000\ncsv.DictWriter(S(), names).writerow({})",
-            1_332_863,
+            1_343_455,
         ),
         // Reserve the wide row up front so it fits and the key copy is what fails.
         (
             "import csv\nclass S:\n    def write(self, t):\n        pass\nrow = dict.fromkeys(range(13_000))\ncsv.DictWriter(S(), []).writerow(row)",
-            1_063_956,
+            1_074_484,
         ),
         // A key can return an existing repr; copying repeated reprs into the error
         // message must still respect the budget.
         (
             "import csv\nclass S:\n    def write(self, t):\n        pass\ntext = 'x' * 400_000\nclass Key:\n    def __repr__(self):\n        return text\nrow = {Key(): None, Key(): None}\ncsv.DictWriter(S(), []).writerow(row)",
-            1_256_846,
+            1_267_254,
         ),
         // `decimal` preflights results whose size scales with an exponent or the
         // precision: an integer conversion, `f` formatting, and division, `sqrt`,
@@ -2119,7 +2119,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         "from dataclasses import dataclass\ns = 'x' * 6_000\n@dataclass\nclass C:\n{fields}c = C(*([s] * 200))\nlen(repr(c))"
     );
     let cases = cases.map(|(code, expected)| (code.to_owned(), expected));
-    for (code, expected) in cases.into_iter().chain([(dataclass, 1_250_823)]) {
+    for (code, expected) in cases.into_iter().chain([(dataclass, 1_261_375)]) {
         let code = code.as_str();
         let mut child = ChildProc::spawn();
         child.create_repl_with(configure_with_max_memory(1024 * 1024));

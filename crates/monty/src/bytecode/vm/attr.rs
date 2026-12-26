@@ -5,7 +5,7 @@ use crate::{
     bytecode::{Opcode, vm::CallResult},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError},
-    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapReadOutput},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapData},
     intern::StringId,
     types::{Module, descriptor, str::PyStr},
     value::Value,
@@ -205,15 +205,13 @@ impl VM<'_> {
 
         let value = this.pop();
         if let Value::Ref(id) = obj
-            && let HeapReadOutput::Instance(instance) = this.heap.read(*id)
-            && descriptor::class_descriptor_free(instance.get(this.heap).class(), this)
+            && matches!(this.heap.get(*id), HeapData::Instance(_))
         {
-            let replaced = instance.set_attr(Value::InternString(name_id), value, this)?;
-            replaced.drop_with(this);
-            return Ok(CallResult::Value(Value::None));
+            descriptor::store_instance_attr(obj, name_id, value, this)
+        } else {
+            // py_set_attr takes ownership of value and drops it on error
+            descriptor::set_attr(obj, &PyStr::Interned(name_id), value, true, this)
         }
-        // py_set_attr takes ownership of value and drops it on error
-        descriptor::set_attr(obj, &PyStr::Interned(name_id), value, true, this)
     }
 }
 

@@ -1056,7 +1056,7 @@ impl<'h> VM<'h> {
         if !matches!(self.heap.get(id), HeapData::Instance(_)) {
             return None;
         }
-        let callee = InstanceCallee::resolve(id, self.interns.get_str(name_id), self);
+        let callee = InstanceCallee::resolve(id, &PyStr::Interned(name_id), self);
         Some(match callee {
             InstanceCallee::Method(Value::DefFunction(func_id), receiver)
                 if receiver == id

@@ -17,8 +17,8 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
-    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
-    intern::StaticStrings,
+    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput},
+    intern::{StaticStrings, StringId},
     modules::{ModuleFunctions, dataclasses},
     py_value::PyValue,
     types::{PyTrait, Tuple, TypeRef},
@@ -131,6 +131,51 @@ pub(crate) fn class_descriptor_free(class: HeapId, vm: &VM<'_>) -> bool {
     matches!(vm.heap.get(class), HeapData::Class(class) if class.descriptor_free())
 }
 
+/// `obj.name = value` as a statement on instance `object`, with one class lookup.
+///
+/// `class_descriptor_free` only holds for classes without a user-defined base, so for the rest
+/// the class lookup cache finds this name's data descriptor, if any, in the MRO. Otherwise the
+/// value is stored directly; `Instance::set_attr` still applies a frozen dataclass's `__setattr__`.
+pub(crate) fn store_instance_attr(
+    object: &Value,
+    name: StringId,
+    value: Value,
+    vm: &mut VM<'_>,
+) -> RunResult<CallResult> {
+    let Value::Ref(id) = object else {
+        unreachable!("instance store requires an instance")
+    };
+    let class = match vm.heap.get(*id) {
+        HeapData::Instance(instance) => instance.class(),
+        _ => unreachable!("instance store requires an instance"),
+    };
+    let member = if class_descriptor_free(class, vm) {
+        None
+    } else {
+        vm.class_lookup_cache
+            .lookup(class, name, vm)
+            .filter(|member| is_data(member, vm))
+            .map(|member| member.clone_with_heap(vm.heap))
+    };
+    // The setter may run Python, so it is called without holding the instance read guard.
+    if let Some(member) = member {
+        defer_drop!(member, vm);
+        if let Some(error) = dataclasses::frozen_assignment_error(class, &Value::InternString(name), vm) {
+            value.drop_with(vm);
+            Err(error)
+        } else {
+            call_setter_direct(member, object, value, vm)
+        }
+    } else {
+        let HeapReadOutput::Instance(instance) = vm.heap.read(*id) else {
+            unreachable!("instance store requires an instance")
+        };
+        let replaced = instance.set_attr(Value::InternString(name), value, vm)?;
+        replaced.drop_with(vm);
+        Ok(CallResult::Value(Value::None))
+    }
+}
+
 /// Selection without executing Python; the owning object keeps borrowed members alive.
 pub(crate) enum AttributeResolution<'a> {
     /// Instance storage or a class value that needs no binding.
@@ -174,6 +219,33 @@ impl AttributeResolution<'_> {
 
 /// Apply read precedence once: data getter, instance storage, then the class member.
 pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> AttributeResolution<'a> {
+    resolve_instance_with(id, name, vm, |class_id| class_dunder(class_id, name, vm))
+}
+
+/// [`resolve_instance`] for an attribute name, using the VM's class lookup cache when the name is interned.
+pub(crate) fn resolve_instance_attr<'a, 'h>(
+    id: HeapId,
+    attr: &'a PyStr<'h>,
+    vm: &'a VM<'h>,
+) -> AttributeResolution<'a> {
+    let name = attr.as_str(vm);
+    match attr {
+        PyStr::Interned(name_id) => resolve_instance_with(id, name, vm, |class_id| {
+            vm.class_lookup_cache.lookup(class_id, *name_id, vm)
+        }),
+        _ => resolve_instance(id, name, vm),
+    }
+}
+
+/// [`resolve_instance`] with the MRO lookup supplied by the caller, so a cached member can stand in for it.
+///
+/// `class_member` must return what `class_dunder` would for the instance's class.
+pub(crate) fn resolve_instance_with<'a>(
+    id: HeapId,
+    name: &str,
+    vm: &'a VM<'_>,
+    class_member: impl FnOnce(HeapId) -> Option<&'a Value>,
+) -> AttributeResolution<'a> {
     let HeapData::Instance(instance) = vm.heap.get(id) else {
         unreachable!("instance resolver requires an instance")
     };
@@ -192,7 +264,7 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
         "__qualname__" => None,
         // Each class defines its own `__module__`; older dumps without one fall back below.
         "__module__" => class.namespace().get_by_str(name, vm.heap, vm.interns),
-        _ => class_dunder(class_id, name, vm),
+        _ => class_member(class_id),
     };
     let getter = !class.descriptor_free() && member.is_some_and(|member| has_get(member, vm));
     // A setter alone never overrides a read; only a data descriptor with a getter does.
@@ -218,6 +290,18 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
                 AttributeResolution::ObjectMethod(f, implicit_receiver(name, id, class_id))
             }),
         }
+    }
+}
+
+/// [`data_member`] for an attribute name, using the VM's class lookup cache when the name is interned.
+pub(crate) fn data_member_attr<'h>(class: HeapId, attr: &PyStr<'h>, vm: &VM<'h>) -> Option<Value> {
+    match attr {
+        PyStr::Interned(name_id) if !class_descriptor_free(class, vm) => vm
+            .class_lookup_cache
+            .lookup(class, *name_id, vm)
+            .filter(|member| is_data(member, vm))
+            .map(|member| member.clone_with_heap(vm.heap)),
+        _ => data_member(class, attr.as_str(vm), vm),
     }
 }
 
@@ -467,7 +551,7 @@ pub(crate) fn set_attr<'h>(
         }
     }
     if let Some(class) = descriptor_class(object, vm)
-        && let Some(member) = data_member(class, name.as_str(vm), vm)
+        && let Some(member) = data_member_attr(class, name, vm)
     {
         defer_drop!(member, vm);
         let value = value.clone_with_heap(vm.heap);

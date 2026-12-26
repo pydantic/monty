@@ -262,6 +262,9 @@ exclude = [
     "crates/monty/test_cases/refcount__generic_alias.py",
     "crates/monty/test_cases/typing__union.py",
     "crates/monty/test_cases/refcount__typing_union.py",
+    # deliberately rebinds class methods to values of other types to test
+    # method lookup invalidation
+    "crates/monty/test_cases/class__method_rebinding.py",
     "scripts/startup_performance.py",
     # two starred targets in one assignment is the SyntaxError under test
     "crates/monty/test_cases/unpack__err_multiple_starred.py",
