@@ -195,7 +195,11 @@ impl<'h> HeapReadMut<'h, ByteArray> {
 
         // Collect before writing replacement bytes, handling self-assignment and iterator errors.
         let replacement = collect_bytes(value, vm)?;
+        self.replace_slice(slice, replacement, vm)
+    }
 
+    /// Writes collected bytes over the slice; an empty replacement deletes the selected bytes.
+    fn replace_slice(&self, slice: &Slice, replacement: Vec<u8>, vm: &mut VM<'h>) -> RunResult<()> {
         let len = self.get(vm.heap).bytes.len();
         let (start, stop, step) = slice.indices(len)?;
         let count = slice_len(start, stop, step);
@@ -337,6 +341,27 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
         };
 
         *slot = byte;
+        Ok(())
+    }
+
+    /// Deletes one byte by index, or every byte selected by a slice.
+    fn py_delitem(&self, key: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        defer_drop!(key, vm);
+
+        if let Some(slice) = key.get_as::<Slice>(vm.heap).cloned() {
+            return self.replace_slice(&slice, Vec::new(), vm);
+        }
+
+        // `__index__` may mutate this buffer; read its length afterward.
+        let index = key.as_index(vm, Type::ByteArray)?;
+        let (index, len) = self.normalize_index(index, vm);
+        if index < 0 || index >= len {
+            return Err(ExcType::index_error_bytearray_out_of_range());
+        }
+        self.get(vm.heap).check_no_exports()?;
+        self.get_mut(vm.heap)
+            .bytes
+            .remove(usize::try_from(index).expect("checked buffer index"));
         Ok(())
     }
 
