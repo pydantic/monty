@@ -18,10 +18,6 @@ use monty_pool::{
 use monty_types::{IMPORT_CALL, ImportArgs, ModuleFile, ModuleRead, MontyObject, PrintStream, ResourceLimits};
 use tempfile::TempDir;
 
-/// Cases excluded from type checking after ty hung on names rebound through
-/// `functools.partial` of themselves in a loop. They still train execution.
-const TYPE_CHECK_HANGS: &[&str] = &["functools__partial.py", "refcount__partial_recursion_cleanup.py"];
-
 /// Kills a worker whose turn hangs. An instrumented worker only writes its
 /// profile at exit, so a kill discards everything it gathered: this exists to
 /// fail the build loudly, not to skip cases silently.
@@ -55,7 +51,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .and_then(|name| name.to_str())
             .unwrap_or("main.py")
             .to_owned();
-        let skip_type_check = TYPE_CHECK_HANGS.contains(&script_name.as_str());
         let mut session = pool
             .checkout(&ReplConfig {
                 script_name: script_name.clone(),
@@ -66,7 +61,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .await?;
         let mut on_print = on_print_sync(|_, _| {});
 
-        match run_code(&mut session, &code, vec![], skip_type_check, &mut on_print).await {
+        match run_code(&mut session, &code, vec![], false, &mut on_print).await {
             Ok(()) => {
                 completed += 1;
                 session.finish().await?;
