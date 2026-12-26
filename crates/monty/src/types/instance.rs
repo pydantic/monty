@@ -114,7 +114,7 @@ impl<'h> HeapObjectRead<'h, Instance> {
             if matches!(member, Value::None) {
                 Err(ExcType::type_error_not_iterable(&self.py_type_name(vm)))
             } else {
-                call_member_bound(member, self.id(), ArgValues::Empty, vm)
+                descriptor::call_member(member, self.id(), ArgValues::Empty, vm)
             }
         } else if class_defines(class_id, "__getitem__", vm) {
             let iterator = SequenceIterator::new(self.id());
@@ -130,7 +130,7 @@ impl<'h> HeapObjectRead<'h, Instance> {
         let class_id = self.get(vm.heap).class();
         if let Some(member) = class_member(class_id, "__next__", vm) {
             defer_drop!(member, vm);
-            call_member_bound(member, self.id(), ArgValues::Empty, vm)
+            descriptor::call_member(member, self.id(), ArgValues::Empty, vm)
         } else {
             Err(ExcType::type_error_not_iterator(&self.py_type_name(vm)))
         }
@@ -372,7 +372,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         let class_id = self.get(vm.heap).class();
         if let Some(member) = class_member(class_id, "__call__", vm) {
             defer_drop!(member, vm);
-            call_member_bound(member, self.id(), args, vm)
+            descriptor::call_member(member, self.id(), args, vm)
         } else {
             args.drop_with(vm);
             Err(ExcType::type_error_not_callable_object(&self.py_type_name(vm)))
@@ -562,7 +562,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         // (`CallResult::FramePushed`), so — unlike `__repr__`/`__str__` — it
         // can suspend on external/OS calls; the frame's return value becomes
         // the `as` target via the normal `ReturnValue` push.
-        call_member_bound(enter, self.id(), ArgValues::Empty, vm)
+        descriptor::call_member(enter, self.id(), ArgValues::Empty, vm)
     }
 
     fn py_exit(&mut self, vm: &mut VM<'h>, exc: Option<HeapId>) -> RunResult<CallResult> {
@@ -598,7 +598,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
             args: vec![typ, val, Value::None],
             kwargs: KwargsValues::Empty,
         };
-        call_member_bound(exit, self.id(), args, vm)
+        descriptor::call_member(exit, self.id(), args, vm)
     }
 }
 
@@ -804,7 +804,7 @@ fn instance_call_str_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'
 /// Calls a zero- or one-argument dunder using class-only lookup and descriptor binding.
 /// Returns `Ok(None)` if absent, consuming `arg` on every path.
 /// Runs synchronously via `evaluate_function`: external/OS calls cannot suspend,
-/// unlike `__call__` and `__enter__` via [`call_member_bound`].
+/// unlike `__call__` and `__enter__` via [`descriptor::call_member`].
 pub(crate) fn instance_call_dunder_sync(
     self_id: HeapId,
     dunder: &'static str,
@@ -912,7 +912,7 @@ pub(crate) fn instance_call_copy_hook(
 /// Invokes an already-looked-up dunder member, whose reference it takes.
 fn call_dunder_member(self_id: HeapId, func: Value, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     defer_drop!(func, vm);
-    call_member_bound(func, self_id, args, vm)?.require_synchronous(vm)
+    descriptor::call_member(func, self_id, args, vm)?.require_synchronous(vm)
 }
 
 /// Whether `self_id` is an instance whose class has an `__iter__` member —
@@ -1056,7 +1056,7 @@ fn call_comparison_dunder(
         vm.heap.tracker().check_time()?;
         vm.evaluate_call(|vm| {
             let args = ArgValues::One(other.clone_with_heap(vm.heap));
-            call_member_bound(member, self_id, args, vm)
+            descriptor::call_member(member, self_id, args, vm)
         })
         .map(Some)
     } else {
@@ -1110,42 +1110,10 @@ pub(crate) fn class_name<'i>(class_id: HeapId, heap: &Heap, interns: &'i Interns
     }
 }
 
-/// Binds a class member before invoking an ordinary or implicit special method.
-pub(crate) fn call_member_bound(
-    member: &Value,
-    self_id: HeapId,
-    args: ArgValues,
-    vm: &mut VM<'_>,
-) -> RunResult<CallResult> {
-    if matches!(vm.heap.get(self_id), HeapData::Instance(_)) && descriptor::has_get(member, vm) {
-        descriptor::call_member(member, self_id, args, vm)
-    } else if is_method_value(member, vm) {
-        vm.heap.inc_ref(self_id);
-        vm.call_function(member, args.prepend(Value::Ref(self_id)))
-    } else {
-        vm.call_function(member, args)
-    }
-}
-
-/// Calls a member looked up on `class_id` with implicit method/descriptor binding for `self_id`.
-pub(crate) fn call_class_member(
-    class_id: HeapId,
-    self_id: HeapId,
-    attr: &str,
-    member: &Value,
-    args: ArgValues,
-    vm: &mut VM<'_>,
-) -> RunResult<CallResult> {
-    match implicit_receiver(attr, self_id, class_id) {
-        Some(receiver) => call_member_bound(member, receiver, args, vm),
-        None => vm.call_function(member, args),
-    }
-}
-
 /// What a function found on an instance's class binds to: the instance, except
 /// for the implicit staticmethod `__new__` (nothing) and the implicit
 /// classmethod `__init_subclass__` (the class).
-pub(crate) fn implicit_receiver(attr: &str, self_id: HeapId, class_id: HeapId) -> Option<HeapId> {
+pub(super) fn implicit_receiver(attr: &str, self_id: HeapId, class_id: HeapId) -> Option<HeapId> {
     match attr {
         "__new__" => None,
         "__init_subclass__" => Some(class_id),
