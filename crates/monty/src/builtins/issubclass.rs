@@ -6,7 +6,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::{HeapData, HeapRead, HeapReadOutput},
-    types::{Tuple, TypeRef},
+    types::{NamedTuple, Tuple, TypeRef},
     value::Value,
 };
 
@@ -40,7 +40,11 @@ pub(crate) fn issubclass_check(cls: &Value, classinfo: &Value, vm: &mut VM<'_>) 
             // A tuple can hold itself many times over, so walking nested
             // tuples is exponential in their depth: bound it by time.
             vm.heap.tracker().check_time()?;
-            issubclass_check_tuple(cls, &tuple, vm)
+            issubclass_check_tuple(cls, &tuple, Tuple::as_slice, vm)
+        }
+        Value::Ref(id) if let HeapReadOutput::NamedTuple(tuple) = vm.heap.read(*id) => {
+            vm.heap.tracker().check_time()?;
+            issubclass_check_tuple(cls, &tuple, NamedTuple::items, vm)
         }
         Value::Ref(id) if let HeapData::Union(union) = vm.heap.get(*id) => {
             let args = union.args(vm.heap);
@@ -48,7 +52,7 @@ pub(crate) fn issubclass_check(cls: &Value, classinfo: &Value, vm: &mut VM<'_>) 
             let Some(members) = args.read_as::<Tuple>(vm.heap) else {
                 unreachable!("Union::args is always a tuple")
             };
-            issubclass_check_tuple(cls, &members, vm)
+            issubclass_check_tuple(cls, &members, Tuple::as_slice, vm)
         }
         _ => {
             let Some(class) = TypeRef::from_value(cls, vm.heap) else {
@@ -65,15 +69,20 @@ pub(crate) fn issubclass_check(cls: &Value, classinfo: &Value, vm: &mut VM<'_>) 
     }
 }
 
-/// Walks a tuple of classinfo entries, nested tuples included.
-fn issubclass_check_tuple<'h>(cls: &Value, tuple: &HeapRead<'h, Tuple>, vm: &mut VM<'h>) -> RunResult<bool> {
-    let len = tuple.get(vm.heap).as_slice().len();
+/// Walks a plain or named tuple of classinfo entries, which `items` reads, nested tuples included.
+fn issubclass_check_tuple<'h, T>(
+    cls: &Value,
+    tuple: &HeapRead<'h, T>,
+    items: fn(&T) -> &[Value],
+    vm: &mut VM<'h>,
+) -> RunResult<bool> {
+    let len = items(tuple.get(vm.heap)).len();
     let mut guard = vm.recursion_guard()?;
     let vm = &mut *guard;
     for i in 0..len {
         // Each entry may walk the whole MRO, so a long flat tuple needs polling too.
         vm.heap.tracker().check_time_every(i)?;
-        let item = tuple.get(vm.heap).as_slice()[i].clone_with_heap(vm.heap);
+        let item = items(tuple.get(vm.heap))[i].clone_with_heap(vm.heap);
         defer_drop!(item, vm);
         if issubclass_check(cls, item, vm)? {
             return Ok(true);
