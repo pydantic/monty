@@ -317,3 +317,90 @@ assert trap.called
 # KeyError str with non-string and bytes
 assert str(KeyError(123)) == '123'
 assert str(KeyError(b'abc')) == "b'abc'"
+
+# Static allocators validate the defining class, including when saved or inherited.
+for new in (ValueError.__new__, ValueError().__new__, KeyError.__new__):
+    try:
+        new(TypeError)
+    except TypeError:
+        pass
+    else:
+        assert False, 'unrelated exception accepted'
+assert type(KeyError.__new__(IndexError)) is IndexError
+
+# Explicit base calls only replace args. Bound calls select the concrete initializer.
+stop = StopIteration(1)
+init = stop.__init__
+BaseException.__init__(stop, 2)
+assert stop.args == (2,) and stop.value == 1
+init(3)
+assert stop.args == (3,) and stop.value == 3
+
+err = AttributeError('old', name='n', obj=42)
+BaseException.__init__(err, 'new')
+assert err.args == ('new',) and err.name == 'n' and err.obj == 42
+try:
+    BaseException.__init__(err, name='other')
+except TypeError:
+    pass
+else:
+    assert False, 'base initializer accepted subclass keywords'
+
+# A method stored on the instance shadows the native descriptor.
+stop.__init__ = lambda value: value + 1
+assert stop.__init__(4) == 5
+assert stop.value == 3
+
+# These classes inherit __new__ but initialize their own fields.
+for cls, owner, field in (
+    (StopIteration, Exception, 'value'),
+    (SystemExit, BaseException, 'code'),
+    (AttributeError, Exception, 'name'),
+    (NameError, Exception, 'name'),
+    (ImportError, Exception, 'name'),
+):
+    assert cls.__new__ is owner.__new__
+    assert cls.__init__ is not BaseException.__init__
+    instance = cls.__new__(cls, 'original')
+    assert instance.args == ('original',)
+    assert getattr(instance, field) is None
+    if field == 'name':
+        cls.__init__(instance, 'updated', name='missing')
+        assert instance.name == 'missing'
+    else:
+        cls.__init__(instance, 'updated')
+        assert getattr(instance, field) == 'updated'
+    assert instance.args == ('updated',)
+
+# BufferError owns its descriptor but shares the ordinary exception allocator.
+assert BufferError.__new__ is not Exception.__new__
+assert Exception.__new__(BufferError, 'x').args == ('x',)
+assert BufferError.__new__(BufferError, 'x').args == ('x',)
+try:
+    BufferError.__new__(TypeError)
+except TypeError as exc:
+    assert str(exc) == 'BufferError.__new__(TypeError): TypeError is not a subtype of BufferError'
+else:
+    assert False, 'BufferError allocator accepted an unrelated exception'
+
+# An ancestor cannot bypass a specialized allocator, even through a second base.
+from io import UnsupportedOperation
+
+for owner, target in (
+    (BaseException, MemoryError),
+    (Exception, OSError),
+    (BaseException, FileNotFoundError),
+    (ValueError, UnsupportedOperation),
+):
+    new = owner.__new__
+    try:
+        new(target, [], extra={})
+    except TypeError as exc:
+        assert str(exc) == f'{owner.__name__}.__new__({target.__name__}) is not safe, use {target.__name__}.__new__()'
+    else:
+        assert False, 'bypassed a specialized allocator'
+
+assert type(OSError.__new__(FileNotFoundError)) is FileNotFoundError
+assert type(OSError.__new__(UnsupportedOperation)) is UnsupportedOperation
+assert MemoryError.__new__(MemoryError, 'ignored').args == ()
+assert MemoryError('message').args == ('message',)

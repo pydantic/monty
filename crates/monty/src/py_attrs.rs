@@ -315,6 +315,9 @@ pub(crate) fn call_unbound<'h>(
         Ok(parts) => parts,
         Err(args) => {
             args.drop_with(vm);
+            if attr.as_str(vm) == "__init__" {
+                return Err(ExcType::type_error_descriptor_needs_arg("__init__", owner.name()));
+            }
             return Err(ExcType::type_error(format!(
                 "unbound method {}.{}() needs an argument",
                 owner.dunder_name(),
@@ -347,6 +350,13 @@ pub(crate) fn check_receiver<'h>(
     vm: &VM<'h>,
 ) -> RunResult<()> {
     if !receiver_type.is_subclass_of(owner.into(), vm.heap) {
+        if attr.as_str(vm) == "__init__" {
+            return Err(ExcType::type_error_descriptor_requires(
+                "__init__",
+                owner.name(),
+                &receiver.py_type_name(vm),
+            ));
+        }
         if BuiltinDescriptor::is_wrapper_type(owner) {
             return Err(ExcType::type_error("invalid descriptor receiver"));
         }
