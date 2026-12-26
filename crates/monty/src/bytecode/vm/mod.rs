@@ -1405,6 +1405,21 @@ impl<'h> VM<'h> {
                     let slot = self.current_frame.fetch_u16();
                     try_catch!(self, self.load_local(slot));
                 }
+                Opcode::LoadLocalAttr => {
+                    let [slot, op, lo, hi] = self.current_frame.fetch_array();
+                    debug_assert_eq!(op, Opcode::LoadAttr as u8);
+                    let attr_ip = self.current_frame.ip - 3;
+                    let index = self.current_frame.stack_base() + usize::from(slot);
+                    let name = StringId::from_index(u16::from_le_bytes([lo, hi]));
+                    if let Some(value) = self.instance_field(&self.stack[index], name) {
+                        self.push(value.clone_with_heap(self.heap));
+                    } else {
+                        // Dispatch the original LoadAttr for descriptors, errors and suspension.
+                        self.current_frame.ip = attr_ip;
+                        try_catch!(self, self.load_local(u16::from(slot)));
+                    }
+                }
+                Opcode::LoadLocalAttrChain => try_catch!(self, self.load_local_attr_chain()),
                 Opcode::StoreLocal => {
                     let slot = u16::from(self.current_frame.fetch_u8());
                     self.store_local(slot);
@@ -1669,7 +1684,9 @@ impl<'h> VM<'h> {
                 Opcode::LoadAttr => {
                     let name_idx = self.current_frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
-                    handle_call_result!(self, self.load_attr(name_id));
+                    if !self.try_load_instance_attr(name_id) {
+                        handle_call_result!(self, self.load_attr(name_id));
+                    }
                 }
                 Opcode::LoadSubmodule => {
                     let (name_idx, path_idx) = self.current_frame.fetch_u16_u16();
