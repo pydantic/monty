@@ -22,9 +22,6 @@ Accessing these names raises `AttributeError`.
     Results can differ from CPython for code points whose data changed between those versions.
 - `lookup` resolves character names and some aliases, but named sequences that
     CPython accepts (e.g. `"KEYCAP NUMBER SIGN"`) raise `KeyError`.
-- `lookup` requires a `str` argument; CPython also accepts `bytes`. A non-`str`
-    argument raises `TypeError: "expected string, not <type>"` rather than
-    CPython's bytes-oriented message.
 - All implemented functions are positional-only, but keyword-argument error
     wording does not match CPython. CPython raises
     `unicodedata.<fn>() takes no keyword arguments`; Monty reports the generated
