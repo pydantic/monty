@@ -60,7 +60,74 @@ impl VM<'_> {
 
     /// Binary division.
     pub(super) fn binary_div(&mut self) -> Result<(), RunError> {
-        if self.binary_numeric_division(
+        if self.numeric_div() {
+            return Ok(());
+        }
+
+        self.binary_op(|lhs, rhs, vm| lhs.py_truediv(rhs, vm))
+    }
+
+    /// `/=` — an in-place mutation where the left operand has one, or binary `/`.
+    pub(super) fn inplace_div(&mut self) -> Result<(), RunError> {
+        if self.numeric_div() {
+            return Ok(());
+        }
+
+        self.inplace_op(PyTrait::py_itruediv_impl, |lhs, rhs, vm| lhs.py_truediv(rhs, vm))
+    }
+
+    /// Binary floor division.
+    pub(super) fn binary_floordiv(&mut self) -> Result<(), RunError> {
+        if self.numeric_floordiv() {
+            return Ok(());
+        }
+
+        self.binary_op(|lhs, rhs, vm| lhs.py_floordiv(rhs, vm))
+    }
+
+    /// `//=` — an in-place mutation where the left operand has one, or binary `//`.
+    pub(super) fn inplace_floordiv(&mut self) -> Result<(), RunError> {
+        if self.numeric_floordiv() {
+            return Ok(());
+        }
+
+        self.inplace_op(PyTrait::py_ifloordiv_impl, |lhs, rhs, vm| lhs.py_floordiv(rhs, vm))
+    }
+
+    /// Binary modulo.
+    pub(super) fn binary_mod(&mut self) -> Result<(), RunError> {
+        if self.numeric_mod() {
+            return Ok(());
+        }
+
+        self.binary_op(|lhs, rhs, vm| lhs.py_mod(rhs, vm))
+    }
+
+    /// `%=` — an in-place mutation where the left operand has one, or binary `%`.
+    pub(super) fn inplace_mod(&mut self) -> Result<(), RunError> {
+        if self.numeric_mod() {
+            return Ok(());
+        }
+
+        self.inplace_op(PyTrait::py_imod_impl, |lhs, rhs, vm| lhs.py_mod(rhs, vm))
+    }
+
+    /// Binary power.
+    #[inline(never)]
+    pub(super) fn binary_pow(&mut self) -> Result<(), RunError> {
+        self.binary_op(|lhs, rhs, vm| lhs.py_pow(rhs, None, vm))
+    }
+
+    /// `**=` — an in-place mutation where the left operand has one, or binary `**`.
+    #[inline(never)]
+    pub(super) fn inplace_pow(&mut self) -> Result<(), RunError> {
+        self.inplace_op(PyTrait::py_ipow_impl, |lhs, rhs, vm| lhs.py_pow(rhs, None, vm))
+    }
+
+    /// True division of two immediate numbers; false leaves the stack for the general path.
+    #[inline]
+    fn numeric_div(&mut self) -> bool {
+        self.binary_numeric_division(
             |lhs, rhs| {
                 // Larger integers need exact division before rounding to a float.
                 let limit = 1 << f64::MANTISSA_DIGITS;
@@ -71,42 +138,26 @@ impl VM<'_> {
                 }
             },
             |lhs, rhs| lhs / rhs,
-        ) {
-            return Ok(());
-        }
-
-        self.binary_op(|lhs, rhs, vm| lhs.py_truediv(rhs, vm))
+        )
     }
 
-    /// Binary floor division.
-    pub(super) fn binary_floordiv(&mut self) -> Result<(), RunError> {
-        if self.binary_numeric_division(
+    /// Floor division of two immediate numbers; false leaves the stack for the general path.
+    #[inline]
+    fn numeric_floordiv(&mut self) -> bool {
+        self.binary_numeric_division(
             |lhs, rhs| floor_divmod(lhs, rhs).map(|(quotient, _)| Value::Int(quotient)),
             |lhs, rhs| py_float_divmod(lhs, rhs).0,
-        ) {
-            return Ok(());
-        }
-
-        self.binary_op(|lhs, rhs, vm| lhs.py_floordiv(rhs, vm))
+        )
     }
 
-    /// Binary modulo.
-    pub(super) fn binary_mod(&mut self) -> Result<(), RunError> {
-        if self.binary_numeric_division(
+    /// Modulo of two immediate numbers; false leaves the stack for the general path.
+    #[inline]
+    fn numeric_mod(&mut self) -> bool {
+        self.binary_numeric_division(
             // MIN % -1 is zero even though the quotient overflows i64.
             |lhs, rhs| Some(Value::Int(floor_divmod(lhs, rhs).map_or(0, |(_, remainder)| remainder))),
             py_float_mod,
-        ) {
-            return Ok(());
-        }
-
-        self.binary_op(|lhs, rhs, vm| lhs.py_mod(rhs, vm))
-    }
-
-    /// Binary power.
-    #[inline(never)]
-    pub(super) fn binary_pow(&mut self) -> Result<(), RunError> {
-        self.binary_op(|lhs, rhs, vm| lhs.py_pow(rhs, None, vm))
+        )
     }
 
     /// Binary `&`.

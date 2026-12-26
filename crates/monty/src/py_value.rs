@@ -186,6 +186,8 @@ macro_rules! forward_py_value {
             Self::Partial($value) => $body,
             Self::Random($value) => $body,
             Self::HashObject($value) => $body,
+            Self::NdArray($value) => $body,
+            Self::NdDType($value) => $body,
             Self::GenericAlias($value) => $body,
             Self::Union($value) => $body,
             Self::ForwardRef($value) => $body,
@@ -521,6 +523,22 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
 
     fn py_ior_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
         forward_py_value!(self, |value| value.py_ior_impl(other, vm), else Ok(false))
+    }
+
+    fn py_itruediv_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
+        forward_py_value!(self, |value| value.py_itruediv_impl(other, vm), else Ok(false))
+    }
+
+    fn py_ifloordiv_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
+        forward_py_value!(self, |value| value.py_ifloordiv_impl(other, vm), else Ok(false))
+    }
+
+    fn py_imod_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
+        forward_py_value!(self, |value| value.py_imod_impl(other, vm), else Ok(false))
+    }
+
+    fn py_ipow_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
+        forward_py_value!(self, |value| value.py_ipow_impl(other, vm), else Ok(false))
     }
 
     fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {

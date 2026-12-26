@@ -34,6 +34,8 @@ use crate::{
         bytes::PyBytes,
         instance::{class_defines, instance_getattr, instance_str, subclass_overrides},
         long_int::{PyInt, bigint_divmod_tuple, bigint_eq_f64, bigint_eq_i64, i64_cmp_f64},
+        ndarray::NdArray,
+        random::RandomKind,
         str::{InlineStr, PyStr},
     },
 };
@@ -430,7 +432,7 @@ impl<'h> PyTrait<'h> for Value {
             Some(Type::List | Type::Deque | Type::ByteArray)
         );
         if sequence
-            && other.is_instance(vm.heap)
+            && (other.is_instance(vm.heap) || other.get_as::<NdArray>(vm.heap).is_some())
             && let Some(result) = other.py_radd_impl(self, vm)?
         {
             let old = mem::replace(self, result);
@@ -457,7 +459,7 @@ impl<'h> PyTrait<'h> for Value {
             Some(Type::List | Type::Deque | Type::ByteArray)
         );
         if sequence
-            && other.is_instance(vm.heap)
+            && (other.is_instance(vm.heap) || other.get_as::<NdArray>(vm.heap).is_some())
             && let Some(result) = other.py_rmul_impl(self, vm)?
         {
             let old = mem::replace(self, result);
@@ -504,6 +506,38 @@ impl<'h> PyTrait<'h> for Value {
     fn py_ior_impl(&mut self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
         if let Self::Ref(id) = self {
             PyValue::from_heap(*id, vm.heap).py_ior_impl(other, vm)
+        } else {
+            Ok(false)
+        }
+    }
+
+    fn py_itruediv_impl(&mut self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
+        if let Self::Ref(id) = self {
+            PyValue::from_heap(*id, vm.heap).py_itruediv_impl(other, vm)
+        } else {
+            Ok(false)
+        }
+    }
+
+    fn py_ifloordiv_impl(&mut self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
+        if let Self::Ref(id) = self {
+            PyValue::from_heap(*id, vm.heap).py_ifloordiv_impl(other, vm)
+        } else {
+            Ok(false)
+        }
+    }
+
+    fn py_imod_impl(&mut self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
+        if let Self::Ref(id) = self {
+            PyValue::from_heap(*id, vm.heap).py_imod_impl(other, vm)
+        } else {
+            Ok(false)
+        }
+    }
+
+    fn py_ipow_impl(&mut self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
+        if let Self::Ref(id) = self {
+            PyValue::from_heap(*id, vm.heap).py_ipow_impl(other, vm)
         } else {
             Ok(false)
         }
@@ -904,7 +938,7 @@ impl Value {
             HeapData::NamedTuple(nt) => nt.name_either(),
             // A Python class in CPython, so messages carry the bare name and
             // only `repr(type(x))` the module-qualified one.
-            HeapData::Random(_) => return Some(Cow::Borrowed("Random")),
+            HeapData::Random(random) if random.kind() == RandomKind::Python => return Some(Cow::Borrowed("Random")),
             _ => return None,
         };
         Some(name.to_cow(heap, interns))

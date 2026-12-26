@@ -29,7 +29,7 @@ use crate::{
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
     exception_private::{ExcType, RunResult, exc_new},
-    modules::{asyncio, collections, csv, hashlib, itertools, pydantic},
+    modules::{asyncio, collections, csv, hashlib, itertools, numpy_random, pydantic},
     py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
         ByteArray, Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone,
@@ -486,6 +486,13 @@ impl Type {
             Self::ByteArray => 182,
             Self::ByteArrayIterator => 183,
             Self::BufferError => 184,
+            Self::NdArray => 185,
+            Self::NdDType => 186,
+            Self::NpFloat64 => 187,
+            Self::NpInt64 => 188,
+            Self::NpBool => 189,
+            Self::NpRandomState => 190,
+            Self::NpGenerator => 191,
         }
     }
 
@@ -1412,6 +1419,28 @@ native_types! {
         .sync_iterable()
         .attrs(IteratorMethods::TABLE),
     BufferError("BufferError", Exception).builtin().exc(ExcType::BufferError),
+    /// `numpy.ndarray`: built by the `numpy` functions, not by calling the type.
+    NdArray("numpy.ndarray")
+        .attrs(<super::ndarray::PyNdArrayImpl as PyAttrs<'static>>::TABLE),
+    /// `numpy.dtype`, as `a.dtype` returns.
+    NdDType("numpy.dtype")
+        .ctor(Constructor::Value(super::ndarray::NdDType::init)),
+    /// `numpy.float64`: a dtype name and a conversion to a Python `float`.
+    NpFloat64("numpy.float64", Float)
+        .ctor(Constructor::Typed(super::ndarray::scalar_type_init)),
+    /// `numpy.int64`: a dtype name and a conversion to a Python `int`.
+    NpInt64("numpy.int64")
+        .ctor(Constructor::Typed(super::ndarray::scalar_type_init)),
+    /// `numpy.bool`: a dtype name and a conversion to a Python `bool`.
+    NpBool("numpy.bool")
+        .ctor(Constructor::Typed(super::ndarray::scalar_type_init)),
+    /// `numpy.random.RandomState`: a generator with the legacy functions as methods.
+    NpRandomState("numpy.random.RandomState")
+        .attrs(<numpy_random::PyNpRandomStateImpl as PyAttrs<'static>>::TABLE)
+        .ctor(Constructor::Value(numpy_random::random_state_init)),
+    /// `numpy.random.Generator`, as `numpy.random.default_rng()` returns.
+    NpGenerator("numpy.random.Generator")
+        .attrs(<numpy_random::PyNpGeneratorImpl as PyAttrs<'static>>::TABLE),
 }
 
 #[cfg(test)]

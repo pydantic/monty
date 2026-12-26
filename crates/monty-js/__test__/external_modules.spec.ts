@@ -361,6 +361,7 @@ test('an invalid module name is refused when a call reaches it', async () => {
     ['1tools', 'TypeError: externalModules.1tools is not a valid module name'],
     ['json', 'TypeError: externalModules.json is provided by the sandbox and cannot be replaced'],
     ['pydantic', 'TypeError: externalModules.pydantic is provided by the sandbox and cannot be replaced'],
+    ['numpy', 'TypeError: externalModules.numpy is provided by the sandbox and cannot be replaced'],
     ['_io', 'TypeError: externalModules._io is provided by the sandbox and cannot be replaced'],
     ['_stat', 'TypeError: externalModules._stat is provided by the sandbox and cannot be replaced'],
     ['errno', 'TypeError: externalModules.errno is provided by the sandbox and cannot be replaced'],

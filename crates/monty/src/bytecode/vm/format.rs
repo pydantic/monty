@@ -18,6 +18,7 @@ use crate::{
         date::format_date_strftime,
         datetime::format_datetime_strftime,
         decimal,
+        ndarray::{format_operand, scalar_value},
         time::{attached_timezone, format_time_strftime},
     },
     value::Value,
@@ -117,7 +118,11 @@ impl VM<'_> {
         } else {
             self.reject_stringifier(value)?;
             if let Some(format_spec) = format_spec {
-                if let Some(formatted) = self.try_format_temporal(value, format_spec)? {
+                if !format_spec.is_empty()
+                    && let Some(element) = format_operand(value, self)?
+                {
+                    self.format_runtime_value(&scalar_value(element), 0, Some(format_spec))
+                } else if let Some(formatted) = self.try_format_temporal(value, format_spec)? {
                     Ok(formatted)
                 } else if let Some(formatted) = self.try_format_decimal(value, format_spec)? {
                     Ok(formatted)
@@ -147,6 +152,9 @@ impl VM<'_> {
     ) -> Result<String, RunError> {
         if conversion == 0 {
             self.reject_stringifier(value)?;
+            if let Some(element) = format_operand(value, self)? {
+                return format_with_spec(&scalar_value(element), spec, self);
+            }
             // Only a `Decimal` needs the spec back as text; checking first keeps the
             // render off every other value's path.
             if value.get_as::<decimal::Decimal>(self.heap).is_some()

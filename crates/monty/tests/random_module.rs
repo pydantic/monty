@@ -486,3 +486,77 @@ fn a_session_seed_applies_across_repl_feeds_and_dumps() {
         );
     }
 }
+
+// ============================================================================
+// `numpy.random`: the same policies, on its own generators
+// ============================================================================
+
+#[test]
+fn numpy_call_host_dump_taken_while_waiting_for_entropy_resumes_the_stashed_draw() {
+    let code = "import numpy as np\nnp.random.rand(2).tolist() + [np.random.randint(10)]";
+    let progress = start_call_host(code);
+    let bytes = dump("test.py", None, &[], SessionRef::Running(&progress)).unwrap();
+    let Session::Running(loaded) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected a running session");
+    };
+
+    let from_original = expect_entropy_call(progress)
+        .resume(pattern(), PrintWriter::Stdout)
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    let from_loaded = expect_entropy_call(*loaded)
+        .resume(pattern(), PrintWriter::Stdout)
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    assert_eq!(from_original, from_loaded);
+    // the first two draws are the module generator's: the bytes seed both alike
+    assert_snapshot!(from_original, @"[0.2469864874493971, 0.7984258949709289, 7]");
+}
+
+#[test]
+fn numpy_call_host_seeds_instances_and_an_explicit_seed_with_no_argument() {
+    for code in [
+        "import numpy as np\nnp.random.default_rng().random()",
+        "import numpy as np\nnp.random.RandomState().rand()",
+        "import numpy as np\nnp.random.seed(1)\nnp.random.seed()\nnp.random.rand()",
+    ] {
+        let result = expect_entropy_call(start_call_host(code))
+            .resume(pattern(), PrintWriter::Stdout)
+            .unwrap()
+            .into_complete()
+            .unwrap();
+        assert_eq!(result, MontyObject::float(PATTERN_FIRST_RANDOM), "{code}");
+    }
+}
+
+#[test]
+fn numpy_generators_take_distinct_reproducible_states_from_a_session_seed() {
+    let code = "import random\nimport numpy as np\n[random.random(), np.random.rand(), np.random.default_rng().random(), np.random.RandomState().rand()]";
+    let first = run_seeded(code, RandomSeed::Int(42.into()));
+    assert_eq!(first, run_seeded(code, RandomSeed::Int(42.into())));
+    assert_ne!(first, run_seeded(code, RandomSeed::Int(43.into())));
+    assert_snapshot!(first, @"[0.6394267984578837, 0.18522256034041717, 0.6574855670812212, 0.3335697435746693]");
+}
+
+#[test]
+fn numpy_generators_persist_across_repl_feeds_and_dumps() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    let setup = "import numpy as np\nnp.random.seed(5)\nrs = np.random.RandomState(5)\nspare = rs.randn()\nrng = np.random.default_rng(5)";
+    repl.feed_run(setup, vec![], PrintWriter::Stdout).unwrap();
+    // NumPy: np.random.seed(5); np.random.rand()
+    assert_eq!(
+        repl.feed_run("np.random.rand()", vec![], PrintWriter::Stdout).unwrap(),
+        MontyObject::float(0.221_993_171_089_739_48)
+    );
+    // The generators, and the spare normal deviate `rs` holds, travel through a dump.
+    let bytes = dump("test.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session");
+    };
+    let draws = "[np.random.rand(), rs.randn(), rs.rand(), rng.random(), type(rs).__name__, type(rng).__name__]";
+    let expected = repl.feed_run(draws, vec![], PrintWriter::Stdout).unwrap();
+    let actual = restored.feed_run(draws, vec![], PrintWriter::Stdout).unwrap();
+    assert_eq!(actual, expected);
+}

@@ -20,6 +20,8 @@ dev = [
     "httpx2>=2.12.0",
     # the CPython side of the pydantic test cases and benchmarks
     "pydantic==2.14.4",
+    # the CPython side of the numpy test cases and benchmarks
+    "numpy>=2.3",
 ]
 # the dev relay (`scripts/grpc_relay.py`) and the remote-pool test fakes; `make install-py` installs it.
 # grpcio has no free-threaded wheels, so CI's free-threaded jobs skip it with `UV_NO_GROUP=grpc`
@@ -356,7 +358,7 @@ exclude = [
 
 [tool.codespell]
 # Ref: https://github.com/codespell-project/codespell#using-a-config-file
-ignore-words-list = 'crate,NotIn,notin,assertIn,ser,IST,Nd,afterAll,beforeAll,deques,wit,acount,implementor'
+ignore-words-list = 'crate,NotIn,notin,assertIn,ser,IST,Nd,afterAll,beforeAll,deques,wit,acount,implementor,fro'
 skip = [
     "Cargo.lock",
     "crates/monty-js/package-lock.json",
