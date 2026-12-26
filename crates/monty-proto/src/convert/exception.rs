@@ -17,7 +17,13 @@ impl From<&MontyException> for pb::RaisedException {
             exc_type: exc.exc_type().to_string(),
             message: exc.message().map(ToOwned::to_owned),
             traceback: exc.traceback().iter().map(pb::StackFrame::from).collect(),
-            data: pb_exc_data(exc.data()),
+            data: if exc.is_key_error_string() {
+                Some(pb::ExcData {
+                    kind: Some(pb::exc_data::Kind::KeyErrorString(pb::Unit {})),
+                })
+            } else {
+                pb_exc_data(exc.data())
+            },
         }
     }
 }
@@ -36,16 +42,26 @@ impl TryFrom<pb::RaisedException> for MontyException {
         // dropped rather than trusted when malformed (see `sanitize_unicode_data`);
         // the worst a bogus-but-well-formed payload can do is put odd
         // attribute values on the receiver's exception.
-        let data = match err.data.and_then(|data| data.kind) {
-            Some(pb::exc_data::Kind::Unicode(unicode)) => {
-                sanitize_unicode_data(unicode).map_or(ExcData::None, ExcData::Unicode)
-            }
-            Some(pb::exc_data::Kind::Json(json)) => {
-                sanitize_json_data(json, message.as_deref()).map_or(ExcData::None, ExcData::Json)
-            }
-            None => ExcData::None,
+        let (data, key_error_string) = match err.data.and_then(|data| data.kind) {
+            Some(pb::exc_data::Kind::Unicode(unicode)) => (
+                sanitize_unicode_data(unicode).map_or(ExcData::None, ExcData::Unicode),
+                false,
+            ),
+            Some(pb::exc_data::Kind::Json(json)) => (
+                sanitize_json_data(json, message.as_deref()).map_or(ExcData::None, ExcData::Json),
+                false,
+            ),
+            Some(pb::exc_data::Kind::KeyErrorString(_)) => (ExcData::None, true),
+            None => (ExcData::None, false),
         };
-        Ok(Self::with_traceback(exc_type, message, traceback).with_data(data))
+        let exception = Self::with_traceback(exc_type, message, traceback).with_data(data);
+        Ok(
+            if key_error_string && exc_type == ExcType::KeyError && exception.message().is_some() {
+                exception.with_key_error_string()
+            } else {
+                exception
+            },
+        )
     }
 }
 

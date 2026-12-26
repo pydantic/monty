@@ -11,8 +11,8 @@ use std::borrow::Cow;
 
 use monty_proto::DEFAULT_MAX_DECODE_BYTES;
 use monty_types::{
-    BuiltinsFunctions, FileMode, MontyComplex, MontyDate, MontyDateTime, MontyFileHandle, MontyTime, MontyTimeDelta,
-    MontyTimeZone, MontyType, MontyUuid,
+    BuiltinsFunctions, ExcType, FileMode, MontyComplex, MontyDate, MontyDateTime, MontyFileHandle, MontyTime,
+    MontyTimeDelta, MontyTimeZone, MontyType, MontyUuid,
     unstable::{ClassEq, ClassHash, ClassTypeNode as MontyClassTypeNode, MontyGraph, MontyNode, NodeId},
 };
 
@@ -207,13 +207,18 @@ fn node_from_component(node: ValueNode) -> Result<MontyNode, String> {
             offset_seconds: value.offset_seconds,
             name: value.name,
         }),
-        ValueNode::Exception(value) => MontyNode::Exception {
-            exc_type: value
+        ValueNode::Exception(value) => {
+            let exc_type = value
                 .exc_type
                 .parse()
-                .map_err(|_| format!("unknown exception type {:?}", value.exc_type))?,
-            arg: value.message,
-        },
+                .map_err(|_| format!("unknown exception type {:?}", value.exc_type))?;
+            let key_error_string = value.key_error_string && exc_type == ExcType::KeyError && value.message.is_some();
+            MontyNode::Exception {
+                exc_type,
+                arg: value.message,
+                key_error_string,
+            }
+        }
         ValueNode::TypeName(value) => {
             MontyNode::Type(MontyType::from_type_name(&value).ok_or_else(|| format!("unknown type name {value:?}"))?)
         }
@@ -325,9 +330,14 @@ fn node_into_component(node: MontyNode) -> ValueNode {
             offset_seconds: value.offset_seconds,
             name: value.name,
         }),
-        MontyNode::Exception { exc_type, arg } => ValueNode::Exception(ExceptionValueNode {
+        MontyNode::Exception {
+            exc_type,
+            arg,
+            key_error_string,
+        } => ValueNode::Exception(ExceptionValueNode {
             exc_type: exc_type.to_string(),
             message: arg,
+            key_error_string,
         }),
         MontyNode::Type(value) => ValueNode::TypeName(value.to_string()),
         MontyNode::ClassType(class) => ValueNode::ClassType(ClassTypeNode {
@@ -480,5 +490,45 @@ fn days_in_month(year: i32, month: u8) -> u8 {
         2 => 28,
         4 | 6 | 9 | 11 => 30,
         _ => 31,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode_exception(exc_type: &str, message: Option<&str>, key_error_string: bool) -> MontyNode {
+        let arena = Arena {
+            nodes: vec![ValueNode::Exception(ExceptionValueNode {
+                exc_type: exc_type.to_owned(),
+                message: message.map(ToOwned::to_owned),
+                key_error_string,
+            })],
+        };
+        let graph = from_component(arena, &mut DecodeBudget::default()).unwrap();
+        graph.into_nodes().into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn exception_marker_is_clamped_to_key_error_string_args() {
+        let cases = [
+            ("ValueError", Some("boom"), true, false),
+            ("KeyError", None, true, false),
+            ("KeyError", Some(""), true, true),
+            ("KeyError", Some("boom"), false, false),
+        ];
+        for (exc_type, message, key_error_string, expected) in cases {
+            let MontyNode::Exception {
+                exc_type: node_type,
+                arg,
+                key_error_string: node_key_error_string,
+            } = decode_exception(exc_type, message, key_error_string)
+            else {
+                panic!("{exc_type}: expected an exception node");
+            };
+            assert_eq!(node_type, exc_type.parse::<ExcType>().unwrap(), "{exc_type}");
+            assert_eq!(arg.as_deref(), message, "{exc_type}");
+            assert_eq!(node_key_error_string, expected, "{exc_type}");
+        }
     }
 }

@@ -47,7 +47,11 @@ macro_rules! error_types {
                     $( $name => Ok(Self::$variant {
                         $($field: <$ty as CtxField>::from_context(ctx, stringify!($field), stringify!($variant), vm)?),*
                     }), )+
-                    other => Err(SimpleException::new_msg(ExcType::KeyError, format!("Invalid error type: '{other}'")).into()),
+                    other => Err(
+                        SimpleException::new_msg(ExcType::KeyError, format!("Invalid error type: '{other}'"))
+                            .with_key_error_string()
+                            .into(),
+                    ),
                 }
             }
 

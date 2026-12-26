@@ -219,6 +219,10 @@ message TimeZone {
 message Exception {
   string exc_type = 1;
   optional string arg = 2;
+  // Whether `arg` is a `KeyError`'s single string argument, which Python
+  // renders with repr() quoting. A rendering hint: older peers ignore it and
+  // keep their previous formatting, so it needs no protocol version change.
+  bool key_error_string = 3;
 }
 
 message FileHandle {
@@ -372,6 +376,11 @@ message ExcData {
   oneof kind {
     UnicodeErrorData unicode = 1;
     JsonErrorData json = 2;
+    // A `KeyError` whose message is its single string argument, which Python
+    // renders with repr() quoting. Carries no other payload. A rendering hint:
+    // older peers ignore it and keep their previous formatting, so it needs no
+    // protocol version change.
+    Unit key_error_string = 3;
   }
 }
 

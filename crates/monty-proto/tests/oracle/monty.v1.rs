@@ -271,6 +271,11 @@ pub struct Exception {
     pub exc_type: ::prost::alloc::string::String,
     #[prost(string, optional, tag = "2")]
     pub arg: ::core::option::Option<::prost::alloc::string::String>,
+    /// Whether `arg` is a `KeyError`'s single string argument, which Python
+    /// renders with repr() quoting. A rendering hint: older peers ignore it and
+    /// keep their previous formatting, so it needs no protocol version change.
+    #[prost(bool, tag = "3")]
+    pub key_error_string: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct FileHandle {
@@ -400,7 +405,7 @@ pub struct RaisedException {
 /// payload" (`ExcData::None`).
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ExcData {
-    #[prost(oneof = "exc_data::Kind", tags = "1, 2")]
+    #[prost(oneof = "exc_data::Kind", tags = "1, 2, 3")]
     pub kind: ::core::option::Option<exc_data::Kind>,
 }
 /// Nested message and enum types in `ExcData`.
@@ -411,6 +416,12 @@ pub mod exc_data {
         Unicode(super::UnicodeErrorData),
         #[prost(message, tag = "2")]
         Json(super::JsonErrorData),
+        /// A `KeyError` whose message is its single string argument, which Python
+        /// renders with repr() quoting. Carries no other payload. A rendering hint:
+        /// older peers ignore it and keep their previous formatting, so it needs no
+        /// protocol version change.
+        #[prost(message, tag = "3")]
+        KeyErrorString(super::Unit),
     }
 }
 /// CPython's UnicodeDecodeError/UnicodeEncodeError constructor fields

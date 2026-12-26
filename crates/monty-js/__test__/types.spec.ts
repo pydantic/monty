@@ -511,3 +511,15 @@ test('omitted fold defaults to zero', async () => {
   const time = { __monty_type__: 'Time', hour: 1, minute: 2, second: 0, microsecond: 0 }
   t.is(await run('x.fold', { inputs: { x: time } }), 0)
 })
+
+test('KeyError with an empty string argument round-trips', async () => {
+  const code = "try:\n    {}['']\nexcept KeyError as e:\n    result = e\nresult"
+  const exception = await run(code)
+  t.deepEqual(exception, {
+    __monty_type__: 'Exception',
+    excType: 'KeyError',
+    message: '',
+    keyErrorString: true,
+  })
+  t.is(await run('str(x)', { inputs: { x: exception } }), "''")
+})

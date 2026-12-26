@@ -60,6 +60,7 @@ export interface TimezoneNode {
 export interface ExceptionValueNode {
   excType: string
   message?: string
+  keyErrorString: boolean
 }
 export interface FileHandleNode {
   path: string

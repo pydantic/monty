@@ -326,7 +326,10 @@ fn toml_decode_error_to_py(py: Python<'_>, exc_data: ExcData, msg: String) -> Py
 pub fn exc_py_to_monty(py: Python<'_>, py_err: &PyErr) -> MontyException {
     let exc = py_err.value(py);
     let exc_type = py_err_to_exc_type(exc);
-    let arg = exception_arg(exc);
+    let single_str = single_string_arg(exc);
+    let arg = single_str
+        .clone()
+        .or_else(|| exc.str().ok().map(|s| s.to_string_lossy().into_owned()));
     // Since Python 3.14 `tomllib.TOMLDecodeError` defines the same five
     // attributes as `json.JSONDecodeError`, so both travel as the json payload;
     // older versions have none, and the extraction yields no payload.
@@ -336,27 +339,31 @@ pub fn exc_py_to_monty(py: Python<'_>, py_err: &PyErr) -> MontyException {
         ExcData::None
     };
 
-    MontyException::new(exc_type, arg).with_data(data)
+    let exception = MontyException::with_traceback(exc_type, arg, Vec::new()).with_data(data);
+    if exc_type == ExcType::KeyError && single_str.is_some() {
+        exception.with_key_error_string()
+    } else {
+        exception
+    }
 }
 
-/// The single argument the sandbox exception is raised with.
+/// The lone exact `str` argument of a host exception, if it has exactly one.
 ///
-/// A lone `str` argument is taken as-is so the sandbox's own `__str__` applies
-/// (`KeyError('k')` must read `'k'`, not `"'k'"`); anything else falls back to
-/// `str(exc)`, the only rendering Monty's single-string exceptions can carry.
-fn exception_arg(exc: &Bound<'_, exceptions::PyBaseException>) -> Option<String> {
-    let single_str = || -> PyResult<Option<String>> {
-        let args = exc.getattr("args")?.cast_into::<PyTuple>()?;
-        if args.len() == 1 {
-            Ok(args.get_item(0)?.extract::<String>().ok())
+/// A `str` subclass may override `__repr__`, so its representation is not the
+/// generic quoted string `StringRepr` would produce; leave those to the
+/// fallback `str(exc)`.
+fn single_string_arg(exc: &Bound<'_, exceptions::PyBaseException>) -> Option<String> {
+    let args = exc.getattr("args").ok()?.cast_into::<PyTuple>().ok()?;
+    if args.len() == 1 {
+        let item = args.get_item(0).ok()?;
+        if item.is_exact_instance_of::<PyString>() {
+            item.extract::<String>().ok()
         } else {
-            Ok(None)
+            None
         }
-    };
-    single_str()
-        .ok()
-        .flatten()
-        .or_else(|| exc.str().ok().map(|s| s.to_string_lossy().into_owned()))
+    } else {
+        None
+    }
 }
 
 /// Reads the structured `msg`/`doc`/`pos`/`lineno`/`colno` attributes off a
@@ -394,9 +401,16 @@ fn json_data_from_py(exc: &Bound<'_, exceptions::PyBaseException>) -> ExcData {
 #[must_use]
 pub fn exc_to_monty_node(exc: &Bound<'_, exceptions::PyBaseException>) -> MontyNode {
     let exc_type = py_err_to_exc_type(exc);
-    let arg = exception_arg(exc);
+    let single_str = single_string_arg(exc);
+    let arg = single_str
+        .clone()
+        .or_else(|| exc.str().ok().map(|s| s.to_string_lossy().into_owned()));
 
-    MontyNode::Exception { exc_type, arg }
+    MontyNode::Exception {
+        exc_type,
+        arg,
+        key_error_string: exc_type == ExcType::KeyError && single_str.is_some(),
+    }
 }
 
 /// Maps a Python exception type to Monty's `ExcType` enum.

@@ -16,6 +16,29 @@ import pydantic_monty
 from pydantic_monty import MontySession
 
 
+def test_external_key_error_str_subclass_keeps_repr(monty_run: RunMonty):
+    class CustomStr(str):
+        def __repr__(self) -> str:
+            return '<custom>'
+
+    def fail() -> None:
+        raise KeyError(CustomStr('x'))
+
+    code = """
+try:
+    fail()
+except KeyError as e:
+    result = str(e)
+result
+"""
+    assert monty_run(code, external_lookup={'fail': fail}) == snapshot('<custom>')
+
+    with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
+        monty_run('fail()', external_lookup={'fail': fail})
+    assert str(exc_info.value) == snapshot('KeyError: <custom>')
+    assert exc_info.value.display('type-msg') == snapshot('KeyError: <custom>')
+
+
 def test_external_function_no_args(monty_run: RunMonty):
     def noop(*args: Any, **kwargs: Any) -> str:
         assert args == snapshot(())
