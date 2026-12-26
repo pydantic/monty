@@ -6,7 +6,7 @@
 
 use std::{borrow::Cow, convert::Infallible, iter::FusedIterator, slice};
 
-use monty_types::ResourceTracker;
+use monty_types::{ExcType, ResourceTracker};
 
 use crate::{
     builtins::Builtins,
@@ -144,6 +144,18 @@ impl TypeRef {
     #[must_use]
     pub(crate) fn is_sync_iterable(self) -> bool {
         self.native().is_some_and(Type::is_sync_iterable)
+    }
+
+    /// The nearest native exception type in this type's MRO, if any.
+    #[must_use]
+    pub(crate) fn nearest_exc_type(self, heap: &Heap) -> Option<ExcType> {
+        match self {
+            Self::Native(ty) => ty.exc_type(),
+            Self::Class(id) => match heap.get(id) {
+                HeapData::Class(class) => class.nearest_exc_type(),
+                _ => None,
+            },
+        }
     }
 
     /// This type then its ancestors, in method resolution order, ending at `object`.

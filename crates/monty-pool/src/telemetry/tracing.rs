@@ -2140,6 +2140,7 @@ mod tests {
                 message: Some(long.clone()),
                 traceback: vec![].into(),
                 data: None,
+                custom_type_name: None,
             })),
         };
         let (value, cut) = render_ext_result(Some(&result), None);
@@ -2183,6 +2184,7 @@ mod tests {
                 exc_type: "UnicodeDecodeError".to_owned(),
                 message: None,
                 traceback: vec![].into(),
+                custom_type_name: None,
                 data: Some(pb::ExcData {
                     kind: Some(pb::exc_data::Kind::Unicode(pb::UnicodeErrorData {
                         encoding: "u".repeat(ATTR_SIZE_LIMIT * 2),

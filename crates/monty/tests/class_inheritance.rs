@@ -2022,3 +2022,458 @@ Base(*args)
     let exc = result.unwrap_err();
     assert_eq!(exc.exc_type(), ExcType::MemoryError);
 }
+
+#[test]
+fn custom_exception_subclasses_and_matching() {
+    run(r#"
+class AppError(Exception):
+    pass
+
+class DatabaseError(AppError):
+    def __init__(self, code, message):
+        BaseException.__init__(self)
+        self.code = code
+        self.message = message
+
+class QueryError(DatabaseError):
+    pass
+
+assert issubclass(QueryError, DatabaseError)
+assert issubclass(QueryError, AppError)
+assert issubclass(QueryError, Exception)
+assert issubclass(QueryError, BaseException)
+assert QueryError.__mro__ == (QueryError, DatabaseError, AppError, Exception, BaseException, object)
+
+# Raise and catch
+caught = None
+try:
+    raise QueryError(1001, "table not found")
+except AppError as e:
+    caught = e
+    assert isinstance(e, QueryError)
+    assert isinstance(e, DatabaseError)
+    assert isinstance(e, AppError)
+    assert isinstance(e, Exception)
+    assert e.code == 1001
+    assert e.message == "table not found"
+
+assert caught is not None
+
+# ExcType.mro() and custom exception .mro()
+assert ValueError.mro() == [ValueError, Exception, BaseException, object]
+assert QueryError.mro() == [QueryError, DatabaseError, AppError, Exception, BaseException, object]
+
+try:
+    ValueError.mro(1)
+    assert False, "expected TypeError"
+except TypeError as e:
+    assert "ValueError.mro() takes no arguments (1 given)" in str(e)
+"#);
+}
+
+#[test]
+fn custom_exception_super_init_and_args() {
+    run(r#"
+class AppError(Exception):
+    def __init__(self, message, code):
+        BaseException.__init__(self, message)
+        self.code = code
+
+err = AppError("bad request", 400)
+assert err.args == ("bad request",)
+assert err.code == 400
+
+err2 = AppError(message="bad", code=400)
+assert err2.args == ("bad",)
+assert err2.code == 400
+
+try:
+    AppError("bad", 400, unknown=1)
+except TypeError:
+    pass
+else:
+    assert False
+
+class EmptyError(Exception):
+    pass
+
+try:
+    EmptyError(code=123)
+except TypeError:
+    pass
+else:
+    assert False
+"#);
+}
+
+#[test]
+fn custom_exception_formatting_and_identity() {
+    let code = "class MyError(Exception): pass\nraise MyError('failed')";
+    let res = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default())
+        .unwrap()
+        .run_no_limits(vec![]);
+    assert!(res.is_err());
+    let exc = res.unwrap_err();
+    assert_eq!(exc.custom_type_name(), Some("MyError"));
+    assert_eq!(exc.message(), Some("failed"));
+    assert!(exc.to_string().contains("MyError: failed"));
+
+    let code_none = "class MyError(Exception): pass\nraise MyError()";
+    let res_none = MontyRun::new(code_none.to_owned(), "test.py", vec![], CompileOptions::default())
+        .unwrap()
+        .run_no_limits(vec![]);
+    assert!(res_none.is_err());
+    let exc_none = res_none.unwrap_err();
+    assert_eq!(exc_none.custom_type_name(), Some("MyError"));
+    assert_eq!(exc_none.message(), None);
+    assert!(exc_none.to_string().ends_with("MyError"));
+}
+
+#[test]
+fn custom_exception_formatting_terminal_error_propagates() {
+    let code = r"
+class InfiniteFormatError(Exception):
+    def __str__(self):
+        while True:
+            pass
+
+raise InfiniteFormatError()
+";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let limits = ResourceLimits::default().max_feed_duration(Duration::from_millis(50));
+    let result = ex.run(vec![], ResourceTracker::new(limits), PrintWriter::Stdout);
+    assert!(result.is_err());
+    let exc = result.unwrap_err();
+    assert_eq!(exc.exc_type(), ExcType::TimeoutError);
+}
+
+#[test]
+fn custom_exception_has_custom_type_name_and_summary() {
+    let code = r"
+class SpecialFailure(ValueError):
+    pass
+
+raise SpecialFailure('bad value')
+";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let err = ex.run_no_limits(vec![]).unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::ValueError);
+    assert_eq!(err.custom_type_name(), Some("SpecialFailure"));
+    assert_eq!(err.summary(), "SpecialFailure: bad value");
+}
+
+#[test]
+fn custom_exception_chaining_and_context_helpers() {
+    run(r#"
+class E(Exception):
+    pass
+
+# Default exception attributes on custom exception instance
+e = E()
+assert e.__context__ is None
+assert e.__cause__ is None
+assert e.__suppress_context__ is False
+
+# Implicit chaining inside except handler
+try:
+    raise ValueError("orig")
+except ValueError:
+    try:
+        raise E("custom")
+    except E as caught:
+        assert repr(caught.__context__) == "ValueError('orig')"
+        assert caught.__cause__ is None
+        assert caught.__suppress_context__ is False
+
+# Explicit chaining via raise ... from ...
+try:
+    raise E("custom2") from KeyError("cause")
+except E as caught:
+    assert repr(caught.__cause__) == "KeyError('cause')"
+    assert caught.__suppress_context__ is True
+
+# Custom exception chaining to another custom exception
+class E1(Exception): pass
+class E2(Exception): pass
+
+try:
+    raise E1("first")
+except E1:
+    try:
+        raise E2("second")
+    except E2 as caught:
+        assert repr(caught.__context__) == "E1('first')"
+"#);
+}
+
+#[test]
+fn custom_exception_repr_large_args_streaming() {
+    run(r#"
+class BigErr(Exception):
+    pass
+
+e = BigErr()
+e.args = ("a", "b", "c")
+assert repr(e) == "BigErr('a', 'b', 'c')"
+
+# Large args formatting works safely and does not blow up memory
+e.args = ("item",) * 1000
+r = repr(e)
+assert r.startswith("BigErr('item', 'item',")
+assert r.endswith("'item')")
+"#);
+}
+
+#[test]
+fn custom_exception_host_export_and_py_repr() {
+    let out = MontyRun::new(
+        r#"
+class PlainCustom(ValueError):
+    pass
+
+class StrCustom(Exception):
+    def __str__(self):
+        return "custom-str-msg"
+
+class BadStrCustom(Exception):
+    def __str__(self):
+        raise RuntimeError("boom")
+
+(PlainCustom("plain"), StrCustom("ignored"), BadStrCustom("ignored"))
+"#
+        .to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap()
+    .run_no_limits(vec![])
+    .unwrap();
+
+    assert_eq!(
+        out,
+        MontyObject::tuple(vec![
+            MontyObject::exception(ExcType::ValueError, Some("plain".to_owned())),
+            MontyObject::exception(ExcType::Exception, Some("custom-str-msg".to_owned())),
+            MontyObject::exception(ExcType::Exception, Some("<exception str() failed>".to_owned())),
+        ])
+    );
+
+    let err_with_msg = MontyRun::new(
+        r#"
+class MyExportErr(KeyError):
+    pass
+raise MyExportErr("missing")
+"#
+        .to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap()
+    .run_no_limits(vec![])
+    .unwrap_err();
+    assert_eq!(err_with_msg.py_repr(), "MyExportErr('missing')");
+
+    let err_no_msg = MontyRun::new(
+        r"
+class MyEmptyErr(Exception):
+    pass
+raise MyEmptyErr()
+"
+        .to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap()
+    .run_no_limits(vec![])
+    .unwrap_err();
+    assert_eq!(err_no_msg.py_repr(), "MyEmptyErr()");
+
+    // Empty custom __str__() must not emit a trailing ": "
+    let empty_str_err = MontyRun::new(
+        r#"
+class EmptyStrErr(Exception):
+    def __str__(self):
+        return ""
+raise EmptyStrErr("ignored")
+"#
+        .to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap()
+    .run_no_limits(vec![])
+    .unwrap_err();
+    assert_eq!(empty_str_err.summary(), "EmptyStrErr");
+}
+
+#[test]
+fn custom_exception_unhandled_str_skips_args_formatting_and_dump_roundtrips() {
+    let mut runner = MontyRun::new(
+        r#"
+boom_called = []
+
+class Boom:
+    def __str__(self):
+        boom_called.append(True)
+        return "BOOM"
+
+class CustomStrErr(Exception):
+    def __str__(self):
+        return "FAILED" if boom_called else "custom_only"
+
+raise CustomStrErr(Boom())
+"#
+        .to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let err = runner.run_no_limits(vec![]).unwrap_err();
+    assert_eq!(err.summary(), "CustomStrErr: custom_only");
+
+    // Dump/load round-trip preserves a caught custom exception instance
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r#"
+class MyDumpErr(ValueError):
+    pass
+
+try:
+    raise MyDumpErr("saved")
+except MyDumpErr as e:
+    saved_exc = e
+"#,
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session");
+    };
+    let res = restored
+        .feed_run(
+            "assert isinstance(saved_exc, MyDumpErr) and isinstance(saved_exc, ValueError)\nrepr(saved_exc)",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    assert_eq!(res, MontyObject::string("MyDumpErr('saved')".to_owned()));
+}
+
+#[test]
+fn bool_base_is_rejected_as_not_acceptable_base_type() {
+    run_err(
+        "type('Child', (bool,), {})",
+        "type 'bool' is not an acceptable base type",
+    );
+}
+
+#[test]
+#[cfg(feature = "test-hooks")]
+fn custom_exception_argument_cycle_is_collected() {
+    run(r"
+import gc
+
+class Problem(Exception):
+    pass
+
+def build_cycle():
+    args = []
+    error = Problem(args)
+    args.append(error)
+
+gc.collect()
+build_cycle()
+assert gc.collect() == 2
+");
+}
+
+#[test]
+fn uncaught_custom_exception_formatting_respects_memory_limit() {
+    let code = "class Problem(Exception):\n    def __str__(self): return 'x' * 1_000_000\nraise Problem";
+    let mut runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(500_000));
+    let err = runner.run(vec![], tracker, PrintWriter::Disabled).unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
+
+#[test]
+fn refused_custom_exception_reinitialization_keeps_original_args() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "class Problem(Exception): pass\noriginal = []\nexc = Problem(original)\ninit = BaseException.__init__",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    repl.tracker_mut()
+        .tighten_limits(&ResourceLimits::default().max_memory(0));
+    let err = repl
+        .feed_run("init(exc, original, original, original)", vec![], PrintWriter::Disabled)
+        .unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+    repl.feed_run(
+        "assert len(exc.args) == 1 and exc.args[0] is original",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+}
+
+#[test]
+fn custom_exception_in_failed_async_task_survives_dump_restore() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r"
+import asyncio
+
+class AsyncErr(ValueError):
+    pass
+
+async def fail():
+    e = AsyncErr('async-saved')
+    e.tag = 99
+    raise e
+
+async def spawn():
+    t = asyncio.create_task(fail())
+    try:
+        await t
+    except AsyncErr:
+        pass
+    return t
+
+saved_task = asyncio.run(spawn())
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session");
+    };
+    let res = restored
+        .feed_run(
+            r"
+exc = saved_task.exception()
+assert isinstance(exc, AsyncErr) and isinstance(exc, ValueError)
+assert exc.args == ('async-saved',) and exc.tag == 99
+try:
+    saved_task.result()
+except AsyncErr as reraise:
+    assert reraise is exc
+repr(exc)
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    assert_eq!(res, MontyObject::string("AsyncErr('async-saved')".to_owned()));
+}

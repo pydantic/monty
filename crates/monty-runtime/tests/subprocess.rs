@@ -423,6 +423,20 @@ fn runtime_error_preserves_session() {
     child.shutdown();
 }
 
+#[test]
+fn custom_exception_preserves_type_name_across_subprocess() {
+    let mut child = ChildProc::spawn();
+    child.create_repl();
+    let (_, event) = child.feed("class CustomWireErr(ValueError):\n    pass\nraise CustomWireErr('wire boom')");
+    let error = expect_error(event);
+    assert_eq!(error.exc_type, "ValueError");
+    assert_eq!(error.custom_type_name.as_deref(), Some("CustomWireErr"));
+    assert_eq!(error.message.as_deref(), Some("wire boom"));
+    let domain = MontyException::try_from(error).unwrap();
+    assert_eq!(domain.summary(), "CustomWireErr: wire boom");
+    child.shutdown();
+}
+
 /// A `Configure` can carry the session's first `Feed`: one reply, stamped with
 /// the acknowledged clock, under the session's limits.
 #[test]
@@ -519,6 +533,7 @@ fn abort_feed_round_trip() {
             message: Some("suspension limit 3 exceeded".to_owned()),
             traceback: BudgetVec::new(),
             data: None,
+            custom_type_name: None,
         }),
     }));
     let (_, event) = child.recv_turn();
@@ -635,6 +650,7 @@ fn name_lookup_error_raises_in_sandbox() {
         message: Some("secret is off limits".to_owned()),
         traceback: BudgetVec::new(),
         data: None,
+        custom_type_name: None,
     };
     child.send(pb::client_request::Kind::ResumeNameLookup(pb::ResumeNameLookup {
         values: None,
@@ -996,6 +1012,7 @@ fn os_call_error_resume_carries_exception() {
         message: Some("No such file or directory: '/nope.txt'".to_owned()),
         traceback: BudgetVec::new(),
         data: None,
+        custom_type_name: None,
     };
     let (_, event) = child.resume_call(call.call_id, pb::ext_function_result::Kind::Error(exc));
     let error = expect_error(event);
@@ -1160,6 +1177,7 @@ fn rejected_wait_timer_completes_as_timeout() {
         message: Some("timer rejected".to_owned()),
         traceback: BudgetVec::new(),
         data: None,
+        custom_type_name: None,
     };
     let (_, event) = child.resume_call(call.call_id, pb::ext_function_result::Kind::Error(exc));
     assert_eq!(expect_complete(event), MontyObject::int(1));
@@ -3665,7 +3683,7 @@ fn closed_bytes_io_write_reports_closure_before_memory() {
 /// platforms (macOS runs consistently below Linux and Windows). The tolerance is
 /// far below what a mis-accounted allocation would move the number by.
 fn assert_reported_usage(message: &str, expected: u64, code: &str) {
-    const TOLERANCE: u64 = 1024;
+    const TOLERANCE: u64 = if cfg!(target_os = "macos") { 2048 } else { 1024 };
 
     let used = reported_usage(message, code);
     assert!(

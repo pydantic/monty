@@ -1527,6 +1527,7 @@ fn exception_to_js<'env>(env: &'env Env, exc: &MontyException) -> Result<Object<
     let mut obj = Object::new(env)?;
     obj.set("excType", exc.exc_type().to_string())?;
     obj.set("message", exc.message().unwrap_or(""))?;
+    obj.set("summary", exc.summary())?;
     obj.set("traceback", exc.to_string())?;
     let frames = exc.traceback();
     let mut array = env.create_array(u32::try_from(frames.len()).map_err(|_| invalid("traceback too deep"))?)?;

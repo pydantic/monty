@@ -30,6 +30,7 @@ Sandbox-defined class objects cross without class attributes.
 Passing a [`MontyClassTypeProxy`][pydantic_monty.MontyClassTypeProxy] back after its class has been freed raises
 [`MontyRuntimeError`][pydantic_monty.MontyRuntimeError].
 JavaScript receives a `Type` marker for the class and rejects it as an input.
+See [custom exception subclasses](exceptions.md#custom-subclasses) for how unhandled user-defined exceptions are represented at the host boundary.
 
 Builtin functions and type objects outside the data-type allowlist never resolve to the host's own objects.
 Python receives a read-only [`MontyStdTypeProxy`][pydantic_monty.MontyStdTypeProxy] with `kind` and `name`,

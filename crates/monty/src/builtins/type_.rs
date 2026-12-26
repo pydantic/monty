@@ -2,6 +2,8 @@
 
 use std::mem;
 
+use monty_types::ResourceTracker;
+
 use super::object::builtin_object_init_subclass;
 use crate::{
     args::{ArgPosIter, ArgValues, FromArgs, KwargsValues},
@@ -10,7 +12,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     frozen::{FrozenFunction, FrozenFunctions},
-    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
+    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput},
     heap_data::CellValue,
     intern::StaticStrings,
     types::{
@@ -579,10 +581,13 @@ fn reject_metaclass_hooks(metaclass_id: HeapId, names: &[&str], vm: &VM<'_>) -> 
 
 /// Validates the `bases` tuple of a new class, returning the bases it names.
 ///
-/// Monty classes can derive from Python classes, native `object` and `type`. Other native
-/// types CPython lets a class subclass are rejected (see `limitations/classes.md`).
+/// Monty classes can derive from Python classes, native exception types, `object`, and `type`.
+/// Other native types CPython lets a class subclass are rejected (see `limitations/classes.md`).
 fn class_bases(bases: &Tuple, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
     let mut out: Vec<TypeRef> = Vec::with_capacity(bases.as_slice().len());
+    let mut seen_layout_group: Option<Type> = None;
+    let mut has_metaclass_base = false;
+    let mut has_exc_base = false;
     for (index, base) in bases.as_slice().iter().enumerate() {
         vm.heap.tracker().check_time_every(index)?;
         let Some(base) = TypeRef::from_value(base, vm.heap) else {
@@ -597,20 +602,72 @@ fn class_bases(bases: &Tuple, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
                     ty.name()
                 )));
             }
+            TypeRef::Native(ty) if ty.exc_type().is_some() => {}
             TypeRef::Class(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {}
             _ => {
                 return Err(ExcType::type_error(format!(
                     "Monty does not support subclassing '{name}': classes can only inherit from classes \
-                     defined in Python, object and type"
+                     defined in Python, built-in exception types, object and type"
                 )));
             }
         }
         if out.contains(&base) {
             return Err(ExcType::type_error(format!("duplicate base class {name}")));
         }
+        has_metaclass_base |= base.is_metaclass(vm.heap);
+        has_exc_base |= base.nearest_exc_type(vm.heap).is_some();
+        if has_metaclass_base && has_exc_base {
+            return Err(ExcType::type_error("multiple bases have instance lay-out conflict"));
+        }
+        if let Some(group) = base_layout_group(base, vm.heap, vm.heap.tracker())? {
+            if let Some(existing) = seen_layout_group {
+                if existing != group {
+                    return Err(ExcType::type_error("multiple bases have instance lay-out conflict"));
+                }
+            } else {
+                seen_layout_group = Some(group);
+            }
+        }
         out.push(base);
     }
     Ok(out)
+}
+
+/// The layout group a base brings, found from its MRO so indirect bases count
+/// (`class A(OSError)`, `class B(SyntaxError)`, `class X(A, B)` conflicts).
+fn base_layout_group(base: TypeRef, heap: &Heap, tracker: &ResourceTracker) -> RunResult<Option<Type>> {
+    for (index, ty) in base.mro(heap).enumerate() {
+        tracker.check_time_every(index)?;
+        if let Some(group) = ty.native().and_then(exception_layout_group) {
+            return Ok(Some(group));
+        }
+    }
+    Ok(None)
+}
+
+/// The CPython instance layout an exception type adds beyond `BaseException`'s,
+/// or `None` if it adds none. Two bases with different `Some` groups cannot be combined.
+fn exception_layout_group(ty: Type) -> Option<Type> {
+    match ty {
+        Type::OSError
+        | Type::BlockingIOError
+        | Type::FileExistsError
+        | Type::FileNotFoundError
+        | Type::IsADirectoryError
+        | Type::NotADirectoryError
+        | Type::PermissionError
+        | Type::TimeoutError
+        | Type::UnsupportedOperation => Some(Type::OSError),
+        Type::AttributeError | Type::FrozenInstanceError => Some(Type::AttributeError),
+        Type::ImportError | Type::ModuleNotFoundError => Some(Type::ImportError),
+        Type::NameError | Type::UnboundLocalError => Some(Type::NameError),
+        Type::StopIteration
+        | Type::SyntaxError
+        | Type::SystemExit
+        | Type::UnicodeDecodeError
+        | Type::UnicodeEncodeError => Some(ty),
+        _ => None,
+    }
 }
 
 /// The C3 linearisation of a new class's ancestors, after the class itself.

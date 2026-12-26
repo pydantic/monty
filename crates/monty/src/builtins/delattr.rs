@@ -7,7 +7,11 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{HeapData, HeapReadOutput},
     modules::dataclasses,
-    types::{descriptor, instance::class_name, str::PyStr},
+    types::{
+        OwnedTypeRef, descriptor,
+        instance::{class_dunder, class_name},
+        str::PyStr,
+    },
     value::Value,
 };
 
@@ -43,6 +47,27 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
                 key.drop_with(vm);
                 value
             }),
+            HeapReadOutput::Exception(exc) => {
+                let attr_str = attr.as_str(vm);
+                let shadowed = matches!(
+                    exc.get(vm.heap).class(),
+                    OwnedTypeRef::Class(cid) if class_dunder(cid, attr_str, vm).is_some()
+                );
+                if !shadowed
+                    && matches!(
+                        attr_str,
+                        "args" | "__cause__" | "__context__" | "__suppress_context__" | "__class__"
+                    )
+                {
+                    let msg = match attr_str {
+                        "__suppress_context__" => "can't delete numeric/char attribute".to_owned(),
+                        "__class__" => "can't delete __class__ attribute".to_owned(),
+                        _ => format!("{attr_str} may not be deleted"),
+                    };
+                    return Err(deletion_error(ExcType::type_error(msg)));
+                }
+                exc.pop_attr(key, vm)?
+            }
             HeapReadOutput::Class(class) => class.pop_attr(key, vm)?,
             _ => None,
         },

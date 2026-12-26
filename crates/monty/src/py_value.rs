@@ -1121,9 +1121,20 @@ mod tests {
             defer_drop!(cell, vm);
             assert_eq!(cell.py_value(vm).py_hash(vm).unwrap(), Some(identity_hash(cell_id)));
 
-            let exception = Value::allocate(PyException::new(ExcType::ValueError, None), vm.heap);
+            let exception_id = vm.heap.allocate(HeapData::Exception(Box::new(PyException::new(
+                ExcType::ValueError,
+                None,
+            ))));
+            let exception = Value::Ref(exception_id);
             defer_drop!(exception, vm);
-            assert_eq!(exception.py_value(vm).py_hash(vm).unwrap(), None);
+            assert_eq!(
+                exception.py_value(vm).py_hash(vm).unwrap(),
+                Some(identity_hash(exception_id))
+            );
+
+            let list = Value::allocate(List::new(Vec::new()), vm.heap);
+            defer_drop!(list, vm);
+            assert_eq!(list.py_value(vm).py_hash(vm).unwrap(), None);
         });
     }
 

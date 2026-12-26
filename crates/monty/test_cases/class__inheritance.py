@@ -1327,4 +1327,649 @@ ssa = ObjectSetAttr()
 ssa.set_val('my_attr', 42)
 assert ssa.my_attr == 42
 
+
+# === Custom Exception Subclasses ===
+class AppError(Exception):
+    pass
+
+
+class InputError(AppError):
+    pass
+
+
+error = InputError('invalid input')
+assert error.args == ('invalid input',)
+assert str(error) == 'invalid input'
+assert isinstance(error, InputError)
+assert isinstance(error, AppError)
+assert isinstance(error, Exception)
+
+try:
+    raise error
+except InputError as caught:
+    assert caught is error
+else:
+    assert False, 'the custom class must catch its own instances'
+
+try:
+    raise error
+except AppError as caught:
+    assert caught is error
+else:
+    assert False, 'the parent class must catch a descendant'
+
+try:
+    try:
+        raise error
+    except AppError:
+        raise
+except Exception as caught:
+    assert caught is error
+else:
+    assert False, 'bare raise must preserve custom exception identity'
+
+try:
+    raise AppError
+except AppError as caught:
+    assert type(caught) is AppError
+    assert caught.args == ()
+else:
+    assert False, 'raising a custom class must construct an instance'
+
+assert repr(AppError()) == 'AppError()'
+assert str(AppError()) == ''
+assert str(AppError(42)) == '42'
+assert repr(AppError(42)) == 'AppError(42)'
+assert AppError(1, 2, 3).args == (1, 2, 3)
+assert str(AppError(1, 2, 3)) == '(1, 2, 3)'
+assert repr(AppError(1, 2, 3)) == 'AppError(1, 2, 3)'
+
+DynamicError = type('DynamicError', (AppError,), {})
+assert isinstance(DynamicError('dynamic'), Exception)
+try:
+    raise DynamicError('dynamic')
+except AppError as caught:
+    assert type(caught) is DynamicError
+
+
+class MissingKey(KeyError):
+    pass
+
+
+assert str(MissingKey(42)) == '42'
+assert str(MissingKey('key')) == "'key'"
+
+
+class OtherError(Exception):
+    pass
+
+
+def fail():
+    raise error
+
+
+try:
+    fail()
+except OtherError:
+    assert False, 'siblings must not match'
+except (OtherError, AppError) as caught:
+    assert caught is error
+else:
+    assert False, 'function unwinding must preserve custom exceptions'
+
+try:
+    try:
+        raise error
+    except (AppError, 42):
+        assert False, 'the whole handler tuple must be validated'
+except TypeError:
+    pass
+else:
+    assert False
+
+
+class Stop(BaseException):
+    pass
+
+
+assert isinstance(Stop(), BaseException)
+assert not isinstance(Stop(), Exception)
+try:
+    raise Stop('stop')
+except Exception:
+    assert False
+except Stop as caught:
+    assert str(caught) == 'stop'
+
+
+class DetailedError(AppError):
+    def __init__(self, message, *, code=7):
+        BaseException.__init__(self, message)
+        self.code = code
+
+
+class ChildError(DetailedError):
+    pass
+
+
+detailed = ChildError('details', code=9)
+assert detailed.code == 9
+assert detailed.args == ('details',)
+try:
+    raise detailed
+except DetailedError as caught:
+    assert caught is detailed
+    assert caught.code == 9
+
+
+class Manager:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        assert exc_type is InputError
+        assert exc is error
+        return True
+
+
+with Manager():
+    raise error
+
+
+class Plain:
+    pass
+
+
+for invalid in [Plain, Plain()]:
+    try:
+        raise invalid
+    except TypeError:
+        pass
+    else:
+        assert False, 'plain classes are not exceptions'
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class HttpFrozenError(Exception):
+    status: int
+
+    def __post_init__(self):
+        BaseException.__init__(self, f'HTTP {self.status}')
+
+
+err = HttpFrozenError(500)
+assert err.status == 500
+assert err.args == ('HTTP 500',)
+assert str(err) == 'HTTP 500'
+
+try:
+    err.status = 400
+    assert False, 'expected FrozenInstanceError'
+except AttributeError:
+    pass
+
+
+@dataclass
+class MutableDcError(Exception):
+    code: int
+    label: str = 'default'
+
+
+m_err = MutableDcError(42)
+assert m_err.code == 42
+assert m_err.label == 'default'
+m_err.code = 99
+assert m_err.code == 99
+
+
+# === object.__setattr__ on custom and native exceptions ===
+class PropExc(Exception):
+    def __init__(self, msg):
+        BaseException.__init__(self, msg)
+        object.__setattr__(self, '_v', 10)
+
+    @property
+    def val(self):
+        return self._v
+
+    @val.setter
+    def val(self, v):
+        object.__setattr__(self, '_v', v * 2)
+
+
+pe = PropExc('ok')
+assert pe.val == 10
+object.__setattr__(pe, 'val', 7)
+assert pe.val == 14
+object.__setattr__(pe, 'extra', 'abc')
+assert pe.extra == 'abc'
+
+try:
+    object.__setattr__(1, 'x', 1)
+    assert False, 'expected AttributeError for int'
+except AttributeError:
+    pass
+
+native_exc = ValueError('native')
+object.__setattr__(native_exc, 'x', 99)
+assert native_exc.x == 99
+
+object.__setattr__(pe, 'args', ('via_object_setattr',))
+assert pe.args == ('via_object_setattr',)
+cause_exc = KeyError('k')
+object.__setattr__(pe, '__cause__', cause_exc)
+assert pe.__cause__ is cause_exc
+
+
+@dataclass(frozen=True)
+class FrozenArgsDcErr(Exception):
+    args: tuple[str, ...]
+
+
+fa_err = FrozenArgsDcErr(('a', 'b'))
+assert fa_err.args == ('a', 'b')
+
+
+@dataclass
+class SelfRefDcErr(Exception):
+    other: object = None
+
+
+sr_err = SelfRefDcErr()
+sr_err.other = sr_err
+assert 'SelfRefDcErr(' in repr(sr_err) and '...' in repr(sr_err)
+
+
+class ExcDescriptor(Exception):
+    def __get__(self, obj, owner=None):
+        return ('from_exc_desc', obj is not None)
+
+
+class WithExcDesc:
+    d = ExcDescriptor('desc')
+
+
+assert WithExcDesc.d == ('from_exc_desc', False)
+assert WithExcDesc().d == ('from_exc_desc', True)
+
+
+# === raise BareExc from ... and __class__ reassignment on exceptions ===
+class BareErr(Exception):
+    pass
+
+
+class OtherSameLayoutErr(Exception):
+    pass
+
+
+class OsLayoutErr(OSError):
+    pass
+
+
+try:
+    raise BareErr from None
+except BareErr as caught_bare:
+    assert caught_bare.args == ()
+    assert caught_bare.__suppress_context__ is True
+
+try:
+    raise BareErr from ValueError('root')
+except BareErr as caught_chained:
+    assert isinstance(caught_chained.__cause__, ValueError)
+
+reassigned = BareErr('hi')
+reassigned.__class__ = OtherSameLayoutErr
+assert type(reassigned) is OtherSameLayoutErr
+assert repr(reassigned) == "OtherSameLayoutErr('hi')"
+
+object.__setattr__(reassigned, '__class__', BareErr)
+assert type(reassigned) is BareErr
+
+try:
+    reassigned.__class__ = OsLayoutErr
+    assert False, 'expected TypeError for incompatible exception layout'
+except TypeError as layout_err:
+    assert 'object layout differs' in str(layout_err)
+
+try:
+    reassigned.__class__ = 1
+    assert False, 'expected TypeError for non-class __class__'
+except TypeError as non_cls_err:
+    assert "__class__ must be set to a class, not 'int' object" == str(non_cls_err)
+
+
+# === Review fixes: layout, dataclass, dunder, MRO, delattr, super, raise-from ===
+for bad_bases in [(type, Exception), (Exception, type), (type, OSError)]:
+    try:
+        type('HybridBad', bad_bases, {})
+        assert False, 'expected layout conflict for metaclass + exception'
+    except TypeError as hybrid_err:
+        assert str(hybrid_err) == 'multiple bases have instance lay-out conflict'
+
+
+@dataclass(frozen=True)
+class FrozenDcEqErr(Exception):
+    code: int
+    msg: str
+
+
+from dataclasses import is_dataclass
+
+fd1 = FrozenDcEqErr(404, 'not found')
+fd2 = FrozenDcEqErr(404, 'not found')
+fd3 = FrozenDcEqErr(500, 'err')
+assert fd1 == fd2
+assert fd1 != fd3
+assert is_dataclass(fd1) is True
+assert hash(fd1) == hash(fd2)
+assert FrozenDcEqErr.__repr__(fd1) == "FrozenDcEqErr(code=404, msg='not found')"
+assert FrozenDcEqErr.__eq__(fd1, fd2) is True
+
+# Exceptions are hashable by default, and custom __eq__ / __hash__ work
+assert isinstance(hash(ValueError('a')), int)
+assert isinstance(hash(BareErr('a')), int)
+
+
+class EqErr(Exception):
+    def __init__(self, x):
+        self.x = x
+
+    def __eq__(self, other):
+        return isinstance(other, EqErr) and self.x == other.x
+
+
+assert EqErr(1) == EqErr(1)
+assert EqErr(1) != EqErr(2)
+
+# e.__init__ / e.__new__ resolve to BaseException, not object
+init_exc = BareErr('first')
+init_exc.__init__('second', 2)
+assert init_exc.args == ('second', 2)
+new_exc = init_exc.__new__(BareErr, 'third')
+assert isinstance(new_exc, BareErr) and new_exc.args == ('third',)
+
+
+# Exception before Mixin in MRO: BaseException beats Mixin
+class LateMixin:
+    def __init__(self, x):  # pyright: ignore[reportInconsistentConstructor]
+        self.from_mixin = x
+
+    def __new__(cls, *args):
+        return 'FROM_MIXIN'
+
+
+class ExcBeforeMixin(Exception, LateMixin):
+    pass
+
+
+ebm = ExcBeforeMixin('a', 'b')
+assert isinstance(ebm, ExcBeforeMixin) and ebm.args == ('a', 'b')
+
+
+# Multi-base native exception behavior (PEP 479, .value, kwargs, KeyError quoting)
+class ValStop(ValueError, StopIteration):
+    pass
+
+
+def gen_val_stop():
+    if False:
+        yield 1
+    raise ValStop(42)
+
+
+try:
+    next(gen_val_stop())
+    assert False, 'expected PEP 479 RuntimeError'
+except RuntimeError as pep479_err:
+    assert 'raised StopIteration' in str(pep479_err)
+
+assert ValStop(42).value == 42
+
+
+class ValAttr(ValueError, AttributeError):
+    pass
+
+
+va = ValAttr('bad', name='foo', obj=123)
+assert va.name == 'foo' and va.obj == 123
+
+
+class ValKey(ValueError, KeyError):
+    pass
+
+
+assert str(ValKey('k')) == "'k'"
+
+# raise exc from cause order and non-exception __new__ validation
+cause_called = []
+
+
+class TrackCause(Exception):
+    def __init__(self):
+        cause_called.append(True)
+
+
+try:
+    raise 123 from TrackCause
+    assert False, 'expected TypeError'
+except TypeError:
+    assert cause_called == []
+
+
+class NoneReturningNew(Exception):
+    def __new__(cls):  # pyright: ignore[reportInconsistentConstructor]
+        return None
+
+
+try:
+    raise ValueError('x') from NoneReturningNew
+    assert False, 'expected TypeError for non-exception __new__'
+except TypeError as bad_new_err:
+    assert 'should have returned an instance of BaseException' in str(bad_new_err)
+
+
+# @classmethod __str__, @property args, super().__str__/repr, delattr, __qualname__
+class ClsMethodStrErr(Exception):
+    @classmethod
+    def __str__(cls):
+        return f'cls:{cls.__name__}'
+
+
+assert str(ClsMethodStrErr('x')) == 'cls:ClsMethodStrErr'
+
+
+class SuperFmtErr(ValueError):
+    def __str__(self):
+        return f'[wrap] {super().__str__()}'
+
+    def __repr__(self):
+        return f'Wrap({super().__repr__()})'
+
+
+sfe = SuperFmtErr('hi')
+assert str(sfe) == '[wrap] hi'
+assert repr(sfe) == "Wrap(SuperFmtErr('hi'))"
+
+sfe.temp = 123
+assert sfe.temp == 123
+del sfe.temp
+assert not hasattr(sfe, 'temp')
+
+nat_del = ValueError('n')
+nat_del.temp = 456
+del nat_del.temp
+assert not hasattr(nat_del, 'temp')
+
+try:
+    del sfe.args
+    assert False, 'expected TypeError for del e.args'
+except TypeError:
+    pass
+
+
+class ShadowArgsErr(Exception):
+    args = 1
+
+
+try:
+    del ShadowArgsErr().args
+    assert False, 'expected AttributeError for shadowed del e.args'
+except AttributeError:
+    pass
+
+assert BareErr('x').__str__() == 'x'
+assert BareErr('x').__repr__() == "BareErr('x')"
+f_str = BareErr('x').__str__
+assert f_str() == 'x'
+
+
+@dataclass
+class DcBaseArgsErr(Exception):
+    args: tuple[str, ...]
+
+
+assert DcBaseArgsErr(('a',)) == DcBaseArgsErr(('a',))
+assert DcBaseArgsErr(('a',)) != DcBaseArgsErr(('b',))
+
+
+@dataclass(frozen=True)
+class DcBaseArgsFrozenErr(Exception):
+    args: tuple[str, ...]
+
+
+daf = DcBaseArgsFrozenErr(('a',))
+assert daf == DcBaseArgsFrozenErr(('a',))
+assert hash(daf) == hash(DcBaseArgsFrozenErr(('a',)))
+assert repr(daf) == "DcBaseArgsFrozenErr(args=('a',))"
+
+try:
+    _ = BareErr('q').__qualname__
+    assert False, 'expected AttributeError for instance.__qualname__'
+except AttributeError:
+    pass
+
+
+# Shadowed BaseException attributes can be read and written as instance attributes
+class ShadowWrite(Exception):
+    args = 'class default'
+
+
+sw = ShadowWrite('stored')
+assert sw.args == 'class default'
+sw.args = 42
+assert sw.args == 42
+assert str(sw) == 'stored'
+
+# BaseException.__init__ descriptor & ExplicitInit
+init_fn = BaseException.__init__
+assert init_fn.__objclass__ is BaseException
+
+
+class ExplicitInitErr(ValueError):
+    __init__ = init_fn
+
+
+exp_init = ExplicitInitErr('explicit', 1)
+assert exp_init.args == ('explicit', 1)
+bound_init = exp_init.__init__
+assert bound_init.__self__ is exp_init
+bound_init('updated')
+assert exp_init.args == ('updated',)
+
+assert ExplicitInitErr.__new__ is ValueError.__new__
+assert exp_init.__new__ is ValueError.__new__
+assert super(ExplicitInitErr, exp_init).__new__ is ValueError.__new__
+
+
+# yield from custom StopIteration subclass, deepcopy, sorted(key=...), Dynamic KeyError, bare NoMessage, __context__ ping-pong
+class Finished(StopIteration):
+    pass
+
+
+class EmptyDelegate:
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        raise Finished(17)
+
+
+def delegate_stop():
+    result = yield from EmptyDelegate()
+    yield result
+
+
+assert next(delegate_stop()) == 17
+
+from copy import deepcopy
+
+payload = ['done']
+stop_sub = Finished(payload)
+stop_cp = deepcopy(stop_sub)
+assert type(stop_cp) is Finished
+assert stop_cp.value == payload and stop_cp.value is not payload
+assert stop_cp.value is stop_cp.args[0]
+stop_sub.value = 'updated'
+assert stop_sub.value == 'updated'
+assert stop_sub.args == (payload,)
+
+
+class MissingSortErr(ValueError):
+    def __init__(self, path, status):
+        self.path = path
+        super().__init__(status, path)
+
+
+def bad_sort_key(item):
+    raise MissingSortErr(item, 5)
+
+
+try:
+    sorted(['alpha'], key=bad_sort_key)
+    assert False, 'expected MissingSortErr'
+except MissingSortErr as caught_sort:
+    assert caught_sort.args == (5, 'alpha')
+    assert caught_sort.path == 'alpha'
+
+DynamicKeyErr = type('DynamicKeyErr', (KeyError,), {})
+assert str(DynamicKeyErr('key')) == "'key'"
+assert DynamicKeyErr('key').args == ('key',)
+
+
+class NoMessageStr(Exception):
+    def __str__(self):
+        raise ValueError('should only format on demand')
+
+
+try:
+    raise NoMessageStr
+except NoMessageStr as caught_no_msg:
+    assert caught_no_msg.args == ()
+
+ctx_outer = ExplicitInitErr('outer')
+ctx_inner = ExplicitInitErr('inner')
+try:
+    raise ctx_outer
+except ExplicitInitErr:
+    try:
+        raise ctx_inner
+    except ExplicitInitErr:
+        assert ctx_inner.__context__ is ctx_outer
+        try:
+            raise ctx_outer
+        except ExplicitInitErr:
+            assert ctx_outer.__context__ is ctx_inner
+            assert ctx_inner.__context__ is None
+
+
+class ObjInitExc(Exception):
+    __init__ = object.__init__
+
+
+oie = ObjInitExc(1)
+assert isinstance(oie, ObjInitExc) and oie.args == (1,)
+
+
 print('success')

@@ -1,11 +1,11 @@
 # Exceptions
 
-Monty implements a fixed set of exception classes, listed below. Sandboxed
-code **cannot define new exception classes**: classes can inherit only from
-classes defined in Python and `object` (see [classes.md](classes.md#inheritance)), so there
-is no way to subclass `BaseException`/`Exception`. `raise` must therefore use one of
-these built-ins; `raise MyClass()` on a plain user class raises
-`TypeError: exceptions must derive from BaseException`, as in CPython.
+Monty implements a fixed set of built-in exception classes, listed below. Sandboxed
+code can define custom exception classes by subclassing `BaseException` or any of its
+derived types (see [classes.md](classes.md#inheritance)). Multiple inheritance between exception
+bases is subject to CPython's instance layout conflict rules. `raise` must use an exception
+class or instance; `raise MyClass()` on a plain user class that does not derive from `BaseException`
+raises `TypeError: exceptions must derive from BaseException`, as in CPython.
 
 ## Implemented exception classes
 
@@ -57,12 +57,24 @@ A traceback printed for an exception with a `__cause__` or `__context__` shows t
 
 ## Custom subclasses
 
-User `class` definitions are supported, but a class cannot derive from an
-exception type (`class Foo(Exception):` raises `TypeError: Monty does not support subclassing 'Exception': ...`),
-so there is no way to create a new exception class inside the sandbox. Raising a plain user class instance (`raise MyClass()`) fails
-with `TypeError: exceptions must derive from BaseException`. Define custom
-exception types on the host side if needed, or use the built-in subclass
-that best fits.
+User `class` definitions can subclass `BaseException` or any built-in exception type; see [classes.md](classes.md#inheritance)
+for shared inheritance and MRO rules.
+
+Divergences from CPython for custom exception subclasses:
+
+- **Host representation**: When an unhandled custom exception reaches the host boundary, its `exc_type` is reported as
+    the nearest built-in exception base (e.g., `ExcType::ValueError` for `class MyValError(ValueError)`), while its class
+    name is preserved in formatted traceback displays (`MyValError: message`) across both in-process execution and the
+    wire protocol (`monty-proto` / `pydantic_monty` / `@pydantic/monty` / `monty-pool`).
+- **Unsupported dunder protocols**: Custom exception instances support `__init__`, `__new__`, `__str__`, `__repr__`,
+    `__eq__`/`__ne__` (and comparison dunders), `__hash__`, `__copy__`/`__deepcopy__`, and descriptor
+    `__get__`/`__set__`/`__delete__`. Other class dunders (`__bool__`, `__len__`, `__call__`, `__getitem__`,
+    `__contains__`, `__iter__`, `__int__`, arithmetic, `__enter__`/`__exit__`) are not dispatched on exception
+    instances.
+- **Unhandled `KeyError` quoting**: Unhandled `KeyError` (and custom subclasses) tracebacks omit string quotes around
+    the message (`KeyError: missing` instead of `KeyError: 'missing'`).
+- **Bare `raise CustomError` is synchronous**: Instantiating a bare exception class inside `raise CustomError` cannot
+    suspend on external/OS calls (unlike `raise CustomError()`), raising `NotImplementedError` instead.
 
 ## Control flow in `finally`
 
