@@ -232,7 +232,8 @@ impl GraphExporter {
                 // (as its repr does too).
                 HeapData::List(_) | HeapData::Deque(_) => "[...]",
                 HeapData::Tuple(_) | HeapData::NamedTuple(_) => "(...)",
-                HeapData::Dict(_) => "{...}",
+                // A proxy exports as the dict it reads, so it takes a dict's placeholder.
+                HeapData::Dict(_) | HeapData::MappingProxy(_) => "{...}",
                 _ => "...",
             };
             return self.push_node(MontyNode::Cycle(placeholder.to_owned()));

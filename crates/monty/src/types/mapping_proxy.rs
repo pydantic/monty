@@ -192,9 +192,16 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MappingProxy> {
         ))
     }
 
-    /// CPython hashes the proxied mapping, so the error names the mapping's type.
-    fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        Err(ExcType::type_error_unhashable("dict"))
+    /// CPython hashes the proxied mapping, so the error names the mapping's type (`Counter`, ...).
+    fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
+        let mapping_type = match *self.get(vm.heap) {
+            MappingProxy::Dict(id) => match vm.heap.get(id) {
+                HeapData::Dict(dict) => dict.kind_type(),
+                _ => unreachable!("a dict proxy targets a dict"),
+            },
+            MappingProxy::Class(_) => Type::Dict,
+        };
+        Err(ExcType::type_error_unhashable(mapping_type.name()))
     }
 
     /// A dict target guards its own recursion; a class snapshot is new on every read, so the

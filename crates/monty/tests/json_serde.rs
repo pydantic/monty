@@ -132,3 +132,13 @@ fn cycle_placeholders_follow_the_container() {
     );
     assert_eq!(result.to_string(), "[[[...]], {'b': {...}}]");
 }
+
+#[test]
+fn mapping_proxy_cycles_take_the_dict_placeholder() {
+    // A proxy exports as the dict it reads, so a cycle back to it is a dict's.
+    let result = eval("import types; d = {}; p = types.MappingProxyType(d); d['p'] = p; p");
+    assert_eq!(
+        result,
+        MontyObject::dict([(MontyObject::string("p"), MontyObject::cycle("{...}"))])
+    );
+}

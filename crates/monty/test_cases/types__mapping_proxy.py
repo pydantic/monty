@@ -26,6 +26,7 @@ assert repr(types.MappingProxyType) == "<class 'mappingproxy'>"
 assert types.MappingProxyType.__name__ == 'mappingproxy'
 assert not isinstance(C.__dict__, dict)
 assert repr(types.MappingProxyType[str, int]) == 'mappingproxy[str, int]'
+assert 'MappingProxyType' in types.__all__
 assert raises(lambda: type('S', (types.MappingProxyType,), {}), TypeError) == (
     "type 'mappingproxy' is not an acceptable base type"
 )
@@ -104,6 +105,14 @@ assert d['a'] == 1
 assert raises(lambda: hash(mp), TypeError) == "unhashable type: 'dict'"
 assert raises(lambda: {mp: 1}, TypeError) == "cannot use 'mappingproxy' as a dict key (unhashable type: 'dict')"
 assert raises(lambda: {mp}, TypeError) == "cannot use 'mappingproxy' as a set element (unhashable type: 'dict')"
+assert raises(lambda: hash(counted), TypeError) == "unhashable type: 'Counter'"
+assert raises(lambda: {counted: 1}, TypeError) == (
+    "cannot use 'mappingproxy' as a dict key (unhashable type: 'Counter')"
+)
+assert raises(lambda: hash(types.MappingProxyType(defaultdict(list))), TypeError) == (
+    "unhashable type: 'collections.defaultdict'"
+)
+assert raises(lambda: hash(C.__dict__), TypeError) == "unhashable type: 'dict'"
 
 # === proxies are accepted wherever a mapping is ===
 

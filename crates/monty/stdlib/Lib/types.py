@@ -146,6 +146,6 @@ def get_original_bases(cls, /):
 
 __all__ = ["BuiltinFunctionType", "BuiltinMethodType", "CoroutineType",
            "EllipsisType", "FunctionType", "GeneratorType", "GenericAlias",
-           "LambdaType", "ModuleType", "NoneType", "NotImplementedType",
+           "LambdaType", "MappingProxyType", "ModuleType", "NoneType", "NotImplementedType",
            "UnionType", "new_class", "resolve_bases", "prepare_class",
            "get_original_bases"]
