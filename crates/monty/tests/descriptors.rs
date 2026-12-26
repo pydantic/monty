@@ -1138,6 +1138,62 @@ fn inline_attributes_survive_restore_and_promotion() {
         .unwrap();
 }
 
+/// Both a spilled namespace and a shared dictionary can hold cycles during a dump.
+#[test]
+fn shared_and_private_instance_fields_restore_together() {
+    let mut session = repl();
+    session
+        .feed_run(
+            r"
+class C: pass
+o = C()
+o.self_ref = o
+o.x = 2
+o.y = 3
+o.z = 4
+o.last = 5
+d = o.__dict__
+other = C()
+other.__dict__ = d
+d['__class__'] = 7
+d['__dict__'] = 8
+p = C()
+p.a = o
+p.b = p
+p.c = 1
+p.d = 2
+p.e = 3
+None
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    restore_idle(session)
+        .feed_run(
+            r"
+assert o.__dict__ is d is other.__dict__
+assert o.__class__ is C and d['__class__'] == 7 and d['__dict__'] == 8
+assert o.self_ref is o and other.last == 5
+assert list(d) == ['self_ref', 'x', 'y', 'z', 'last', '__class__', '__dict__']
+other.x = 11
+assert d['x'] == o.x == 11
+d['last'] = 12
+assert o.last == other.last == 12
+assert p.a is o and p.b is p
+assert list(p.__dict__) == ['a', 'b', 'c', 'd', 'e']
+del o.__dict__
+o.new = 42
+assert o.__dict__ == {'new': 42}
+assert other.__dict__ is d and other.x == 11
+42
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
+
 #[test]
 fn live_namespaces_survive_restore() {
     let mut repl = repl();

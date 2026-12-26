@@ -545,6 +545,46 @@ assert outer(1, arg=2, kw=3)(4, extra=5)() == (7, (4,), {'extra': 5})
     .unwrap();
 }
 
+/// Compact fields retain aliases and cycles after a session dump.
+#[test]
+fn repl_dump_load_preserves_instance_fields() {
+    let (repl, _) = init_repl(
+        r"
+class Record:
+    pass
+
+small = Record()
+small.first = []
+small.second = small
+wide = Record()
+wide.a = small
+wide.b = small.first
+wide.c = 3
+wide.d = 4
+wide.e = wide
+general = Record()
+general.x = wide
+general.y = small
+del general.y
+",
+    );
+    let mut loaded = round_trip_repl(&repl);
+    feed_run_print(
+        &mut loaded,
+        r"
+assert small.second is small
+assert wide.a is small and wide.b is small.first and wide.e is wide
+assert general.x is wide and not hasattr(general, 'y')
+wide.c = small
+wide.f = general
+del wide.e
+assert wide.c is small and wide.f is general
+assert wide.a is small and wide.b is small.first and wide.d == 4
+",
+    )
+    .unwrap();
+}
+
 #[test]
 fn repl_dump_load_preserves_heap_aliasing() {
     let (mut repl, _) = init_repl("a = []\nb = a");

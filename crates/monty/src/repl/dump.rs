@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize, Serializer, de::IgnoredAny, ser::SerializeSt
 use super::{CompileOptions, Executor, Interns, MontyRepl, NameMap, OsPolicy, ReplResolveFutures, ReplSnapshot};
 use crate::{
     bytecode::{ExecutionState, LazyImports, ModuleCache, SnapshotDumpRef, SuspendedExecution},
+    dump_format::DUMP_INTERNS,
     heap::TrackedHeap,
     types::SessionRandom,
     value::Value,
@@ -79,6 +80,7 @@ impl Serialize for MontyRepl {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         ReplDumpRef {
             repl: self,
+            interns: &self.interns,
             state: Some(&self.state),
         }
         .serialize(serializer)
@@ -88,6 +90,8 @@ impl Serialize for MontyRepl {
 /// Omits execution state when the accompanying `vm_state` already contains it.
 struct ReplDumpRef<'a> {
     repl: &'a MontyRepl,
+    /// A suspended snippet has moved the active interns into its executor.
+    interns: &'a Interns,
     state: Option<&'a ExecutionState>,
 }
 
@@ -111,7 +115,7 @@ impl Serialize for ReplDumpRef<'_> {
             map.serialize_field("lazy_imports", &state.lazy_imports)?;
         }
         map.serialize_field("future_annotations", &repl.future_annotations)?;
-        map.serialize_field("heap", &repl.heap)?;
+        DUMP_INTERNS.set(self.interns, || map.serialize_field("heap", &repl.heap))?;
         if let Some(state) = self.state {
             map.serialize_field("globals", &state.globals)?;
         }
@@ -134,6 +138,7 @@ impl ReplSnapshot {
         DumpedReplSnapshot {
             repl: ReplDumpRef {
                 repl: &self.repl,
+                interns: &self.executor.tables.interns,
                 state: None,
             },
             executor: &self.executor,

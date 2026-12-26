@@ -12,11 +12,13 @@ use monty_types::{
     CallArgs, ExcType, InvalidInputError, MontyException, MontyObject, MontyUuid, OsFunctionCall, PrintWriter,
     ResourceTracker, SourceRange,
 };
+use serde::{Serialize, Serializer, ser::SerializeStruct};
 
 use crate::{
     asyncio::CallId,
     bytecode::{ExecutionState, FrameExit, PendingImport, PendingLookupEffect, SuspendedExecution, VM, VMSnapshot},
     defer_drop_mut,
+    dump_format::DUMP_INTERNS,
     exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropGuard, DropWithContext, Heap, TrackedHeap},
     intern::Interns,
@@ -664,7 +666,7 @@ fn undefined_lookup_error(scope: &LookupScope, name: &str) -> RunError {
 ///
 /// Use [`pending_call_ids`](Self::pending_call_ids) to see which calls are pending, then call
 /// [`resume`](Self::resume) with some or all of the results.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize)]
 pub struct ResolveFutures {
     /// The executor containing compiled code and interns.
     executor: Executor,
@@ -677,6 +679,25 @@ pub struct ResolveFutures {
     pending_call_ids: Vec<u32>,
     /// Where the main task's blocked `await` is in the source.
     position: SourceRange,
+}
+
+impl Serialize for ResolveFutures {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            executor,
+            vm_state,
+            heap,
+            pending_call_ids,
+            position,
+        } = self;
+        let mut map = serializer.serialize_struct("ResolveFutures", 5)?;
+        map.serialize_field("executor", executor)?;
+        map.serialize_field("vm_state", vm_state)?;
+        DUMP_INTERNS.set(&executor.tables.interns, || map.serialize_field("heap", heap))?;
+        map.serialize_field("pending_call_ids", pending_call_ids)?;
+        map.serialize_field("position", position)?;
+        map.end()
+    }
 }
 
 impl ResolveFutures {
@@ -843,7 +864,7 @@ impl ResolveFutures {
 /// This is a `pub(crate)` implementation detail wrapped by the per-variant
 /// structs (`FunctionCall`, `OsCall`, `NameLookup`). It is not exposed in the
 /// public API.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize)]
 pub(crate) struct Snapshot {
     /// The executor containing compiled code and interns.
     pub(crate) executor: Executor,
@@ -852,6 +873,21 @@ pub(crate) struct Snapshot {
     /// The heap containing all allocated objects.
     #[serde(deserialize_with = "crate::dump_upgrade::names::deserialize_heap")]
     pub(crate) heap: TrackedHeap,
+}
+
+impl Serialize for Snapshot {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            executor,
+            vm_state,
+            heap,
+        } = self;
+        let mut map = serializer.serialize_struct("Snapshot", 3)?;
+        map.serialize_field("executor", executor)?;
+        map.serialize_field("vm_state", vm_state)?;
+        DUMP_INTERNS.set(&executor.tables.interns, || map.serialize_field("heap", heap))?;
+        map.end()
+    }
 }
 
 impl Snapshot {

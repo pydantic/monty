@@ -30,6 +30,7 @@ itoa = { workspace = true }
 serde = { workspace = true }
 minicbor-serde = { workspace = true }
 serde_bytes = { workspace = true }
+scoped-tls = "1.0.1"
 strum = { workspace = true }
 hashbrown = "0.17"
 num-bigint = { workspace = true }

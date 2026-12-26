@@ -6,7 +6,7 @@
 //! `DUMP_VERSION`, and a synthetic old/new type pair round-tripped through the
 //! codec itself.
 
-use std::{env, fs, path::PathBuf, thread, time::Duration};
+use std::{env, fmt::Write, fs, path::PathBuf, thread, time::Duration};
 
 use insta::assert_snapshot;
 use monty::{DUMP_VERSION, Dump, MontyRepl, MontyRun, ReplProgress, Session, SessionRef, dump};
@@ -14,6 +14,7 @@ use monty_types::{
     CompileOptions, ExecutionClock, MontyObject, MontyType, NameLookupResult, PrintWriter, ResourceTracker,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::to_value;
 
 /// Environment variable that rewrites the fixture instead of checking it.
 const UPDATE_FIXTURE: &str = "UPDATE_DUMP_FIXTURE";
@@ -242,6 +243,43 @@ assert 'unresolved_dump.child' in sys.lazy_modules
 assert 'unresolved_dump' not in sys.modules
 (result, c.value)
 ";
+
+/// Older readers expect the same entries, key hashes and reference flag as a real dict.
+/// After restore, replacing the sole reference lets compact storage recompute that flag.
+#[test]
+fn instance_fields_keep_the_dictionary_dump_format() {
+    for count in [1, 4, 5, 32, 33] {
+        let mut repl = MontyRepl::new("fields.py", ResourceTracker::default(), CompileOptions::default());
+        let mut code = String::from("class Item: pass\nobj = Item()\nobj.link = obj\nexpected = {'link': obj}\n");
+        for i in 1..count {
+            writeln!(code, "obj.field_{i} = {i}\nexpected['field_{i}'] = {i}").unwrap();
+        }
+        repl.feed_run(&code, vec![], PrintWriter::Disabled).unwrap();
+        let state = to_value(&repl).unwrap();
+        let entries = state["heap"]["entries"].as_array().unwrap();
+        let instance = entries.iter().find_map(|e| e["D"].get("I")).unwrap();
+        let attrs = instance.get("A").expect("instance attributes use the legacy A key");
+        assert_eq!(attrs["E"].as_array().unwrap().len(), count);
+        assert!(entries.iter().any(|e| e["D"].get("D") == Some(attrs)));
+
+        let bytes = dump("fields.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+        let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+            unreachable!()
+        };
+        restored
+            .feed_run(
+                "assert obj.link is obj\nobj.link = 42\nassert obj.link == 42",
+                vec![],
+                PrintWriter::Disabled,
+            )
+            .unwrap();
+        let state = to_value(&restored).unwrap();
+        let entries = state["heap"]["entries"].as_array().unwrap();
+        let instance = entries.iter().find_map(|e| e["D"].get("I")).unwrap();
+        // A materialized dict conservatively retains its contains_refs bit on overwrite.
+        assert_eq!(instance["A"]["C"], count > 32);
+    }
+}
 
 /// Retained name identities, also present in this branch's permanent v16 fixture.
 const OWNED_NAME_CHECK: &str = r"

@@ -6,7 +6,6 @@ use std::{
 };
 
 use monty_macros::pyattrs;
-use serde::ser::SerializeStruct;
 
 use super::{
     DictItemsView, DictKeysView, DictValuesView, LazyHeapSet, MappingProxy, PyTrait, repr::repr_should_truncate,
@@ -41,12 +40,14 @@ use crate::{
             CloneTableEntry, Live, PyHashTable, Slot, TableCursor, TableEntry, TableProbe, TableScan, TableSource,
             TableWalk,
         },
-        instance::{Instance, InstanceAttrs},
+        instance::{Instance, InstanceAttrs, fields::Fields},
         key_hash::dict_key_hash,
         str::PyStr,
     },
     value::{VALUE_SIZE, Value, eq_bigint, eq_bytes, eq_f64, eq_i64, eq_str},
 };
+
+mod dump;
 
 /// Python dict type preserving insertion order.
 ///
@@ -161,11 +162,11 @@ impl DictKind {
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct DictEntry {
+pub(crate) struct DictEntry<V = Value> {
     #[serde(rename = "K")]
     key: Value,
     #[serde(rename = "V")]
-    value: Value,
+    value: V,
     /// the hash is needed here for correct use of insert_unique
     #[serde(rename = "H")]
     hash: u64,
@@ -621,8 +622,12 @@ impl<'h> HeapReadMut<'h, Instance> {
     /// the instance mutably, without invoking Python or retaining a pointer across promotion.
     /// Once exposed, a dictionary can contain arbitrary keys and needs normal Python equality.
     pub(crate) fn set_attr_entry(&self, key: Value, value: Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        if matches!(self.get(vm.heap).attrs, InstanceAttrs::Shared(_)) {
-            return self.attrs_mut(vm.heap).set(key, value, vm);
+        if let InstanceAttrs::Shared(id) = self.get(vm.heap).attrs {
+            return vm
+                .heap
+                .read_as::<Dict>(id)
+                .expect("namespace is a dict")
+                .set(key, value, vm);
         }
         let hash = match dict_key_hash(&key, vm) {
             Ok(hash) => hash,
@@ -632,7 +637,10 @@ impl<'h> HeapReadMut<'h, Instance> {
             }
         };
         let name = key.as_str(vm).expect("attribute name is a string");
-        let dict = self.get(vm.heap).attrs(vm.heap);
+        let dict = self
+            .get(vm.heap)
+            .dict(vm.heap)
+            .expect("write materialized the attributes");
         let found = dict.table.find(hash, |entry| entry.key.as_str(vm) == Some(name));
         if found.is_none()
             && let Err(err) = dict.table.check_growth(vm.heap.tracker())
@@ -640,9 +648,10 @@ impl<'h> HeapReadMut<'h, Instance> {
             [key, value].drop_with(vm);
             return Err(err.into());
         }
-        let InstanceAttrs::Inline(dict) = &mut self.get_mut(vm.heap).attrs else {
+        let InstanceAttrs::Private(Fields::General(dict)) = &mut self.get_mut(vm.heap).attrs else {
             unreachable!("string lookup cannot expose the dictionary")
         };
+        let dict = dict.as_mut();
         dict.contains_refs |= matches!(key, Value::Ref(_)) || matches!(value, Value::Ref(_));
         if let Some(slot) = found {
             let old = mem::replace(&mut dict.table.entry_mut(slot).value, value);
@@ -654,17 +663,22 @@ impl<'h> HeapReadMut<'h, Instance> {
         }
     }
 
-    /// Removing a private attribute leaves the remaining entries inline.
+    /// Deleting a private field materializes the dictionary without exposing it.
     pub(crate) fn pop_attr_entry(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Option<(Value, Value)>> {
         let hash = dict_key_hash(key, vm)?;
-        let InstanceAttrs::Inline(dict) = &self.get(vm.heap).attrs else {
-            return self.attrs_mut(vm.heap).pop(key, vm);
-        };
+        if let InstanceAttrs::Shared(id) = self.get(vm.heap).attrs {
+            return vm.heap.read_as::<Dict>(id).expect("namespace is a dict").pop(key, vm);
+        }
+        self.materialize(vm)?;
+        let dict = self
+            .get(vm.heap)
+            .dict(vm.heap)
+            .expect("deletion materialized the attributes");
         let name = key.as_str(vm).expect("attribute name is a string");
         let Some(slot) = dict.table.find(hash, |entry| entry.key.as_str(vm) == Some(name)) else {
             return Ok(None);
         };
-        let InstanceAttrs::Inline(dict) = &mut self.get_mut(vm.heap).attrs else {
+        let InstanceAttrs::Private(Fields::General(dict)) = &mut self.get_mut(vm.heap).attrs else {
             unreachable!("string lookup cannot expose the dictionary")
         };
         let entry = dict.table.remove(slot);
@@ -1993,38 +2007,6 @@ fn dict_merge_from_kwargs(dict: &mut Dict, kwargs: KwargsValues, vm: &mut VM<'_>
         old_value.drop_with(vm);
     }
     Ok(())
-}
-
-// Custom serde implementation for Dict.
-// Serializes entries, contains_refs, and kind; rebuilds the indices hash table on deserialize.
-impl serde::Serialize for Dict {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut state = serializer.serialize_struct("Dict", 3)?;
-        state.serialize_field("E", &self.table)?;
-        state.serialize_field("C", &self.contains_refs)?;
-        state.serialize_field("K", &self.kind)?;
-        state.end()
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for Dict {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(serde::Deserialize)]
-        struct DictFields {
-            #[serde(rename = "E")]
-            table: PyHashTable<DictEntry>,
-            #[serde(rename = "C")]
-            contains_refs: bool,
-            #[serde(rename = "K")]
-            kind: DictKind,
-        }
-        let fields = DictFields::deserialize(deserializer)?;
-        Ok(Self {
-            table: fields.table,
-            contains_refs: fields.contains_refs,
-            kind: fields.kind,
-        })
-    }
 }
 
 /// Shared dictionary iterator position and mutation sentinel.

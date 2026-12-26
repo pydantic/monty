@@ -165,17 +165,21 @@ impl<E: serde::Serialize> serde::Serialize for PyHashTable<E> {
 
 impl<'de, E: TableEntry + serde::Deserialize<'de>> serde::Deserialize<'de> for PyHashTable<E> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let entries: Vec<E> = Vec::deserialize(deserializer)?;
+        Ok(Self::from_dump_entries(Vec::deserialize(deserializer)?))
+    }
+}
+
+impl<E: TableEntry> PyHashTable<E> {
+    /// Restore the index without moving any of the dumped slots.
+    pub(crate) fn from_dump_entries(entries: Vec<E>) -> Self {
         let mut table = Self {
             indices: HashTable::with_capacity(entries.len()),
             entries,
         };
         table.reindex();
-        Ok(table)
+        table
     }
-}
 
-impl<E: TableEntry> PyHashTable<E> {
     /// Creates an empty table sized for `capacity` entries.
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {

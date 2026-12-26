@@ -36,6 +36,7 @@ use minicbor_serde::{
     error::{DecodeError, EncodeError},
 };
 use monty_types::{ModuleStub, TypeCheckState};
+use scoped_tls::scoped_thread_local;
 use serde::{Deserialize, Serialize, de::Error as _};
 
 use crate::{
@@ -45,6 +46,12 @@ use crate::{
     repl::{MontyRepl, ReplProgress},
     run_progress::RunProgress,
 };
+
+scoped_thread_local! {
+    /// Compact instance fields need the session's cached string hashes to write
+    /// dictionary entries. Scope the borrow to synchronous heap serialization.
+    pub(crate) static DUMP_INTERNS: Interns
+}
 
 /// Prefix distinguishing Monty dumps from unframed CBOR data.
 const MAGIC: &[u8; 6] = b"MONTY\0";

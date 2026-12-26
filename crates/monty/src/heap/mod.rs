@@ -2166,7 +2166,18 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
         HeapData::Instance(instance) => {
             on_child(instance.class());
             match &instance.attrs {
-                InstanceAttrs::Inline(dict) => for_each_dict_child(dict, on_child),
+                InstanceAttrs::Private(fields) => {
+                    if let Some(dict) = fields.dict() {
+                        for_each_dict_child(dict, on_child);
+                    } else {
+                        // Compact keys are interned IDs. Only the values can own heap references.
+                        for value in fields.values() {
+                            if let Value::Ref(id) = value {
+                                on_child(*id);
+                            }
+                        }
+                    }
+                }
                 InstanceAttrs::Shared(id) => on_child(*id),
             }
         }

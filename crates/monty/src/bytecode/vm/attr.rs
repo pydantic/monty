@@ -89,7 +89,7 @@ impl VM<'_> {
         if matches!(self.interns.get_str(name), "__class__" | "__dict__") {
             return None;
         }
-        instance.attrs(self.heap).get_by_interned(name, self.heap, self.interns)
+        instance.field(name, self.heap, self.interns)
     }
 
     /// Replace the receiver in place on a direct field read, leaving it untouched on a miss.

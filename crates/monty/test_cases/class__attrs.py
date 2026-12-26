@@ -222,3 +222,63 @@ Point.self_ref = Point
 assert Point.self_ref is Point
 Point.self_ref = None
 assert Point.self_ref is None
+
+
+# Two objects of the same type can have different sets and orders of fields.
+class Layout:
+    pass
+
+
+class OtherLayout:
+    pass
+
+
+first_layout = Layout()
+second_layout = Layout()
+first_layout.x = left
+first_layout.y = right
+second_layout.x = right
+assert not hasattr(second_layout, 'y')
+second_layout.z = left
+second_layout.y = left
+assert second_layout.z is first_layout.x
+assert second_layout.x is first_layout.y
+assert first_layout.y is right
+del first_layout.x
+assert first_layout.y is right
+first_layout.x = second_layout
+assert first_layout.x is second_layout
+
+third_layout = Layout()
+third_layout.x = second_layout
+third_layout.y = left
+third_layout.__class__ = OtherLayout
+assert third_layout.x is second_layout
+assert third_layout.y is left
+
+# Keep the earlier references accessible after exceeding 32 fields.
+wide = OtherLayout()
+for field_number in range(34):
+    exec('wide.column_' + str(field_number) + ' = left')
+assert wide.column_0 is wide.column_33 is left
+wide.column_1 = right
+del wide.column_2
+assert wide.column_1 is right and not hasattr(wide, 'column_2')
+
+# The fourth field can be overwritten before the fifth moves the references.
+four = Layout()
+four.a = left
+four.b = right
+four.c = second_layout
+four.d = four
+four.a = right
+four.e = left
+assert four.a is four.b is right
+assert four.c is second_layout
+assert four.d is four
+assert four.e is left
+four.f = four.d
+del four.a
+assert four.b is right
+assert four.d is four.f is four
+assert four.e is left
