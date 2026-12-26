@@ -1083,6 +1083,14 @@ assert math.ldexp(1.0, -1075) == 0.0
 assert math.ldexp(float('inf'), 1) == float('inf')
 assert math.isnan(math.ldexp(float('nan'), 1))
 assert math.ldexp(0.0, 1000) == 0.0
+assert math.ldexp(1.0, True) == 2.0
+
+for exponent in (1.5, '1'):
+    try:
+        math.ldexp(1.0, exponent)
+        assert False, 'expected TypeError for a non-integer exponent'
+    except TypeError as exc:
+        assert str(exc) == 'Expected an int as second argument to ldexp.'
 
 threw = False
 try:
