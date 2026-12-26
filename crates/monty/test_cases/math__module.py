@@ -1286,6 +1286,10 @@ assert math.ulp(0.0) == 5e-324
 assert math.isinf(math.ulp(float('inf')))
 assert math.isnan(math.ulp(float('nan')))
 assert math.ulp(5e-324) == 5e-324
+# the next float after the largest one is inf, so its ulp is measured downwards
+assert math.ulp(1.7976931348623157e308) == 1.99584030953472e292
+assert math.ulp(-1.7976931348623157e308) == 1.99584030953472e292
+assert math.ulp(1.7976931348623155e308) == 1.99584030953472e292
 
 threw = False
 try:
