@@ -65,6 +65,9 @@ fn misplaced_return_returns_syntax_error() {
         "x = 1\nreturn x",
         "if True:\n    return 1",
         "class C:\n    return 1",
+        "class C:\n    if True:\n        return 1",
+        "class C:\n    for x in []:\n        return 1",
+        "class C:\n    try:\n        return 1\n    except Exception:\n        pass",
         "def f():\n    class C:\n        return 1",
     ] {
         let err = get_parse_err(code);
@@ -72,6 +75,9 @@ fn misplaced_return_returns_syntax_error() {
         writeln!(messages, "{}", err.message().unwrap()).unwrap();
     }
     assert_snapshot!(messages, @"
+    'return' outside function
+    'return' outside function
+    'return' outside function
     'return' outside function
     'return' outside function
     'return' outside function
