@@ -435,8 +435,8 @@ every construction request. Divergences:
     - it is a snapshot, so later changes to the class do not show up in an earlier copy;
     - writing to it succeeds and has no effect on the class, where CPython raises `TypeError`;
     - `type(Foo.__dict__)` is `dict`, and each read returns a new copy;
-    - it lacks the entries CPython adds itself, such as `__dict__`, `__weakref__`, `__firstlineno__` and
-        `__static_attributes__`.
+    - it lacks `__dict__`, `__weakref__` and `__static_attributes__`, which CPython adds itself, and a compiled
+        class's copy holds `__qualname__`, which CPython keeps out of the namespace.
 - **Tracebacks from decorator application point at the whole `class` statement**
     (a span from the first decorator through the body, with the body elided as
     `...<N lines>...`), where CPython pins the individual decorator that raised.
