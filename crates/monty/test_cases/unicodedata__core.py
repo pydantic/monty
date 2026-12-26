@@ -53,6 +53,10 @@ assert u.normalize('NFC', 'hello') == 'hello'
 assert u.is_normalized('NFC', NFC_E) is True
 assert u.is_normalized('NFC', NFD_E) is False
 assert u.is_normalized('NFD', NFD_E) is True
+
+# Empty text is already normalized, even with an unrecognized form.
+assert u.normalize('INVALID', '') == ''
+assert u.is_normalized('INVALID', '') is True
 assert u.is_normalized('NFD', NFC_E) is False
 
 # === error cases ===
