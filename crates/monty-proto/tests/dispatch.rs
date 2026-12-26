@@ -1512,3 +1512,43 @@ fn streamed_calls_stop_at_max_suspensions() {
     };
     assert_eq!(call.function_name, "fetch");
 }
+
+#[test]
+fn syntax_errors_raise_syntax_error_with_type_check() {
+    let mut worker = Worker::default();
+    let request = frame_request(pb::client_request::Kind::Configure(pb::Configure {
+        script_name: "main.py".to_owned(),
+        type_check: true,
+        monty_version: MONTY_VERSION.to_owned(),
+        protocol_version: PROTOCOL_VERSION,
+        ..Default::default()
+    }));
+    let (bytes, outcome) = dispatch_frame(&mut worker, &request);
+    assert_eq!(outcome, HandleOutcome::Continue);
+    assert!(matches!(
+        decode_events(&bytes).as_slice(),
+        [pb::worker_event::Kind::Ok(_)]
+    ));
+
+    for (code, expected) in [
+        ("for in x:\n    pass\n", "Expected an identifier"),
+        ("x = 1 +* 2\n", "Starred expression cannot be used here"),
+        ("x := 1\n", "Expected a statement"),
+        (
+            "x = 1\nfrom __future__ import annotations\n",
+            "from __future__ imports must occur at the beginning of the file",
+        ),
+    ] {
+        let (_, event) = feed(&mut worker, code);
+        let pb::worker_event::Kind::Error(error) = event else {
+            panic!("expected SyntaxError for {code:?}, got {event:?}");
+        };
+        let exc = error.exception.expect("error carries exception");
+        assert_eq!(exc.exc_type, "SyntaxError");
+        assert_eq!(exc.message.as_deref(), Some(expected));
+    }
+
+    // Session stays usable after rejected syntax errors.
+    let (_, event) = feed(&mut worker, "1 + 2\n");
+    assert!(matches!(event, pb::worker_event::Kind::Complete(_)), "got {event:?}");
+}

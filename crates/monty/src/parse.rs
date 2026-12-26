@@ -24,9 +24,9 @@ use crate::{
         MatchCase, Node, Operator, Pattern, SequenceItem, Submodule, UnpackTarget,
     },
     fstring::{ConversionFlag, FStringPart, FormatSpec, ParsedFormatSpec, encode_format_spec},
-    intern::{CompileInterns, StringId},
+    intern::{CompileInterns, Interns, StringId},
     source_map::{SourceMap, StackFrameExt},
-    source_nesting::{ast_depth_exceeded, ast_too_deep, nesting_bound_exceeded, parse_shallow},
+    source_nesting::{ast_depth_exceeded, ast_depth_exceeded_in, ast_too_deep, nesting_bound_exceeded, parse_shallow},
     stringize::stringize_annotation,
     types::long_int::{INT_MAX_STR_DIGITS, bigint_cmp_f64, check_bigint_str_digits_limit},
 };
@@ -381,6 +381,54 @@ pub fn type_check_nesting_exception(
         }
         None => Ok(()),
     }
+}
+
+/// [`type_check_nesting_exception`] for a snippet about to be type-checked,
+/// also rejecting parser syntax errors so hosts receive `SyntaxError` instead
+/// of `invalid-syntax` mixed into type-checker diagnostics from a recovered AST.
+///
+/// # Errors
+/// A located `SyntaxError` if source exceeds `u32::MAX` UTF-8 bytes, fails to
+/// parse, or exceeds its nesting/depth limit.
+///
+/// # Panics
+/// Panics if Ruff fails to produce a module AST when called with `Mode::Module`.
+pub fn type_check_parse_exception(
+    code: &str,
+    script_name: &str,
+    source_scan_threshold: usize,
+) -> Result<(), MontyException> {
+    source_nesting_exception(code, script_name, source_scan_threshold)?;
+    let parsed = parse_shallow(code, Mode::Module).map_err(|range| {
+        ParseError::too_deeply_nested(code_range(StringId::default(), range)).into_python_exc(script_name, code)
+    })?;
+    if let Some(e) = parsed.errors().first() {
+        return Err(
+            ParseError::syntax(e.error.to_string(), code_range(StringId::default(), e.range()))
+                .into_python_exc(script_name, code),
+        );
+    }
+    if let Some(range) = ast_depth_exceeded_in(parsed.syntax(), code, MAX_NESTING_DEPTH) {
+        return Err(
+            ParseError::too_deeply_nested(code_range(StringId::default(), range)).into_python_exc(script_name, code)
+        );
+    }
+    // Validate Monty-level parse rules (e.g. late `__future__` imports) so they also raise SyntaxError.
+    let parsed = parsed.try_into_module().expect("module mode parses to a module");
+    let class_keyword_offsets = parsed
+        .tokens()
+        .iter()
+        .filter(|token| token.kind() == TokenKind::Class)
+        .map(Ranged::start)
+        .collect();
+    let base_interns = Interns::default();
+    let mut interner = CompileInterns::new(&base_interns);
+    let mut parser = Parser::new(code, StringId::default(), &mut interner, class_keyword_offsets, false);
+    parser
+        .parse_statements(parsed.into_syntax().body)
+        .map_err(|e| e.into_python_exc(script_name, code))?;
+    Ok(())
+    // drop-lint: ignore 2 drop intern::compile::CompileInterns<'_> — Validation-only interner; no heap refs are created.
 }
 
 /// Rejects source lengths that Ruff's 32-bit offsets cannot represent.

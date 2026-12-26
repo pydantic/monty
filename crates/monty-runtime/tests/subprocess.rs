@@ -3963,7 +3963,7 @@ fn type_checked_script_named_like_stubs_file_is_rejected() {
         type_check_stubs: Some("x: int\n".to_owned()),
         ..configure()
     });
-    let (_, event) = child.feed("from typing import TypeVar\nT = TypeVar('T");
+    let (_, event) = child.feed("from typing import TypeVar\nT = TypeVar('T')\n");
     let error = expect_error(event);
     assert_eq!(
         error.message.as_deref(),
