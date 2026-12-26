@@ -2661,6 +2661,42 @@ fn repl_host_class_dunder_class_ignores_attrs() {
     );
 }
 
+/// Small ranges fit in a value slot. Wide ranges and shareable iterators need arena entries.
+#[cfg(feature = "ref-count-return")]
+#[test]
+fn range_storage() {
+    let mut repl = MontyRepl::new("repl.py", ResourceTracker::default(), CompileOptions::default());
+    feed_run_print(&mut repl, "r = None").unwrap();
+    let baseline = repl.heap_entry_count();
+    feed_run_print(&mut repl, "r = range(-(2**31), 2**31 - 1, 2**31 - 1)").unwrap();
+    assert_eq!(repl.heap_entry_count(), baseline);
+    feed_run_print(&mut repl, "wide = range(2**31)").unwrap();
+    assert_eq!(repl.heap_entry_count(), baseline + 1);
+    feed_run_print(&mut repl, "it = iter(r)").unwrap();
+    assert_eq!(repl.heap_entry_count(), baseline + 2);
+}
+
+/// Suspending inside a direct range loop should add no iterator to the arena.
+#[cfg(feature = "ref-count-return")]
+#[test]
+fn range_loop_storage() {
+    let (mut repl, _) = init_repl(
+        r"
+def numbers():
+    yield None
+    for i in range(3):
+        yield i
+
+g = numbers()
+next(g)
+",
+    );
+    let before_loop = repl.heap_entry_count();
+    assert_eq!(feed_run_print(&mut repl, "next(g)").unwrap(), MontyObject::int(0));
+    assert_eq!(repl.heap_entry_count(), before_loop);
+    feed_run_print(&mut repl, "assert list(g) == [1, 2]").unwrap();
+}
+
 /// The shared type entry is owned by its instances and by whoever holds
 /// `type(x)`: it is freed with the last holder, and no sooner.
 #[cfg(feature = "ref-count-return")]

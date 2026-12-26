@@ -89,6 +89,9 @@ It differs from CPython's:
     every replacement in CPython but only the original elements in Monty.
 - **`is` and `id()` on short strings** — equal strings of 2–15 UTF-8 bytes can share an identity.
     For example, `bin(4) is bin(4)` is `True` in Monty and `False` in CPython.
+- **`is` and `id()` on ranges** — when `start`, `stop` and `step` all fit in signed 32-bit integers,
+    ranges with the same three parameters share an identity. For example, `range(3) is range(0, 3, 1)`
+    is `True` in Monty and `False` in CPython. Ranges with different parameters can still compare equal with `==`.
 - **Some dict copies re-hash the keys** — `{**d}` and `copy.copy(d)` call `__hash__` again in Monty, but not in CPython.
     A `__hash__` that raises can make the copy fail. `dict(d)`, `defaultdict(factory, d)`, `d.copy()` and `Counter.copy()`
     do not call key methods while copying. Neither does updating an empty `Counter` from a dict before applying
