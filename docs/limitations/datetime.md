@@ -107,7 +107,8 @@ Class methods supported: `today()`, `now(tz=None)`, `fromtimestamp(timestamp, tz
 - `strptime()`'s `%O` locale forms (`%Od`, `%OH`, ...) never match, raising `does not match format`;
     CPython matches them against the locale's alternative digits, which the C locale leaves empty.
 - Repeated clock or zone directives in `strptime()` are not rejected when compiling the format.
-    For example, `'%H%H'` can parse successfully, whereas CPython raises `re.PatternError` for a duplicate group name.
+    Both `'%H%H'` and `'%I%l'` can parse successfully in Monty.
+    CPython raises `re.PatternError` for a duplicate group name even when the second directive is an alias.
 - `strptime()`'s `%z` takes a sign, hours and minutes with an optional colon, optional seconds, or a bare `Z`,
     but rejects CPython's fractional form: `'+010203.123456'`, where CPython attaches an offset carrying
     those microseconds, which no Monty offset can hold (see [`timezone`](#timezone)).
