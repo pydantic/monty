@@ -929,6 +929,23 @@ fn persisted_key_hashes_are_stable() {
     assert_snapshot!(hashes.py_repr(), @"(-7376904247260835724, -8418895208483869890, -7578619387304540654, -6751866591645121981, -8097107109803033201, 2456456309100923238, -5014982954702616963, 2858064283329581446)");
 }
 
+/// Subscripted types and forward references are persisted keys too, on their own
+/// or nested in a composite key, so their hashes must not vary between processes.
+#[test]
+fn persisted_alias_hashes_are_stable() {
+    let mut repl = MontyRepl::new("hashes.py", ResourceTracker::default(), CompileOptions::default());
+    let hashes = repl
+        .feed_run(
+            "import typing\nfrom annotationlib import ForwardRef\n\
+             (hash(type[int]), hash(dict[str, int]), hash(('key', list[int])), hash(typing.ClassVar[int]), \
+             hash(typing.Literal[1, 'a']), hash(ForwardRef('Later')))",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    assert_snapshot!(hashes.py_repr(), @"(-498461631971459029, -1944838425831698119, 3817755012509972968, 864440720570326392, -8302273403098532415, -3051366597840629008)");
+}
+
 /// `id()` of an object without a heap identity is derived from its value, so a
 /// session that stored one before a dump must see the same id after restoring.
 #[test]
