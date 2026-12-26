@@ -12,10 +12,23 @@ from typing import Any
 import pytest
 from inline_snapshot import snapshot
 from opentelemetry import baggage, context, trace
-from opentelemetry._logs import SeverityNumber
+
+try:
+    from opentelemetry.logs import SeverityNumber
+except ModuleNotFoundError as exc:  # opentelemetry-api < 1.46
+    if exc.name != "opentelemetry.logs":
+        raise
+    from opentelemetry._logs import SeverityNumber
 from opentelemetry.context import Context
-from opentelemetry.sdk._logs import LoggerProvider
-from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+
+try:
+    from opentelemetry.sdk.logs import LoggerProvider
+    from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+except ModuleNotFoundError as exc:  # opentelemetry-sdk < 1.46
+    if exc.name not in ("opentelemetry.sdk.logs", "opentelemetry.sdk.logs.export"):
+        raise
+    from opentelemetry.sdk._logs import LoggerProvider
+    from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace import TracerProvider
@@ -789,3 +802,90 @@ assert log.log_record.attributes['text'] == 'still logged\\n'
         ],
         check=True,
     )
+
+
+def test_telemetry_import_avoids_deprecation_warnings():
+    """With opentelemetry-api >= 1.46, installing telemetry must not import deprecated `_logs` modules."""
+    subprocess.run(
+        [
+            sys.executable,
+            '-W',
+            'error::DeprecationWarning',
+            '-c',
+            """
+from opentelemetry.sdk.trace import TracerProvider
+from pydantic_monty import instrument_telemetry
+
+instrument_telemetry(tracer=TracerProvider().get_tracer('test'))
+""",
+        ],
+        check=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.parametrize(
+    ('error_statement', 'expected_error'),
+    [
+        ("raise RuntimeError('opentelemetry.logs is broken')", 'RuntimeError'),
+        ("raise ImportError('opentelemetry.logs is broken')", 'ImportError'),
+        (
+            "raise ModuleNotFoundError(\"No module named 'broken_dep'\", name='broken_dep')",
+            'ModuleNotFoundError',
+        ),
+    ],
+)
+def test_telemetry_broken_logs_import_is_not_masked(error_statement: str, expected_error: str):
+    """Only a missing `opentelemetry.logs` falls back; a broken import must surface instead of using `_logs`."""
+    script = f"""
+import importlib.abc
+import sys
+
+class BrokenLogs(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name == 'opentelemetry.logs':
+            {error_statement}
+        return None
+
+sys.meta_path.insert(0, BrokenLogs())
+
+from opentelemetry.sdk.trace import TracerProvider
+from pydantic_monty import instrument_telemetry
+
+try:
+    instrument_telemetry(tracer=TracerProvider().get_tracer('test'))
+except {expected_error} as exc:
+    assert 'broken' in str(exc), str(exc)
+    assert 'opentelemetry._logs' not in sys.modules
+else:
+    raise SystemExit('fallback masked a broken opentelemetry.logs import')
+"""
+    subprocess.run([sys.executable, '-c', script], check=True, capture_output=True, timeout=30)
+
+
+def test_telemetry_missing_logs_falls_back_to_private_module():
+    """A genuinely missing `opentelemetry.logs` (api < 1.46) still falls back to `opentelemetry._logs`."""
+    script = """
+import importlib.abc
+import sys
+import types
+
+class MissingLogs(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name == 'opentelemetry.logs':
+            raise ModuleNotFoundError("No module named 'opentelemetry.logs'", name='opentelemetry.logs')
+        return None
+
+fake_private_logs = types.ModuleType('opentelemetry._logs')
+fake_private_logs.SeverityNumber = 0
+sys.modules['opentelemetry._logs'] = fake_private_logs
+sys.meta_path.insert(0, MissingLogs())
+
+from opentelemetry.sdk.trace import TracerProvider
+from pydantic_monty import instrument_telemetry
+
+instrument_telemetry(tracer=TracerProvider().get_tracer('test'))
+assert 'opentelemetry.logs' not in sys.modules
+assert sys.modules['opentelemetry._logs'] is fake_private_logs
+"""
+    subprocess.run([sys.executable, '-c', script], check=True, capture_output=True, timeout=30)
