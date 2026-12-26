@@ -14,14 +14,18 @@ assert e1.args == ('hello',)
 assert str(e1) == 'hello'
 assert repr(e1) == "ValueError('hello')"
 
-# Tuple identity memoization
+# Reading args returns the stored tuple
 assert e.args is e.args
 assert e0.args is e0.args
 assert e1.args is e1.args
 
 # .args reassignment
 e = ValueError('x')
-e.args = ('single',)
+assigned = ('single',)
+e.args = assigned
+assert e.args is assigned
+e.args = e.args
+assert e.args is assigned
 assert str(e) == 'single'
 assert repr(e) == "ValueError('single')"
 
@@ -317,3 +321,15 @@ assert trap.called
 # KeyError str with non-string and bytes
 assert str(KeyError(123)) == '123'
 assert str(KeyError(b'abc')) == "b'abc'"
+
+
+# Formatting keeps the original tuple alive if an argument replaces it.
+class ReplaceArgs:
+    def __repr__(self):
+        changing.args = ('new',)
+        return 'first'
+
+
+changing = ValueError(ReplaceArgs(), 'second')
+assert repr(changing) == "ValueError(first, 'second')"
+assert changing.args == ('new',)

@@ -385,29 +385,20 @@ impl GraphExporter {
                 })
             }
             HeapReadOutput::Exception(exc) => {
-                let (exc_type, args_copy) = {
-                    let exc_ref = exc.get(vm.heap);
-                    let args = exc_ref.args.clone_with_heap(vm.heap);
-                    (exc_ref.exc_type(), args)
-                };
-                let args = args_copy;
+                let exc_type = exc.get(vm.heap).exc_type();
                 let arg = if self.error.is_some() {
                     None
                 } else {
-                    match args.format_arg(exc_type, vm) {
+                    let args = exc.get(vm.heap).args.value(vm.heap);
+                    defer_drop!(args, vm);
+                    match PyException::format_arg(args, exc_type, vm) {
                         Ok(s) => s,
-                        Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => {
-                            // drop-lint: ignore drop std::option::Option<exception_private::RunError> -- self.error is None before first error
-                            self.error = Some(err);
+                        Err(err) => {
+                            self.error.replace(err).drop_with(vm);
                             None
-                        }
-                        Err(RunError::Exc(exc)) => {
-                            exc.drop_with(vm);
-                            Some("<exception str() failed>".to_owned())
                         }
                     }
                 };
-                args.drop_with(vm);
                 MontyNode::Exception { exc_type, arg }
             }
             HeapReadOutput::HostClass(hc) => {

@@ -22,7 +22,7 @@ use crate::{
     intern::{Interns, StringId},
     object_bridge::{CallArgsExt, GraphExporter},
     parse::ParseError,
-    types::{Dict, dict::DictIntoIter},
+    types::{Dict, Tuple, TupleVec, dict::DictIntoIter},
     value::Value,
 };
 
@@ -220,19 +220,6 @@ impl ArgValues {
         }
     }
 
-    /// Consumes the arguments into an owned vector of positional arguments and keyword arguments.
-    ///
-    /// Reuses the existing vector when present to avoid allocating an extra buffer.
-    pub fn into_vec_parts(self) -> (Vec<Value>, KwargsValues) {
-        match self {
-            Self::Empty => (Vec::new(), KwargsValues::Empty),
-            Self::One(v) => (vec![v], KwargsValues::Empty),
-            Self::Two(v1, v2) => (vec![v1, v2], KwargsValues::Empty),
-            Self::Kwargs(kwargs) => (Vec::new(), kwargs),
-            Self::ArgsKargs { args, kwargs } => (args, kwargs),
-        }
-    }
-
     /// Variant of [`into_parts()`](Self::into_parts) that accepts no kwargs, returning an error if any are present.
     pub fn into_pos_only(self, method_name: &str, heap: &mut HeapReader<'_>) -> RunResult<ArgPosIter> {
         match self {
@@ -356,6 +343,17 @@ pub(crate) enum ArgPosIter {
 }
 
 impl ArgPosIter {
+    /// Consume positional arguments directly into tuple storage. Reuse the
+    /// argument buffer when the values exceed the tuple's inline capacity.
+    pub(crate) fn into_tuple(self, heap: &Heap) -> Value {
+        match self {
+            Self::Empty => Tuple::empty(heap),
+            Self::One(v) => Tuple::one(v, heap),
+            Self::Two(pair) => Tuple::two(pair, heap),
+            Self::Vec(iter) => Tuple::allocate(TupleVec::from_vec(iter.collect()), heap),
+        }
+    }
+
     /// Returns a slice of the remaining positional arguments without consuming them.
     pub fn as_slice(&self) -> &[Value] {
         match self {
