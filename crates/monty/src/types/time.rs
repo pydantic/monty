@@ -349,13 +349,21 @@ pub(crate) fn from_boundary_components(
 /// `140709`), an hour-only offset (`+05`), a comma before the fraction, and
 /// fractions of more than 6 digits, which CPython truncates. Returns `None` when
 /// the clock has no such form, so callers parse the original string.
-fn expand_iso_time(s: &str) -> Option<String> {
-    let s = s.strip_prefix('T').unwrap_or(s);
+fn expand_iso_time(original: &str) -> Option<String> {
+    let s = original.strip_prefix('T').unwrap_or(original);
     let (clock, offset) = s.split_at(s.find(['Z', '+', '-']).unwrap_or(s.len()));
     let (clock, fraction) = match clock.split_once(['.', ',']) {
         Some((clock, fraction)) => (clock, Some(fraction)),
         None => (clock, None),
     };
+    // Most strings are already in a form speedate reads: skip the copy.
+    if s.len() == original.len()
+        && clock.contains(':')
+        && offset.len() != 3
+        && fraction.is_none_or(|fraction| fraction.len() <= 6 && !s.contains(','))
+    {
+        return None;
+    }
     let is_digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
 
     let mut expanded = String::with_capacity(s.len() + 4);
@@ -369,7 +377,7 @@ fn expand_iso_time(s: &str) -> Option<String> {
             expanded.push(':');
             expanded.push_str(second);
         } else if fraction.is_some() {
-            // Only seconds can have a fraction.
+            // Only seconds can have a fraction: CPython rejects `14.5` and `1407.5`.
             return None;
         }
     } else {
