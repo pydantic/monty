@@ -553,7 +553,7 @@ impl<'a> Serializer<'a> {
             sink.begin_map()?;
             for field in &dataclass.fields {
                 let name = vm.interns.get_str(field.name);
-                let Some(value) = instance.attrs().get_by_str(name, vm.heap, vm.interns) else {
+                let Some(value) = instance.field_by_name(name, vm.heap, vm.interns) else {
                     continue;
                 };
                 if this.options.exclude_none && matches!(value, Value::None) {
@@ -612,7 +612,7 @@ impl<'a> Serializer<'a> {
             sink.begin_map()?;
             for (name, _) in fields {
                 let Some(name) = name.as_str(vm) else { continue };
-                let Some(value) = instance.attrs().get_by_str(name, vm.heap, vm.interns) else {
+                let Some(value) = instance.field_by_name(name, vm.heap, vm.interns) else {
                     continue;
                 };
                 sink.key(Key::Text(name), vm)?;
