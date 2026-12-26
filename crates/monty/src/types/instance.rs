@@ -1,5 +1,8 @@
 use std::{borrow::Cow, fmt::Write, mem};
 
+pub(crate) mod fields;
+
+use fields::Fields;
 use monty_types::MontyUuid;
 
 use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor, iter::SequenceIterator};
@@ -27,18 +30,15 @@ use crate::{
 
 /// An instance of a user-defined class.
 ///
-/// Holds a reference to its [`Class`](super::Class) (whose `HeapId` is the type
-/// identity used by `type()`/`isinstance`) and an `attrs` [`Dict`] — the instance
-/// `__dict__`. Attribute reads fall through to the class namespace for methods and
-/// class variables; attribute writes only ever touch `attrs`.
+/// The first few attributes are held alongside the class and host identity.
+/// Missing attributes fall through to the class namespace.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Instance {
     /// The class this is an instance of (a `HeapData::Class`).
     #[serde(rename = "C")]
     class: HeapId,
-    /// Instance attributes (`__dict__`).
-    #[serde(rename = "A")]
-    attrs: Dict,
+    #[serde(flatten)]
+    attrs: Fields,
     /// Boundary identity, generated lazily the first time the instance crosses
     /// to the host; dumped with the heap so it stays stable across restores.
     #[serde(rename = "U")]
@@ -51,7 +51,7 @@ impl Instance {
     pub fn new(class: HeapId, attrs: Dict) -> Self {
         Self {
             class,
-            attrs,
+            attrs: Fields::new(attrs),
             uuid: None,
         }
     }
@@ -75,10 +75,20 @@ impl Instance {
         self.class
     }
 
-    /// Returns a reference to the instance's attribute dict (`__dict__`).
-    #[must_use]
-    pub fn attrs(&self) -> &Dict {
-        &self.attrs
+    /// Heap edges for the cycle collector. Compact keys are IDs with no heap
+    /// references, so a non-reference stands in for them during traversal.
+    pub fn attrs(&self) -> impl Iterator<Item = (&Value, &Value)> {
+        static NO_KEY_REFERENCE: Value = Value::None;
+        self.attrs
+            .dict()
+            .into_iter()
+            .flat_map(|dict| dict.iter())
+            .chain(self.attrs.values().iter().map(|value| (&NO_KEY_REFERENCE, value)))
+    }
+
+    /// Borrow the dictionary after the copy path has materialized it.
+    pub(crate) fn materialized_attrs(&self) -> &Dict {
+        self.attrs.dict().expect("materialized attributes")
     }
 }
 
@@ -152,8 +162,8 @@ impl<'h> HeapRead<'h, Instance> {
 }
 
 impl<'h> HeapReadMut<'h, Instance> {
-    /// Borrows the inline attribute dictionary without exposing a replaceable handle.
-    pub(crate) fn attrs_mut(&self) -> BorrowedHeapReadMut<'_, 'h, Dict> {
+    /// Borrows the fallback dictionary after materialization.
+    pub(crate) fn attrs_mut(&self) -> BorrowedHeapReadMut<'_, 'h, Fields> {
         heap_read_ref_as_field_mut!(self, Instance, attrs)
     }
 
@@ -188,7 +198,7 @@ impl<'h> HeapReadMut<'h, Instance> {
             name.drop_with(vm);
             self.assign_class(value, vm).map(|()| None)
         } else {
-            self.attrs_mut().set(name, value, vm)
+            self.write_field(name, value, vm)
         }
     }
 
@@ -199,7 +209,11 @@ impl<'h> HeapReadMut<'h, Instance> {
             Value::Ref(id)
                 if matches!(vm.heap.get(id), HeapData::Class(_)) && !TypeRef::Class(id).is_metaclass(vm.heap) =>
             {
-                // The instance takes over `value`'s reference to the new class.
+                if let Err(e) = self.materialize(vm) {
+                    value.drop_with(vm);
+                    return Err(e);
+                }
+                // The instance takes over the reference to the new class.
                 let class_id = value.into_ref_id().expect("matched a reference");
                 let previous = mem::replace(&mut self.get_mut(vm.heap).class, class_id);
                 Value::Ref(previous).drop_with(vm);
@@ -605,7 +619,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
 impl HeapItem for Instance {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         stack.push(self.class);
-        self.attrs.py_dec_ref_ids(stack);
+        self.attrs.release(stack);
     }
 }
 

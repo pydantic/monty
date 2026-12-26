@@ -144,6 +144,7 @@ fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
                 if let Some(copy) = instance_call_copy_hook(id, "__copy__", None, vm)? {
                     Ok(copy)
                 } else {
+                    instance.materialize(vm)?;
                     let pairs = clone_attrs(id, vm)?;
                     let copy_id = instance.allocate_empty_like(vm);
                     let filled = insert_attrs(copy_id, pairs, vm);
@@ -434,6 +435,9 @@ pub(crate) fn deep_copy_attrs(
     let mut guard = DropGuard::new(Value::Ref(copy_id), vm);
     let (copy, vm) = guard.as_parts_mut();
     memo.insert(source, copy, vm)?;
+    if let HeapReadOutput::Instance(source_inst) = vm.heap.read(source_id) {
+        source_inst.materialize(vm)?;
+    }
     let expected_len = attrs(source_id, vm).len();
     // Preflighted whole, for the reason the dict copy is: the loop below
     // rejects a resize rather than following it, so this is the final width.
@@ -452,7 +456,7 @@ pub(crate) fn deep_copy_attrs(
         let HeapReadOutput::Instance(instance) = vm.heap.read(copy_id) else {
             unreachable!("caller allocated an instance")
         };
-        let replaced = instance.attrs_mut().set(key_copy, value_copy, vm)?;
+        let replaced = instance.write_field(key_copy, value_copy, vm)?;
         if let Some(replaced) = replaced {
             replaced.drop_with(vm);
         }
@@ -654,7 +658,7 @@ fn clone_attrs(id: HeapId, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
 /// Borrows an instance's attribute dict.
 fn attrs<'a>(id: HeapId, vm: &'a VM<'_>) -> &'a Dict {
     match vm.heap.get(id) {
-        HeapData::Instance(instance) => instance.attrs(),
+        HeapData::Instance(instance) => instance.materialized_attrs(),
         _ => unreachable!("caller checked the type"),
     }
 }
@@ -703,7 +707,7 @@ fn insert_attrs(id: HeapId, pairs: Vec<(Value, Value)>, vm: &mut VM<'_>) -> RunR
         let HeapReadOutput::Instance(instance) = vm.heap.read(id) else {
             unreachable!("caller allocated an instance")
         };
-        let replaced = instance.attrs_mut().set(key, value, vm)?;
+        let replaced = instance.write_field(key, value, vm)?;
         if let Some(replaced) = replaced {
             replaced.drop_with(vm);
         }

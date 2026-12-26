@@ -39,10 +39,13 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
     defer_drop!(key, vm);
     let removed = match object {
         Value::Ref(id) => match vm.heap.read(*id) {
-            HeapReadOutput::Instance(instance) => instance.attrs_mut().pop(key, vm)?.map(|(key, value)| {
-                key.drop_with(vm);
-                value
-            }),
+            HeapReadOutput::Instance(instance) => {
+                instance.materialize(vm)?;
+                instance.attrs_mut().pop(key, vm).map(|(key, value)| {
+                    key.drop_with(vm);
+                    value
+                })
+            }
             HeapReadOutput::Class(class) => class.pop_attr(key, vm)?,
             _ => None,
         },

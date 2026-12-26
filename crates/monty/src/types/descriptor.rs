@@ -181,7 +181,7 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
     let HeapData::Class(class) = vm.heap.get(class_id) else {
         unreachable!("instance owns its class")
     };
-    let stored = instance.attrs().get_by_str(name, vm.heap, vm.interns);
+    let stored = instance.field_by_name(name, vm.heap, vm.interns);
     if (class.descriptor_free() || class.data_descriptor_free())
         && let Some(value) = stored
     {

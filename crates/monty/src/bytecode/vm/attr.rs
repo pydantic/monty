@@ -85,7 +85,7 @@ impl VM<'_> {
         if !class.data_descriptor_free() {
             return None;
         }
-        instance.attrs().get_by_interned(name, self.heap, self.interns)
+        instance.field(name, self.heap, self.interns)
     }
 
     /// Replace the receiver in place on a direct field read, leaving it untouched on a miss.

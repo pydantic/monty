@@ -17,6 +17,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::FrozenFunction,
+    hash::hash_python_str,
     heap::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadMut, HeapReadOutput, HeapReader,
@@ -39,6 +40,7 @@ use crate::{
             CloneTableEntry, Live, PyHashTable, Slot, TableCursor, TableEntry, TableProbe, TableScan, TableSource,
             TableWalk,
         },
+        instance::fields::Fields,
         key_hash::dict_key_hash,
         str::PyStr,
     },
@@ -432,6 +434,46 @@ impl Dict {
             Ok(None)
         }
         // drop-lint: ignore 2 drop value::Value — TODO: triage refcount finding.
+    }
+}
+
+/// Instance dictionaries have only string keys. Locate a slot before taking the
+/// mutable borrow, with no callbacks between finding the slot and writing it.
+impl<'h> HeapReadMut<'h, Fields> {
+    fn locate_attribute(&self, key: &Value, vm: &VM<'h>) -> (u64, Option<Slot>) {
+        let name = key.as_str(vm).expect("attribute names are strings");
+        let hash = hash_python_str(name).raw();
+        let dict = self.get(vm.heap).dict().expect("materialized attributes");
+        let slot = dict
+            .table
+            .find(hash, |entry| json_key_equals_str(&entry.key, name, vm.heap, vm.interns));
+        (hash, slot)
+    }
+
+    pub(crate) fn set(&self, key: Value, value: Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        let (hash, found) = self.locate_attribute(&key, vm);
+        if found.is_none()
+            && let Err(e) = self.get(vm.heap).dict().unwrap().table.check_growth(vm.heap.tracker())
+        {
+            [key, value].drop_with(vm);
+            return Err(e.into());
+        }
+        let dict = self.get_mut(vm.heap).dict_mut().unwrap();
+        dict.contains_refs |= matches!(key, Value::Ref(_)) || matches!(value, Value::Ref(_));
+        if let Some(slot) = found {
+            let old = mem::replace(&mut dict.table.entry_mut(slot).value, value);
+            key.drop_with(vm);
+            Ok(Some(old))
+        } else {
+            dict.table.push(DictEntry { key, value, hash });
+            Ok(None)
+        }
+    }
+
+    pub(crate) fn pop(&self, key: &Value, vm: &mut VM<'h>) -> Option<(Value, Value)> {
+        let (_, slot) = self.locate_attribute(key, vm);
+        let entry = self.get_mut(vm.heap).dict_mut().unwrap().table.remove(slot?);
+        Some((entry.key, entry.value))
     }
 }
 
