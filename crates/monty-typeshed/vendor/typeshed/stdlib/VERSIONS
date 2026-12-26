@@ -3,6 +3,7 @@
 # Lists the modules that Monty's type checker can resolve.
 # Includes selected stub-only dependencies, not every upstream import.
 
+__future__: 3.0-  # for future directives, not importable at runtime
 _collections_abc: 3.3-
 _heapq: 3.0-  # not importable at runtime, only for type checking (heapq re-exports from it)
 _io: 3.0-
