@@ -289,6 +289,7 @@ Use host storage whose availability and side effects are acceptable for the work
 ## The `os` callback
 
 Operations no mount covers fall through to the `os=` handler, an [`OsHandler`][pydantic_monty.OsHandler].
+For example, with only `/data` mounted, the handler still receives `Path.read_text` for `/other/file.txt`.
 Two kinds of call never reach this handler: [host module](host-functions.md#importing-host-modules) calls
 (`import` and `import_stubs`) are answered from the checkout's `external_modules`, and `typing.get_type_hints` of a
 host function or class is answered by that function or class.
