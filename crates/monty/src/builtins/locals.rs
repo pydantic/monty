@@ -1,4 +1,4 @@
-//! Implementation of the locals() builtin function.
+//! Implementation of the `locals()` and `globals()` builtin functions.
 
 use crate::{args::ArgValues, bytecode::VM, exception_private::RunResult, value::Value};
 
@@ -11,4 +11,14 @@ use crate::{args::ArgValues, bytecode::VM, exception_private::RunResult, value::
 pub fn builtin_locals(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     args.check_zero_args("locals", vm.heap)?;
     vm.locals_dict()
+}
+
+/// Implementation of the `globals()` builtin function.
+///
+/// Inside an `exec()` / `eval()` snippet with an explicit globals dict (or a
+/// function defined inside one), returns that dict itself; in module-slot
+/// frames, returns a snapshot of the bound module globals.
+pub fn builtin_globals(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    args.check_zero_args("globals", vm.heap)?;
+    vm.globals_dict()
 }

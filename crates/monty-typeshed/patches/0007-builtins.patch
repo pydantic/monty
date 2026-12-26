@@ -530,16 +530,16 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
      def exec(
          source: str | ReadableBuffer | CodeType,
          /,
-@@ -1902,8 +1548,6 @@
+@@ -1902,8 +1548,7 @@
  def getattr(o: object, name: str, default: dict[Any, Any], /) -> Any | dict[Any, Any]: ...
  @overload
  def getattr(o: object, name: str, default: _T, /) -> Any | _T: ...
 -
--def globals() -> dict[str, Any]: ...
+ def globals() -> dict[str, Any]: ...
  def hasattr(obj: object, name: str, /) -> bool: ...
  def hash(obj: object, /) -> int: ...
  
-@@ -1916,8 +1560,6 @@
+@@ -1916,8 +1561,6 @@
      def hex(number: SupportsIndex, /) -> str: ...
  
  def id(obj: object, /) -> int: ...
@@ -548,7 +548,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  @type_check_only
  class _GetItemIterable(Protocol[_T_co]):
      def __getitem__(self, i: int, /) -> _T_co: ...
-@@ -2291,22 +1933,7 @@
+@@ -2291,22 +1934,7 @@
  @overload
  def round(number: _SupportsRound2[_T], ndigits: SupportsIndex) -> _T: ...
  
@@ -571,7 +571,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @overload
  def sorted(
-@@ -2333,13 +1960,6 @@
+@@ -2333,13 +1961,6 @@
  def sum(iterable: Iterable[_SupportsSumNoDefaultT], /) -> _SupportsSumNoDefaultT | Literal[0]: ...
  @overload
  def sum(iterable: Iterable[_AddableT1], /, start: _AddableT2) -> _AddableT1 | _AddableT2: ...
@@ -585,7 +585,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @disjoint_base
  class zip(Generic[_T_co]):
-@@ -2386,29 +2006,18 @@
+@@ -2386,29 +2007,18 @@
      def __iter__(self) -> Self: ...
      def __next__(self) -> _T_co: ...
  
@@ -627,7 +627,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @disjoint_base
  class BaseException:
-@@ -2430,7 +2039,6 @@
+@@ -2430,7 +2040,6 @@
          __notes__: list[str]
          def add_note(self, note: str, /) -> None: ...
  
@@ -635,7 +635,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  class KeyboardInterrupt(BaseException): ...
  
  @disjoint_base
-@@ -2468,19 +2076,10 @@
+@@ -2468,19 +2077,10 @@
      obj: object
  
  class BufferError(Exception): ...
@@ -656,7 +656,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  class LookupError(Exception): ...
  class MemoryError(Exception): ...
-@@ -2490,9 +2089,7 @@
+@@ -2490,9 +2090,7 @@
      def __init__(self, *args: object, name: str | None = None) -> None: ...
      name: str | None
  
@@ -666,7 +666,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @disjoint_base
  class SyntaxError(Exception):
-@@ -2522,10 +2119,8 @@
+@@ -2522,10 +2120,8 @@
      # If you provide more than two arguments, it still creates the SyntaxError, but
      # the arguments from the info tuple are not parsed. This form is omitted.
  
@@ -677,7 +677,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  class OverflowError(ArithmeticError): ...
  class ZeroDivisionError(ArithmeticError): ...
  class ModuleNotFoundError(ImportError): ...
-@@ -2536,140 +2131,25 @@
+@@ -2536,140 +2132,25 @@
  class BlockingIOError(OSError):
      characters_written: int
  
