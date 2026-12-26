@@ -50,5 +50,5 @@ A stream's `write()` returns the length written, so the visible result is the sa
 ## `BlockingIOError`
 
 - Nothing in Monty raises it, since there are no non-blocking streams.
-- `BlockingIOError(errno, strerror, characters_written)` stores all three arguments in `args`.
-    It does not set the `characters_written` attribute or the [`OSError` attributes](exceptions.md#constructor-and-attribute-divergences).
+- `BlockingIOError(errno, strerror, characters_written)` does not set `characters_written` or the
+    [`OSError` attributes](exceptions.md#constructor-and-attribute-divergences).
