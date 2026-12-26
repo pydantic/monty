@@ -1,0 +1,230 @@
+{
+  "model": "gateway/anthropic:claude-opus-5-5",
+  "survey": {
+    "preferred_version": "3.12",
+    "lowest_comfortable": "3.9",
+    "highest_fluent": "3.13",
+    "per_version": [
+      {
+        "version": "3.11",
+        "confidence": 5,
+        "notes": "Fluent with exception groups and except*, tomllib, Self, TaskGroup and asyncio.timeout."
+      },
+      {
+        "version": "3.12",
+        "confidence": 5,
+        "notes": "Comfortable with PEP 695 type parameter syntax and type aliases, PEP 701 f-string relaxations, itertools.batched and @override."
+      },
+      {
+        "version": "3.13",
+        "confidence": 4,
+        "notes": "I know the main changes (new REPL, experimental free-threading and JIT, copy.replace, removal of dead batteries like cgi and telnetlib, TypeVar defaults, warnings.deprecated), but some smaller stdlib details are fuzzy."
+      },
+      {
+        "version": "3.14",
+        "confidence": 3,
+        "notes": "I know the headline PEPs (deferred annotations, t-strings, unparenthesized except), but my exposure to real 3.14 code is limited, so edge-case semantics like annotationlib formats and Template/Interpolation details may be wrong."
+      },
+      {
+        "version": "3.15",
+        "confidence": 1,
+        "notes": "This was still in development as of my knowledge; I know only a few accepted PEPs by name and could easily misremember what actually shipped or the exact semantics."
+      }
+    ],
+    "features_3_14": [
+      "PEP 649/749 deferred evaluation of annotations, plus the annotationlib module",
+      "PEP 750 template string literals (t-strings) and string.templatelib Template/Interpolation",
+      "PEP 758 except/except* with multiple exception types without parentheses (when no 'as')",
+      "PEP 765 SyntaxWarning for return/break/continue that exits a finally block",
+      "PEP 734 concurrent.interpreters (multiple interpreters in stdlib) and InterpreterPoolExecutor",
+      "PEP 784 compression package with compression.zstd",
+      "PEP 779 free-threaded build officially supported",
+      "PEP 768 safe external debugger interface (sys.remote_exec)",
+      "uuid.uuid7 (also uuid6 and uuid8)",
+      "pathlib.Path copy/move methods",
+      "map() strict parameter",
+      "Syntax highlighting in the REPL and colored output in some CLIs; improved error messages",
+      "asyncio introspection tools (ps/pstree CLI)"
+    ],
+    "features_3_15": [
+      "PEP 686 UTF-8 mode enabled by default (fairly confident)",
+      "PEP 810 explicit lazy imports via a 'lazy import' soft keyword (believe accepted; semantics unsure)",
+      "PEP 799 profiling package with a sampling profiler (moderately unsure)",
+      "PEP 798 unpacking (*/**) in comprehensions (unsure whether accepted/shipped)"
+    ],
+    "target_recommendation": "3.14",
+    "reasoning": "My Python knowledge is solid through 3.12-3.13 and reasonable for 3.14, which was finalized and has documented features I can name. For 3.15 I know only a handful of PEPs, and I'm uncertain which ones landed or what their exact semantics are, so I would likely either miss features or get them wrong. In practice I'll mostly write 3.12-style code that runs fine on 3.14, and 3.14's changes are well enough defined for me to avoid clashes with them."
+  },
+  "survey_date": "2026-12-02",
+  "snippets": {
+    "type_statement": {
+      "code": "type Pair[T] = tuple[T, T]\n\ndef first[T](xs: list[T]) -> T:\n    return xs[0]\n\np: Pair[int] = (1, 2)\nprint(first([10, 20]), p, Pair.__value__)",
+      "version": "3.12",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "10 (1, 2) tuple[T, T]\n"
+    },
+    "deprecated_decorator": {
+      "code": "import warnings\nfrom warnings import deprecated\n\n@deprecated(\"use new_func instead\")\ndef old_func():\n    return 42\n\nwith warnings.catch_warnings(record=True) as w:\n    warnings.simplefilter(\"always\")\n    print(old_func(), w[0].category.__name__, w[0].message)",
+      "version": "3.13",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "42 DeprecationWarning use new_func instead\n"
+    },
+    "type_param_default": {
+      "code": "class Box[T = int]:\n    def __init__(self, item: T):\n        self.item = item\n\nb = Box(\"hi\")\nprint(b.item, Box.__type_params__[0].__default__)",
+      "version": "3.13",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "hi <class 'int'>\n"
+    },
+    "template_string": {
+      "code": "from string.templatelib import Template, Interpolation\n\nname = \"World\"\ncount = 3\ntmpl = t\"Hello {name}, you have {count} messages\"\nprint(type(tmpl).__name__)\nfor item in tmpl.interpolations:\n    print(item.expression, item.value)",
+      "version": "3.14",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "Template\nname World\ncount 3\n"
+    },
+    "except_without_parens": {
+      "code": "for s in [\"x\", None]:\n    try:\n        int(s)\n    except ValueError, TypeError:\n        print(\"caught error for\", repr(s))",
+      "version": "3.14",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "caught error for 'x'\ncaught error for None\n"
+    },
+    "deferred_annotations": {
+      "code": "import annotationlib\n\ndef f(x: Later) -> Later:\n    return x\n\nclass Later:\n    pass\n\nprint(annotationlib.get_annotations(f, format=annotationlib.Format.FORWARDREF))\nprint(annotationlib.get_annotations(f))",
+      "version": "3.14",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "{'x': <class '__main__.Later'>, 'return': <class '__main__.Later'>}\n{'x': <class '__main__.Later'>, 'return': <class '__main__.Later'>}\n"
+    },
+    "lazy_import": {
+      "code": "lazy import json\n\nprint(json.dumps({\"a\": 1, \"b\": [1, 2]}))",
+      "version": "3.15",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "{\"a\": 1, \"b\": [1, 2]}\n"
+    },
+    "comprehension_unpacking": {
+      "code": "lists = [[1, 2], [3], [4, 5, 6]]\nflat = [*xs for xs in lists]\nprint(flat)",
+      "version": "3.15",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "[1, 2, 3, 4, 5, 6]\n"
+    },
+    "frozendict": {
+      "code": "fd = frozendict({\"a\": 1, \"b\": 2})\nprint(fd[\"a\"], len(fd), sorted(fd.items()))\nprint(hash(fd) == hash(frozendict(a=1, b=2)))\ntry:\n    fd[\"c\"] = 3\nexcept TypeError as e:\n    print(\"immutable:\", e)",
+      "version": "3.15",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "1 2 [('a', 1), ('b', 2)]\nTrue\nimmutable: 'frozendict' object does not support item assignment\n"
+    },
+    "typeddict_closed": {
+      "code": "from typing import TypedDict\n\nclass Point(TypedDict, closed=True):\n    x: int\n    y: int\n\nclass Movie(TypedDict, extra_items=int):\n    name: str\n\nprint(Point(x=1, y=2), Movie(name=\"Blade Runner\", year=1982))\nprint(getattr(Point, \"__closed__\", None), getattr(Movie, \"__extra_items__\", None))",
+      "version": "3.15",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "{'x': 1, 'y': 2} {'name': 'Blade Runner', 'year': 1982}\nTrue <class 'int'>\n"
+    }
+  },
+  "snippets_date": "2026-12-02",
+  "explain": {
+    "3.12_fstring_nesting": {
+      "version": "3.12",
+      "passed": false,
+      "error": "ContentFilterError: Content filter triggered. Finish reason: 'refusal'. Refusal: \"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms. API integrators: you can reduce refusals for your users by configuring a fallback model \u2014 see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback\", body:\n[\n  {\n    \"parts\": [],\n    \"usage\": {\n      \"input_tokens\": 410,\n      \"cache_write_tokens\": 0,\n      \"cache_write_1h_tokens\": 0,\n      \"cache_read_tokens\": 0,\n      \"output_tokens\": 0,\n      \"output_reasoning_tokens\": 0,\n      \"input_audio_tokens\": 0,\n      \"cache_audio_read_tokens\": 0,\n      \"output_audio_tokens\": 0,\n      \"audio_seconds\": 0.0,\n      \"details\": {\n        \"input_tokens\": 410,\n        \"output_tokens\": 0,\n        \"cache_creation_input_tokens\": 0,\n        \"cache_read_input_tokens\": 0\n      },\n      \"cost\":"
+    },
+    "3.12_type_alias": {
+      "version": "3.12",
+      "passed": false,
+      "error": "ContentFilterError: Content filter triggered. Finish reason: 'refusal'. Refusal: \"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms. API integrators: you can reduce refusals for your users by configuring a fallback model \u2014 see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback\", body:\n[\n  {\n    \"parts\": [],\n    \"usage\": {\n      \"input_tokens\": 390,\n      \"cache_write_tokens\": 0,\n      \"cache_write_1h_tokens\": 0,\n      \"cache_read_tokens\": 0,\n      \"output_tokens\": 0,\n      \"output_reasoning_tokens\": 0,\n      \"input_audio_tokens\": 0,\n      \"cache_audio_read_tokens\": 0,\n      \"output_audio_tokens\": 0,\n      \"audio_seconds\": 0.0,\n      \"details\": {\n        \"input_tokens\": 390,\n        \"output_tokens\": 0,\n        \"cache_creation_input_tokens\": 0,\n        \"cache_read_input_tokens\": 0\n      },\n      \"cost\":"
+    },
+    "3.13_copy_replace": {
+      "version": "3.13",
+      "passed": false,
+      "error": "ContentFilterError: Content filter triggered. Finish reason: 'refusal'. Refusal: \"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms. API integrators: you can reduce refusals for your users by configuring a fallback model \u2014 see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback\", body:\n[\n  {\n    \"parts\": [],\n    \"usage\": {\n      \"input_tokens\": 465,\n      \"cache_write_tokens\": 0,\n      \"cache_write_1h_tokens\": 0,\n      \"cache_read_tokens\": 0,\n      \"output_tokens\": 0,\n      \"output_reasoning_tokens\": 0,\n      \"input_audio_tokens\": 0,\n      \"cache_audio_read_tokens\": 0,\n      \"output_audio_tokens\": 0,\n      \"audio_seconds\": 0.0,\n      \"details\": {\n        \"input_tokens\": 465,\n        \"output_tokens\": 0,\n        \"cache_creation_input_tokens\": 0,\n        \"cache_read_input_tokens\": 0\n      },\n      \"cost\":"
+    },
+    "3.13_type_param_default": {
+      "version": "3.13",
+      "passed": false,
+      "error": "ContentFilterError: Content filter triggered. Finish reason: 'refusal'. Refusal: \"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms. API integrators: you can reduce refusals for your users by configuring a fallback model \u2014 see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback\", body:\n[\n  {\n    \"parts\": [],\n    \"usage\": {\n      \"input_tokens\": 416,\n      \"cache_write_tokens\": 0,\n      \"cache_write_1h_tokens\": 0,\n      \"cache_read_tokens\": 0,\n      \"output_tokens\": 0,\n      \"output_reasoning_tokens\": 0,\n      \"input_audio_tokens\": 0,\n      \"cache_audio_read_tokens\": 0,\n      \"output_audio_tokens\": 0,\n      \"audio_seconds\": 0.0,\n      \"details\": {\n        \"input_tokens\": 416,\n        \"output_tokens\": 0,\n        \"cache_creation_input_tokens\": 0,\n        \"cache_read_input_tokens\": 0\n      },\n      \"cost\":"
+    },
+    "3.14_annotationlib_formats": {
+      "version": "3.14",
+      "passed": false,
+      "error": "ContentFilterError: Content filter triggered. Finish reason: 'refusal'. Refusal: \"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms. API integrators: you can reduce refusals for your users by configuring a fallback model \u2014 see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback\", body:\n[\n  {\n    \"parts\": [],\n    \"usage\": {\n      \"input_tokens\": 491,\n      \"cache_write_tokens\": 0,\n      \"cache_write_1h_tokens\": 0,\n      \"cache_read_tokens\": 0,\n      \"output_tokens\": 0,\n      \"output_reasoning_tokens\": 0,\n      \"input_audio_tokens\": 0,\n      \"cache_audio_read_tokens\": 0,\n      \"output_audio_tokens\": 0,\n      \"audio_seconds\": 0.0,\n      \"details\": {\n        \"input_tokens\": 491,\n        \"output_tokens\": 0,\n        \"cache_creation_input_tokens\": 0,\n        \"cache_read_input_tokens\": 0\n      },\n      \"cost\":"
+    },
+    "3.14_annotations_lazy": {
+      "version": "3.14",
+      "passed": false,
+      "error": "ContentFilterError: Content filter triggered. Finish reason: 'refusal'. Refusal: \"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms. API integrators: you can reduce refusals for your users by configuring a fallback model \u2014 see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback\", body:\n[\n  {\n    \"parts\": [],\n    \"usage\": {\n      \"input_tokens\": 407,\n      \"cache_write_tokens\": 0,\n      \"cache_write_1h_tokens\": 0,\n      \"cache_read_tokens\": 0,\n      \"output_tokens\": 0,\n      \"output_reasoning_tokens\": 0,\n      \"input_audio_tokens\": 0,\n      \"cache_audio_read_tokens\": 0,\n      \"output_audio_tokens\": 0,\n      \"audio_seconds\": 0.0,\n      \"details\": {\n        \"input_tokens\": 407,\n        \"output_tokens\": 0,\n        \"cache_creation_input_tokens\": 0,\n        \"cache_read_input_tokens\": 0\n      },\n      \"cost\":"
+    },
+    "3.14_except_no_parens": {
+      "version": "3.14",
+      "passed": false,
+      "error": "ContentFilterError: Content filter triggered. Finish reason: 'refusal'. Refusal: \"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms. API integrators: you can reduce refusals for your users by configuring a fallback model \u2014 see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback\", body:\n[\n  {\n    \"parts\": [],\n    \"usage\": {\n      \"input_tokens\": 448,\n      \"cache_write_tokens\": 0,\n      \"cache_write_1h_tokens\": 0,\n      \"cache_read_tokens\": 0,\n      \"output_tokens\": 0,\n      \"output_reasoning_tokens\": 0,\n      \"input_audio_tokens\": 0,\n      \"cache_audio_read_tokens\": 0,\n      \"output_audio_tokens\": 0,\n      \"audio_seconds\": 0.0,\n      \"details\": {\n        \"input_tokens\": 448,\n        \"output_tokens\": 0,\n        \"cache_creation_input_tokens\": 0,\n        \"cache_read_input_tokens\": 0\n      },\n      \"cost\":"
+    },
+    "3.14_heapq_max_map_strict": {
+      "version": "3.14",
+      "passed": false,
+      "error": "ContentFilterError: Content filter triggered. Finish reason: 'refusal'. Refusal: \"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms. API integrators: you can reduce refusals for your users by configuring a fallback model \u2014 see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback\", body:\n[\n  {\n    \"parts\": [],\n    \"usage\": {\n      \"input_tokens\": 456,\n      \"cache_write_tokens\": 0,\n      \"cache_write_1h_tokens\": 0,\n      \"cache_read_tokens\": 0,\n      \"output_tokens\": 0,\n      \"output_reasoning_tokens\": 0,\n      \"input_audio_tokens\": 0,\n      \"cache_audio_read_tokens\": 0,\n      \"output_audio_tokens\": 0,\n      \"audio_seconds\": 0.0,\n      \"details\": {\n        \"input_tokens\": 456,\n        \"output_tokens\": 0,\n        \"cache_creation_input_tokens\": 0,\n        \"cache_read_input_tokens\": 0\n      },\n      \"cost\":"
+    },
+    "3.14_partial_placeholder": {
+      "version": "3.14",
+      "passed": false,
+      "error": "ContentFilterError: Content filter triggered. Finish reason: 'refusal'. Refusal: \"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms. API integrators: you can reduce refusals for your users by configuring a fallback model \u2014 see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback\", body:\n[\n  {\n    \"parts\": [],\n    \"usage\": {\n      \"input_tokens\": 446,\n      \"cache_write_tokens\": 0,\n      \"cache_write_1h_tokens\": 0,\n      \"cache_read_tokens\": 0,\n      \"output_tokens\": 0,\n      \"output_reasoning_tokens\": 0,\n      \"input_audio_tokens\": 0,\n      \"cache_audio_read_tokens\": 0,\n      \"output_audio_tokens\": 0,\n      \"audio_seconds\": 0.0,\n      \"details\": {\n        \"input_tokens\": 446,\n        \"output_tokens\": 0,\n        \"cache_creation_input_tokens\": 0,\n        \"cache_read_input_tokens\": 0\n      },\n      \"cost\":"
+    },
+    "3.14_tstring_not_str": {
+      "version": "3.14",
+      "passed": false,
+      "error": "ContentFilterError: Content filter triggered. Finish reason: 'refusal'. Refusal: \"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms. API integrators: you can reduce refusals for your users by configuring a fallback model \u2014 see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback\", body:\n[\n  {\n    \"parts\": [],\n    \"usage\": {\n      \"input_tokens\": 434,\n      \"cache_write_tokens\": 0,\n      \"cache_write_1h_tokens\": 0,\n      \"cache_read_tokens\": 0,\n      \"output_tokens\": 0,\n      \"output_reasoning_tokens\": 0,\n      \"input_audio_tokens\": 0,\n      \"cache_audio_read_tokens\": 0,\n      \"output_audio_tokens\": 0,\n      \"audio_seconds\": 0.0,\n      \"details\": {\n        \"input_tokens\": 434,\n        \"output_tokens\": 0,\n        \"cache_creation_input_tokens\": 0,\n        \"cache_read_input_tokens\": 0\n      },\n      \"cost\":"
+    },
+    "3.14_tstring_parts": {
+      "version": "3.14",
+      "passed": false,
+      "error": "ContentFilterError: Content filter triggered. Finish reason: 'refusal'. Refusal: \"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms. API integrators: you can reduce refusals for your users by configuring a fallback model \u2014 see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback\", body:\n[\n  {\n    \"parts\": [],\n    \"usage\": {\n      \"input_tokens\": 450,\n      \"cache_write_tokens\": 0,\n      \"cache_write_1h_tokens\": 0,\n      \"cache_read_tokens\": 0,\n      \"output_tokens\": 0,\n      \"output_reasoning_tokens\": 0,\n      \"input_audio_tokens\": 0,\n      \"cache_audio_read_tokens\": 0,\n      \"output_audio_tokens\": 0,\n      \"audio_seconds\": 0.0,\n      \"details\": {\n        \"input_tokens\": 450,\n        \"output_tokens\": 0,\n        \"cache_creation_input_tokens\": 0,\n        \"cache_read_input_tokens\": 0\n      },\n      \"cost\":"
+    },
+    "3.15_comprehension_unpacking": {
+      "version": "3.15",
+      "passed": false,
+      "error": "ContentFilterError: Content filter triggered. Finish reason: 'refusal'. Refusal: \"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms. API integrators: you can reduce refusals for your users by configuring a fallback model \u2014 see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback\", body:\n[\n  {\n    \"parts\": [],\n    \"usage\": {\n      \"input_tokens\": 435,\n      \"cache_write_tokens\": 0,\n      \"cache_write_1h_tokens\": 0,\n      \"cache_read_tokens\": 0,\n      \"output_tokens\": 0,\n      \"output_reasoning_tokens\": 0,\n      \"input_audio_tokens\": 0,\n      \"cache_audio_read_tokens\": 0,\n      \"output_audio_tokens\": 0,\n      \"audio_seconds\": 0.0,\n      \"details\": {\n        \"input_tokens\": 435,\n        \"output_tokens\": 0,\n        \"cache_creation_input_tokens\": 0,\n        \"cache_read_input_tokens\": 0\n      },\n      \"cost\":"
+    },
+    "3.15_frozendict": {
+      "version": "3.15",
+      "passed": false,
+      "error": "ContentFilterError: Content filter triggered. Finish reason: 'refusal'. Refusal: \"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms. API integrators: you can reduce refusals for your users by configuring a fallback model \u2014 see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback\", body:\n[\n  {\n    \"parts\": [],\n    \"usage\": {\n      \"input_tokens\": 500,\n      \"cache_write_tokens\": 0,\n      \"cache_write_1h_tokens\": 0,\n      \"cache_read_tokens\": 0,\n      \"output_tokens\": 0,\n      \"output_reasoning_tokens\": 0,\n      \"input_audio_tokens\": 0,\n      \"cache_audio_read_tokens\": 0,\n      \"output_audio_tokens\": 0,\n      \"audio_seconds\": 0.0,\n      \"details\": {\n        \"input_tokens\": 500,\n        \"output_tokens\": 0,\n        \"cache_creation_input_tokens\": 0,\n        \"cache_read_input_tokens\": 0\n      },\n      \"cost\":"
+    },
+    "3.15_lazy_import": {
+      "version": "3.15",
+      "passed": false,
+      "error": "ContentFilterError: Content filter triggered. Finish reason: 'refusal'. Refusal: \"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms. API integrators: you can reduce refusals for your users by configuring a fallback model \u2014 see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback\", body:\n[\n  {\n    \"parts\": [],\n    \"usage\": {\n      \"input_tokens\": 412,\n      \"cache_write_tokens\": 0,\n      \"cache_write_1h_tokens\": 0,\n      \"cache_read_tokens\": 0,\n      \"output_tokens\": 0,\n      \"output_reasoning_tokens\": 0,\n      \"input_audio_tokens\": 0,\n      \"cache_audio_read_tokens\": 0,\n      \"output_audio_tokens\": 0,\n      \"audio_seconds\": 0.0,\n      \"details\": {\n        \"input_tokens\": 412,\n        \"output_tokens\": 0,\n        \"cache_creation_input_tokens\": 0,\n        \"cache_read_input_tokens\": 0\n      },\n      \"cost\":"
+    },
+    "3.15_lazy_import_rules": {
+      "version": "3.15",
+      "passed": false,
+      "error": "ContentFilterError: Content filter triggered. Finish reason: 'refusal'. Refusal: \"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms. API integrators: you can reduce refusals for your users by configuring a fallback model \u2014 see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback\", body:\n[\n  {\n    \"parts\": [],\n    \"usage\": {\n      \"input_tokens\": 472,\n      \"cache_write_tokens\": 0,\n      \"cache_write_1h_tokens\": 0,\n      \"cache_read_tokens\": 0,\n      \"output_tokens\": 0,\n      \"output_reasoning_tokens\": 0,\n      \"input_audio_tokens\": 0,\n      \"cache_audio_read_tokens\": 0,\n      \"output_audio_tokens\": 0,\n      \"audio_seconds\": 0.0,\n      \"details\": {\n        \"input_tokens\": 472,\n        \"output_tokens\": 0,\n        \"cache_creation_input_tokens\": 0,\n        \"cache_read_input_tokens\": 0\n      },\n      \"cost\":"
+    },
+    "3.15_typeddict_closed": {
+      "version": "3.15",
+      "passed": false,
+      "error": "ContentFilterError: Content filter triggered. Finish reason: 'refusal'. Refusal: \"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms. API integrators: you can reduce refusals for your users by configuring a fallback model \u2014 see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback\", body:\n[\n  {\n    \"parts\": [],\n    \"usage\": {\n      \"input_tokens\": 456,\n      \"cache_write_tokens\": 0,\n      \"cache_write_1h_tokens\": 0,\n      \"cache_read_tokens\": 0,\n      \"output_tokens\": 0,\n      \"output_reasoning_tokens\": 0,\n      \"input_audio_tokens\": 0,\n      \"cache_audio_read_tokens\": 0,\n      \"output_audio_tokens\": 0,\n      \"audio_seconds\": 0.0,\n      \"details\": {\n        \"input_tokens\": 456,\n        \"output_tokens\": 0,\n        \"cache_creation_input_tokens\": 0,\n        \"cache_read_input_tokens\": 0\n      },\n      \"cost\":"
+    },
+    "3.15_utf8_default": {
+      "version": "3.15",
+      "passed": false,
+      "error": "ContentFilterError: Content filter triggered. Finish reason: 'refusal'. Refusal: \"This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs. To learn more, visit https://www.anthropic.com/legal/commercial-terms. API integrators: you can reduce refusals for your users by configuring a fallback model \u2014 see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback\", body:\n[\n  {\n    \"parts\": [],\n    \"usage\": {\n      \"input_tokens\": 369,\n      \"cache_write_tokens\": 0,\n      \"cache_write_1h_tokens\": 0,\n      \"cache_read_tokens\": 0,\n      \"output_tokens\": 0,\n      \"output_reasoning_tokens\": 0,\n      \"input_audio_tokens\": 0,\n      \"cache_audio_read_tokens\": 0,\n      \"output_audio_tokens\": 0,\n      \"audio_seconds\": 0.0,\n      \"details\": {\n        \"input_tokens\": 369,\n        \"output_tokens\": 0,\n        \"cache_creation_input_tokens\": 0,\n        \"cache_read_input_tokens\": 0\n      },\n      \"cost\":"
+    }
+  },
+  "explain_date": "2026-12-02"
+}
