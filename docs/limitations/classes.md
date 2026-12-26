@@ -104,7 +104,7 @@ order and error wording, but with these divergences:
 - Only `__doc__`, `__module__` (and `__hash__ = None` beside an `__eq__`) are synthesized into
     the namespace when absent, matching CPython. `Foo.__qualname__` resolves to `Foo.__name__` unless bound in the
     namespace. CPython also exposes `__weakref__`, etc.; those attributes raise `AttributeError`
-    in Monty, as for compiled classes. `Foo.__dict__` is a copy of the namespace; see "What does NOT exist for user code" below.
+    in Monty, as for compiled classes. `Foo.__dict__` is a read-only view of the namespace; see "What does NOT exist for user code" below.
 - The namespace must be a `dict`; CPython 3.15 also accepts a `frozendict`, which Monty does not implement.
 - **Non-string namespace keys raise `TypeError`**
     (`non-string key (int) in the namespace of class 'A'`). CPython accepts
@@ -431,12 +431,13 @@ every construction request. Divergences:
 - **Classes are only partly introspectable**: `dir()` is unavailable, while `cls.__name__`, `cls.__qualname__`,
     `cls.__module__`, `cls.__doc__` and `cls.__annotations__` work (see [typing.md](typing.md#annotations)).
     `cls.__dict__` works on user classes but not on native types such as `int`.
-    It is a plain `dict` copy of the class's own namespace, where CPython returns a read-only `mappingproxy` view:
-    - it is a snapshot, so later changes to the class do not show up in an earlier copy;
-    - writing to it succeeds and has no effect on the class, where CPython raises `TypeError`;
-    - `type(Foo.__dict__)` is `dict`, and each read returns a new copy;
+    It is a read-only `mappingproxy` over the class's own namespace, as in CPython (see [types.md](types.md)), except:
+    - `[]`, `in`, `len()` and `get()` read the namespace live, but iteration, `keys()`, `values()`, `items()`,
+        `copy()`, `|`, `==` and `repr()` work on a snapshot taken when called, so a view kept from
+        `Foo.__dict__.keys()` does not see later class changes, and changing the class while iterating its
+        `__dict__` does not raise `RuntimeError`;
     - it lacks `__dict__`, `__weakref__` and `__static_attributes__`, which CPython adds itself, and a compiled
-        class's copy holds `__qualname__`, which CPython keeps out of the namespace.
+        class's namespace holds `__qualname__`, which CPython keeps out of it.
 - **Tracebacks from decorator application point at the whole `class` statement**
     (a span from the first decorator through the body, with the body elided as
     `...<N lines>...`), where CPython pins the individual decorator that raised.

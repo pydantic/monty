@@ -13,6 +13,8 @@ if True:  # Monty uses the pure-Python fallback.
     def _f(): pass
     FunctionType = type(_f)
     LambdaType = type(lambda: None)  # Same as FunctionType
+    class _C: pass
+    MappingProxyType = type(_C.__dict__)  # Monty's `type` has no `__dict__`.
 
     def _g():
         yield 1
@@ -33,7 +35,7 @@ if True:  # Monty uses the pure-Python fallback.
     NoneType = type(None)
     NotImplementedType = type(NotImplemented)
 
-    del sys, _f, _g, _c  # Not for export
+    del sys, _f, _g, _c, _C  # Not for export
 
 
 # Provide a PEP 3115 compliant mechanism for class creation

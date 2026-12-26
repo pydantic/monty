@@ -249,10 +249,7 @@ pub(super) fn adoptable_field(bound: Option<&Value>, vm: &VM<'_>) -> Option<Heap
 
 /// `Field` attributes CPython has but Monty has no object for, paired with what
 /// is missing. Refused rather than faked.
-const UNMODELLED_ATTRS: [(&str, &str); 2] = [
-    ("metadata", "types.MappingProxyType"),
-    ("_field_type", "dataclasses._FIELD"),
-];
+const UNMODELLED_ATTRS: [(&str, &str); 2] = [("metadata", "frozendict"), ("_field_type", "dataclasses._FIELD")];
 
 /// `dataclasses.MISSING`, the sentinel CPython reports for an unset `default` or
 /// `default_factory`.

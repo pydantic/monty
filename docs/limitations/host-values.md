@@ -23,6 +23,7 @@ Sending it back creates immutable bytes; mutable identity and type are not prese
 Sandbox values without a host representation become strings rather than raising a conversion error.
 Examples include `object()` instances, functions and compiled `re` patterns, which return their repr text.
 Iterators return type placeholders, and a host-function proxy returned from the sandbox becomes its name.
+A `mappingproxy`, such as `cls.__dict__`, crosses as a `dict` holding the entries of the mapping it reads.
 Python and JavaScript hosts cannot distinguish these from ordinary sandbox strings with the same text.
 Rust hosts can distinguish the corresponding `MontyNode` variants.
 
