@@ -101,6 +101,9 @@ with the same authority as a host function.
 `eager_attrs`, `lazy_attrs` and `allowed_methods` are name allow-lists that default to nothing, and `init` is a
 boolean gate that defaults to `False`; `'all'` still skips underscore-prefixed names, and for `allowed_methods` it
 exposes only the functions the class defines.
+Under `'all'` a Python wrapper binds the function it found on the class, so the object it calls is the one the policy
+approved; a callable stored on the instance under the same name is refused with `AttributeError`.
+An explicit set calls whatever `getattr` returns for the names you list.
 Nothing is wrapped for you: a method that returns another object fails conversion unless a `convert_value` hook wraps
 it with a policy you chose.
 

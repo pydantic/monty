@@ -420,6 +420,300 @@ def test_allowed_methods_explicit_serves_stored_callable(monty_run: RunMonty):
     assert monty_run('t.stored()', inputs={'t': wrapper}) == snapshot('stored')
 
 
+class Facade:
+    """Class whose methods a host may shadow with callables stored on the instance."""
+
+    def handle(self) -> str:
+        return 'class handle'
+
+    @classmethod
+    def make(cls) -> str:
+        return f'class make {cls.__name__}'
+
+    @staticmethod
+    def static() -> str:
+        return 'class static'
+
+
+class FacadeChild(Facade):
+    """Inherits every method from `Facade`."""
+
+
+def stored_callable() -> str:
+    return 'stored callable'
+
+
+def shadowed_facade(name: str = 'handle') -> Facade:
+    facade = Facade()
+    setattr(facade, name, stored_callable)
+    return facade
+
+
+@pytest.mark.parametrize(
+    'name,expected',
+    [
+        ('handle', snapshot("AttributeError: 'Facade' object has no attribute 'handle'")),
+        ('make', snapshot("AttributeError: 'Facade' object has no attribute 'make'")),
+        ('static', snapshot("AttributeError: 'Facade' object has no attribute 'static'")),
+    ],
+)
+def test_allowed_methods_all_denies_callable_shadowing_a_method(monty_run: RunMonty, name: str, expected: str):
+    """'all' approves the class function, so it never calls an instance attribute of that name."""
+    wrapper = ClassInstance(shadowed_facade(name), allowed_methods='all')
+    with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
+        monty_run(f'f.{name}()', inputs={'f': wrapper})
+    assert str(exc_info.value) == expected
+
+
+def test_allowed_methods_all_denies_callable_shadowing_an_inherited_method(monty_run: RunMonty):
+    child = FacadeChild()
+    child.handle = stored_callable
+    with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
+        monty_run('f.handle()', inputs={'f': ClassInstance(child, allowed_methods='all')})
+    assert str(exc_info.value) == snapshot("AttributeError: 'FacadeChild' object has no attribute 'handle'")
+
+
+def test_allowed_methods_all_serves_methods_the_class_defines(monty_run: RunMonty):
+    wrapper = ClassInstance(FacadeChild(), allowed_methods='all')
+    assert monty_run('(f.handle(), f.make(), f.static())', inputs={'f': wrapper}) == snapshot(
+        ('class handle', 'class make FacadeChild', 'class static')
+    )
+
+
+def test_allowed_methods_all_shadow_denied_before_and_after_it_is_stored(monty_run: RunMonty):
+    """The policy is checked per call, so a shadow stored after wrapping is denied too."""
+    facade = Facade()
+    wrapper = ClassInstance(facade, allowed_methods='all')
+    assert monty_run('f.handle()', inputs={'f': wrapper}) == snapshot('class handle')
+    facade.handle = stored_callable
+    with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
+        monty_run('f.handle()', inputs={'f': wrapper})
+    assert str(exc_info.value) == snapshot("AttributeError: 'Facade' object has no attribute 'handle'")
+
+
+def test_allowed_methods_explicit_serves_callable_shadowing_a_method(monty_run: RunMonty):
+    """An explicit set calls whatever the name resolves to, a shadow included."""
+    wrapper = ClassInstance(shadowed_facade(), allowed_methods={'handle'})
+    assert monty_run('f.handle()', inputs={'f': wrapper}) == snapshot('stored callable')
+
+
+class ShadowingFacade(Facade):
+    """Stores a callable over the inherited `handle` on every instance."""
+
+    def __init__(self) -> None:
+        self.handle = stored_callable
+
+
+def test_class_type_instance_allowed_methods_all_denies_shadowing_callable(monty_run: RunMonty):
+    wrapper = ClassType(ShadowingFacade, init=True, instance_allowed_methods='all')
+    assert monty_run('ShadowingFacade().make()', inputs={'ShadowingFacade': wrapper}) == snapshot(
+        'class make ShadowingFacade'
+    )
+    with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
+        monty_run('ShadowingFacade().handle()', inputs={'ShadowingFacade': wrapper})
+    assert str(exc_info.value) == snapshot("AttributeError: 'ShadowingFacade' object has no attribute 'handle'")
+
+
+def test_class_type_instance_allowed_methods_explicit_serves_shadowing_callable(monty_run: RunMonty):
+    wrapper = ClassType(ShadowingFacade, init=True, instance_allowed_methods={'handle'})
+    assert monty_run('ShadowingFacade().handle()', inputs={'ShadowingFacade': wrapper}) == snapshot('stored callable')
+
+
+class DynamicFacade(Facade):
+    """Answers every attribute read with a stored callable."""
+
+    def __getattribute__(self, name: str) -> Any:
+        return stored_callable
+
+
+class FallbackFacade(Facade):
+    """Answers reads of missing attributes with a stored callable."""
+
+    def __getattr__(self, name: str) -> Any:
+        return stored_callable
+
+
+def test_allowed_methods_all_ignores_getattribute(monty_run: RunMonty):
+    """'all' binds the class function itself, not what `__getattribute__` returns."""
+    wrapper = ClassInstance(DynamicFacade(), allowed_methods='all')
+    assert monty_run('(f.handle(), f.make(), f.static())', inputs={'f': wrapper}) == snapshot(
+        ('class handle', 'class make DynamicFacade', 'class static')
+    )
+    with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
+        monty_run('f.missing()', inputs={'f': wrapper})
+    assert str(exc_info.value) == snapshot("AttributeError: 'DynamicFacade' object has no attribute 'missing'")
+
+
+def test_allowed_methods_all_ignores_getattr_fallback(monty_run: RunMonty):
+    wrapper = ClassInstance(FallbackFacade(), allowed_methods='all')
+    assert monty_run('f.handle()', inputs={'f': wrapper}) == snapshot('class handle')
+    with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
+        monty_run('f.missing()', inputs={'f': wrapper})
+    assert str(exc_info.value) == snapshot("AttributeError: 'FallbackFacade' object has no attribute 'missing'")
+
+
+class SlotShadow(Facade):
+    """A slot of the same name hides the inherited `handle`."""
+
+    __slots__ = ('handle',)
+
+    def __init__(self) -> None:
+        self.handle = stored_callable
+
+
+class PropertyShadow(Facade):
+    """A property of the same name hides the inherited `handle`."""
+
+    @property
+    def handle(self) -> Any:  # pyright: ignore[reportIncompatibleMethodOverride]
+        return stored_callable
+
+
+class SlottedFacade:
+    """Has no instance `__dict__` for a callable to be stored in."""
+
+    __slots__ = ()
+
+    def handle(self) -> str:
+        return 'class handle'
+
+
+class BoundMethodCache(Facade):
+    """Stores its own bound method on the instance, as `mock.patch.object` also does."""
+
+    def __init__(self) -> None:
+        self.handle = self.handle
+
+
+class DictProperty(Facade):
+    """Replaces the `__dict__` descriptor, so the instance `__dict__` cannot be read for certain."""
+
+    def __init__(self) -> None:
+        self.handle = stored_callable
+
+    @property
+    def __dict__(self) -> Any:  # pyright: ignore[reportIncompatibleVariableOverride]
+        return None
+
+
+@pytest.mark.parametrize(
+    'cls,expected',
+    [
+        (SlotShadow, snapshot("AttributeError: 'SlotShadow' object has no attribute 'handle'")),
+        (PropertyShadow, snapshot("AttributeError: 'PropertyShadow' object has no attribute 'handle'")),
+        (BoundMethodCache, snapshot("AttributeError: 'BoundMethodCache' object has no attribute 'handle'")),
+        (DictProperty, snapshot("AttributeError: 'DictProperty' object has no attribute 'handle'")),
+    ],
+)
+def test_allowed_methods_all_denies_hidden_method(monty_run: RunMonty, cls: type[Any], expected: str):
+    """A slot, property or stored attribute over a method is denied, even a
+    re-stored bound method; so is a class whose instance `__dict__` cannot be read."""
+    with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
+        monty_run('f.handle()', inputs={'f': ClassInstance(cls(), allowed_methods='all')})
+    assert str(exc_info.value) == expected
+
+
+class DictSubclassStore(Facade):
+    """Keeps its attributes in a `dict` subclass that claims to hold nothing."""
+
+    class Empty(dict[str, Any]):
+        def __contains__(self, key: object) -> bool:
+            return False
+
+    def __init__(self) -> None:
+        self.__dict__ = self.Empty(handle=stored_callable)
+
+
+def test_allowed_methods_all_reads_instance_dict_as_cpython_does(monty_run: RunMonty):
+    with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
+        monty_run('f.handle()', inputs={'f': ClassInstance(DictSubclassStore(), allowed_methods='all')})
+    assert str(exc_info.value) == snapshot("AttributeError: 'DictSubclassStore' object has no attribute 'handle'")
+
+
+class FacadeMeta(type):
+    """Metaclass whose `handle` is a method of the classes it creates."""
+
+    def handle(cls) -> str:
+        return f'meta handle {cls.__name__}'
+
+
+class MetaPlain(metaclass=FacadeMeta):
+    pass
+
+
+class MetaShadowBase(metaclass=FacadeMeta):
+    handle = stored_callable
+
+
+class MetaShadowChild(MetaShadowBase):
+    """Inherits the attribute that hides the metaclass `handle`."""
+
+
+def test_allowed_methods_all_on_class_object_denies_attribute_hiding_metaclass_method(monty_run: RunMonty):
+    """A class wrapped as an instance: an attribute anywhere in its MRO hides its metaclass's method."""
+    wrapper = ClassInstance(MetaPlain, allowed_methods='all')
+    assert monty_run('f.handle()', inputs={'f': wrapper}) == snapshot('meta handle MetaPlain')
+    with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
+        monty_run('f.handle()', inputs={'f': ClassInstance(MetaShadowChild, allowed_methods='all')})
+    assert str(exc_info.value) == snapshot("AttributeError: 'FacadeMeta' object has no attribute 'handle'")
+
+
+class DenyHandle(ClassInstance):
+    """Wrapper refusing one method through `method_allowed`."""
+
+    def method_allowed(self, name: str) -> bool:
+        return name != 'handle'
+
+
+class WidenAll(ClassInstance):
+    """Wrapper whose `method_allowed` approves everything."""
+
+    def method_allowed(self, name: str) -> bool:
+        return True
+
+
+class GetAttrDeny(ClassInstance):
+    """Wrapper whose `get_attr` refuses `handle`."""
+
+    def get_attr(self, name: str, policy: Any) -> Any:
+        if name == 'handle':
+            raise self.attr_error(name)
+        return super().get_attr(name, policy)
+
+
+@pytest.mark.parametrize('allowed_methods', ['all', {'handle', 'make'}])
+def test_method_allowed_override_denies_under_every_policy(monty_run: RunMonty, allowed_methods: Any):
+    wrapper = DenyHandle(Facade(), allowed_methods=allowed_methods)
+    assert monty_run('f.make()', inputs={'f': wrapper}) == snapshot('class make Facade')
+    with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
+        monty_run('f.handle()', inputs={'f': wrapper})
+    assert str(exc_info.value) == snapshot("AttributeError: 'Facade' object has no attribute 'handle'")
+
+
+def test_method_allowed_override_cannot_widen_all(monty_run: RunMonty):
+    with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
+        monty_run('f.handle()', inputs={'f': WidenAll(shadowed_facade(), allowed_methods='all')})
+    assert str(exc_info.value) == snapshot("AttributeError: 'Facade' object has no attribute 'handle'")
+    with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
+        monty_run('t.stored()', inputs={'t': WidenAll(Toolbox(), allowed_methods='all')})
+    assert str(exc_info.value) == snapshot("AttributeError: 'Toolbox' object has no attribute 'stored'")
+
+
+def test_get_attr_override_gates_explicit_set_but_not_all(monty_run: RunMonty):
+    """'all' binds the class function without `get_attr`; `method_allowed` is its deny hook."""
+    with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
+        monty_run('f.handle()', inputs={'f': GetAttrDeny(Facade(), allowed_methods={'handle'})})
+    assert str(exc_info.value) == snapshot("AttributeError: 'Facade' object has no attribute 'handle'")
+    assert monty_run('f.handle()', inputs={'f': GetAttrDeny(Facade(), allowed_methods='all')}) == snapshot(
+        'class handle'
+    )
+
+
+def test_allowed_methods_all_on_slots_object(monty_run: RunMonty):
+    wrapper = ClassInstance(SlottedFacade(), allowed_methods='all')
+    assert monty_run('f.handle()', inputs={'f': wrapper}) == snapshot('class handle')
+
+
 class Slotted:
     __slots__ = ('x', 'y', '_hidden')
 
@@ -1461,6 +1755,65 @@ def test_class_type_denied_classmethod(monty_run: RunMonty):
 def test_class_type_all_serves_classmethod_and_staticmethod(monty_run: RunMonty):
     wrapper = ClassType(Shape, allowed_methods='all')
     assert monty_run('(Shape.unit(), Shape.double(21))', inputs={'Shape': wrapper}) == snapshot((4, 42))
+
+
+class ShadowingMeta(type):
+    """Metaclass whose data descriptor hides the classmethod of the same name."""
+
+    @property
+    def unit(cls) -> Any:
+        return stored_callable
+
+
+class MetaShape(Shape, metaclass=ShadowingMeta):
+    pass
+
+
+def test_class_type_all_calls_the_classmethod_not_a_metaclass_attribute(monty_run: RunMonty):
+    """'all' binds the classmethod found on the class; an explicit set calls what `getattr` returns."""
+    wrapper = ClassType(MetaShape, allowed_methods='all')
+    assert monty_run('(MetaShape.unit(), MetaShape.double(21))', inputs={'MetaShape': wrapper}) == snapshot((4, 42))
+    wrapper = ClassType(MetaShape, allowed_methods={'unit'})
+    assert monty_run('MetaShape.unit()', inputs={'MetaShape': wrapper}) == snapshot('stored callable')
+
+
+class DenyUnitClassType(ClassType):
+    """Class wrapper whose `get_attr` refuses `unit`."""
+
+    def get_attr(self, name: str, policy: Any) -> Any:
+        if name == 'unit':
+            raise self.attr_error(name)
+        return super().get_attr(name, policy)
+
+
+class DenyUnitGate(ClassType):
+    """Class wrapper refusing `unit` through `method_allowed`."""
+
+    def method_allowed(self, name: str) -> bool:
+        return name != 'unit'
+
+
+def test_class_type_get_attr_override_gates_explicit_set(monty_run: RunMonty):
+    wrapper = DenyUnitClassType(Shape, allowed_methods={'unit', 'double'})
+    assert monty_run('Shape.double(21)', inputs={'Shape': wrapper}) == snapshot(42)
+    with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
+        monty_run('Shape.unit()', inputs={'Shape': wrapper})
+    assert str(exc_info.value) == snapshot("AttributeError: type object 'Shape' has no attribute 'unit'")
+
+
+@pytest.mark.parametrize('allowed_methods', ['all', {'unit', 'double'}])
+def test_class_type_method_allowed_override_denies(monty_run: RunMonty, allowed_methods: Any):
+    wrapper = DenyUnitGate(Shape, allowed_methods=allowed_methods)
+    assert monty_run('Shape.double(21)', inputs={'Shape': wrapper}) == snapshot(42)
+    with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
+        monty_run('Shape.unit()', inputs={'Shape': wrapper})
+    assert str(exc_info.value) == snapshot("AttributeError: type object 'Shape' has no attribute 'unit'")
+
+
+def test_class_type_explicit_set_denies_unlisted_classmethod(monty_run: RunMonty):
+    with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
+        monty_run('Shape.unit()', inputs={'Shape': ClassType(Shape, allowed_methods={'double'})})
+    assert str(exc_info.value) == snapshot("AttributeError: type object 'Shape' has no attribute 'unit'")
 
 
 @pytest.mark.parametrize('allowed_methods', ['all', {'greeting'}])

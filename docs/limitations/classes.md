@@ -318,8 +318,18 @@ value). Divergences from real CPython objects:
 - **`allowed_methods='all'` exposes only functions defined on the class**
     (its MRO is searched): a nested class, a callable stored as an attribute,
     or any other non-function class attribute raises `AttributeError` when
-    called, where CPython would call it. An explicit set of names calls
-    whatever `getattr` returns. In JS, `'all'` requires a function found on a
+    called, where CPython would call it. A callable stored on the instance
+    under a method's name hides that method, so the call raises
+    `AttributeError` too, and the class's `__getattribute__` is not consulted:
+    the function found on the class is bound to the instance directly. A
+    re-stored bound method (`self.handle = self.handle`,
+    `mock.patch.object(obj, 'handle')`) is a stored callable like any other,
+    and so is every method of a class that replaces the `__dict__` descriptor,
+    since its instance `__dict__` cannot be read: these raise `AttributeError`
+    under `'all'` and need an explicit set. An explicit set of names calls
+    whatever `getattr` returns. A wrapper subclass's `get_attr` is not called
+    for a method under `'all'`; `method_allowed` is checked under every
+    policy and can only refuse. In JS, `'all'` requires a function found on a
     prototype below `Object.prototype` / `Function.prototype`, so `toString()`,
     `hasOwnProperty()`, `call()`, `bind()` and the like are absent; and
     `constructor`, `__proto__`, `prototype`, `arguments` and `caller` are
@@ -396,7 +406,10 @@ every construction request. Divergences:
     staticmethods only**, under `'all'` and an explicit set alike: calling an
     instance method through the class (`Person.greet(other)`) raises
     `AttributeError: type object 'Person' has no attribute 'greet'`, where
-    CPython would pass `other` as `self`. In JS, `'all'` exposes the class's
+    CPython would pass `other` as `self`. Under `'all'` the classmethod or
+    staticmethod found on the class is bound directly, so a metaclass
+    attribute of the same name is never called; an explicit set calls
+    whatever `getattr` on the class returns for such a name. In JS, `'all'` exposes the class's
     own static functions, none inherited from a base class.
 - With `init` absent or false, calling the class raises
     `TypeError: cannot instantiate host class 'Point'` (CPython would
