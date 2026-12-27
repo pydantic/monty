@@ -25,7 +25,10 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
-    heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
+    heap::{
+        ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput,
+        HeapReader,
+    },
     intern::{Interns, StaticStrings},
     modules::time as time_module,
     py_attrs::PyAttrs,
@@ -663,6 +666,48 @@ fn combine_bad_time_arg(time: &Value, vm: &VM<'_>) -> RunError {
         "datetime.time",
         time.py_type_heap(vm.heap).cpython_arg_name(vm.heap, vm.interns),
     )
+}
+
+/// Rewrites a datetime ISO string whose time hour is 24 so the existing parser can read it.
+fn rewrite_datetime_hour_24(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    if bytes.len() <= 10 || !matches!(bytes[10], b'T' | b't' | b' ') {
+        return None;
+    }
+    let rewritten_time = time::rewrite_iso_hour_24(&s[11..])?;
+    let mut rewritten = String::with_capacity(s.len());
+    rewritten.push_str(&s[..11]);
+    rewritten.push_str(&rewritten_time);
+    Some(rewritten)
+}
+
+/// Whether a parsed datetime sits on midnight, the only clock CPython accepts with hour 24.
+fn is_midnight(dt: &DateTime) -> bool {
+    dt.naive.hour() == 0 && dt.naive.minute() == 0 && dt.naive.second() == 0 && dt.naive.subsec_nanosecond() == 0
+}
+
+/// Moves a parsed hour-24 datetime to midnight of the next day.
+fn roll_hour_24_to_next_day(dt: &mut DateTime) -> RunResult<()> {
+    let next = dt
+        .naive
+        .date()
+        .tomorrow()
+        .map_err(|_| date::year_out_of_range(10_000))?;
+    if !year_in_python_range(next.year()) {
+        return Err(date::year_out_of_range(next.year()));
+    }
+    dt.naive = next.to_datetime(dt.naive.time());
+    Ok(())
+}
+
+/// Releases the timezone reference a parsed datetime owns before it is allocated.
+impl<C: ContainsHeap> DropWithContext<C> for DateTime {
+    fn drop_with(self, heap: &mut C) {
+        if let Some(tzinfo_ref) = self.tzinfo_ref {
+            heap.dec_ref(tzinfo_ref);
+        }
+        // drop-lint: ignore drop types::datetime::DateTime -- timezone ref already released
+    }
 }
 
 /// Parses an ISO 8601 datetime string into a `DateTime`.
@@ -1547,9 +1592,21 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
             Some(date) => Some(format!("{}{}", date?, &s[date_len..])),
             None => None,
         };
-        let dt = parse_iso_datetime(rewritten.as_deref().unwrap_or(&s), heap)
+        let source = rewritten.as_deref().unwrap_or(&s);
+        let hour_24 = rewrite_datetime_hour_24(source);
+        let dt = parse_iso_datetime(hour_24.as_deref().unwrap_or(source), heap)
             .ok_or_else(|| SimpleException::new_msg(ExcType::ValueError, format!("Invalid isoformat string: '{s}'")))?;
+        // Hold the parsed value in a guard so a failed hour-24 check still
+        // releases `tzinfo_ref` through `drop_with`.
+        let mut dt_guard = DropGuard::new(dt, heap);
+        if hour_24.is_some() {
+            if !is_midnight(dt_guard.as_parts().0) {
+                return Err(time::hour_24_not_midnight());
+            }
+            roll_hour_24_to_next_day(dt_guard.as_parts_mut().0)?;
+        }
 
+        let (dt, heap) = dt_guard.into_parts();
         Ok(CallResult::Value(Value::allocate(dt, heap)))
     }
 

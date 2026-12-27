@@ -27,7 +27,7 @@ use crate::{
     bytecode::{CallResult, VM},
     comparison::RichCompareOp,
     defer_drop, defer_drop_mut,
-    exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
     heap::{Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
     intern::StaticStrings,
@@ -276,6 +276,32 @@ struct TimeInitArgs {
     tzinfo: Value,
     #[from_args(kw_only, default)]
     fold: CInt,
+}
+
+/// Rewrites an ISO time whose hour is 24 so the existing parser can read it.
+///
+/// CPython's `fromisoformat` accepts hour 24 as the following midnight, but only
+/// when the minute, second and microsecond are all zero. The caller checks that
+/// after parsing the rewritten clock.
+pub(crate) fn rewrite_iso_hour_24(time: &str) -> Option<String> {
+    let bytes = time.as_bytes();
+    if bytes.len() >= 2 && bytes[0] == b'2' && bytes[1] == b'4' && !bytes.get(2).is_some_and(u8::is_ascii_digit) {
+        let mut rewritten = String::with_capacity(time.len());
+        rewritten.push_str("00");
+        rewritten.push_str(&time[2..]);
+        Some(rewritten)
+    } else {
+        None
+    }
+}
+
+/// CPython's error when `fromisoformat` sees hour 24 with a non-midnight clock.
+pub(crate) fn hour_24_not_midnight() -> RunError {
+    SimpleException::new_msg(
+        ExcType::ValueError,
+        "minute, second, and microsecond must be 0 when hour is 24",
+    )
+    .into()
 }
 
 /// Validates the civil components and builds a naive `Time`.
@@ -715,8 +741,12 @@ impl<'heap> PyAttrs<'heap> for PyTimeImpl {
         value.drop_with(vm.heap);
         let s = s?;
 
-        let parsed = speedate::Time::parse_str(&s)
+        let rewritten = rewrite_iso_hour_24(&s);
+        let parsed = speedate::Time::parse_str(rewritten.as_deref().unwrap_or(&s))
             .map_err(|_| SimpleException::new_msg(ExcType::ValueError, format!("Invalid isoformat string: '{s}'")))?;
+        if rewritten.is_some() && (parsed.minute != 0 || parsed.second != 0 || parsed.microsecond != 0) {
+            return Err(hour_24_not_midnight());
+        }
         let mut time = from_components(
             i32::from(parsed.hour),
             i32::from(parsed.minute),

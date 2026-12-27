@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 
 def _raises(func, *args, **kwargs):
@@ -100,3 +100,46 @@ for _args, _msg in [
 ]:
     assert _raises(lambda *a: date.fromisocalendar(*a), *_args) == _msg
     assert _raises(lambda *a: datetime.fromisocalendar(*a), *_args) == _msg
+
+# === fromisoformat hour 24 ===
+# CPython treats hour 24 as the following midnight when the rest of the clock is zero.
+assert repr(time.fromisoformat('24:00')) == 'datetime.time(0, 0)'
+assert repr(time.fromisoformat('24:00:00')) == 'datetime.time(0, 0)'
+assert repr(time.fromisoformat('24:00:00.000000')) == 'datetime.time(0, 0)'
+assert repr(time.fromisoformat('24:00:00+00:00')) == 'datetime.time(0, 0, tzinfo=datetime.timezone.utc)'
+assert repr(time.fromisoformat('24:00:00Z')) == 'datetime.time(0, 0, tzinfo=datetime.timezone.utc)'
+assert repr(time.fromisoformat('24:00:00-05:00')) == (
+    'datetime.time(0, 0, tzinfo=datetime.timezone(datetime.timedelta(days=-1, seconds=68400)))'
+)
+assert datetime.fromisoformat('2020-01-01T24:00') == datetime(2020, 1, 2)
+assert datetime.fromisoformat('2020-01-01T24:00:00') == datetime(2020, 1, 2)
+assert datetime.fromisoformat('2020-01-01 24:00:00') == datetime(2020, 1, 2)
+assert datetime.fromisoformat('2020-01-01t24:00:00') == datetime(2020, 1, 2)
+assert datetime.fromisoformat('2020-12-31T24:00:00') == datetime(2021, 1, 1)
+assert datetime.fromisoformat('2020-02-29T24:00:00') == datetime(2020, 3, 1)
+assert datetime.fromisoformat('2021-02-28T24:00:00') == datetime(2021, 3, 1)
+assert datetime.fromisoformat('0001-01-01T24:00:00') == datetime(1, 1, 2)
+assert datetime.fromisoformat('2020-W01-1T24:00:00') == datetime(2019, 12, 31)
+assert datetime.fromisoformat('2020-01-01T24:00:00+00:00') == datetime(2020, 1, 2, tzinfo=timezone.utc)
+assert datetime.fromisoformat('2020-01-01T24:00:00Z') == datetime(2020, 1, 2, tzinfo=timezone.utc)
+
+for _bad in [
+    '24:01',
+    '24:00:01',
+    '24:00:00.000001',
+]:
+    assert _raises(time.fromisoformat, _bad) == 'ValueError: minute, second, and microsecond must be 0 when hour is 24'
+    assert (
+        _raises(datetime.fromisoformat, '2020-01-01T' + _bad)
+        == 'ValueError: minute, second, and microsecond must be 0 when hour is 24'
+    )
+assert (
+    _raises(datetime.fromisoformat, '2020-W01-1T24:01:00')
+    == 'ValueError: minute, second, and microsecond must be 0 when hour is 24'
+)
+assert _raises(datetime.fromisoformat, '9999-12-31T24:00:00') == 'ValueError: year must be in 1..9999, not 10000'
+assert _raises(time.fromisoformat, '24:00:00.') == "ValueError: Invalid isoformat string: '24:00:00.'"
+assert (
+    _raises(datetime.fromisoformat, '2020-01-01T24:00:00.')
+    == "ValueError: Invalid isoformat string: '2020-01-01T24:00:00.'"
+)
