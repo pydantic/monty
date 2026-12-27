@@ -10,12 +10,12 @@
 //! behaviour: equality by text, `|` builds a union, and `evaluate()` compiles the text.
 
 use std::{
+    collections::hash_map::DefaultHasher,
     fmt::Write,
     hash::{Hash, Hasher},
     str::FromStr,
 };
 
-use ahash::AHasher;
 use monty_macros::pyattrs;
 use serde::{Deserialize, Serialize};
 
@@ -567,7 +567,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
             )
         };
         defer_drop!(parts, vm);
-        let mut hasher = AHasher::default();
+        let mut hasher = DefaultHasher::new();
         is_class.hash(&mut hasher);
         // A dict's identity is its heap id, which the hash must not persist across dumps
         // under another meaning; dict and set entries rehash a reference by these parts.
