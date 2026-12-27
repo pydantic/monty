@@ -7,18 +7,19 @@
 // these mirror is covered on every target by `collections__deque.py`.
 //
 // Each must raise the `OverflowError` a 32-bit CPython gives, not trap the
-// instance. The two messages differ because CPython's do: `deque` converts
-// `maxlen` with `PyLong_AsSsize_t`, `bytes` its count with `PyNumber_AsSsize_t`.
+// instance. CPython converts `deque`'s `maxlen` with `PyLong_AsSsize_t`, the
+// `bytes` count with `PyNumber_AsSsize_t` and the `randbytes` bit count to `uint64_t`.
 
 import { test } from 'vitest'
 
 import { t } from './assertions.js'
 import { Monty, MontyRuntimeError } from '@pydantic/monty/wasm'
 
-// each case is over a 32-bit `ssize_t` but under `i64::MAX`: `2**40`, or an io write ending past `2**31 - 1`
+// Each case exceeds a 32-bit `ssize_t` but fits in an `i64`.
 const OVER_32_BIT = [
   ['deque maxlen', 'from collections import deque\ndeque([], 2**40)', 'Python int too large to convert to C ssize_t'],
   ['bytes count', 'bytes(2**40)', "cannot fit 'int' into an index-sized integer"],
+  ['randbytes count', 'import random\nrandom.randbytes(2**61)', 'Python int too large for C uint64_t'],
   ['BytesIO seek', 'import io\nio.BytesIO().seek(2**40)', 'Python int too large to convert to C ssize_t'],
   [
     'BytesIO relative seek',
