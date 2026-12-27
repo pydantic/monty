@@ -1,4 +1,4 @@
-//! Continuation for `ForIter` when advancing cannot finish in the opcode itself.
+//! Private loop setup and continuations for `ForIter`.
 
 use super::{CallFrame, CallResult, VM};
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
     expressions::Identifier,
     frozen::{FrozenFunction, FrozenFunctions},
     function::Function,
-    heap::DropGuard,
+    heap::{DropGuard, HeapData},
     intern::{CompileInterns, FunctionId},
     parse::CodeRange,
     types::Type,
@@ -20,6 +20,30 @@ use crate::{
 };
 
 impl VM<'_> {
+    /// Return the iterable if the caller must invoke the Python protocol.
+    /// Only private loops can keep a list or tuple in its original slot and push
+    /// an index. Other loops reserve a slot underneath, even if `__iter__` suspends.
+    #[inline]
+    pub(super) fn prepare_iter(&mut self, opcode: Opcode) -> Option<Value> {
+        if opcode == Opcode::GetIter {
+            return Some(self.pop());
+        }
+        if let Value::Ref(id) = self.peek()
+            && matches!(self.heap.get(*id), HeapData::List(_) | HeapData::Tuple(_))
+        {
+            self.push(Value::Int(0));
+            return None;
+        }
+        let source = self.pop();
+        self.push(Value::None);
+        if matches!(source, Value::InlineRange(_)) {
+            self.push(source);
+            None
+        } else {
+            Some(source)
+        }
+    }
+
     /// Insert a catcher *below* the advancement so its own exception handlers see errors first.
     /// A pushed advancement may already own exception handlers restored from a generator.
     pub(super) fn catch_deferred_iteration(&mut self, call: CallResult, stack_base: usize) -> RunResult<CallResult> {

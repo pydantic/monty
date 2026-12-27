@@ -33,6 +33,7 @@ use crate::{
         long_int::{PyInt, arithmetic::float_binary, is_int_numeric_member},
         numeric::{round_digits, round_float},
         py_trait::PyObjectIdentity,
+        range::PyRange,
         str::{PyStr, string_repr_fmt},
     },
     value::{Marker, Value, float_divmod_tuple, float_pow_value, py_float_divmod, py_float_mod},
@@ -62,6 +63,7 @@ macro_rules! define_py_value {
             Str(PyStr<'h>),
             Bytes(PyBytes<'h>),
             Int(PyInt<'h>),
+            Range(PyRange<'h>),
             Undefined,
             Ellipsis,
             NotImplemented,
@@ -93,6 +95,7 @@ macro_rules! define_py_value {
                     HeapReadOutput::Str(heap_string) => Self::Str(PyStr::Heap(heap_string)),
                     HeapReadOutput::Bytes(value) => Self::Bytes(PyBytes::Heap(value)),
                     HeapReadOutput::LongInt(value) => Self::Int(PyInt::Heap(value)),
+                    HeapReadOutput::Range(value) => Self::Range(PyRange::Heap(value)),
                     $(HeapReadOutput::$variant(value) => Self::$variant(value),)*
                 }
             }
@@ -104,6 +107,7 @@ macro_rules! define_py_value {
                     Self::Str(value) => value.py_identity(),
                     Self::Bytes(value) => value.py_identity(),
                     Self::Int(value) => value.py_identity(),
+                    Self::Range(value) => value.py_identity(),
                     Self::Undefined => Identity::Undefined,
                     Self::Ellipsis => Identity::Ellipsis,
                     Self::NotImplemented => Identity::NotImplemented,
@@ -126,7 +130,7 @@ macro_rules! define_py_value {
             /// Identifies heap reprs needing cycle tracking; scalar views cannot contain cycles.
             fn repr_heap_id(&self) -> Option<HeapId> {
                 match self {
-                    Self::Str(_) | Self::Bytes(_) | Self::Int(_)
+                    Self::Str(_) | Self::Bytes(_) | Self::Int(_) | Self::Range(_)
                     | Self::Undefined | Self::Ellipsis | Self::NotImplemented | Self::None
                     | Self::Bool(_) | Self::Float(_) | Self::Builtin(_) | Self::ModuleFunction(_) | Self::NativeMethod(_)
                     | Self::DefFunction(_) | Self::LazyImport(_) | Self::Marker(_) | Self::Property(_) => None,
@@ -141,6 +145,10 @@ macro_rules! define_py_value {
     };
     (@collect [$($out:tt)*] $(#[$meta:meta])* Bytes($storage:ident $payload:ty), $($rest:tt)*) => {
         define_py_value!(@view Bytes, PyBytes, $payload);
+        define_py_value!(@collect [$($out)*] $($rest)*);
+    };
+    (@collect [$($out:tt)*] $(#[$meta:meta])* Range($storage:ident $payload:ty), $($rest:tt)*) => {
+        define_py_value!(@view Range, PyRange, $payload);
         define_py_value!(@collect [$($out)*] $($rest)*);
     };
     (@collect [$($out:tt)*] $(#[$meta:meta])* LongInt($storage:ident $payload:ty), $($rest:tt)*) => {

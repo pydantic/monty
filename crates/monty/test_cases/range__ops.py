@@ -1,3 +1,5 @@
+import sys
+
 # === Construction boundaries ===
 assert list(range(-3, 2)) == [-3, -2, -1, 0, 1]
 assert list(range(3, 3)) == []
@@ -32,6 +34,46 @@ countdown = []
 for i in range(3, 0, -1):
     countdown.append(i)
 assert countdown == [3, 2, 1]
+
+# A loop owns its position, even when several loops share one range.
+r = range(3)
+alias = r
+other = range(3)
+assert alias is r and id(alias) == id(r)
+if sys.platform == 'monty':
+    assert r is other and id(r) == id(other)
+    assert r is range(0, 3, 1) and r[:] is r
+else:
+    assert r is not other and id(r) != id(other) and r[:] is not r
+assert [(i, j) for i in r for j in alias if i < j] == [(0, 1), (0, 2), (1, 2)]
+assert list(r) == [0, 1, 2]
+assert list(reversed(r)) == [2, 1, 0]
+
+it = iter(r)
+assert iter(it) is it
+for i in it:
+    assert i == 0
+    break
+assert next(it) == 1
+assert list(it) == [2]
+
+
+def delegate_range():
+    yield from r
+
+
+assert list(delegate_range()) == [0, 1, 2]
+assert list(i for i in r) == [0, 1, 2]
+
+# The final step can overshoot the signed 32-bit boundary in either direction.
+lo, hi = -(2**31), 2**31 - 1
+assert [i for i in range(hi - 1, hi, 5)] == [hi - 1]
+assert [i for i in range(lo + 1, lo, -5)] == [lo + 1]
+assert [i for i in range(hi, lo, lo)] == [hi, -1]
+assert [i for i in range(hi, hi + 3)] == [hi, hi + 1, hi + 2]
+assert [i for i in range(lo - 1, lo + 1)] == [lo - 1, lo]
+assert [i for i in range(0, 10, hi + 1)] == [0]
+assert [i for i in range(1, 1)] == []
 
 # === range repr ===
 assert repr(range(0, 10, 1)) == 'range(0, 10)'
@@ -200,6 +242,33 @@ assert -(2**63) not in range(2**63 - 1, -(2**63), -1)
 # === Ranges with different bounds can compare equal and serve as the same dict key ===
 assert range(5, 0, -2) == range(5, -1, -2)
 assert {range(0, 1, 1): 'a'}[range(0, 2, 2)] == 'a'
+
+# Each parameter contributes to identity, even when the sequences are equal.
+empty = range(0)
+for different in (range(1, 0), range(-1), range(0, 0, -1)):
+    assert different == empty and hash(different) == hash(empty)
+    assert different is not empty and id(different) != id(empty)
+wide_a = range(2**31)
+wide_b = range(2**31)
+assert wide_a is not wide_b and id(wide_a) != id(wide_b)
+
+# Comparison, hashing and slicing cross the inline/heap boundary.
+small = range(1)
+wide = small[:: 2**32]
+assert wide.step == 2**32
+assert small == wide and wide == small and hash(small) == hash(wide)
+assert {small: 1}[wide] == {wide: 1}[small] == 1
+assert range(2**32)[:3] == range(3)
+
+
+# A range defers equality to the other operand when it is not a range.
+class MatchesRange:
+    def __eq__(self, other):
+        return isinstance(other, range)
+
+
+assert small == MatchesRange()
+assert wide == MatchesRange()
 
 # A float probe at the i64 boundary must not saturate into the range: 2**63 has
 # no i64 representation, so a naive bounds check truncates it onto the first member.

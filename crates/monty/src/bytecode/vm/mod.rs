@@ -82,6 +82,7 @@ use crate::{
             apply_write_position,
         },
         random::SEED_BYTES,
+        sequence::SequenceItems,
     },
     value::Value,
 };
@@ -1722,14 +1723,40 @@ impl<'h> VM<'h> {
                     }
                 }
                 // Iteration - route through exception handling
-                Opcode::GetIter => {
-                    let value = self.pop();
+                Opcode::GetIter | Opcode::GetLoopIter => {
+                    let Some(value) = self.prepare_iter(opcode) else {
+                        continue;
+                    };
                     handle_call_result!(self, value.into_py_iter(self));
                 }
                 Opcode::ForIter => {
                     let offset = self.current_frame.fetch_i16();
-                    let Value::Ref(heap_id) = *self.peek() else {
-                        return Err(RunError::internal("ForIter: expected iterator ref on stack"));
+                    let heap_id = match self.stack.as_mut_slice() {
+                        [.., Value::InlineRange(range)] => {
+                            if let Some(item) = range.next_for() {
+                                self.push(Value::Int(item));
+                            } else {
+                                self.pop().drop_with(self);
+                                jump_relative!(self.current_frame.ip, offset);
+                            }
+                            continue;
+                        }
+                        [.., source, Value::Int(index)] => {
+                            // Re-read the current buffer after each loop body, including list mutations.
+                            let items =
+                                SequenceItems::from_value(source, self.heap).expect("loop source is a sequence");
+                            let i = usize::try_from(*index).expect("loop index fits usize");
+                            if i < items.len() {
+                                *index += 1;
+                                self.push(items.clone_item(i, self.heap));
+                            } else {
+                                self.pop().drop_with(self);
+                                jump_relative!(self.current_frame.ip, offset);
+                            }
+                            continue;
+                        }
+                        [.., Value::Ref(id)] => *id,
+                        _ => return Err(RunError::internal("ForIter: expected iterator on stack")),
                     };
                     let stack_base = self.stack.len();
                     let result = PyValue::from_heap(heap_id, self.heap).py_next(self);

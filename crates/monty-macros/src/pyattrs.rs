@@ -330,6 +330,7 @@ fn project_receiver(ty: &Type) -> syn::Result<TokenStream> {
         "PyStr" => (quote!(Str), quote!(value)),
         "PyBytes" => (quote!(Bytes), quote!(value)),
         "PyInt" => (quote!(Int), quote!(value)),
+        "PyRange" => (quote!(Range), quote!(value)),
         "f64" => (quote!(Float), quote!(*value)),
         "NativeMethod" => (quote!(NativeMethod), quote!(*value)),
         "bool" => (quote!(Bool), quote!(*value)),

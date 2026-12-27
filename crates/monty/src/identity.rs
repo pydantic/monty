@@ -9,7 +9,7 @@ use crate::{
     heap::{Heap, HeapId},
     modules::ModuleFunctions,
     py_attrs::NativeMethod,
-    types::{LongInt, Property, str::InlineStr},
+    types::{LongInt, Property, range::InlineRange, str::InlineStr},
     value::{Marker, Value},
 };
 
@@ -43,6 +43,8 @@ pub(crate) enum Identity {
     InternString(usize),
     /// Content identity of a short string stored inline.
     InlineString(InlineStr),
+    /// Content identity of the exact start, stop and step stored inline.
+    InlineRange(InlineRange),
     /// Identity of an interned bytes value.
     InternBytes(usize),
     /// Identity of an interned long integer literal.
@@ -78,6 +80,7 @@ impl Identity {
             Value::Float(value) => Self::Float(value.to_bits()),
             Value::InternString(id) => Self::InternString(id.index()),
             Value::InlineString(text) => Self::InlineString(*text),
+            Value::InlineRange(range) => Self::InlineRange(*range),
             Value::InternBytes(id) => Self::InternBytes(id.index()),
             Value::InternLongInt(id) => Self::InternLongInt(id.index()),
             Value::Builtin(builtin) => Self::Builtin(*builtin),
@@ -112,6 +115,7 @@ impl Identity {
             | Self::LazyImport(index)
             | Self::Heap(index) => u128::try_from(*index).expect("usize fits in u128"),
             Self::InlineString(text) => bytes_payload(text.as_str().as_bytes()),
+            Self::InlineRange(range) => range.identity_payload(),
             Self::Builtin(value) => payload::builtin(*value),
             Self::NativeMethod(method) => {
                 (u128::from(method.owner.legacy_index()) << 32) | u128::from(method.name.raw())
@@ -142,6 +146,7 @@ impl Identity {
             Self::Float(_) => 6,
             Self::InternString(_) => 7,
             Self::InlineString(_) => 17,
+            Self::InlineRange(_) => 20,
             Self::InternBytes(_) => 8,
             Self::InternLongInt(_) => 9,
             Self::Builtin(_) => 10,
