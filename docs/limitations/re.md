@@ -77,11 +77,10 @@ A search already running in the regex engine cannot be interrupted by a [duratio
 
 ## `re.Match` objects
 
-Attributes: `re`, `string`.
+Attributes: `re`, `string`, `lastindex`, `lastgroup`.
 Methods: `group`, `groups`, `groupdict`, `start`, `end`, `span`.
 
-Not implemented: `lastindex`, `lastgroup`, `expand`, `pos`, `endpos`,
-`regs`.
+Not implemented: `expand`, `pos`, `endpos`, `regs`.
 
 ## `re.PatternError` / `re.error`
 

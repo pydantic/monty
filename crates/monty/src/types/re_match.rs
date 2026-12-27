@@ -14,6 +14,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     intern::StaticStrings,
+    modules::re::VERBOSE,
     py_attrs::PyAttrs,
     types::{Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, re_text::ReInput, str::PyStr},
     value::Value,
@@ -50,6 +51,10 @@ pub(crate) struct ReMatch {
     group_spans: Vec<Option<(usize, usize)>>,
     /// Named groups: maps group name → 1-based group index.
     named_groups: Vec<(String, usize)>,
+    /// Parent capturing-group index for each group, or 0 when the group is top-level.
+    /// Older dumps omit this; `lastindex` then falls back to span order alone.
+    #[serde(default)]
+    group_parents: Vec<u16>,
     /// The searched subject (the `.string` attribute), held as a refcounted heap
     /// reference so every match from one `finditer` shares one copy — tracked
     /// once, not per match.
@@ -73,6 +78,7 @@ impl ReMatch {
         subject: Value,
         byte_offsets: bool,
         regex: &fancy_regex::Regex,
+        group_parents: &[u16],
     ) -> Self {
         let (start, end) = spans[0].expect("group 0 always exists on a successful match");
         let group_spans = spans[1..].to_vec();
@@ -92,6 +98,7 @@ impl ReMatch {
             end,
             group_spans,
             named_groups,
+            group_parents: group_parents.to_vec(),
             subject,
             byte_offsets,
             char_span: OnceCell::new(),
@@ -106,8 +113,23 @@ impl ReMatch {
     pub fn estimated_size(group_count: usize, name_count: usize, names_len: usize) -> usize {
         size_of::<Self>()
             + group_count * size_of::<Option<(usize, usize)>>()
+            + group_count * size_of::<u16>()
             + name_count * size_of::<(String, usize)>()
             + names_len
+    }
+
+    /// 1-based index of the last capturing group that closed, or `None` if none matched.
+    fn lastindex(&self) -> Option<usize> {
+        last_closed_group(&self.group_spans, &self.group_parents)
+    }
+
+    /// Name of [`lastindex`](Self::lastindex), or `None` when that group is unnamed.
+    fn lastgroup(&self) -> Option<&str> {
+        let index = self.lastindex()?;
+        self.named_groups
+            .iter()
+            .find(|(_, group)| *group == index)
+            .map(|(name, _)| name.as_str())
     }
 
     /// The subject `Value` this match keeps alive (its `.string`). Lets the heap
@@ -512,4 +534,219 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
         let n = extract_optional_group_arg(m, args, "re.Match.span", vm)?;
         m.get(vm.heap).get_span(n, vm)
     }
+
+    #[pyget(Lastindex)]
+    fn lastindex<'h>(m: &HeapRead<'h, ReMatch>, vm: &mut VM<'h>) -> Value {
+        match m.get(vm.heap).lastindex() {
+            Some(index) => Value::Int(i64::try_from(index).expect("group index fits in i64")),
+            None => Value::None,
+        }
+    }
+
+    #[pyget(Lastgroup)]
+    fn lastgroup<'h>(m: &HeapRead<'h, ReMatch>, vm: &mut VM<'h>) -> Value {
+        match m.get(vm.heap).lastgroup() {
+            Some(name) => Value::from_str(name, vm.heap),
+            None => Value::None,
+        }
+    }
+}
+
+/// Parent capturing-group index for each group, or 0 when the group is top-level.
+///
+/// The scan follows CPython's group numbering: only capturing parentheses count,
+/// including `(?P<name>...)`. Non-capturing groups, lookaround, comments and
+/// character classes are skipped. `flags` supplies the initial `VERBOSE` state.
+pub(crate) fn capturing_group_parents(pattern: ReInput<'_>, flags: u16) -> Vec<u16> {
+    let bytes = match pattern {
+        ReInput::Str(text) => text.as_bytes(),
+        ReInput::Bytes(bytes) => bytes,
+    };
+    let mut parents = Vec::new();
+    let mut stack: Vec<u16> = Vec::new();
+    let mut verbose_stack = vec![flags & VERBOSE != 0];
+    let mut in_class = false;
+    let mut class_start = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let verbose = *verbose_stack.last().expect("verbose stack");
+        if !in_class && verbose && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c') {
+            i += 1;
+            continue;
+        }
+        if !in_class && verbose && bytes[i] == b'#' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'\\' {
+            i = (i + 2).min(bytes.len());
+            class_start = false;
+            continue;
+        }
+        if in_class {
+            if bytes[i] == b']' && !class_start {
+                in_class = false;
+            } else if bytes[i] != b'^' || !class_start {
+                class_start = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'[' {
+            in_class = true;
+            class_start = true;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b')' {
+            if stack.pop().is_some() {
+                verbose_stack.pop();
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] != b'(' {
+            i += 1;
+            continue;
+        }
+
+        let rest = &bytes[i + 1..];
+        if rest.starts_with(b"?") {
+            if rest.starts_with(b"?#") {
+                i += 3;
+                while i < bytes.len() && bytes[i] != b')' {
+                    i += 1;
+                }
+                i = (i + 1).min(bytes.len());
+                continue;
+            }
+            if rest.starts_with(b"?P<") {
+                push_capturing(&mut parents, &mut stack);
+                verbose_stack.push(verbose);
+                i += 4;
+                while i < bytes.len() && bytes[i] != b'>' {
+                    i += 1;
+                }
+                i = (i + 1).min(bytes.len());
+                continue;
+            }
+            if rest.starts_with(b"?P=") || rest.starts_with(b"?(") {
+                // Named backreferences are not groups. Conditionals open a `(?(` form
+                // whose matching `)` is consumed by the normal close path.
+                if rest.starts_with(b"?(") {
+                    stack.push(0);
+                    verbose_stack.push(verbose);
+                }
+                i += 3;
+                continue;
+            }
+            if let Some((consumed, scoped, next_verbose)) = parse_inline_flags(rest, verbose) {
+                if scoped {
+                    stack.push(0);
+                    verbose_stack.push(next_verbose);
+                } else {
+                    *verbose_stack.last_mut().expect("verbose stack") = next_verbose;
+                }
+                i += consumed;
+                continue;
+            }
+            // `(?:`, `(?=`, `(?!`, `(?<=`, `(?<!` and any other `(?` opener.
+            stack.push(0);
+            verbose_stack.push(verbose);
+            i += 2;
+            continue;
+        }
+
+        push_capturing(&mut parents, &mut stack);
+        verbose_stack.push(verbose);
+        i += 1;
+    }
+    parents
+}
+
+fn push_capturing(parents: &mut Vec<u16>, stack: &mut Vec<u16>) {
+    let parent = stack.iter().rev().copied().find(|index| *index != 0).unwrap_or(0);
+    let index = u16::try_from(parents.len() + 1).unwrap_or(u16::MAX);
+    parents.push(parent);
+    stack.push(index);
+}
+
+/// Parses `(?aiLmsux)` / `(?aiLmsux:...)` flag groups. Returns bytes consumed from `(`.
+fn parse_inline_flags(rest: &[u8], verbose: bool) -> Option<(usize, bool, bool)> {
+    // `rest` starts at `?`.
+    if rest.first() != Some(&b'?') {
+        return None;
+    }
+    let mut i = 1;
+    let mut next_verbose = verbose;
+    let mut saw_flag = false;
+    let mut removing = false;
+    while i < rest.len() {
+        match rest[i] {
+            b'i' | b'L' | b'm' | b's' | b'u' | b'a' => {
+                saw_flag = true;
+                i += 1;
+            }
+            b'x' => {
+                saw_flag = true;
+                next_verbose = !removing;
+                i += 1;
+            }
+            b'-' if !removing && saw_flag => {
+                removing = true;
+                i += 1;
+            }
+            b':' if saw_flag => return Some((i + 2, true, next_verbose)),
+            b')' if saw_flag => return Some((i + 2, false, next_verbose)),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Index of the capturing group that closed last, using spans and nesting.
+fn last_closed_group(spans: &[Option<(usize, usize)>], parents: &[u16]) -> Option<usize> {
+    let nested = parents.len() == spans.len();
+    let mut best: Option<usize> = None;
+    for (offset, span) in spans.iter().enumerate() {
+        let Some((_, end)) = *span else {
+            continue;
+        };
+        let index = offset + 1;
+        let Some(best_index) = best else {
+            best = Some(index);
+            continue;
+        };
+        let (_, best_end) = spans[best_index - 1].expect("best group matched");
+        if closes_after(index, end, best_index, best_end, parents, nested) {
+            best = Some(index);
+        }
+    }
+    best
+}
+
+fn closes_after(index: usize, end: usize, best_index: usize, best_end: usize, parents: &[u16], nested: bool) -> bool {
+    if end != best_end {
+        end > best_end
+    } else if nested && is_ancestor(best_index, index, parents) {
+        false
+    } else if nested && is_ancestor(index, best_index, parents) {
+        true
+    } else {
+        index > best_index
+    }
+}
+
+fn is_ancestor(ancestor: usize, mut node: usize, parents: &[u16]) -> bool {
+    while node != 0 {
+        let parent = parents.get(node - 1).copied().unwrap_or(0) as usize;
+        if parent == ancestor {
+            return true;
+        }
+        node = parent;
+    }
+    false
 }
