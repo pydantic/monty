@@ -209,57 +209,39 @@ Keep test_bytes importable without CPython extensions or built-in subclasses. Ru
 -            self._testlimitedcapi.sequence_delitem(b, i)
 +            import_helper.import_module('_testlimitedcapi').sequence_delitem(b, i)
  
-@@ -1889,3 +1901,6 @@
+@@ -1879,4 +1891,5 @@
  
--        del b[0:-5]
-+        if sys.platform == 'monty':
-+            b[0:-5] = b''
-+        else:
-+            del b[0:-5]
-         self.assertEqual(b, bytearray([5, 6, 7, 8, 9]))
-@@ -1907,3 +1922,3 @@
+-        with self.subTest("tp_as_sequence"):
+-            do_tests(del_as_sequence)
++        if sys.platform != 'monty':
++            with self.subTest("tp_as_sequence"):
++                do_tests(del_as_sequence)
+ 
+@@ -1907,3 +1920,3 @@
  
 -        b[:3] = memoryview(b'foo')
 +        b[:3] = bytearray(b'foo') if sys.platform == 'monty' else memoryview(b'foo')
          self.assertEqual(b, bytearray([102, 111, 111, 102, 111, 111]))
-@@ -1926,3 +1941,6 @@
-         self.assertEqual(list(b), list(range(100)))
--        del b[:10]
-+        if sys.platform == 'monty':
-+            b[:10] = b''
-+        else:
-+            del b[:10]
-         self.assertEqual(list(b), list(range(10, 100)))
-@@ -1964,5 +1982,6 @@
- 
--                    del L[start:stop:step]
--                    del b[start:stop:step]
--                    self.assertEqual(b, bytearray(L))
-+                    if sys.platform != 'monty':
-+                        del L[start:stop:step]
-+                        del b[start:stop:step]
-+                        self.assertEqual(b, bytearray(L))
- 
-@@ -2278,3 +2297,2 @@
+@@ -2278,3 +2291,2 @@
  
 -    test_exhausted_iterator = test.list_tests.CommonTest.test_exhausted_iterator
  
-@@ -2317,3 +2335,3 @@
+@@ -2317,3 +2329,3 @@
              with self.assertRaises(IndexError):
 -                self._testlimitedcapi.sequence_setitem(b, 0, Boom())
 +                import_helper.import_module('_testlimitedcapi').sequence_setitem(b, 0, Boom())
  
-@@ -2342,3 +2360,3 @@
+@@ -2342,3 +2354,3 @@
              instance.ba[instance] = ord("?")
 -            self._testlimitedcapi.sequence_setitem(instance.ba, instance, ord("?"))
 +            import_helper.import_module('_testlimitedcapi').sequence_setitem(instance.ba, instance, ord("?"))
              self.assertEqual(instance.ba[0], ord("?"), "Assigned bytearray not altered")
-@@ -2582,3 +2600,3 @@
+@@ -2582,3 +2594,3 @@
  
 -    @unittest.skipUnless(sys.flags.bytes_warning,
 +    @unittest.skipUnless(sys.platform != 'monty' and sys.flags.bytes_warning,
                           "BytesWarning is needed for this test: use -bb option")
-@@ -2771,15 +2789,20 @@
+@@ -2771,15 +2783,20 @@
  
 -class ByteArraySubclass(bytearray):
 -    class Nested(bytearray):
@@ -286,7 +268,7 @@ Keep test_bytes importable without CPython extensions or built-in subclasses. Ru
 -class OtherBytesSubclass(bytes):
 +class OtherBytesSubclass(_BytesBase):
      pass
-@@ -2816,5 +2839,4 @@
+@@ -2816,5 +2833,4 @@
  class FreeThreadingTest(unittest.TestCase):
 -    @unittest.skipUnless(support.Py_GIL_DISABLED, 'this test can only possibly fail with GIL disabled')
 -    @threading_helper.reap_threads
@@ -294,7 +276,7 @@ Keep test_bytes importable without CPython extensions or built-in subclasses. Ru
 +    @unittest.skipUnless(sys.platform != 'monty' and support.Py_GIL_DISABLED, 'this test can only possibly fail with GIL disabled')
 +    @requires_threads
      def test_free_threading_bytearray(self):
-@@ -3173,5 +3195,4 @@
+@@ -3173,5 +3189,4 @@
  
 -    @unittest.skipUnless(support.Py_GIL_DISABLED, 'this test can only possibly fail with GIL disabled')
 -    @threading_helper.reap_threads
@@ -302,7 +284,7 @@ Keep test_bytes importable without CPython extensions or built-in subclasses. Ru
 +    @unittest.skipUnless(sys.platform != 'monty' and support.Py_GIL_DISABLED, 'this test can only possibly fail with GIL disabled')
 +    @requires_threads
      def test_free_threading_bytearrayiter(self):
-@@ -3211,5 +3232,4 @@
+@@ -3211,5 +3226,4 @@
  
 -    @unittest.skipUnless(support.Py_GIL_DISABLED, 'this test can only possibly fail with GIL disabled')
 -    @threading_helper.reap_threads
@@ -310,7 +292,7 @@ Keep test_bytes importable without CPython extensions or built-in subclasses. Ru
 +    @unittest.skipUnless(sys.platform != 'monty' and support.Py_GIL_DISABLED, 'this test can only possibly fail with GIL disabled')
 +    @requires_threads
      def test_free_threading_bytearray_resize(self):
-@@ -3228,4 +3248,3 @@
+@@ -3228,4 +3242,3 @@
  
 -    @threading_helper.reap_threads
 -    @threading_helper.requires_working_threading()

@@ -255,6 +255,8 @@ random.Random(1).shuffle(data)
 random.shuffle(data)
 data[0] = 120
 data[1:] = b'yz'
+del data[0]
+del data[1:]
 data += b'!'
 assert_type(data.copy(), bytearray)
 assert_type(data.split(b','), list[bytearray])
