@@ -5,8 +5,6 @@ Its contribution, documentation and resource-check policies apply to agent-autho
 This file provides architecture, implementation guidance and agent-specific instructions.
 Before editing files in a subdirectory, read any `AGENTS.md` files along its path.
 
-DON'T COMMIT UNLESS EXPLICITLY ASKED TO DO SO BY THE USER! Previous commit requests do not matter - don't commit unless you've just been explicitly asked to do so.
-
 ## Project Overview
 
 Monty is a sandboxed Python interpreter written in Rust. It parses Python code using Ruff's `ruff_python_parser` but implements its own runtime execution model for safety and performance. It supports a subset of Python features.
