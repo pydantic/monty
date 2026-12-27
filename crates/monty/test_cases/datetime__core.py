@@ -742,9 +742,7 @@ assert datetime.datetime.fromisoformat('2024W011 10:00:05+01:00') == datetime.da
 assert datetime.datetime.fromisoformat('2024W01110:00') == datetime.datetime(2024, 1, 1, 10, 0)
 assert datetime.datetime.fromisoformat('2024W01210:00') == datetime.datetime(2024, 1, 1, 10, 0)
 assert datetime.datetime.fromisoformat('2024W011T10:00') == datetime.datetime(2024, 1, 1, 10, 0)
-assert datetime.datetime.fromisoformat('2024W01110:00:30.123456') == datetime.datetime(
-    2024, 1, 1, 10, 0, 30, 123456
-)
+assert datetime.datetime.fromisoformat('2024W01110:00:30.123456') == datetime.datetime(2024, 1, 1, 10, 0, 30, 123456)
 assert datetime.datetime.fromisoformat('2020W53110:00') == datetime.datetime(2020, 12, 28, 10, 0)
 assert datetime.datetime.fromisoformat('2024-W01110:00') == datetime.datetime(2024, 1, 1, 10, 0)
 # a digit right after the day reads as `HH` when it is not a weekday: CPython
