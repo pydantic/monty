@@ -17,6 +17,7 @@ use monty_macros::pyattrs;
 use monty_types::{
     DateTimeSource, MontyDateTime, MontyTimeZone, OsFunctionCall, ResourceTracker, SandboxTimeZone, local_wall_clock,
 };
+use speedate::{MicrosecondsPrecisionOverflowBehavior, TimeConfig};
 
 use crate::{
     args::{ArgValues, CInt, FromArgs, StrArg},
@@ -669,12 +670,16 @@ fn combine_bad_time_arg(time: &Value, vm: &VM<'_>) -> RunError {
 ///
 /// Uses speedate's RFC 3339 parser for Python-compatible ISO 8601 parsing (the
 /// same parser used by pydantic). Falls back to date-only parsing for bare
-/// `YYYY-MM-DD` inputs.
+/// `YYYY-MM-DD` inputs. Fraction digits after the sixth are cut off, as in CPython.
 fn parse_iso_datetime(s: &str, heap: &mut HeapReader<'_>) -> Option<DateTime> {
     let bytes = s.as_bytes();
+    let config = TimeConfig {
+        microseconds_precision_overflow_behavior: MicrosecondsPrecisionOverflowBehavior::Truncate,
+        ..TimeConfig::default()
+    };
 
     // Try full datetime first, then fall back to date-only (defaults to midnight)
-    if let Ok(parsed) = speedate::DateTime::parse_bytes_rfc3339(bytes) {
+    if let Ok(parsed) = speedate::DateTime::parse_bytes_rfc3339_with_config(bytes, &config) {
         let d = &parsed.date;
         let t = &parsed.time;
         let tz = t.tz_offset.map(|offset_seconds| TimeZone {
