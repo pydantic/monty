@@ -7,15 +7,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from threading import Barrier
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from inline_snapshot import snapshot
 from opentelemetry import baggage, context, trace
-from opentelemetry._logs import SeverityNumber
 from opentelemetry.context import Context
-from opentelemetry.sdk._logs import LoggerProvider
-from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace import TracerProvider
@@ -36,6 +33,22 @@ from pydantic_monty import (
     NameLookupSnapshot,
     instrument_telemetry,
 )
+
+if TYPE_CHECKING:
+    from opentelemetry._logs import SeverityNumber
+    from opentelemetry.sdk._logs import LoggerProvider
+    from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+else:
+    try:
+        from opentelemetry.logs import SeverityNumber
+        from opentelemetry.sdk.logs import LoggerProvider
+        from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+    except ModuleNotFoundError as exc:  # OpenTelemetry < 1.46
+        if exc.name != 'opentelemetry.logs':
+            raise
+        from opentelemetry._logs import SeverityNumber
+        from opentelemetry.sdk._logs import LoggerProvider
+        from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 
 
 class RecordingTracer:
@@ -110,6 +123,78 @@ except ValueError as exc:
     assert str(exc) == 'at least one OpenTelemetry component is required'
 else:
     raise AssertionError('expected telemetry installation to fail')
+""",
+        ],
+        check=True,
+    )
+
+
+@pytest.mark.parametrize('missing_public_logs', [False, True])
+def test_log_api_import_compatibility(missing_public_logs: bool):
+    # Telemetry can only be installed once per process.
+    subprocess.run(
+        [
+            sys.executable,
+            '-c',
+            f"""
+import builtins
+import importlib.util
+import sys
+import warnings
+from opentelemetry import trace
+from pydantic_monty import instrument_telemetry
+
+if {missing_public_logs!r} or importlib.util.find_spec('opentelemetry.logs') is None:
+    # Preload the legacy module without warning when simulating an older installation.
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', DeprecationWarning)
+        import opentelemetry._logs
+    if not {missing_public_logs!r}:
+        sys.modules['opentelemetry.logs'] = sys.modules['opentelemetry._logs']
+
+original_import = builtins.__import__
+imports = []
+def checked_import(name, *args, **kwargs):
+    if name in ('opentelemetry.logs', 'opentelemetry._logs'):
+        imports.append(name)
+    if name == 'opentelemetry.logs' and {missing_public_logs!r}:
+        raise ModuleNotFoundError("No module named 'opentelemetry.logs'", name=name)
+    return original_import(name, *args, **kwargs)
+
+builtins.__import__ = checked_import
+with warnings.catch_warnings():
+    warnings.simplefilter('error', DeprecationWarning)
+    instrument_telemetry(tracer=trace.get_tracer('test'))
+assert imports == (['opentelemetry.logs', 'opentelemetry._logs'] if {missing_public_logs!r} else ['opentelemetry.logs'])
+""",
+        ],
+        check=True,
+    )
+
+
+def test_log_api_import_propagates_missing_dependency():
+    subprocess.run(
+        [
+            sys.executable,
+            '-c',
+            """
+import builtins
+from opentelemetry import trace
+from pydantic_monty import instrument_telemetry
+
+original_import = builtins.__import__
+def broken_import(name, *args, **kwargs):
+    if name == 'opentelemetry.logs':
+        raise ModuleNotFoundError("No module named 'missing_dependency'", name='missing_dependency')
+    return original_import(name, *args, **kwargs)
+
+builtins.__import__ = broken_import
+try:
+    instrument_telemetry(tracer=trace.get_tracer('test'))
+except ModuleNotFoundError as exc:
+    assert exc.name == 'missing_dependency'
+else:
+    raise AssertionError('expected the import error to propagate')
 """,
         ],
         check=True,
