@@ -1126,7 +1126,7 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
             let iter = list.iter(vm)?;
             defer_drop_mut!(iter, vm);
             while let Some((i, item)) = iter.next_with_index(vm)? {
-                if value.py_eq(item, vm)? {
+                if item.py_eq(value, vm)? {
                     found_idx = Some(i);
                     break;
                 }
@@ -1206,7 +1206,7 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
                 // No further matches possible inside [start, end).
                 break;
             }
-            if idx >= start && value.py_eq(item, vm)? {
+            if idx >= start && item.py_eq(value, vm)? {
                 let i64_idx = i64::try_from(idx).expect("index exceeds i64::MAX");
                 return Ok(Value::Int(i64_idx));
             }
@@ -1226,7 +1226,7 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
         let iter = list.iter(vm)?;
         defer_drop_mut!(iter, vm);
         while let Some(item) = iter.next(vm)? {
-            if value.py_eq(item, vm)? {
+            if item.py_eq(value, vm)? {
                 count += 1;
             }
         }

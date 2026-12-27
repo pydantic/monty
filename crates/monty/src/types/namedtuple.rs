@@ -736,7 +736,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
         let iter = self.iter(vm)?;
         defer_drop_mut!(iter, vm);
         while let Some(item) = iter.next(vm)? {
-            if value.py_eq(item, vm)? {
+            if item.py_eq(value, vm)? {
                 count += 1;
             }
         }
@@ -772,7 +772,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
                 // No further matches possible inside [start, end).
                 break;
             }
-            if idx >= start && value.py_eq(item, vm)? {
+            if idx >= start && item.py_eq(value, vm)? {
                 return Ok(Value::Int(i64::try_from(idx).expect("index exceeds i64::MAX")));
             }
         }

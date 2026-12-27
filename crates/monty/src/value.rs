@@ -1118,7 +1118,7 @@ impl Value {
             let Some(el) = iter.py_next(vm)? else {
                 break Ok(false);
             };
-            let eq = item.py_eq(&el, vm);
+            let eq = el.py_eq(item, vm);
             el.drop_with(vm);
             if eq? {
                 break Ok(true);
