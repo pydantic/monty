@@ -1,6 +1,7 @@
 import csv
 import sys
 from collections import namedtuple
+from decimal import Decimal
 
 is_monty = sys.platform == 'monty'
 
@@ -66,6 +67,7 @@ assert wr([['a', 1, None]], quoting=csv.QUOTE_ALL) == '"a","1",""\r\n'
 assert wr([['']], quoting=csv.QUOTE_ALL) == '""\r\n'
 assert wr([['a', 1, 2.5, None, True, '']], quoting=csv.QUOTE_NONNUMERIC) == '"a",1,2.5,"",True,""\r\n'
 assert wr([[1j, 10**30]], quoting=csv.QUOTE_NONNUMERIC) == '1j,1000000000000000000000000000000\r\n'
+assert wr([[Decimal('2.50'), '2.50']], quoting=csv.QUOTE_NONNUMERIC) == '2.50,"2.50"\r\n'
 assert wr([[None]], quoting=csv.QUOTE_NONNUMERIC) == '""\r\n'
 
 
