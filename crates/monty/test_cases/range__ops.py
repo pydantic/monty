@@ -279,3 +279,73 @@ check_error(lambda: r.count(x=1), TypeError, 'range.count() takes no keyword arg
 check_error(lambda: r.index(), TypeError, 'range.index() takes exactly one argument (0 given)')
 check_error(lambda: r.index(1, 2), TypeError, 'range.index() takes exactly one argument (2 given)')
 check_error(lambda: r.index(x=1), TypeError, 'range.index() takes no keyword arguments')
+
+# === Arbitrary-precision range bounds (#1608) ===
+big = range(2**63)
+assert big.start == 0
+assert big.stop == 2**63
+assert big.step == 1
+assert repr(big) == f'range(0, {2**63})'
+assert bool(big) is True
+assert bool(range(-(2**100))) is False
+assert bool(range(2**100, 0)) is False
+check_error(lambda: len(big), OverflowError, 'Python int too large to convert to C ssize_t')
+assert len(range(2**100, 2**100 + 5)) == 5
+
+# Containment across i64 / BigInt / float / complex
+# Use short-length bigint ranges for float/complex probes because CPython's
+# range.__contains__ only has an O(1) fast path for exact ints.
+assert (2**63 - 1) in big
+assert 2**63 not in big
+assert 2**100 in range(0, 2**100 + 1, 2)
+assert (2**100 + 1) not in range(0, 2**100 + 1, 2)
+big_near_63 = range(2**63 - 1, 2**63 + 2)
+assert 2.0**63 in big_near_63
+assert 2.0**100 in range(2**100 - 4, 2**100 + 2, 2)
+assert complex(2.0**63, 0.0) in big_near_63
+assert complex(2.0**63, 1.0) not in big_near_63
+
+# Indexing and slicing beyond i64
+wide = range(-(2**63), 2**63)
+assert wide[0] == -(2**63)
+assert wide[2**63] == 0
+assert wide[-1] == 2**63 - 1
+assert wide[-(2**64)] == -(2**63)
+check_error(lambda: wide[2**64], IndexError, 'range object index out of range')
+check_error(lambda: wide[-(2**64) - 1], IndexError, 'range object index out of range')
+check_error(lambda: range(5)['a'], TypeError, 'range indices must be integers or slices, not str')
+assert range(2**100, 2**100 + 10, 3)[2] == 2**100 + 6
+assert wide[2**63 : 2**63 + 2] == range(0, 2)
+assert range(-(2**63), 2**63 - 1)[::1] == range(-(2**63), 2**63 - 1)
+huge_slice = range(10)[10**30 : 10**31 : 10**30]
+assert (huge_slice.start, huge_slice.stop, huge_slice.step) == (10, 10, 10**30)
+
+# Equality and hashing agree across Small and Big storage boundaries
+assert range(0, 2**63 - 1, 2) == range(0, 2**63, 2)
+assert hash(range(0, 2**63 - 1, 2)) == hash(range(0, 2**63, 2))
+assert {range(0, 2**63 - 1, 2): 'ok'}[range(0, 2**63, 2)] == 'ok'
+assert range(0, 1, 1) == range(0, 2**100, 2**100)
+assert hash(range(0, 1, 1)) == hash(range(0, 2**100, 2**100))
+assert range(0, 0, 1) == range(2**100, 0, 1)
+assert hash(range(0, 0, 1)) == hash(range(2**100, 0, 1))
+
+# count() and index() on large ranges
+assert range(2**100).count(2**99) == 1
+assert range(2**100).count(2**100) == 0
+assert range(2**100).index(2**99) == 2**99
+assert range(2**63 - 1, 2**63 + 2).count(2.0**63) == 1
+assert range(2**63 - 1, 2**63 + 2).index(2.0**63) == 1
+
+# Forward and lazy reverse iteration on large ranges
+assert list(range(2**63 - 1, 2**63 + 2)) == [2**63 - 1, 2**63, 2**63 + 1]
+assert list(reversed(range(2**63 - 1, 2**63 + 2))) == [2**63 + 1, 2**63, 2**63 - 1]
+assert next(reversed(range(2**100))) == 2**100 - 1
+assert next(reversed(range(0, -(2**63), -(2**63)))) == 0
+assert type(reversed(range(3))) is type(iter(range(3)))
+
+# repr enforces int_max_str_digits on oversized bounds
+try:
+    repr(range(10**4301))
+    assert False, 'expected ValueError for repr exceeding int_max_str_digits'
+except ValueError:
+    pass

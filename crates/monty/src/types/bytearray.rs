@@ -178,7 +178,7 @@ impl<'h> HeapObjectRead<'h, ByteArray> {
 impl<'h> HeapReadMut<'h, ByteArray> {
     /// Collect the replacement before normalizing bounds. Iteration can resize the destination.
     fn setitem_slice(&self, slice: &Slice, value: &Value, vm: &mut VM<'h>) -> RunResult<()> {
-        if slice.step == Some(0) {
+        if slice.is_step_zero() {
             return Err(ExcType::value_error_slice_step_zero());
         }
         // Slice assignment rejects indexable objects without invoking either protocol.
