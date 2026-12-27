@@ -25,7 +25,7 @@ use std::{
 
 use monty::{
     CheckedSource, Dump, MontyRepl, ReplProgress, ReplStartError, Session, SessionRef, dump,
-    type_check_nesting_exception,
+    type_check_nesting_exception, type_check_parse_exception,
 };
 use monty_type_checking::{
     ImportFiles, ImportSearch, MAX_IMPORT_MODULES, MAX_IMPORT_SOURCE_BYTES, SourceFile, TypeCheckContext, TypeChecker,
@@ -793,8 +793,9 @@ impl Worker {
         // must not be checked against their (unchecked) bindings either
         let type_checked = !feed.skip_type_check && self.type_check.is_some();
         // The import scan and ty both parse the snippet and recurse through its AST unguarded.
-        // `check_source` already ran the lexer scan, so only the AST walk is left.
-        if type_checked && let Err(error) = type_check_nesting_exception(&code, &self.script_name, usize::MAX) {
+        // `check_source` already ran the lexer scan, so only parsing and the AST walk are left.
+        // Reject syntax errors here so hosts get `SyntaxError` instead of `TypingError` from ty's recovery.
+        if type_checked && let Err(error) = type_check_parse_exception(&code, &self.script_name, usize::MAX) {
             self.state = SessionState::Ready(repl);
             return error_event_from(&error);
         }

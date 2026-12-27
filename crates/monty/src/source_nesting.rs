@@ -611,13 +611,18 @@ pub(crate) fn ast_depth_exceeded(source: &str, limit: u16) -> Option<TextRange> 
         Ok(parsed) => parsed,
         Err(range) => return Some(range),
     };
+    ast_depth_exceeded_in(parsed.syntax(), source, limit)
+}
+
+/// Range of the first expression in an already-parsed module nested deeper than `limit`.
+pub(crate) fn ast_depth_exceeded_in(module: &Mod, source: &str, limit: u16) -> Option<TextRange> {
     let mut check = AstDepth {
         source,
         remaining: limit,
         string_depth: 0,
         exceeded: None,
     };
-    if let Mod::Module(module) = parsed.syntax() {
+    if let Mod::Module(module) = module {
         check.visit_body(&module.body);
     }
     check.exceeded
