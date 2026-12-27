@@ -122,6 +122,8 @@ enum VarName {
     Kwargs,
     Self_,
     Cls,
+    /// The `numpy` module, which the preamble imports.
+    Np,
 }
 
 /// Common attribute names.
@@ -150,6 +152,23 @@ enum AttrName {
     Update,
     Add,
     Remove,
+    // NumPy functions and array methods
+    Arange,
+    Zeros,
+    Array,
+    Reshape,
+    Sum,
+    Mean,
+    Transpose,
+    Shape,
+    Dot,
+    Astype,
+    Linspace,
+    Where,
+    Concatenate,
+    Cumsum,
+    Argsort,
+    Take,
 }
 
 /// Binary operators.
@@ -356,6 +375,7 @@ impl Display for VarName {
             Self::Kwargs => write!(f, "kwargs"),
             Self::Self_ => write!(f, "self"),
             Self::Cls => write!(f, "cls"),
+            Self::Np => write!(f, "np"),
         }
     }
 }
@@ -386,6 +406,22 @@ impl Display for AttrName {
             Self::Update => write!(f, "update"),
             Self::Add => write!(f, "add"),
             Self::Remove => write!(f, "remove"),
+            Self::Arange => write!(f, "arange"),
+            Self::Zeros => write!(f, "zeros"),
+            Self::Array => write!(f, "array"),
+            Self::Reshape => write!(f, "reshape"),
+            Self::Sum => write!(f, "sum"),
+            Self::Mean => write!(f, "mean"),
+            Self::Transpose => write!(f, "T"),
+            Self::Shape => write!(f, "shape"),
+            Self::Dot => write!(f, "dot"),
+            Self::Astype => write!(f, "astype"),
+            Self::Linspace => write!(f, "linspace"),
+            Self::Where => write!(f, "where"),
+            Self::Concatenate => write!(f, "concatenate"),
+            Self::Cumsum => write!(f, "cumsum"),
+            Self::Argsort => write!(f, "argsort"),
+            Self::Take => write!(f, "take"),
         }
     }
 }
@@ -523,10 +559,14 @@ impl fmt::Debug for Tokens {
     }
 }
 
+/// Binds `np` and two arrays, so that token sequences reach NumPy without spelling an import.
+const PREAMBLE: &str = "import numpy as np\na = np.arange(6.0)\nb = np.arange(12).reshape(3, 4)\n";
+
 impl Tokens {
     /// Convert the tokens to Python source code.
     fn to_code(&self) -> String {
-        self.0.iter().map(std::string::ToString::to_string).collect()
+        let tokens = self.0.iter().map(std::string::ToString::to_string);
+        [PREAMBLE.to_owned()].into_iter().chain(tokens).collect()
     }
 }
 

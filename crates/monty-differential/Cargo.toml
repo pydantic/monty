@@ -1,0 +1,28 @@
+[package]
+name = "monty-differential"
+version = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+edition = { workspace = true }
+authors = { workspace = true }
+description = "Differential fuzzer for Monty: mutates the test cases and compares Monty with CPython"
+publish = false
+
+[dependencies]
+monty-pool = { workspace = true }
+monty-types = { workspace = true }
+ruff_python_ast = { workspace = true }
+ruff_python_codegen = { workspace = true }
+ruff_python_parser = { workspace = true }
+ruff_source_file = { workspace = true }
+clap = { workspace = true }
+fastrand = "2"
+futures-util = { workspace = true }
+regex = "1"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "io-util", "time", "signal"] }
+
+[dev-dependencies]
+insta = { workspace = true }
+
+[lints]
+workspace = true

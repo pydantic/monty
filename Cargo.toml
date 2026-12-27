@@ -14,6 +14,7 @@ members = [
     "crates/monty-js",
     "crates/monty-refcount-lint",
     "crates/monty-datatest",
+    "crates/monty-differential",
     "crates/monty-pgo",
     "crates/monty-doctest",
     "crates/monty-bench",

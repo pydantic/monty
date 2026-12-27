@@ -392,6 +392,11 @@ fuzz-string_input_panic: ## Run the `string_input_panic` fuzz target
 fuzz-tokens_input_panic: ## Run the `tokens_input_panic` fuzz target (structured token input)
 	cargo +nightly fuzz run --fuzz-dir crates/fuzz tokens_input_panic
 
+.PHONY: fuzz-differential
+fuzz-differential: ## Mutate the test cases and compare Monty with CPython (see crates/monty-differential)
+	cargo build -p monty-runtime
+	cargo run --release -p monty-differential
+
 .PHONY: main
 main: lint test-memory-model-checks test-subprocess test-py ## run linting and the most important tests
 
