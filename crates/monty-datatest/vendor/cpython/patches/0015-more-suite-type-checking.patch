@@ -248,14 +248,6 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
          d = {1: 10, "a": "ABC"}
          for proto in range(pickle.HIGHEST_PROTOCOL + 1):
---- a/test/test_generator_stop.py
-+++ b/test/test_generator_stop.py
-@@ -1,4 +1,4 @@
--from __future__ import generator_stop
-+from __future__ import generator_stop  # ty: ignore[import-not-found]
- 
- import unittest
- 
 --- a/test/test_positional_only_arg.py
 +++ b/test/test_positional_only_arg.py
 @@ -18,7 +18,7 @@

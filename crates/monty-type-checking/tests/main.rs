@@ -763,7 +763,7 @@ fn leading_future_imports_stay_first_behind_the_prelude() {
         prelude: "import math\n",
     };
     let mut checker = TypeChecker::default();
-    let future = "from __future__ import annotations  # ty: ignore[import-not-found]\n";
+    let future = "from __future__ import annotations\n";
     let ok = render_with(
         &mut checker,
         &format!("\"\"\"doc\"\"\"\n{future}math.sqrt(4)\n"),

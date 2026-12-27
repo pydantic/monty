@@ -10,6 +10,7 @@ additions = ["_typeshed/_monty.pyi", "ast.pyi", "asyncio.pyi", "pydantic/__init_
 
 files = [
     "VERSIONS",
+    "__future__.pyi",
     "_collections_abc.pyi",
     "_heapq.pyi",
     "_io.pyi",

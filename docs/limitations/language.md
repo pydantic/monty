@@ -153,8 +153,11 @@ it: a class body under it stores its annotations as PEP 563 strings in
     `` NotImplementedError: "The monty syntax parser does not yet support aliasing a `__future__` feature" ``.
     CPython binds `ann` to a `__future__._Feature` object; a no-op would bind nothing and surface as a `NameError`
     far from the import, so it is rejected at the import instead.
-- `import __future__` (as opposed to `from __future__ import ...`) raises
-    `ModuleNotFoundError`; there is no `__future__` module object.
+- After `from __future__ import annotations`, the type checker treats `annotations` as CPython's
+    feature object. At runtime, reading `annotations` raises `NameError` or returns an existing
+    binding, such as a host input of the same name.
+- `import __future__` passes type checking but raises `ModuleNotFoundError` by default at runtime.
+    Monty provides no `__future__` module.
 
 ## Module-level dunder variables
 

@@ -2,7 +2,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 
 --- a/VERSIONS
 +++ b/VERSIONS
-@@ -1,350 +1,63 @@
+@@ -1,350 +1,64 @@
 -# The structure of this file is as follows:
 -# - Blank lines and comments starting with `#` are ignored.
 -# - Lines contain the name of a module, followed by a colon,
@@ -27,6 +27,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 +# Includes selected stub-only dependencies, not every upstream import.
  
 -__future__: 3.0-
++__future__: 3.0-  # for future directives, not importable at runtime
 -__main__: 3.0-
 -_ast: 3.0-
 -_asyncio: 3.0-

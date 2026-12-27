@@ -107,7 +107,7 @@ def test_import_prelude_skips_names_the_stubs_declare(pool: Monty):
 
 def test_import_prelude_keeps_a_leading_future_import_first(pool: Monty):
     with pool.checkout(type_check=True) as session:
-        code = 'from __future__ import annotations  # ty: ignore[import-not-found]\nmath.sqrt(4)'
+        code = 'from __future__ import annotations\nmath.sqrt(4)'
         assert session.feed_run(code) == snapshot(2.0)
 
 
