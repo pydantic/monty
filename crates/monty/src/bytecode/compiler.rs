@@ -132,6 +132,25 @@ fn check_unpack_targets(count: usize, position: CodeRange) -> Result<u8, Compile
     u8::try_from(count).map_err(|_| too_many_unpack_targets(count, position))
 }
 
+/// Keep the one-slot protocol for comprehensions where the extra source
+/// slots would push the collection beyond the append opcode's u8 depth.
+fn comprehension_iter(generators: &[Comprehension], cells: usize) -> Opcode {
+    fn leaves(target: &UnpackTarget) -> usize {
+        match target {
+            UnpackTarget::Tuple { targets, .. } => targets.iter().map(leaves).sum(),
+            UnpackTarget::Starred(inner) => leaves(inner),
+            _ => 1,
+        }
+    }
+
+    let depth = cells + generators.iter().map(|g| 2 + leaves(&g.target)).sum::<usize>();
+    if u8::try_from(depth).is_ok() {
+        Opcode::GetLoopIter
+    } else {
+        Opcode::GetIter
+    }
+}
+
 /// Rejects comprehensions with more than [`MAX_COMP_GENERATORS`] for-clauses
 /// before recursive compilation, so attacker-controlled source cannot
 /// trigger a Rust stack overflow during `Compiler::compile_module`.
@@ -434,8 +453,7 @@ impl Region {
 enum FBlock<'a> {
     /// A `while` loop. No stack contribution.
     WhileLoop(LoopInfo),
-    /// A `for` loop: the iterator sits on the operand stack and is popped
-    /// when `break`/`return` exits the loop.
+    /// A `for` loop owns two slots until exhaustion, `break` or `return` removes them.
     ForLoop(LoopInfo),
     /// The protected body of a `try` with handlers; exceptions route to the
     /// handler-dispatch code.
@@ -3030,8 +3048,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
     ) -> Result<(), CompileError> {
         // Compile iterator expression
         self.compile_expr(iter)?;
-        // Convert to iterator
-        self.code.emit(Opcode::GetIter)?;
+        // The loop keeps its source and cursor below the body's operands.
+        self.code.emit(Opcode::GetLoopIter)?;
 
         // Loop start
         let loop_start = self.code.current_jump_target();
@@ -3053,6 +3071,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
         // Jump back to loop start
         self.code.emit_jump_to(Opcode::Jump, loop_start)?;
         self.code.patch_jump(end_jump)?;
+        // ForIter already popped the cursor, including on deferred exhaustion.
+        self.code.emit(Opcode::Pop)?;
 
         // Pop loop block before compiling else block
         let loop_info = self
@@ -3144,7 +3164,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             return Ok(());
         }
 
-        // Unwind through the loop itself: the ForLoop arm pops the iterator.
+        // Unwind through the loop itself to release both loop slots.
         let popped = self.emit_unwind(self.fblocks.len() - loop_idx, false)?;
         let jump = self.code.emit_jump(Opcode::Jump)?;
         self.restore_fblocks(popped);
@@ -3243,11 +3263,14 @@ impl<'a, 'i> Compiler<'a, 'i> {
         match block {
             FBlock::WhileLoop(_) => Ok(()),
             FBlock::ForLoop(_) => {
-                // Pop the iterator (below the preserved return value, if any).
-                if preserve_tos {
-                    self.code.emit(Opcode::Rot2)?;
+                // Drop the cursor and source below a pending return value, if any.
+                for _ in 0..2 {
+                    if preserve_tos {
+                        self.code.emit(Opcode::Rot2)?;
+                    }
+                    self.code.emit(Opcode::Pop)?;
                 }
-                self.code.emit(Opcode::Pop)
+                Ok(())
             }
             // Exclude cleanup for outer blocks from this exited region.
             FBlock::TryExcept { region } => {
@@ -3340,7 +3363,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             }
             body.enter_captured_comp_cells(captured_slots, elt.position)?;
             body.code.emit_load_local(0)?;
-            body.compile_comprehension_generators(generators, 0, true, |body| {
+            body.compile_comprehension_generators(generators, 0, None, |body| {
                 body.compile_expr(elt)?;
                 body.code.emit_u8(Opcode::Yield, YIELD_VALUE)?;
                 body.code.emit(Opcode::Pop)
@@ -3362,7 +3385,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// ```text
     /// BUILD_LIST 0
     /// <compile first iter>
-    /// GET_ITER
+    /// GET_LOOP_ITER
     /// loop_start:
     ///   FOR_ITER end_loop        ; pushes the iter's value
     ///   [UNPACK / LIFT_TO_TOP]   ; comp-var leaves end up on operand stack
@@ -3372,7 +3395,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     ///   LIST_APPEND depth        ; reaches list by counting items between
     ///   POP × K_this_generator   ; remove this generator's comp vars
     ///   JUMP loop_start
-    /// end_loop:                  ; FOR_ITER popped the iter on exhaustion
+    /// end_loop: POP              ; FOR_ITER already popped the cursor
     /// ; result list on stack
     /// ```
     ///
@@ -3397,7 +3420,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
             .expect("list comp: BuildList kept us live, stack_depth must be Some");
         self.enter_captured_comp_cells(captured_slots, elt.position)?;
 
-        self.compile_comprehension_generators(generators, 0, false, |compiler| {
+        let setup = comprehension_iter(generators, captured_slots.len());
+        self.compile_comprehension_generators(generators, 0, Some(setup), |compiler| {
             compiler.compile_expr(elt)?;
             if compiler.code.is_dead() {
                 return Ok(());
@@ -3428,7 +3452,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
             .expect("set comp: BuildSet kept us live, stack_depth must be Some");
         self.enter_captured_comp_cells(captured_slots, elt.position)?;
 
-        self.compile_comprehension_generators(generators, 0, false, |compiler| {
+        let setup = comprehension_iter(generators, captured_slots.len());
+        self.compile_comprehension_generators(generators, 0, Some(setup), |compiler| {
             compiler.compile_expr(elt)?;
             if compiler.code.is_dead() {
                 return Ok(());
@@ -3460,7 +3485,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
             .expect("dict comp: BuildDict kept us live, stack_depth must be Some");
         self.enter_captured_comp_cells(captured_slots, key.position)?;
 
-        self.compile_comprehension_generators(generators, 0, false, |compiler| {
+        let setup = comprehension_iter(generators, captured_slots.len());
+        self.compile_comprehension_generators(generators, 0, Some(setup), |compiler| {
             compiler.compile_expr(key)?;
             compiler.compile_expr(value)?;
             if compiler.code.is_dead() {
@@ -3535,7 +3561,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// Recursively compiles comprehension generators (the for/if clauses).
     ///
     /// For each generator:
-    /// 1. Compile the iterator expression and `GET_ITER`.
+    /// 1. Emit the iterable and its setup opcode. A generator expression's
+    ///    outermost iterator was already passed in as a Python iterator.
     /// 2. Start loop: `FOR_ITER` pushes the iter's value (or pops iter and
     ///    jumps to end on exhaustion).
     /// 3. Unpack the comp target — `compile_comp_target_unpack` emits any
@@ -3550,19 +3577,19 @@ impl<'a, 'i> Compiler<'a, 'i> {
     ///    `LIST_APPEND` / `SET_ADD` / `DICT_SET_ITEM` / `YIELD`).
     /// 6. Per-iteration `POP` for each comp-var leaf produced by this
     ///    generator's target, restoring the loop-start stack shape.
-    /// 7. Jump back to loop start.
+    /// 7. Jump back to loop start. On exhaustion, release the extra source slot if present.
     fn compile_comprehension_generators(
         &mut self,
         generators: &[Comprehension],
         index: usize,
-        iterator_ready: bool,
+        setup: Option<Opcode>,
         body_fn: impl FnOnce(&mut Self) -> Result<(), CompileError>,
     ) -> Result<(), CompileError> {
         let generator = &generators[index];
 
-        if !iterator_ready {
+        if let Some(op) = setup {
             self.compile_expr(&generator.iter)?;
-            self.code.emit(Opcode::GetIter)?;
+            self.code.emit(op)?;
         }
 
         // Loop start
@@ -3587,7 +3614,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
 
         // Recurse or emit body.
         if index + 1 < generators.len() {
-            self.compile_comprehension_generators(generators, index + 1, false, body_fn)?;
+            let inner = setup.unwrap_or(Opcode::GetLoopIter);
+            self.compile_comprehension_generators(generators, index + 1, Some(inner), body_fn)?;
         } else {
             body_fn(self)?;
         }
@@ -3605,6 +3633,9 @@ impl<'a, 'i> Compiler<'a, 'i> {
         // Jump back to loop start
         self.code.emit_jump_to(Opcode::Jump, loop_start)?;
         self.code.patch_jump(end_jump)?;
+        if setup == Some(Opcode::GetLoopIter) {
+            self.code.emit(Opcode::Pop)?;
+        }
 
         // Comp vars are out of scope after the loop body. Sibling
         // comprehensions may reuse these slot IDs.

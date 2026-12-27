@@ -2697,6 +2697,103 @@ next(g)
     feed_run_print(&mut repl, "assert list(g) == [1, 2]").unwrap();
 }
 
+/// A suspended loop owns its source, but needs no separate iterator entry.
+/// Iterating a shareable iterator still advances its visible position.
+#[cfg(feature = "ref-count-return")]
+#[test]
+fn sequence_loop_storage() {
+    for source in ["[1, 2, 3]", "(1, 2, 3)"] {
+        let (mut repl, _) = init_repl(&format!(
+            r"
+source = {source}
+def numbers():
+    yield None
+    for i in source:
+        yield i
+
+g = numbers()
+next(g)
+"
+        ));
+        let before = repl.heap_entry_count();
+        assert_eq!(feed_run_print(&mut repl, "next(g)").unwrap(), MontyObject::int(1));
+        assert_eq!(repl.heap_entry_count(), before);
+        feed_run_print(&mut repl, "it = iter(source)").unwrap();
+        assert_eq!(repl.heap_entry_count(), before + 1);
+        feed_run_print(
+            &mut repl,
+            r"
+for item in it:
+    assert item == 1
+    break
+assert next(it) == 2 and list(g) == [2, 3]
+",
+        )
+        .unwrap();
+    }
+}
+
+/// The only edge from the suspended generator to the list is its cursor.
+#[cfg(feature = "ref-count-return")]
+#[test]
+fn suspended_sequence_loop_cycle() {
+    let (mut repl, _) = init_repl(
+        r"
+import gc
+def walk():
+    for item in source:
+        yield item
+
+gc.collect()
+",
+    );
+    let before = repl.heap_entry_count();
+    feed_run_print(
+        &mut repl,
+        r"
+source = [1]
+g = walk()
+assert next(g) == 1
+source.append(g)
+g = source = None
+gc.collect()
+",
+    )
+    .unwrap();
+    assert_eq!(repl.heap_entry_count(), before);
+}
+
+/// A nonlocal exit must remove both loop slots while preserving a pending return.
+#[test]
+fn loop_slots_unwind() {
+    init_repl(
+        r"
+events = []
+def search(seq):
+    for group in (seq,):
+        for item in group:
+            try:
+                if item == 1:
+                    continue
+                if item == 2:
+                    return group
+                break
+            finally:
+                events.append(item)
+        else:
+            return 'exhausted'
+    return 'broke'
+
+xs = [1, 2]
+assert search(xs) is xs
+assert search((1, 3)) == 'broke'
+assert search(iter([1])) == 'exhausted'
+assert search(range(1, 4)) == range(1, 4)
+assert events == [1, 2, 1, 3, 1, 1, 2]
+",
+    );
+}
+
 /// The shared type entry is owned by its instances and by whoever holds
 /// `type(x)`: it is freed with the last holder, and no sooner.
 #[cfg(feature = "ref-count-return")]

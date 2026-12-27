@@ -82,6 +82,7 @@ use crate::{
             apply_write_position,
         },
         random::SEED_BYTES,
+        sequence::SequenceItems,
     },
     value::Value,
 };
@@ -1722,21 +1723,16 @@ impl<'h> VM<'h> {
                     }
                 }
                 // Iteration - route through exception handling
-                Opcode::GetIter => {
-                    // Only a directly following ForIter owns this stack slot exclusively.
-                    // Yield-from and generator arguments still need real Python iterators.
-                    if matches!(self.peek(), Value::InlineRange(_))
-                        && self.current_frame.bytecode[self.current_frame.ip] == Opcode::ForIter as u8
-                    {
+                Opcode::GetIter | Opcode::GetLoopIter => {
+                    let Some(value) = self.prepare_iter(opcode) else {
                         continue;
-                    }
-                    let value = self.pop();
+                    };
                     handle_call_result!(self, value.into_py_iter(self));
                 }
                 Opcode::ForIter => {
                     let offset = self.current_frame.fetch_i16();
-                    let heap_id = match self.stack.last_mut().expect("stack underflow") {
-                        Value::InlineRange(range) => {
+                    let heap_id = match self.stack.as_mut_slice() {
+                        [.., Value::InlineRange(range)] => {
                             if let Some(item) = range.next_for() {
                                 self.push(Value::Int(item));
                             } else {
@@ -1745,7 +1741,21 @@ impl<'h> VM<'h> {
                             }
                             continue;
                         }
-                        Value::Ref(id) => *id,
+                        [.., source, Value::Int(index)] => {
+                            // Re-read the current buffer after each loop body, including list mutations.
+                            let items =
+                                SequenceItems::from_value(source, self.heap).expect("loop source is a sequence");
+                            let i = usize::try_from(*index).expect("loop index fits usize");
+                            if i < items.len() {
+                                *index += 1;
+                                self.push(items.clone_item(i, self.heap));
+                            } else {
+                                self.pop().drop_with(self);
+                                jump_relative!(self.current_frame.ip, offset);
+                            }
+                            continue;
+                        }
+                        [.., Value::Ref(id)] => *id,
                         _ => return Err(RunError::internal("ForIter: expected iterator on stack")),
                     };
                     let stack_base = self.stack.len();

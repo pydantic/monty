@@ -921,6 +921,39 @@ assert id(r) == saved and range(5, 0, -2) is r
         .unwrap();
 }
 
+/// Each slot retains its own position and sees mutations of its source after resuming.
+#[test]
+fn inline_sequence_loop_round_trip() {
+    let repl = MontyRepl::new("loop.py", ResourceTracker::default(), CompileOptions::default());
+    let code = r"
+source = [1, 2]
+seen = []
+for seq in (source, [4]):
+    for item in seq:
+        for i in range(2):
+            if item == 1 and i == 0:
+                assert external == 42
+                assert seq is source
+                source[1] = 20
+                source.append(3)
+            seen.append(item + i)
+assert seen == [1, 2, 20, 21, 3, 4, 4, 5]
+";
+    let progress = repl.feed_start(code, vec![], PrintWriter::Disabled).unwrap();
+    let bytes = dump("loop.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+    let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected a suspended loop");
+    };
+    for state in [progress, *restored] {
+        let done = state
+            .into_name_lookup()
+            .unwrap()
+            .resume(NameLookupResult::Value(MontyObject::int(42)), PrintWriter::Disabled)
+            .unwrap();
+        assert!(done.into_complete().is_some());
+    }
+}
+
 /// A partially consumed sequence iterator keeps its index and identity as a dict key.
 #[test]
 fn sequence_iterator_round_trip() {

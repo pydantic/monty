@@ -246,16 +246,14 @@ mod comprehension_generator_limits {
 
     #[test]
     fn small_comprehension_succeeds() {
-        // Each generator with a simple `for x in iter` target adds two items
-        // to the operand stack (the iterator and the target leaf), so the
-        // practical compile-time limit from the u8 `ListAppend` depth
-        // operand is around 127. 50 is comfortably inside that window.
-        let code = generate_comprehension_with_generators(50);
-        let result = MontyRun::new(code, "test.py", vec![], CompileOptions::default());
-        assert!(
-            result.is_ok(),
-            "50 comprehension generators should compile successfully"
-        );
+        // A simple target needs three slots with an inline cursor and two
+        // with a Python iterator. Keep the old 127-clause limit by falling
+        // back once the append opcode's u8 depth would overflow.
+        for count in [50, 85, 86, 127] {
+            let code = generate_comprehension_with_generators(count);
+            let result = MontyRun::new(code, "test.py", vec![], CompileOptions::default());
+            assert!(result.is_ok(), "{count} comprehension generators should compile");
+        }
     }
 
     #[test]
