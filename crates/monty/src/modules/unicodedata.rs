@@ -159,8 +159,12 @@ fn uni_normalize(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let NormalizeArgs { form, unistr } = NormalizeArgs::from_args(args, vm)?;
     defer_drop!(form, vm);
     defer_drop!(unistr, vm);
+    let text = unistr.as_str(vm);
+    if text.is_empty() {
+        return Ok(Value::from_str("", vm.heap));
+    }
     let form = NormForm::parse(form.as_str(vm))?;
-    normalize_with(form, unistr.as_str(vm), vm.heap)
+    normalize_with(form, text, vm.heap)
 }
 
 /// `unicodedata.is_normalized(form, unistr)` — whether a string is already normalized.
@@ -168,11 +172,15 @@ fn uni_is_normalized(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let IsNormalizedArgs { form, unistr } = IsNormalizedArgs::from_args(args, vm)?;
     defer_drop!(form, vm);
     defer_drop!(unistr, vm);
+    let text = unistr.as_str(vm);
+    if text.is_empty() {
+        return Ok(Value::Bool(true));
+    }
     let normalized = match NormForm::parse(form.as_str(vm))? {
-        NormForm::Nfc => unicode_normalization::is_nfc(unistr.as_str(vm)),
-        NormForm::Nfd => unicode_normalization::is_nfd(unistr.as_str(vm)),
-        NormForm::Nfkc => unicode_normalization::is_nfkc(unistr.as_str(vm)),
-        NormForm::Nfkd => unicode_normalization::is_nfkd(unistr.as_str(vm)),
+        NormForm::Nfc => unicode_normalization::is_nfc(text),
+        NormForm::Nfd => unicode_normalization::is_nfd(text),
+        NormForm::Nfkc => unicode_normalization::is_nfkc(text),
+        NormForm::Nfkd => unicode_normalization::is_nfkd(text),
     };
     Ok(Value::Bool(normalized))
 }
