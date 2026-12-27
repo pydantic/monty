@@ -421,3 +421,32 @@ for compute, message in [
         assert False, 'expected TypeError'
     except TypeError as e:
         assert str(e) == message
+
+# === divmod() rejects keywords ===
+# CPython's divmod is positional-only, so a keyword is reported before the
+# argument count. Successful calls and arity errors stay the same.
+assert divmod(7, 3) == (2, 1)
+assert divmod(-7, 3) == (-3, 2)
+
+for call in (
+    lambda: divmod(x=7, y=3),
+    lambda: divmod(7, y=3),
+    lambda: divmod(7, 3, foo=1),
+    lambda: divmod(foo=1),
+):
+    try:
+        call()
+        assert False, 'expected TypeError for divmod keyword'
+    except TypeError as e:
+        assert str(e) == 'divmod() takes no keyword arguments'
+
+for call, message in (
+    (lambda: divmod(), 'divmod expected 2 arguments, got 0'),
+    (lambda: divmod(7), 'divmod expected 2 arguments, got 1'),
+    (lambda: divmod(7, 3, 1), 'divmod expected 2 arguments, got 3'),
+):
+    try:
+        call()
+        assert False, 'expected TypeError for divmod arity'
+    except TypeError as e:
+        assert str(e) == message
