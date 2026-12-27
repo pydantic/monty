@@ -10,8 +10,7 @@ use crate::{
     bytecode::code::HandlerKind,
     defer_drop,
     exception_private::{
-        ExcType, ExcTypeExt, ExceptionArgs, ExceptionRaise, PyException, RawStackFrame, RunError, RunResult,
-        SimpleException,
+        ExcType, ExcTypeExt, ExceptionRaise, PyException, RawStackFrame, RunError, RunResult, SimpleException,
     },
     expressions::CmpOperator,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
@@ -140,10 +139,13 @@ impl VM<'_> {
     /// Converts an exception instance on the heap to a `SimpleException`.
     pub(crate) fn exception_to_simple_exception(&mut self, id: HeapId) -> RunResult<Option<SimpleException>> {
         let (exc_type, args, data) = match self.heap.get(id) {
-            HeapData::Exception(e) => (e.exc_type, e.args.clone_with_heap(self.heap), e.data.clone()),
+            HeapData::Exception(e) => (e.exc_type, e.args.value(self.heap), e.data.clone()),
             _ => return Ok(None),
         };
-        PyException::to_simple_exception_from_parts(exc_type, args, data, self).map(Some)
+        let vm = self;
+        defer_drop!(args, vm);
+        let arg = PyException::format_arg(args, exc_type, vm)?;
+        Ok(Some(SimpleException::new(exc_type, arg).with_data(data)))
     }
 
     /// Creates a RunError from a Value that should be an exception.
@@ -156,14 +158,9 @@ impl VM<'_> {
             // Exception instance on heap
             Value::Ref(heap_id) => match self.heap.get(*heap_id) {
                 HeapData::Exception(e) => {
-                    // Only copy inline `OneStr` here; `OneValue`/`Tuple` args are formatted
-                    // lazily in `handle_exception_step` if the exception escapes unhandled,
-                    // avoiding running `__str__`/`__repr__` when caught.
-                    let arg = match &e.args {
-                        ExceptionArgs::OneStr(s) => Some(s.clone()),
-                        _ => None,
-                    };
-                    SimpleException::new(e.exc_type, arg).with_data(e.data.clone())
+                    // Defer formatting until the exception escapes. A caught error must
+                    // never run an argument's __str__ or __repr__ just to be raised.
+                    SimpleException::new_none(e.exc_type).with_data(e.data.clone())
                 }
                 _ => SimpleException::new_msg(ExcType::TypeError, "exceptions must derive from BaseException"),
             },
@@ -245,7 +242,7 @@ impl VM<'_> {
 
     /// Allocates `exc_type()` with no message, for `raise ExcType from ...` and its cause.
     fn allocate_exception(&mut self, exc_type: ExcType) -> Value {
-        Value::allocate(PyException::new(exc_type, None), self.heap)
+        Value::allocate(PyException::new(exc_type, self.heap), self.heap)
     }
 
     /// Stores `cause` (an owned reference) as `__cause__` of the exception `id`,

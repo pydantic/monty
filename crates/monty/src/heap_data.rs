@@ -17,7 +17,7 @@ use crate::{
     },
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcTypeExt, ExceptionArgs, PyException, RunResult},
+    exception_private::{ExcTypeExt, PyException, RunResult},
     hash::HashValue,
     heap::{HeapId, HeapItem, HeapObjectRead},
     intern::FunctionId,
@@ -250,12 +250,10 @@ const _: () = assert!(mem::size_of::<HeapData>() <= MAX_HEAP_DATA_SIZE);
 impl HeapData {
     /// Returns whether this heap data type can participate in reference cycles.
     ///
-    /// Only container types that can hold references to other heap objects need to be
-    /// tracked for GC purposes. Leaf types like Str, Bytes, Range, and simple exceptions
-    /// cannot form cycles and should not count toward the GC allocation threshold.
-    ///
-    /// This optimization allows programs that allocate many leaf objects (like strings)
-    /// to avoid triggering unnecessary GC cycles.
+    /// Every exception owns an argument tuple that can refer back to the exception,
+    /// so the GC tracks all exceptions, even those created with no arguments.
+    /// Leaf types like Str, Bytes, and Range cannot form cycles and do not count
+    /// toward the GC allocation threshold.
     ///
     /// Matched exhaustively so new variants must choose.
     #[inline]
@@ -309,8 +307,8 @@ impl HeapData {
             | Self::ForwardRef(_)
             | Self::TypeAdapter(_)
             | Self::LruCache(_)
+            | Self::Exception(_)
             | Self::Csv(_) => true,
-            Self::Exception(exc) => exc.is_gc_tracked(),
             // Leaf types, plus iterators whose heap refs only point at leaves and so
             // cannot close a cycle. Move one up if it gains a container-valued field.
             Self::Str(_)
@@ -690,11 +688,7 @@ impl HeapItem for PyException {
         if let OwnedTypeRef::Class(id) = self.class {
             stack.push(id);
         }
-        match &mut self.args {
-            ExceptionArgs::OneValue(val) => val.py_dec_ref_ids(stack),
-            ExceptionArgs::Tuple(id) => stack.push(*id),
-            _ => {}
-        }
+        stack.push(self.args.id());
         if let Some(chain) = &self.chain {
             if let Some(cause) = chain.cause {
                 stack.push(cause);
