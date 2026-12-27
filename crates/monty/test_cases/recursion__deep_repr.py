@@ -1,27 +1,52 @@
-# Test that deeply nested lists don't crash during repr().
-# `sys.setrecursionlimit(10)` caps both Monty and CPython at depth 10, so any
-# input deeper than that exercises the truncation / RecursionError paths.
+# Builtin container repr is iterative, so nesting past the recursion limit still
+# matches CPython instead of writing `[...]`.
 
-import sys
+from collections import deque
 
-sys.setrecursionlimit(10)
 
-x = []
+def nest_list(depth):
+    value = []
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+def nest_tuple(depth):
+    value = (0,)
+    for _ in range(depth):
+        value = (value,)
+    return value
+
+
+def nest_dict(depth):
+    value = {}
+    for _ in range(depth):
+        value = {'k': value}
+    return value
+
+
+# === lists nested past the default and test recursion limits ===
+assert repr(nest_list(80)) == '[' * 81 + ']' * 81
+assert repr(nest_list(1500)) == '[' * 1501 + ']' * 1501
+assert str(nest_list(80)) == '[' * 81 + ']' * 81
+
+# === tuples, dicts, deques, sets and frozensets ===
+assert repr(nest_tuple(80)) == '(' * 81 + '0' + ',)' * 81
+assert repr(nest_dict(80)) == "{'k': " * 80 + '{}' + '}' * 80
+
+deep_deque = deque()
+for _ in range(80):
+    deep_deque = deque([deep_deque])
+assert repr(deep_deque) == 'deque([' * 81 + '])' * 81
+
+deep_frozenset = frozenset()
 for _ in range(20):
-    x = [x]
+    deep_frozenset = frozenset([deep_frozenset])
+expected_frozenset = 'frozenset({' * 20 + 'frozenset()' + '})' * 20
+assert repr(deep_frozenset) == expected_frozenset
+assert repr({deep_frozenset}) == '{' + expected_frozenset + '}'
 
-result = repr(x)
-assert isinstance(result, str)
-assert result.startswith('[')
-assert result.endswith(']') or '...' in result, 'repr should end with ] or contain ...'
-
-# Deeply nested one-element tuples must hit the same depth guard, otherwise
-# `repr()` recurses unbounded and overflows the host Rust stack.
-t = (0,)
-for _ in range(20):
-    t = (t,)
-
-result2 = repr(t)
-assert isinstance(result2, str)
-assert result2.startswith('(')
-assert result2.endswith(')') or '...' in result2, 'tuple repr should end with ) or contain ...'
+# === cycles still use the short placeholders ===
+cycle = []
+cycle.append(cycle)
+assert repr(cycle) == '[[...]]'

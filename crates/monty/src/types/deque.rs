@@ -363,8 +363,8 @@ impl<'h> HeapReadMut<'h, Deque> {
 }
 
 impl<'h> HeapRead<'h, Deque> {
-    /// Clones every item, incrementing refcounts — used by `copy`, `+` and `*`.
-    fn clone_all_items(&self, vm: &mut VM<'h>) -> RunResult<Vec<Value>> {
+    /// Clones every item, incrementing refcounts — used by `copy`, `+`, `*` and repr.
+    pub(crate) fn clone_all_items(&self, vm: &mut VM<'h>) -> RunResult<Vec<Value>> {
         let len = self.get(vm.heap).len();
         vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
         let mut out = Vec::with_capacity(len);

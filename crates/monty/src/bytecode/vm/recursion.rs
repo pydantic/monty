@@ -59,6 +59,14 @@ impl<'h> VM<'h> {
         }
     }
 
+    /// Whether the next [`recursion_guard`](Self::recursion_guard) would fail.
+    ///
+    /// Used by container repr to keep the original recursive formatters until
+    /// the limit, then finish the remaining nesting on an explicit stack.
+    pub(crate) fn recursion_limit_reached(&self) -> bool {
+        self.heap.tracker().check_recursion_depth(self.recursion_depth).is_err()
+    }
+
     /// Enters a lexically-scoped recursive operation, returning a guard that
     /// releases the depth level when dropped.
     ///

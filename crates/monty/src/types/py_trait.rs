@@ -1,6 +1,7 @@
-use std::{borrow::Cow, fmt::Write, str};
+use std::{borrow::Cow, fmt::Write, mem::size_of, str};
 
 use ahash::AHashSet;
+use monty_types::{ResourceError, ResourceTracker};
 
 use super::{Type, TypeRef, repr::repr_string};
 use crate::{
@@ -716,6 +717,23 @@ impl LazyHeapSet {
             s.insert(heap_id);
             self.0 = Some(s);
         }
+    }
+
+    /// Inserts `heap_id` after charging any set growth against `tracker`.
+    pub fn insert_checked(&mut self, heap_id: HeapId, tracker: &ResourceTracker) -> Result<(), ResourceError> {
+        if self.contains(&heap_id) {
+            return Ok(());
+        }
+        match self.0.as_ref() {
+            Some(set) if set.len() < set.capacity() => {}
+            Some(set) => {
+                let next_capacity = set.capacity().saturating_mul(2).max(1);
+                tracker.check_allocation(next_capacity.saturating_mul(size_of::<HeapId>()))?;
+            }
+            None => tracker.check_allocation(size_of::<AHashSet<HeapId>>().saturating_add(size_of::<HeapId>()))?,
+        }
+        self.insert(heap_id);
+        Ok(())
     }
 
     #[expect(clippy::trivially_copy_pass_by_ref, reason = "Match AHashSet method")]
