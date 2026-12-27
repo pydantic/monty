@@ -7,6 +7,27 @@ assert bytes(a) == b'abc'
 assert bytearray(b'b') in a
 assert type(b'a' + a) is bytes
 assert type(a + b'a') is bytearray
+assert a + b'd' == bytearray(b'abcd')
+assert a + bytearray(b'd') == bytearray(b'abcd')
+
+try:
+    a + 'd'
+    assert False, 'expected TypeError for bytearray concat'
+except TypeError as exc:
+    assert str(exc) == "can't concat str to bytearray"
+
+try:
+    a + 1
+    assert False, 'expected TypeError for bytearray concat'
+except TypeError as exc:
+    assert str(exc) == "can't concat int to bytearray"
+
+try:
+    value = bytearray(b'a')
+    value += 'b'
+    assert False, 'expected TypeError for bytearray +='
+except TypeError as exc:
+    assert str(exc) == "can't concat str to bytearray"
 assert type(a.upper()) is bytearray
 assert all(type(part) is bytearray for part in a.split(b'b'))
 assert all(type(part) is bytearray for part in a.partition(b'b'))
