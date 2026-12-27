@@ -64,6 +64,31 @@ assert list(reversed(mp)) == ['c', 'b', 'a']
 assert mp == {'a': 1, 'b': 2, 'c': 3} and mp != {'a': 1}
 assert raises(lambda: mp < mp, TypeError) == "'<' not supported between instances of 'mappingproxy' and 'mappingproxy'"
 
+
+# a reflected `__eq__` sees a copy of the mapping, while `__ror__` gets the mapping itself
+class Probe:
+    def __eq__(self, other):
+        probed['eq'] = other is d and type(other) is dict
+        return NotImplemented
+
+    def __ne__(self, other):
+        probed['ne'] = other is d and type(other) is dict
+        return NotImplemented
+
+    def __ror__(self, other):
+        probed['ror'] = other is d
+        return NotImplemented
+
+    __hash__ = None
+
+
+probed = {}
+assert (mp == Probe()) is False
+assert (mp != Probe()) is True
+raises(lambda: mp | Probe(), TypeError)
+assert probed == {'eq': False, 'ne': False, 'ror': True}
+assert types.MappingProxyType(Counter(a=1)) == Counter(a=1, b=0)
+
 # === copies and unions give plain mappings ===
 assert type(mp.copy()) is dict and mp.copy() == d and mp.copy() is not d
 assert mp | {'z': 0} == {'a': 1, 'b': 2, 'c': 3, 'z': 0}

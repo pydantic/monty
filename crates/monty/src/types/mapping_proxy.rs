@@ -8,6 +8,7 @@ use crate::{
     annotations,
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
+    comparison::RichCompareOp,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::HashValue,
@@ -118,6 +119,21 @@ impl<'h> HeapRead<'h, MappingProxy> {
         }
     }
 
+    /// A new dict holding the mapping's entries, keeping a `Counter`'s or `defaultdict`'s kind.
+    fn detached_dict(&self, vm: &mut VM<'h>) -> RunResult<Value> {
+        match *self.get(vm.heap) {
+            MappingProxy::Dict(id) => {
+                let HeapReadOutput::Dict(dict) = vm.heap.read(id) else {
+                    unreachable!("a dict proxy targets a dict")
+                };
+                let kind = dict.get(vm.heap).cloned_kind(vm.heap);
+                let copy = dict.copy_as(kind, vm)?;
+                Ok(Value::allocate(copy, vm.heap))
+            }
+            MappingProxy::Class(id) => annotations::class_namespace_copy(id, vm),
+        }
+    }
+
     /// The dict id `keys()`, `values()` and `items()` view, with the reference the view will own.
     fn view_dict_id(&self, vm: &mut VM<'h>) -> RunResult<HeapId> {
         Ok(self
@@ -166,11 +182,24 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MappingProxy> {
         backing.py_value(vm).py_iter(vm)
     }
 
-    /// CPython compares the proxied mapping with `other`.
+    /// Compares a copy of the mapping with `other`, as CPython does, so a reflected `__eq__`
+    /// never receives the writable dict behind the proxy.
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let backing = self.backing_dict(vm)?;
-        defer_drop!(backing, vm);
-        backing.py_eq(other, vm).map(Some)
+        let detached = self.detached_dict(vm)?;
+        defer_drop!(detached, vm);
+        detached.py_eq(other, vm).map(Some)
+    }
+
+    /// `==` and `!=` compare the copy with the operator itself, so a reflected `__ne__` runs as in
+    /// CPython; ordering is left unsupported, so its error names both proxies.
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            let detached = self.detached_dict(vm)?;
+            defer_drop!(detached, vm);
+            detached.py_richcompare(other, op, vm)
+        } else {
+            Ok(Value::NotImplemented)
+        }
     }
 
     /// `proxy | other` is `mapping | other`, so a failure names `dict` as CPython's does.
