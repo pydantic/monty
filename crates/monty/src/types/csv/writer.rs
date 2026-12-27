@@ -369,7 +369,7 @@ fn append_field(
 /// `PyNumber_Check`: built-in numbers and instances with `__int__`, `__float__`, or `__index__`, without conversions.
 fn is_number(value: &Value, vm: &VM<'_>) -> bool {
     match value.py_type(vm) {
-        TypeRef::Native(Type::Int | Type::Float | Type::Bool | Type::Complex) => true,
+        TypeRef::Native(Type::Int | Type::Float | Type::Bool | Type::Complex | Type::Decimal) => true,
         TypeRef::Class(class_id) => ["__int__", "__float__", "__index__"]
             .iter()
             .any(|dunder| instance::class_defines(class_id, dunder, vm)),
