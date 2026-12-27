@@ -21,8 +21,11 @@ use monty_types::{ResourceError, ResourceTracker};
 use num_bigint::BigInt;
 
 use crate::{
-    exception_private::RunError,
-    types::{long_int::check_decimal_digit_count, str::string_repr_fmt},
+    args::ArgValues,
+    bytecode::VM,
+    exception_private::{ExcType, RunError, SimpleException},
+    types::{Type, long_int::check_decimal_digit_count, str::string_repr_fmt},
+    value::Value,
 };
 
 /// CPython caps a dotted key at `sys.getrecursionlimit()` parts (1000 by
@@ -61,6 +64,8 @@ pub(super) enum TomlValue {
     Str(String),
     Int(TomlInt),
     Float(f64),
+    /// Index into the caller's custom `parse_float` results buffer.
+    CustomFloat(usize),
     Bool(bool),
     Date(TomlDate),
     Time(TomlTime),
@@ -182,13 +187,70 @@ fn decode_error<T>(msg: impl Into<String>, pos: usize) -> ParseResult<T> {
     Err(TomlError::Decode { msg: msg.into(), pos })
 }
 
+/// Parsing context: resource tracking plus an optional custom `parse_float` hook.
+///
+/// The default `float` path borrows only the [`ResourceTracker`], keeping
+/// `tomllib.loads()` zero-copy. Custom callbacks store results in the caller's
+/// guarded buffer so [`TomlTable`] never holds heap references.
+pub(super) enum ParseCtx<'a, 'h> {
+    Default(&'a ResourceTracker),
+    Custom {
+        vm: &'a mut VM<'h>,
+        parse_float: &'a Value,
+        floats: &'a mut Vec<Option<Value>>,
+    },
+}
+
+impl ParseCtx<'_, '_> {
+    fn tracker(&self) -> &ResourceTracker {
+        match self {
+            Self::Default(tracker) => tracker,
+            Self::Custom { vm, .. } => vm.heap.tracker(),
+        }
+    }
+
+    /// Evaluates a custom `parse_float` callback on the raw TOML float token.
+    fn eval_custom_float(&mut self, text: &str) -> ParseResult<TomlValue> {
+        let Self::Custom {
+            vm,
+            parse_float,
+            floats,
+        } = self
+        else {
+            unreachable!("eval_custom_float called with default float parser");
+        };
+        let arg = Value::from_str(text, vm.heap);
+        let value = vm
+            .evaluate_function(parse_float, ArgValues::One(arg))
+            .map_err(|error| TomlError::Run(Box::new(error)))?;
+        let class = value.py_class(vm);
+        if class.is_subclass_of(Type::Dict.into(), vm.heap) || class.is_subclass_of(Type::List.into(), vm.heap) {
+            value.drop_with(*vm);
+            return Err(TomlError::Run(Box::new(
+                SimpleException::new_msg(ExcType::ValueError, "parse_float must not return dicts or lists").into(),
+            )));
+        }
+        if let Err(error) =
+            vm.heap
+                .tracker()
+                .check_growth(floats.len(), floats.capacity(), mem::size_of::<Option<Value>>())
+        {
+            value.drop_with(*vm);
+            return Err(error.into());
+        }
+        let idx = floats.len();
+        floats.push(Some(value));
+        Ok(TomlValue::CustomFloat(idx))
+    }
+}
+
 /// Parses a whole document, one statement (usually one line) at a time.
-pub(super) fn parse(src: &str, tracker: &ResourceTracker) -> ParseResult<TomlTable> {
+pub(super) fn parse(src: &str, ctx: &mut ParseCtx<'_, '_>) -> ParseResult<TomlTable> {
     let bytes = src.as_bytes();
     let mut out = Output {
         data: TomlTable::default(),
         flags: Flags::default(),
-        tracker,
+        ctx,
     };
     let mut header: Key = Vec::new();
     let mut pos = 0;
@@ -201,13 +263,13 @@ pub(super) fn parse(src: &str, tracker: &ResourceTracker) -> ParseResult<TomlTab
             continue;
         }
         // Every statement but a comment adds to the tree (`[[a]]` a whole table).
-        check_memory_time_every(out.tracker, statements)?;
+        check_memory_time_every(out.ctx.tracker(), statements)?;
         statements += 1;
         if is_key_initial_char(first) {
             pos = key_value_rule(src, pos, &mut out, &header)?;
             pos = skip_chars(bytes, pos, is_ws);
         } else if first == b'[' {
-            out.flags.finalize_pending(out.tracker)?;
+            out.flags.finalize_pending(out.ctx.tracker())?;
             (pos, header) = if bytes.get(pos + 1) == Some(&b'[') {
                 create_list_rule(src, pos, &mut out)?
             } else {
@@ -228,24 +290,24 @@ pub(super) fn parse(src: &str, tracker: &ResourceTracker) -> ParseResult<TomlTab
 }
 
 /// The document being built: its root table plus the namespace flags.
-struct Output<'t> {
+struct Output<'c, 'a, 'h> {
     data: TomlTable,
     flags: Flags,
-    /// Polled per statement and per container element, see the module docs.
-    tracker: &'t ResourceTracker,
+    ctx: &'c mut ParseCtx<'a, 'h>,
 }
 
 /// `[table]` header: creates (or re-enters) the table the following key/value
 /// pairs land in.
-fn create_dict_rule(src: &str, pos: usize, out: &mut Output<'_>) -> ParseResult<(usize, Key)> {
+fn create_dict_rule(src: &str, pos: usize, out: &mut Output<'_, '_, '_>) -> ParseResult<(usize, Key)> {
     let bytes = src.as_bytes();
     let pos = skip_chars(bytes, pos + 1, is_ws);
     let (pos, key) = parse_key(src, pos)?;
     if out.flags.is(&key, EXPLICIT_NEST) || out.flags.is(&key, FROZEN) {
         return decode_error(format!("Cannot declare {} twice", format_key(&key)), pos);
     }
-    out.flags.set(&key, EXPLICIT_NEST, false, out.tracker)?;
-    if out.data.get_or_create_nest(&key, true, out.tracker)?.is_err() {
+    let tracker = out.ctx.tracker();
+    out.flags.set(&key, EXPLICIT_NEST, false, tracker)?;
+    if out.data.get_or_create_nest(&key, true, tracker)?.is_err() {
         return decode_error("Cannot overwrite a value", pos);
     }
     if bytes.get(pos) != Some(&b']') {
@@ -255,7 +317,7 @@ fn create_dict_rule(src: &str, pos: usize, out: &mut Output<'_>) -> ParseResult<
 }
 
 /// `[[array]]` header: appends a new table to the array at `key`.
-fn create_list_rule(src: &str, pos: usize, out: &mut Output<'_>) -> ParseResult<(usize, Key)> {
+fn create_list_rule(src: &str, pos: usize, out: &mut Output<'_, '_, '_>) -> ParseResult<(usize, Key)> {
     let bytes = src.as_bytes();
     let pos = skip_chars(bytes, pos + 2, is_ws);
     let (pos, key) = parse_key(src, pos)?;
@@ -265,8 +327,9 @@ fn create_list_rule(src: &str, pos: usize, out: &mut Output<'_>) -> ParseResult<
     // Free the namespace now that it points to another empty list item,
     // but this key precisely is still prohibited from table declaration.
     out.flags.unset_all(&key);
-    out.flags.set(&key, EXPLICIT_NEST, false, out.tracker)?;
-    if out.data.append_nest_to_list(&key, out.tracker)?.is_err() {
+    let tracker = out.ctx.tracker();
+    out.flags.set(&key, EXPLICIT_NEST, false, tracker)?;
+    if out.data.append_nest_to_list(&key, tracker)?.is_err() {
         return decode_error("Cannot overwrite a value", pos);
     }
     if !bytes[pos..].starts_with(b"]]") {
@@ -276,11 +339,12 @@ fn create_list_rule(src: &str, pos: usize, out: &mut Output<'_>) -> ParseResult<
 }
 
 /// A top-level `key = value` statement under the current `[header]`.
-fn key_value_rule(src: &str, pos: usize, out: &mut Output<'_>, header: &[String]) -> ParseResult<usize> {
-    let (pos, key, value) = parse_key_value_pair(src, pos, 0, out.tracker)?;
+fn key_value_rule(src: &str, pos: usize, out: &mut Output<'_, '_, '_>, header: &[String]) -> ParseResult<usize> {
+    let (pos, key, value) = parse_key_value_pair(src, pos, 0, out.ctx)?;
     let (key_stem, key_parent) = key.split_last().expect("parse_key yields at least one part");
     let abs_key_parent: Key = header.iter().chain(key_parent).cloned().collect();
-    let Output { data, flags, tracker } = out;
+    let Output { data, flags, ctx } = out;
+    let tracker = ctx.tracker();
 
     for i in 1..key.len() {
         let cont_key: Key = header.iter().chain(&key[..i]).cloned().collect();
@@ -319,7 +383,7 @@ fn parse_key_value_pair(
     src: &str,
     pos: usize,
     depth: usize,
-    tracker: &ResourceTracker,
+    ctx: &mut ParseCtx<'_, '_>,
 ) -> ParseResult<(usize, Key, TomlValue)> {
     let bytes = src.as_bytes();
     let (pos, key) = parse_key(src, pos)?;
@@ -327,7 +391,7 @@ fn parse_key_value_pair(
         return decode_error("Expected '=' after a key in a key/value pair", pos);
     }
     let pos = skip_chars(bytes, pos + 1, is_ws);
-    let (pos, value) = parse_value(src, pos, depth, tracker)?;
+    let (pos, value) = parse_value(src, pos, depth, ctx)?;
     Ok((pos, key, value))
 }
 
@@ -367,7 +431,7 @@ fn parse_key_part(src: &str, pos: usize) -> ParseResult<(usize, String)> {
 
 /// Any value in a key/value pair or array; `depth` counts enclosing inline
 /// containers for the nesting limit.
-fn parse_value(src: &str, pos: usize, depth: usize, tracker: &ResourceTracker) -> ParseResult<(usize, TomlValue)> {
+fn parse_value(src: &str, pos: usize, depth: usize, ctx: &mut ParseCtx<'_, '_>) -> ParseResult<(usize, TomlValue)> {
     let bytes = src.as_bytes();
     let rest = &bytes[pos.min(bytes.len())..];
     // Ordered as in CPython: strings and booleans, containers, then the
@@ -392,8 +456,8 @@ fn parse_value(src: &str, pos: usize, depth: usize, tracker: &ResourceTracker) -
         }
         Some(b't') if rest.starts_with(b"true") => return Ok((pos + 4, TomlValue::Bool(true))),
         Some(b'f') if rest.starts_with(b"false") => return Ok((pos + 5, TomlValue::Bool(false))),
-        Some(b'[') => return parse_array(src, pos, nested(depth)?, tracker),
-        Some(b'{') => return parse_inline_table(src, pos, nested(depth)?, tracker),
+        Some(b'[') => return parse_array(src, pos, nested(depth)?, ctx),
+        Some(b'{') => return parse_inline_table(src, pos, nested(depth)?, ctx),
         _ => {}
     }
 
@@ -415,23 +479,26 @@ fn parse_value(src: &str, pos: usize, depth: usize, tracker: &ResourceTracker) -
         return Ok((end, TomlValue::Time(time)));
     }
     if let Some((end, is_float)) = match_number(bytes, pos) {
-        // drop-lint: ignore call std::result::Result<modules::tomllib::parser::TomlValue, modules::tomllib::parser::TomlError> --
-        // TODO: triage
-        return parse_number(&src[pos..end], is_float, pos).map(|number| (end, number));
+        let number = parse_number(&src[pos..end], is_float, pos, ctx)?;
+        return Ok((end, number));
     }
 
     let special = [
-        (&b"inf"[..], f64::INFINITY),
-        (b"nan", f64::NAN),
-        (b"-inf", f64::NEG_INFINITY),
-        (b"+inf", f64::INFINITY),
+        ("inf", f64::INFINITY),
+        ("nan", f64::NAN),
+        ("-inf", f64::NEG_INFINITY),
+        ("+inf", f64::INFINITY),
         // `float('-nan')` keeps the sign bit, visible through `math.copysign`.
-        (b"-nan", -f64::NAN),
-        (b"+nan", f64::NAN),
+        ("-nan", -f64::NAN),
+        ("+nan", f64::NAN),
     ];
     for (literal, value) in special {
-        if rest.starts_with(literal) {
-            return Ok((pos + literal.len(), TomlValue::Float(value)));
+        if rest.starts_with(literal.as_bytes()) {
+            let parsed = match ctx {
+                ParseCtx::Default(_) => TomlValue::Float(value),
+                ParseCtx::Custom { .. } => ctx.eval_custom_float(literal)?,
+            };
+            return Ok((pos + literal.len(), parsed));
         }
     }
     decode_error("Invalid value", pos)
@@ -452,7 +519,7 @@ fn nested(depth: usize) -> ParseResult<usize> {
 }
 
 /// `[a, b, ...]`, with comments and newlines allowed between elements.
-fn parse_array(src: &str, pos: usize, depth: usize, tracker: &ResourceTracker) -> ParseResult<(usize, TomlValue)> {
+fn parse_array(src: &str, pos: usize, depth: usize, ctx: &mut ParseCtx<'_, '_>) -> ParseResult<(usize, TomlValue)> {
     let bytes = src.as_bytes();
     let mut array = Vec::new();
     let mut pos = skip_comments_and_array_ws(bytes, pos + 1)?;
@@ -460,11 +527,12 @@ fn parse_array(src: &str, pos: usize, depth: usize, tracker: &ResourceTracker) -
         return Ok((pos + 1, TomlValue::Array(array)));
     }
     loop {
-        check_memory_time_every(tracker, array.len())?;
-        let (next, value) = parse_value(src, pos, depth, tracker)?;
+        check_memory_time_every(ctx.tracker(), array.len())?;
+        let (next, value) = parse_value(src, pos, depth, ctx)?;
         // The poll above sees only what is allocated; a doubling of a long
         // array is preflighted so it cannot jump straight past the limit.
-        tracker.check_growth(array.len(), array.capacity(), mem::size_of::<TomlValue>())?;
+        ctx.tracker()
+            .check_growth(array.len(), array.capacity(), mem::size_of::<TomlValue>())?;
         array.push(value);
         pos = skip_comments_and_array_ws(bytes, next)?;
         match bytes.get(pos) {
@@ -484,7 +552,7 @@ fn parse_inline_table(
     src: &str,
     pos: usize,
     depth: usize,
-    tracker: &ResourceTracker,
+    ctx: &mut ParseCtx<'_, '_>,
 ) -> ParseResult<(usize, TomlValue)> {
     let bytes = src.as_bytes();
     let mut table = TomlTable::default();
@@ -496,14 +564,15 @@ fn parse_inline_table(
     // Counts pairs, not root entries: dotted keys grow the tree beneath one.
     let mut pairs = 0;
     loop {
-        check_memory_time_every(tracker, pairs)?;
+        check_memory_time_every(ctx.tracker(), pairs)?;
         pairs += 1;
-        let (next, key, value) = parse_key_value_pair(src, pos, depth, tracker)?;
+        let (next, key, value) = parse_key_value_pair(src, pos, depth, ctx)?;
         pos = next;
         let (key_stem, key_parent) = key.split_last().expect("parse_key yields at least one part");
         if flags.is(&key, FROZEN) {
             return decode_error(format!("Cannot mutate immutable namespace {}", format_key(&key)), pos);
         }
+        let tracker = ctx.tracker();
         let Ok(nest) = table.get_or_create_nest(key_parent, false, tracker)? else {
             return decode_error("Cannot overwrite a value", pos);
         };
@@ -665,21 +734,31 @@ fn parse_hex_char(src: &str, pos: usize, hex_len: usize) -> ParseResult<(usize, 
     }
 }
 
-/// The number token matched by [`match_number`], as `float()` or `int(s, 0)`
+/// The number token matched by [`match_number`], as `parse_float()` or `int(s, 0)`
 /// would convert it (both accept the `_` separators).
-fn parse_number(text: &str, is_float: bool, pos: usize) -> ParseResult<TomlValue> {
+fn parse_number(text: &str, is_float: bool, pos: usize, ctx: &mut ParseCtx<'_, '_>) -> ParseResult<TomlValue> {
+    if is_float {
+        return match ctx {
+            ParseCtx::Default(_) => {
+                let digits = if text.contains('_') {
+                    Cow::Owned(text.replace('_', ""))
+                } else {
+                    Cow::Borrowed(text)
+                };
+                match digits.parse::<f64>() {
+                    Ok(value) => Ok(TomlValue::Float(value)),
+                    Err(_) => decode_error("Invalid value", pos),
+                }
+            }
+            ParseCtx::Custom { .. } => ctx.eval_custom_float(text),
+        };
+    }
     // Allocates only when there are `_` separators to strip.
     let digits = if text.contains('_') {
         Cow::Owned(text.replace('_', ""))
     } else {
         Cow::Borrowed(text)
     };
-    if is_float {
-        return match digits.parse::<f64>() {
-            Ok(value) => Ok(TomlValue::Float(value)),
-            Err(_) => decode_error("Invalid value", pos),
-        };
-    }
     let (radix, body, negative) = if let Some(hex) = digits.strip_prefix("0x") {
         (16, hex, false)
     } else if let Some(octal) = digits.strip_prefix("0o") {

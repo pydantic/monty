@@ -1,12 +1,10 @@
 # `tomllib` module
 
-## `tomllib.loads(s, /)`
+## `tomllib.loads(s, /, *, parse_float=float)`
 
 - `s` must be a `str`; anything else raises `TypeError: Expected str object, not '<type>'`,
     as in CPython.
-- `parse_float` is not accepted: passing it raises `TypeError: loads() got an unexpected keyword argument 'parse_float'`.
-    Floats are always `float`, so a document whose values need `decimal.Decimal` precision cannot be
-    parsed losslessly.
+- `parse_float` is called synchronously and cannot perform host I/O or call external functions (see [classes.md](classes.md)).
 - Passing `s` by keyword raises `loads() got an unexpected keyword argument 's'` where CPython reports
     `got some positional-only arguments passed as keyword arguments: 's'`.
 - Inline arrays and inline tables may nest 100 levels deep; deeper input raises
@@ -16,13 +14,13 @@
     not subject to this cap, only to CPython's 1000-part key limit (`RecursionError: TOML key has more than the allowed 1000 parts`),
     which Monty fixes at 1000 rather than reading `sys.getrecursionlimit()`.
 
-## `tomllib.load(fp, /)`
+## `tomllib.load(fp, /, *, parse_float=float)`
 
 - `fp` must be a file object returned by `open()` in a binary mode. Any other object raises
     `AttributeError: '<type>' object has no attribute 'read'`, even one that defines `read()`.
 - A text-mode file raises CPython's `TypeError` about binary mode before anything is read; CPython
     reads the text first, so a closed or undecodable text file fails differently there.
-- `parse_float` is rejected as for `loads`.
+- `parse_float` has the same synchronous callback restriction as in `loads`.
 
 ## `TOMLDecodeError`
 

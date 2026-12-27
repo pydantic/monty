@@ -1,6 +1,7 @@
 import math
 import tomllib
 from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
 
 # === module surface ===
 assert tomllib.loads('') == {}
@@ -414,3 +415,75 @@ assert pyproject['tool']['ruff'] == {
 }
 assert list(pyproject) == ['build-system', 'project', 'tool']
 assert list(pyproject['tool']) == ['ruff', 'pytest']
+
+# === parse_float ===
+dec_doc = tomllib.loads(
+    """
+    val = 0.1
+    under = 1_000.5_0
+    huge = 1e400
+    biggest1 = inf
+    biggest2 = +inf
+    smallest = -inf
+    notnum1 = nan
+    notnum2 = -nan
+    notnum3 = +nan
+    arr = [0.2, {inner = 0.3}]
+    whole = 42
+    """,
+    parse_float=Decimal,
+)
+assert dec_doc['val'] == Decimal('0.1')
+assert type(dec_doc['val']) is Decimal
+assert dec_doc['under'] == Decimal('1000.50')
+assert dec_doc['huge'] == Decimal('1E+400')
+assert dec_doc['biggest1'] == Decimal('inf')
+assert dec_doc['biggest2'] == Decimal('inf')
+assert dec_doc['smallest'] == Decimal('-inf')
+assert dec_doc['notnum1'].is_nan()
+assert dec_doc['notnum2'].is_nan()
+assert dec_doc['notnum3'].is_nan()
+assert dec_doc['arr'] == [Decimal('0.2'), {'inner': Decimal('0.3')}]
+assert dec_doc['whole'] == 42 and type(dec_doc['whole']) is int
+
+# Raw TOML source token is passed intact (including underscores and +/- signs)
+raw_doc = tomllib.loads(
+    'a = 1_000.5_0\nb = +1e+5\nc = inf\nd = +inf\ne = -inf\nf = nan\ng = +nan\nh = -nan',
+    parse_float=str,
+)
+assert raw_doc == {
+    'a': '1_000.5_0',
+    'b': '+1e+5',
+    'c': 'inf',
+    'd': '+inf',
+    'e': '-inf',
+    'f': 'nan',
+    'g': '+nan',
+    'h': '-nan',
+}
+
+# Explicit `parse_float=float` works and callable classes are invoked
+assert tomllib.loads('x = 1.5', parse_float=float) == {'x': 1.5}
+
+
+class _Wrapped:
+    def __init__(self, raw):
+        self.raw = raw
+
+
+wrapped_doc = tomllib.loads('x = 2.5', parse_float=_Wrapped)
+assert type(wrapped_doc['x']) is _Wrapped
+assert wrapped_doc['x'].raw == '2.5'
+
+# Callbacks run in document order even when sections reopen earlier tables
+seen = []
+
+
+def _record(s):
+    seen.append(s)
+    return s
+
+
+ordered = tomllib.loads('[a]\nx = 1.0\n[b]\ny = 2.0\n[a.c]\nz = 3.0\n', parse_float=_record)
+assert ordered == {'a': {'x': '1.0', 'c': {'z': '3.0'}}, 'b': {'y': '2.0'}}
+assert seen == ['1.0', '2.0', '3.0']

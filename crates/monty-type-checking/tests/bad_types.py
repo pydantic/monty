@@ -142,7 +142,7 @@ hashlib.file_digest
 hashlib.sha256('text')
 tomllib.loads(b'a = 1')
 tomllib.load('pyproject.toml')
-tomllib.loads('a = 1', parse_float=float)
+tomllib.loads('a = 1', parse_float=123)
 
 
 # The cached-wrapper stub names its `cache_info()` return type the way typeshed
