@@ -708,6 +708,20 @@ assert datetime.datetime.fromisoformat('2024-06-15T10:30:00.123456') == datetime
     2024, 6, 15, 10, 30, 0, 123456
 )
 
+# fraction digits after the sixth are cut off, not rounded
+assert datetime.datetime.fromisoformat('2024-06-15T10:30:00.1234567') == datetime.datetime(
+    2024, 6, 15, 10, 30, 0, 123456
+)
+assert datetime.datetime.fromisoformat('2024-06-15 10:30:59.999999999') == datetime.datetime(
+    2024, 6, 15, 10, 30, 59, 999999
+)
+iso_nanoseconds = datetime.datetime.fromisoformat('2024-06-15T10:30:00.123456789Z')
+assert iso_nanoseconds == datetime.datetime(2024, 6, 15, 10, 30, 0, 123456, tzinfo=datetime.timezone.utc)
+assert iso_nanoseconds.tzinfo is datetime.timezone.utc
+assert datetime.datetime.fromisoformat('2024-W01-1T10:00:00.123456789+01:00') == datetime.datetime(
+    2024, 1, 1, 10, 0, 0, 123456, tzinfo=datetime.timezone(datetime.timedelta(hours=1))
+)
+
 iso_utc = datetime.datetime.fromisoformat('2024-06-15T10:30:00+00:00')
 assert iso_utc == datetime.datetime(2024, 6, 15, 10, 30, tzinfo=datetime.timezone.utc)
 
@@ -718,7 +732,7 @@ assert datetime.datetime.fromisoformat('2024-W01-1 10:00:05+01:00') == datetime.
     2024, 1, 1, 10, 0, 5, tzinfo=datetime.timezone(datetime.timedelta(hours=1))
 )
 
-for bad in ['2024-W01x', '2024-W01-1x', '0000-W01-1']:
+for bad in ['2024-W01x', '2024-W01-1x', '0000-W01-1', '2024-06-15T10:30:00.1234567x', '2024-06-15T10:30:00.123456.7']:
     try:
         datetime.datetime.fromisoformat(bad)
         assert False, 'expected ValueError'

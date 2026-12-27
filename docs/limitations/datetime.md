@@ -37,8 +37,8 @@ narrower grammar than CPython 3.11+:
 - Sub-minute UTC offsets are rejected
     (`'12:30:05+01:00:30'`), even though the same offset is accepted from
     the `timezone` constructor.
-- More than 6 fractional-second digits are rejected rather than
-    truncated (`'12:30:05.1234567'`).
+- More than 6 fractional-second digits are rejected by `time.fromisoformat`
+    rather than truncated (`'12:30:05.1234567'`).
 
 Every rejection raises `ValueError: Invalid isoformat string: '...'`.
 CPython instead reports the offending component for a syntactically
