@@ -659,6 +659,42 @@ for compute, message in [
     except TypeError as e:
         assert str(e) == message
 
+# === timedelta() with float components ===
+assert datetime.timedelta(hours=1.5) == datetime.timedelta(seconds=5400)
+assert datetime.timedelta(0.5) == datetime.timedelta(hours=12)
+assert datetime.timedelta(seconds=-0.1) == datetime.timedelta(microseconds=-100000)
+assert datetime.timedelta(
+    days=0.5, seconds=0.5, microseconds=2.0, milliseconds=0.5, minutes=0.5, hours=0.5, weeks=0.5
+) == datetime.timedelta(days=4, seconds=1830, microseconds=500502)
+assert datetime.timedelta(days=1, hours=0.5) == datetime.timedelta(days=1, seconds=1800)
+assert datetime.timedelta(days=True, hours=0.5) == datetime.timedelta(days=1, seconds=1800)
+assert datetime.timedelta(seconds=-0.0) == datetime.timedelta(0)
+assert datetime.timedelta(microseconds=5e-324) == datetime.timedelta(0)
+
+# the fractions of all components are added before one half-to-even rounding
+assert datetime.timedelta(microseconds=0.5) == datetime.timedelta(0)
+assert datetime.timedelta(microseconds=1.5) == datetime.timedelta(microseconds=2)
+assert datetime.timedelta(microseconds=2.5) == datetime.timedelta(microseconds=2)
+assert datetime.timedelta(microseconds=-1.5) == datetime.timedelta(microseconds=-2)
+assert datetime.timedelta(microseconds=-2.5) == datetime.timedelta(microseconds=-2)
+assert datetime.timedelta(microseconds=0.5, milliseconds=0.0005) == datetime.timedelta(microseconds=1)
+# the tie goes to the even total, not to the even fraction
+assert datetime.timedelta(microseconds=0.5, seconds=1e-6) == datetime.timedelta(microseconds=2)
+
+for make, exc_type, message in [
+    (lambda: datetime.timedelta(days=float('nan')), ValueError, 'cannot convert float NaN to integer'),
+    (lambda: datetime.timedelta(days=float('inf')), OverflowError, 'cannot convert float infinity to integer'),
+    (lambda: datetime.timedelta(days=float('-inf')), OverflowError, 'cannot convert float infinity to integer'),
+    (lambda: datetime.timedelta(days=1e9), OverflowError, 'days=1000000000; must have magnitude <= 999999999'),
+    (lambda: datetime.timedelta(days=1e20), OverflowError, 'Python int too large to convert to C int'),
+    (lambda: datetime.timedelta(weeks=1e308), OverflowError, 'Python int too large to convert to C int'),
+]:
+    try:
+        make()
+        assert False, f'expected {exc_type.__name__}: {message}'
+    except exc_type as e:
+        assert str(e) == message
+
 # === date.fromisoformat ===
 
 assert datetime.date.fromisoformat('2024-06-15') == datetime.date(2024, 6, 15)

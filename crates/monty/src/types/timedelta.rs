@@ -316,13 +316,15 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         weeks,
     } = TimedeltaArgs::from_args(args, vm)?;
 
-    let total_microseconds = checked_component(weeks, 7 * DAY_MICROSECONDS)?
-        + checked_component(days, DAY_MICROSECONDS)?
-        + checked_component(hours, HOUR_MICROSECONDS)?
-        + checked_component(minutes, MINUTE_MICROSECONDS)?
-        + checked_component(seconds, MICROSECONDS_PER_SECOND)?
-        + checked_component(milliseconds, MILLISECONDS_PER_SECOND)?
-        + microseconds.0;
+    let total_microseconds = sum_components([
+        (microseconds, 1),
+        (milliseconds, MILLISECONDS_PER_SECOND),
+        (seconds, MICROSECONDS_PER_SECOND),
+        (minutes, MINUTE_MICROSECONDS),
+        (hours, HOUR_MICROSECONDS),
+        (days, DAY_MICROSECONDS),
+        (weeks, 7 * DAY_MICROSECONDS),
+    ])?;
 
     let delta = from_total_microseconds(total_microseconds)?;
     Ok(Value::allocate(delta, vm.heap))
@@ -350,24 +352,31 @@ struct TimedeltaArgs {
     weeks: DeltaComponent,
 }
 
-/// One `timedelta(...)` constructor component, held as `i128` so the
-/// microsecond-normalisation arithmetic in [`init`] cannot wrap.
+/// One `timedelta(...)` constructor component.
 ///
-/// Carries its own `FromValue` impl (rather than a generic `i128` one)
-/// because the overflow semantics are timedelta-specific: CPython's
-/// accumulator converts each component through C int, so ints wider than
-/// i64 raise `OverflowError: Python int too large to convert to C int`
-/// even though they would fit in i128.
-#[derive(Clone, Copy, Default)]
-struct DeltaComponent(i128);
+/// Carries its own `FromValue` impl because the overflow semantics are
+/// timedelta-specific: ints wider than i64 raise CPython's
+/// `OverflowError: Python int too large to convert to C int`.
+#[derive(Clone, Copy)]
+enum DeltaComponent {
+    Int(i64),
+    Float(f64),
+}
+
+impl Default for DeltaComponent {
+    fn default() -> Self {
+        Self::Int(0)
+    }
+}
 
 impl FromValue for DeltaComponent {
     const EXPECTED_TYPE_NAME: Option<&'static str> = Some("int");
 
     fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail> {
         match value {
-            Value::Bool(b) => Ok(Self(i128::from(b))),
-            Value::Int(i) => Ok(Self(i128::from(i))),
+            Value::Bool(b) => Ok(Self::Int(i64::from(b))),
+            Value::Int(i) => Ok(Self::Int(i)),
+            Value::Float(f) => Ok(Self::Float(f)),
             _ if value.as_long_int(vm).is_some() => {
                 value.drop_with(vm);
                 Err(FromValueFail::Raise(ExcType::overflow_c_int()))
@@ -381,10 +390,69 @@ impl FromValue for DeltaComponent {
     }
 }
 
-fn checked_component(value: DeltaComponent, unit_microseconds: i128) -> RunResult<i128> {
-    value.0.checked_mul(unit_microseconds).ok_or_else(|| {
-        SimpleException::new_msg(ExcType::OverflowError, "timedelta argument overflow while normalizing").into()
-    })
+/// Sums `(component, microseconds per unit)` pairs as CPython's `accum` does.
+///
+/// The whole part of each float is added exactly. The sub-microsecond remainders are
+/// added as floats, in the order of `components`, and rounded once at the end.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a scaled fraction is below one week in microseconds"
+)]
+fn sum_components(components: [(DeltaComponent, i128); 7]) -> RunResult<i128> {
+    let mut total = 0_i128;
+    let mut remainder = 0.0_f64;
+    for (component, unit) in components {
+        let whole = match component {
+            DeltaComponent::Int(value) => i128::from(value),
+            DeltaComponent::Float(value) => {
+                let scaled_fraction = value.fract() * unit as f64;
+                remainder += scaled_fraction.fract();
+                total += scaled_fraction as i128;
+                float_whole_part(value)?
+            }
+        };
+        // `float_whole_part` bounds `whole`, so seven scaled components fit in i128.
+        total += whole * unit;
+    }
+    Ok(total + round_remainder(remainder, total))
+}
+
+/// Truncates a float component to an integer, with the errors of CPython's `int(float)`.
+///
+/// Magnitudes above `2**80` are out of range even in microseconds. Rejecting them here
+/// keeps the i128 sum in [`sum_components`] from overflowing.
+fn float_whole_part(value: f64) -> RunResult<i128> {
+    if value.is_nan() {
+        Err(ExcType::value_error_float_nan_to_integer())
+    } else if value.is_infinite() {
+        Err(ExcType::overflow_float_infinity_to_integer())
+    } else {
+        value
+            .to_i128()
+            .filter(|whole| whole.unsigned_abs() <= 1 << 80)
+            .ok_or_else(ExcType::overflow_c_int)
+    }
+}
+
+/// Rounds the summed remainders to whole microseconds, with ties to an even `total + result`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::float_cmp,
+    reason = "the sum of seven fractions is small, and a tie is exactly one half"
+)]
+fn round_remainder(remainder: f64, total: i128) -> i128 {
+    let rounded = remainder.round_ties_even() as i128;
+    let is_tie = remainder.fract().abs() == 0.5;
+    if is_tie && total.is_odd() {
+        // The even neighbour of the remainder makes the total odd, so take the other one.
+        if rounded as f64 > remainder {
+            rounded - 1
+        } else {
+            rounded + 1
+        }
+    } else {
+        rounded
+    }
 }
 
 /// Formats a `TimeDelta` as its Python `repr()` string, e.g. `"datetime.timedelta(days=1, seconds=3600)"`.
