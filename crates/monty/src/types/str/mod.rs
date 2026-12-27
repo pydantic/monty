@@ -1188,7 +1188,10 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     fn removeprefix(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let prefix_value = args.get_one_arg("str.removeprefix", vm.heap)?;
         defer_drop!(prefix_value, vm);
-        let prefix = extract_string_arg(prefix_value, vm)?;
+        let prefix = extract_string_arg(prefix_value, vm, |got| {
+            let got = bad_arg_type_name(prefix_value, got);
+            ExcType::type_error(format!("removeprefix() argument must be str, not {got}"))
+        })?;
 
         let s = s.as_str(vm);
         let result = s.strip_prefix(&prefix).unwrap_or(s).to_owned();
@@ -1203,7 +1206,10 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     fn removesuffix(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let suffix_value = args.get_one_arg("str.removesuffix", vm.heap)?;
         defer_drop!(suffix_value, vm);
-        let suffix = extract_string_arg(suffix_value, vm)?;
+        let suffix = extract_string_arg(suffix_value, vm, |got| {
+            let got = bad_arg_type_name(suffix_value, got);
+            ExcType::type_error(format!("removesuffix() argument must be str, not {got}"))
+        })?;
 
         let s = s.as_str(vm);
         let result = s.strip_suffix(&suffix).unwrap_or(s).to_owned();
@@ -1310,7 +1316,9 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     fn partition(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let sep_value = args.get_one_arg("str.partition", vm.heap)?;
         defer_drop!(sep_value, vm);
-        let sep = extract_string_arg(sep_value, vm)?;
+        let sep = extract_string_arg(sep_value, vm, |got| {
+            ExcType::type_error(format!("must be str, not {got}"))
+        })?;
 
         if sep.is_empty() {
             return Err(ExcType::value_error_empty_separator());
@@ -1337,7 +1345,9 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     fn rpartition(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let sep_value = args.get_one_arg("str.rpartition", vm.heap)?;
         defer_drop!(sep_value, vm);
-        let sep = extract_string_arg(sep_value, vm)?;
+        let sep = extract_string_arg(sep_value, vm, |got| {
+            ExcType::type_error(format!("must be str, not {got}"))
+        })?;
 
         if sep.is_empty() {
             return Err(ExcType::value_error_empty_separator());
@@ -1802,7 +1812,10 @@ fn parse_search_args<'h>(
     defer_drop!(pos, vm);
     match pos.as_slice() {
         [sub_value, bounds @ ..] if bounds.len() <= 2 => {
-            let sub = extract_string_arg(sub_value, vm)?;
+            let sub = extract_string_arg(sub_value, vm, |got| {
+                let got = bad_arg_type_name(sub_value, got);
+                ExcType::type_error_bad_arg_pos(method.trim_start_matches("str."), 1, "str", got)
+            })?;
             let range = string_search_range(s, bounds, vm)?;
             Ok((sub, range))
         }
@@ -1821,12 +1834,27 @@ fn string_search_range<'h>(s: &PyStr<'h>, bounds: &[Value], vm: &mut VM<'h>) -> 
     search_range(bounds.first(), bounds.get(1), length, vm)
 }
 
-/// Extracts a string from a Value, returning an error if not a string.
-fn extract_string_arg(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
+/// Extracts a string from a Value.
+///
+/// CPython words the wrong-type error differently per method, so the caller
+/// builds it from the value's type name.
+fn extract_string_arg(value: &Value, vm: &mut VM<'_>, wrong_type: impl FnOnce(&str) -> RunError) -> RunResult<String> {
     value
         .as_str(vm)
         .map(str::to_owned)
-        .ok_or_else(|| ExcType::type_error("expected str"))
+        .ok_or_else(|| wrong_type(&value.py_type_name(vm)))
+}
+
+/// The type name for CPython's "argument must be str, not X" errors, which
+/// write `None` rather than `NoneType`.
+///
+/// Checks the value, not the name, so a user class named `NoneType` keeps its name.
+fn bad_arg_type_name<'a>(value: &Value, type_name: &'a str) -> &'a str {
+    if matches!(value, Value::None) {
+        "None"
+    } else {
+        type_name
+    }
 }
 
 /// Extracts an integer from a Value, returning an error if not an integer.
@@ -1865,7 +1893,10 @@ fn parse_strip_arg(method: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
         Some(Value::None) => Ok(None), // Explicit None means default whitespace
         Some(v) => {
             defer_drop!(v, vm);
-            let result = extract_string_arg(v, vm)?;
+            let result = extract_string_arg(v, vm, |_| {
+                let method = method.trim_start_matches("str.");
+                ExcType::type_error(format!("{method} arg must be None or str"))
+            })?;
             Ok(Some(result))
         }
     }
@@ -2071,7 +2102,9 @@ fn parse_justify_args(method: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResu
             } else {
                 usize::try_from(w).unwrap_or(usize::MAX)
             };
-            let fill_str = extract_string_arg(fillchar_value, vm)?;
+            let fill_str = extract_string_arg(fillchar_value, vm, |got| {
+                ExcType::type_error(format!("The fill character must be a unicode character, not {got}"))
+            })?;
             if bytecount::num_chars(fill_str.as_bytes()) != 1 {
                 return Err(ExcType::type_error_fillchar_must_be_single_char());
             }
