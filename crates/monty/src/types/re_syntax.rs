@@ -2,9 +2,9 @@
 //!
 //! `fancy-regex` accepts Oniguruma and PCRE extensions that CPython rejects, among them subroutine calls,
 //! whose compile-time expansion is unbounded. It also reads some shared syntax differently: `\<` and `\Z`,
-//! octal escapes, and set operators inside classes.
+//! octal escapes, set operators inside classes, and which characters `\w` and `\b` treat as part of a word.
 //! [`translate`] parses a pattern the way CPython's `re._parser` does, raising its errors with the same
-//! messages and positions, and emits an equivalent pattern built only from syntax both engines agree on.
+//! messages and positions, and emits a pattern that `fancy-regex` matches as CPython matches the original.
 //! Literal punctuation is emitted as `\x{..}`, so nothing in the output can be read as an extension.
 
 use std::{borrow::Cow, fmt, hash::RandomState};
@@ -43,17 +43,36 @@ const MAXWIDTH: u128 = 1 << 64;
 /// Group nesting at which `fancy-regex` gives up; checked here first so the recursion stays bounded.
 const MAX_NESTING: usize = 64;
 
+/// Class members for `\w` in a str pattern: CPython's `str.isalnum()` plus underscore.
+/// The engine's own `\w` adds marks, join controls and every connector, and lacks numerics such as `²`.
+const WORD: &str = r"\p{L}\p{N}_";
+
+/// A pattern in `fancy-regex` syntax, with what its caller needs to configure the engine.
+pub(crate) struct Translated {
+    pub(crate) source: String,
+    /// Whether a `\b` or `\B` was emitted as lookarounds, which the regular engine cannot run.
+    /// Unanchored searches then need the engine's `seek` prefilter: without it the backtracking VM tries
+    /// every position, and long text with no match exhausts the backtrack limit.
+    pub(crate) has_word_boundary: bool,
+}
+
 /// Translates a CPython regex `pattern` into `fancy-regex` syntax, validating it as CPython does.
 ///
 /// `flags` are the `flags=` argument; they are not applied to the output, only checked for consistency
 /// with inline flags (the caller configures the engine's defaults).
+/// `ascii_subject` keeps the engine's own `\b` and `\B`, which are only correct for ASCII text.
 ///
 /// # Errors
 ///
 /// `re.PatternError` with CPython's message for an invalid pattern, `OverflowError` for a repeat count
 /// that is too large and `ValueError` for incompatible flags.
-pub(crate) fn translate(pattern: ReInput<'_>, flags: u16, tracker: &ResourceTracker) -> RunResult<String> {
-    let mut translator = Translator::new(pattern, flags, tracker)?;
+pub(crate) fn translate(
+    pattern: ReInput<'_>,
+    flags: u16,
+    ascii_subject: bool,
+    tracker: &ResourceTracker,
+) -> RunResult<Translated> {
+    let mut translator = Translator::new(pattern, flags, ascii_subject, tracker)?;
     translator.parse_sub(flags & VERBOSE != 0, 0)?;
     translator.finish()
 }
@@ -499,12 +518,32 @@ enum ClassItem {
     Category(char),
 }
 
+impl ClassItem {
+    /// True if case folding can add characters to a literal or range; ranges past `@` are assumed to.
+    fn is_cased(self) -> bool {
+        match self {
+            Self::Literal(cp) => {
+                let literal = char::from_u32(cp);
+                literal.is_some_and(|c| c.to_lowercase().ne(c.to_uppercase()))
+            }
+            Self::Range(_, hi) => hi >= u32::from('A'),
+            Self::Category(_) => false,
+        }
+    }
+}
+
 /// Parser state, a port of CPython's `re._parser.State` plus the output being built.
 struct Translator<'t> {
     source: Tokenizer<'t>,
     out: StringBuilder<'t>,
     /// The `flags=` argument plus any global inline flags.
     flags: u16,
+    /// Whether `IGNORECASE` applies at the current position, scoped flags included.
+    ignore_case: bool,
+    /// Whether to emit the engine's own `\b` and `\B`; see [`translate`].
+    ascii_subject: bool,
+    /// See [`Translated::has_word_boundary`].
+    has_word_boundary: bool,
     /// Widths of closed groups by number; `None` while open. Index 0 stands for the whole pattern.
     group_widths: Vec<Option<Width>>,
     group_names: HashMap<String, usize, RandomState>,
@@ -518,11 +557,14 @@ struct Translator<'t> {
 }
 
 impl<'t> Translator<'t> {
-    fn new(pattern: ReInput<'_>, flags: u16, tracker: &'t ResourceTracker) -> RunResult<Self> {
+    fn new(pattern: ReInput<'_>, flags: u16, ascii_subject: bool, tracker: &'t ResourceTracker) -> RunResult<Self> {
         Ok(Self {
             source: Tokenizer::new(pattern, tracker)?,
             out: StringBuilder::with_capacity(pattern.len(), tracker)?,
             flags,
+            ignore_case: flags & IGNORECASE != 0,
+            ascii_subject,
+            has_word_boundary: false,
             group_widths: vec![None],
             group_names: HashMap::default(),
             lookbehind_groups: None,
@@ -533,7 +575,7 @@ impl<'t> Translator<'t> {
     }
 
     /// The checks CPython makes after parsing, in its order; returns the translated pattern.
-    fn finish(self) -> RunResult<String> {
+    fn finish(self) -> RunResult<Translated> {
         if self.source.is_bytes {
             if self.flags & UNICODE != 0 {
                 return Err(ExcType::value_error("cannot use UNICODE flag with a bytes pattern"));
@@ -558,7 +600,10 @@ impl<'t> Translator<'t> {
         }
         match self.lookbehind_error {
             Some((_, msg)) => Err(ExcType::re_pattern_error(msg)),
-            None => self.out.finish_raw(),
+            None => Ok(Translated {
+                source: self.out.finish_raw()?,
+                has_word_boundary: self.has_word_boundary,
+            }),
         }
     }
 
@@ -634,10 +679,15 @@ impl<'t> Translator<'t> {
     fn escape(&mut self, c: char) -> RunResult<Item> {
         Ok(match c {
             'A' => self.push_at("\\A")?,
+            'b' | 'B' if !self.source.is_bytes && !self.ascii_subject => self.push_word_boundary(c)?,
             'b' => self.push_at("\\b")?,
             'B' => self.push_at("\\B")?,
             // CPython's `\Z` is the end of the string; `fancy-regex`'s also allows trailing newlines.
             'z' | 'Z' => self.push_at("\\z")?,
+            'w' | 'W' if !self.source.is_bytes => {
+                self.push_class(c == 'W', &[ClassItem::Category('w')])?;
+                Item::UNIT
+            }
             'd' | 'D' | 's' | 'S' | 'w' | 'W' => {
                 self.out.push('\\')?;
                 self.out.push(c)?;
@@ -783,7 +833,35 @@ impl<'t> Translator<'t> {
                 }
             }
         }
-        push_class(&mut self.out, negate, &members, self.source.is_bytes, tracker)
+        self.push_class(negate, &members)
+    }
+
+    /// Emits a class, keeping `\w` and `\W` out of the engine's case folding.
+    ///
+    /// CPython folds a class's literals but not its categories. Folding [`WORD`] would add U+0345, a mark
+    /// that folds to iota, so a class with both is split into a folded and an unfolded set.
+    fn push_class(&mut self, negate: bool, members: &[ClassItem]) -> RunResult<()> {
+        let (is_bytes, tracker) = (self.source.is_bytes, self.source.tracker);
+        let out = &mut self.out;
+        let all = members.iter().copied();
+        let has_word = all.clone().any(|m| matches!(m, ClassItem::Category('w' | 'W')));
+        if is_bytes || !self.ignore_case || !has_word {
+            return push_set(out, negate, all, is_bytes, tracker);
+        }
+        if all.clone().any(ClassItem::is_cased) {
+            let categories = all.clone().filter(|m| matches!(m, ClassItem::Category(_)));
+            let literals = all.filter(|m| !matches!(m, ClassItem::Category(_)));
+            out.push_str(if negate { "(?:(?!" } else { "(?:" })?;
+            push_set(out, false, literals, is_bytes, tracker)?;
+            out.push_str(if negate { ")(?-i:" } else { "|(?-i:" })?;
+            push_set(out, negate, categories, is_bytes, tracker)?;
+            out.push_str("))")?;
+        } else {
+            out.push_str("(?-i:")?;
+            push_set(out, negate, all, is_bytes, tracker)?;
+            out.push(')')?;
+        }
+        Ok(())
     }
 
     /// One class member from its first token, port of `_class_escape` for escapes.
@@ -883,6 +961,18 @@ impl<'t> Translator<'t> {
     /// Emits a zero-width anchor.
     fn push_at(&mut self, anchor: &str) -> RunResult<Item> {
         self.out.push_str(anchor)?;
+        Ok(Item::AT)
+    }
+
+    /// Emits a str pattern's `\b` or `\B` as lookarounds over [`WORD`]; the engine's own use its wider `\w`.
+    ///
+    /// A missing neighbour counts as a nonword character, so `\B` matches the empty string.
+    fn push_word_boundary(&mut self, c: char) -> RunResult<Item> {
+        let (before_word, before_nonword) = if c == 'b' { ("(?<!", "(?<=") } else { ("(?<=", "(?<!") };
+        self.out.push_fmt(format_args!(
+            "(?-i:(?=[{WORD}]){before_word}[{WORD}])|{before_nonword}[{WORD}])(?![{WORD}]))"
+        ))?;
+        self.has_word_boundary = true;
         Ok(Item::AT)
     }
 
@@ -1182,7 +1272,11 @@ impl<'t> Translator<'t> {
                 }
                 self.out.push(':')?;
                 let verbose = (verbose || add & VERBOSE != 0) && del & VERBOSE == 0;
-                self.group_body(start, verbose, nested, None)
+                let outer = self.ignore_case;
+                self.ignore_case = (outer || add & IGNORECASE != 0) && del & IGNORECASE == 0;
+                let outcome = self.group_body(start, verbose, nested, None);
+                self.ignore_case = outer;
+                outcome
             }
         }
     }
@@ -1234,6 +1328,7 @@ impl<'t> Translator<'t> {
         }
         if current == Token::Char(')') {
             self.flags |= add;
+            self.ignore_case |= add & IGNORECASE != 0;
             let letters = flag_letters(add);
             if !letters.is_empty() {
                 self.out.push_fmt(format_args!("(?{letters})"))?;
@@ -1341,16 +1436,16 @@ fn push_literal(out: &mut StringBuilder<'_>, cp: u32, is_bytes: bool) -> RunResu
     }
 }
 
-/// Appends a character class; surrogates are dropped, since no Monty string contains one.
-fn push_class(
+/// Appends one bracketed set; surrogates are dropped, since no Monty string contains one.
+fn push_set(
     out: &mut StringBuilder<'_>,
     negate: bool,
-    members: &[ClassItem],
+    members: impl Iterator<Item = ClassItem>,
     is_bytes: bool,
     tracker: &ResourceTracker,
 ) -> RunResult<()> {
     let mut body = StringBuilder::new(tracker);
-    for &member in members {
+    for member in members {
         match member {
             ClassItem::Literal(cp) => {
                 if let Some(c) = char::from_u32(cp) {
@@ -1368,6 +1463,8 @@ fn push_class(
                     push_literal_char(&mut body, hi, is_bytes)?;
                 }
             }
+            ClassItem::Category('w') if !is_bytes => body.push_str(WORD)?,
+            ClassItem::Category('W') if !is_bytes => body.push_fmt(format_args!("[^{WORD}]"))?,
             ClassItem::Category(c) => {
                 body.push('\\')?;
                 body.push(c)?;

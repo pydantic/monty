@@ -34,7 +34,7 @@ use crate::{
     string_builder::{BytesBuilder, StringBuilder},
     types::{
         LazyHeapSet, List, PyTrait, ReMatch, Tuple, Type, TypeRef,
-        re_syntax::{self, Replacement},
+        re_syntax::{self, Replacement, Translated},
         re_text::{ReInput, ReText},
         str::{InlineStr, PyStr, clamped_range},
         tuple::{TupleVec, tuple_items_allocation_size},
@@ -62,11 +62,14 @@ pub(crate) struct RePattern {
     flags: u16,
     /// The compiled regex used for both unanchored searches and `match()`.
     compiled: Regex,
+    /// Lazy variant of `compiled` with the engine's own `\b` and `\B`, exact and much faster on ASCII subjects.
+    /// The outer `None` means the pattern has neither; the inner one that the variant exceeds the size limit.
+    compiled_ascii: Option<OnceCell<Option<Box<Regex>>>>,
     /// Lazy `(?:pattern)\z` variant for `fullmatch()`, run as an anchored search.
     compiled_fullmatch: OnceCell<Regex>,
     /// Lazy non-empty retry for a standalone pattern; `None` keeps it local to each scan.
     compiled_nonempty: Option<OnceCell<Option<Regex>>>,
-    /// The `delegate_size_limit` also applies to the lazy `fullmatch()` variant.
+    /// The `delegate_size_limit` also applies to the lazy ASCII and `fullmatch()` variants.
     /// `None` uses the engine's default limit. Restored patterns use that default.
     delegate_size_limit: Option<usize>,
 }
@@ -90,33 +93,40 @@ pub(crate) enum BoundedCompileError {
 impl RePattern {
     /// Creates a compiled pattern from a Python regex source and flags.
     ///
-    /// The `fullmatch` variant compiles on first use.
+    /// The ASCII and `fullmatch` variants compile on first use.
     ///
     /// # Errors
     ///
     /// Returns `re.PatternError` if the pattern is invalid, or `MemoryError` if compilation is over budget.
     pub fn compile(pattern: ReText, flags: u16, tracker: &ResourceTracker) -> RunResult<Self> {
-        let source = re_syntax::translate(pattern.as_input(), flags, tracker)?;
+        let Translated {
+            source,
+            has_word_boundary,
+        } = re_syntax::translate(pattern.as_input(), flags, false, tracker)?;
         let compiled = regex_options(source.len(), flags, None, pattern.is_bytes(), tracker)?
+            .seek(has_word_boundary)
             .build(source)
             .map_err(ExcType::re_pattern_error)?;
-        Ok(Self::from_compiled(pattern, flags, None, compiled))
+        Ok(Self::from_compiled(pattern, flags, None, compiled, has_word_boundary))
     }
 
     /// Compiles a module-cache entry with an approximate size limit per delegated
-    /// regex. The `fullmatch` variant inherits the limit; empty-match retries are scan-local.
+    /// regex. The ASCII and `fullmatch` variants inherit the limit; empty-match retries are scan-local.
     pub(crate) fn compile_bounded(
         pattern: ReText,
         flags: u16,
         delegate_size_limit: usize,
         tracker: &ResourceTracker,
     ) -> Result<Self, BoundedCompileError> {
-        let source = re_syntax::translate(pattern.as_input(), flags, tracker).map_err(BoundedCompileError::Invalid)?;
+        let Translated {
+            source,
+            has_word_boundary,
+        } = re_syntax::translate(pattern.as_input(), flags, false, tracker).map_err(BoundedCompileError::Invalid)?;
         let limit = Some(delegate_size_limit);
-        let options = regex_options(source.len(), flags, limit, pattern.is_bytes(), tracker)
+        let mut options = regex_options(source.len(), flags, limit, pattern.is_bytes(), tracker)
             .map_err(|err| BoundedCompileError::Invalid(err.into()))?;
-        match options.build(source) {
-            Ok(compiled) => Ok(Self::from_compiled(pattern, flags, limit, compiled)),
+        match options.seek(has_word_boundary).build(source) {
+            Ok(compiled) => Ok(Self::from_compiled(pattern, flags, limit, compiled, has_word_boundary)),
             Err(err) if is_size_limit_error(&err) => Err(BoundedCompileError::TooBig),
             Err(err) => Err(BoundedCompileError::Invalid(ExcType::re_pattern_error(err))),
         }
@@ -141,14 +151,59 @@ impl RePattern {
     }
 
     /// Keeps the original pattern alongside the engine so it can be restored or recompiled.
-    fn from_compiled(pattern: ReText, flags: u16, delegate_size_limit: Option<usize>, compiled: Regex) -> Self {
+    fn from_compiled(
+        pattern: ReText,
+        flags: u16,
+        delegate_size_limit: Option<usize>,
+        compiled: Regex,
+        has_word_boundary: bool,
+    ) -> Self {
         Self {
             pattern,
             flags,
             compiled,
+            compiled_ascii: has_word_boundary.then(OnceCell::new),
             compiled_fullmatch: OnceCell::new(),
             compiled_nonempty: delegate_size_limit.is_none().then(OnceCell::new),
             delegate_size_limit,
+        }
+    }
+
+    /// Picks the engine for searching `text`, compiling the ASCII variant on first use.
+    ///
+    /// Only a pattern with a translated `\b` or `\B` has its subject checked for ASCII.
+    fn search_regex(&self, text: ReInput<'_>, tracker: &ResourceTracker) -> RunResult<&Regex> {
+        let Some(cache) = self.compiled_ascii.as_ref().filter(|_| text.byte_offsets()) else {
+            return Ok(&self.compiled);
+        };
+        let ascii = if let Some(ascii) = cache.get() {
+            ascii
+        } else {
+            match self.compile_ascii(tracker) {
+                Ok(ascii) => cache.get_or_init(|| ascii),
+                // A refused allocation can leave enough room for the existing engine.
+                // Recheck actual usage and leave the cache empty so a later call can retry.
+                Err(RunError::UncatchableExc(error))
+                    if error.exc.exc_type() == ExcType::MemoryError && error.instance.is_none() =>
+                {
+                    tracker.check_memory_time()?;
+                    return Ok(&self.compiled);
+                    // drop-lint: ignore drop exception_private::ExceptionRaise -- the guard excludes owned instances
+                }
+                Err(err) => return Err(err),
+            }
+        };
+        Ok(ascii.as_deref().unwrap_or(&self.compiled))
+    }
+
+    /// Compiles the ASCII variant of a str pattern, or `None` if it exceeds the size limit: its undivided
+    /// delegate can be larger than any of those the lookarounds split `compiled` into.
+    fn compile_ascii(&self, tracker: &ResourceTracker) -> RunResult<Option<Box<Regex>>> {
+        let source = re_syntax::translate(self.pattern.as_input(), self.flags, true, tracker)?.source;
+        match regex_options(source.len(), self.flags, self.delegate_size_limit, false, tracker)?.build(source) {
+            Ok(regex) => Ok(Some(Box::new(regex))),
+            Err(err) if is_size_limit_error(&err) => Ok(None),
+            Err(err) => Err(ExcType::re_pattern_error(err)),
         }
     }
 
@@ -158,8 +213,8 @@ impl RePattern {
             return Ok(regex);
         }
         let source = {
-            let translated = re_syntax::translate(self.pattern.as_input(), self.flags, tracker)?;
-            fullmatch_source(&translated, tracker)?
+            let translated = re_syntax::translate(self.pattern.as_input(), self.flags, false, tracker)?;
+            fullmatch_source(&translated.source, tracker)?
         };
         let compiled = regex_options(
             source.len(),
@@ -239,12 +294,12 @@ impl RePattern {
         span: Range<usize>,
         heap: &HeapReader<'_>,
     ) -> RunResult<Value> {
+        let haystack = text.slice(0, span.end);
         let (regex, anchored) = match find {
-            PatternFind::Search => (&self.compiled, false),
-            PatternFind::Match => (&self.compiled, true),
+            PatternFind::Search => (self.search_regex(haystack, heap.tracker())?, false),
+            PatternFind::Match => (self.search_regex(haystack, heap.tracker())?, true),
             PatternFind::Fullmatch => (self.fullmatch_regex(heap.tracker())?, true),
         };
-        let haystack = text.slice(0, span.end);
         let input = RegexInput::new(&haystack).from_pos(span.start).anchored(anchored);
         self.find_match(regex, subject, input, heap)
     }
@@ -484,6 +539,7 @@ impl RePattern {
     ) -> impl Iterator<Item = RunResult<T>> + 'a {
         let mut pos = 0;
         let mut after_empty = false;
+        let mut compiled = None;
         let mut nonempty = None;
         iter::from_fn(move || {
             let mut next = || -> RunResult<Option<T>> {
@@ -513,7 +569,11 @@ impl RePattern {
                         }
                         found
                     } else {
-                        search(&self.compiled, input).map_err(ExcType::re_pattern_error)?
+                        let regex = match compiled {
+                            Some(regex) => regex,
+                            None => *compiled.insert(self.search_regex(*text, tracker)?),
+                        };
+                        search(regex, input).map_err(ExcType::re_pattern_error)?
                     };
                     return Ok(found.inspect(|found| {
                         let (start, end) = span(found);
@@ -543,7 +603,7 @@ impl RePattern {
 
     /// A pattern that can only match empty needs no retry engine.
     fn compile_nonempty(&self, tracker: &ResourceTracker) -> RunResult<Option<Regex>> {
-        let source = re_syntax::translate(self.pattern.as_input(), self.flags, tracker)?;
+        let source = re_syntax::translate(self.pattern.as_input(), self.flags, false, tracker)?.source;
         match regex_options(source.len(), self.flags, None, self.pattern.is_bytes(), tracker)?
             .find_not_empty(true)
             .build(source)
