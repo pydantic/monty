@@ -7,28 +7,35 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from threading import Barrier
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from inline_snapshot import snapshot
 from opentelemetry import baggage, context, trace
-
-try:
-    from opentelemetry.logs import SeverityNumber
-except ModuleNotFoundError as exc:  # opentelemetry-api < 1.46
-    if exc.name != 'opentelemetry.logs':
-        raise
-    from opentelemetry._logs import SeverityNumber
 from opentelemetry.context import Context
 
-try:
-    from opentelemetry.sdk.logs import LoggerProvider
-    from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
-except ModuleNotFoundError as exc:  # opentelemetry-sdk < 1.46
-    if exc.name not in ('opentelemetry.sdk.logs', 'opentelemetry.sdk.logs.export'):
-        raise
+if TYPE_CHECKING:
+    # The CI type check installs the older opentelemetry-api/sdk; the runtime
+    # fallbacks below pick the public 1.46+ modules when they exist.
+    from opentelemetry._logs import SeverityNumber
     from opentelemetry.sdk._logs import LoggerProvider
     from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+else:
+    try:
+        from opentelemetry.logs import SeverityNumber
+    except ModuleNotFoundError as exc:  # opentelemetry-api < 1.46
+        if exc.name != 'opentelemetry.logs':
+            raise
+        from opentelemetry._logs import SeverityNumber
+
+    try:
+        from opentelemetry.sdk.logs import LoggerProvider
+        from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+    except ModuleNotFoundError as exc:  # opentelemetry-sdk < 1.46
+        if exc.name not in ('opentelemetry.sdk.logs', 'opentelemetry.sdk.logs.export'):
+            raise
+        from opentelemetry.sdk._logs import LoggerProvider
+        from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace import TracerProvider
