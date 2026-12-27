@@ -35,7 +35,8 @@ export interface BaseWrapperOptions {
   lazyAttrs?: AttrPolicy
   /** Methods the sandbox may call; `'all'` exposes the functions the class
    *  defines (prototype methods, or own static functions on a `ClassType`), never
-   *  `_`-prefixed names. No policy exposes `constructor`, `__proto__`,
+   *  `_`-prefixed names or accessors, whose getters it does not run. An explicit
+   *  list reads each named property. No policy exposes `constructor`, `__proto__`,
    *  `prototype`, `arguments` or `caller`. */
   allowedMethods?: AttrPolicy
   /** Class name shown to the sandbox; defaults to the constructor name. A
@@ -119,10 +120,9 @@ export abstract class BaseWrapper {
 
   /**
    * Throws [`AttrNotExposed`] for absent or disallowed names. `'all'` requires a class-defined
-   * method (see [`isMethodUnderAll`](BaseWrapper.isMethodUnderAll)); explicit lists allow any named callable.
+   * method (see [`methodUnderAll`](BaseWrapper.methodUnderAll)); explicit lists read and call any named callable.
    * Appends non-empty `kwargs` as an options object and applies `convertValue` after the result settles.
-   * `__call__` throws `TypeError` even with `allowedMethods: 'all'`.
-   * Only [`ClassType`] accepts it, for construction.
+   * `__call__` throws `TypeError` even with `allowedMethods: 'all'`; only [`ClassType`] accepts it, for construction.
    */
   callMethod(name: string, args: unknown[], kwargs: Record<string, unknown>): unknown {
     if (name === '__call__') {
@@ -136,10 +136,8 @@ export abstract class BaseWrapper {
     if (owner === undefined) {
       throw this.attrError(name)
     }
-    const method = (this.instance as Record<string, unknown>)[name]
-    if (policy === 'all' && !this.isMethodUnderAll(owner, method)) {
-      throw this.attrError(name)
-    }
+    const method =
+      policy === 'all' ? this.methodUnderAll(owner, name) : (this.instance as Record<string, unknown>)[name]
     if (typeof method !== 'function') {
       throw new TypeError(notCallableMessage(method))
     }
@@ -163,6 +161,19 @@ export abstract class BaseWrapper {
       return this.options.convertValue(name, value)
     }
     return value
+  }
+
+  /**
+   * The class-defined method `owner` holds as `name`, for `allowedMethods: 'all'`.
+   * Classifies the property descriptor without reading the property, so an
+   * accessor is refused before its getter can run.
+   */
+  private methodUnderAll(owner: object, name: string): unknown {
+    const descriptor = Object.getOwnPropertyDescriptor(owner, name)
+    if (descriptor === undefined || !('value' in descriptor) || !this.isMethodUnderAll(owner, descriptor.value)) {
+      throw this.attrError(name)
+    }
+    return descriptor.value
   }
 
   /**
