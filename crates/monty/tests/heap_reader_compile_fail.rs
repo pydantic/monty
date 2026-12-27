@@ -78,6 +78,18 @@ fn normalize_stderr(stderr: &str) -> String {
                 && !line.starts_with("error: process didn't exit successfully:")
                 && !line.is_empty()
         })
+        .map(|line| {
+            // Rust 1.101 quotes the closure's return type; older compilers do not.
+            if let Some((prefix, type_name)) = line.split_once("return type of closure is ") {
+                let type_name = type_name
+                    .strip_prefix('`')
+                    .and_then(|name| name.strip_suffix('`'))
+                    .unwrap_or(type_name);
+                format!("{prefix}return type of closure is `{type_name}`")
+            } else {
+                line.to_owned()
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }

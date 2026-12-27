@@ -469,6 +469,36 @@ fn input_exception_raise() {
     assert_eq!(exc.message(), Some("input error"));
 }
 
+#[test]
+fn input_exception_key_error_quoting_survives_round_trip() {
+    for (code, expected) in [
+        (
+            "result = None\ntry:\n    {}[1]\nexcept KeyError as e:\n    result = e\nresult",
+            "KeyError: 1",
+        ),
+        (
+            "result = None\ntry:\n    {}['missing']\nexcept KeyError as e:\n    result = e\nresult",
+            "KeyError: 'missing'",
+        ),
+    ] {
+        let mut exported = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+        let exc = exported
+            .run_no_limits(vec![])
+            .expect("should return the caught exception");
+
+        let mut imported = MontyRun::new(
+            "raise x".to_owned(),
+            "test.py",
+            vec!["x".to_owned()],
+            CompileOptions::default(),
+        )
+        .unwrap();
+        let err = imported.run_no_limits(vec![exc]).expect_err("should raise");
+        let rendered = err.to_string();
+        assert!(rendered.ends_with(expected), "{code}: got {rendered:?}");
+    }
+}
+
 // === Invalid Input Tests ===
 
 #[test]

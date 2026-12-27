@@ -82,6 +82,8 @@ interface worker {
     record exception-value-node {
         exc-type: string,
         message: option<string>,
+        /// Whether `message` is a `KeyError`'s single string argument.
+        key-error-string: bool,
     }
 
     /// A sandbox file handle represented only by virtual state.

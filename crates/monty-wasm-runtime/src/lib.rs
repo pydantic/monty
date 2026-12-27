@@ -490,13 +490,21 @@ fn call_result_from_component(result: CallResult) -> pb::ExtFunctionResult {
 }
 
 /// Converts a host-raised error into the protocol's exception message; the
-/// host supplies no traceback or structured data.
+/// host supplies no traceback. A host `KeyError` message is its single string
+/// argument, matching the native JS conversion.
 fn raised_exception_from_component(error: RaisedError) -> pb::RaisedException {
+    let key_error_string = error.exc_type == "KeyError";
     pb::RaisedException {
         exc_type: error.exc_type,
         message: Some(error.message),
         traceback: BudgetVec::new(),
-        data: None,
+        data: if key_error_string {
+            Some(pb::ExcData {
+                kind: Some(pb::exc_data::Kind::KeyErrorString(pb::Unit {})),
+            })
+        } else {
+            None
+        },
     }
 }
 
@@ -599,3 +607,27 @@ fn invalid_event(message: &str) -> Event {
 }
 
 bindings::export!(Component with_types_in bindings);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn component_host_key_error_carries_string_marker() {
+        let key_error = raised_exception_from_component(RaisedError {
+            exc_type: "KeyError".to_owned(),
+            message: String::new(),
+        });
+        assert!(matches!(
+            key_error.data,
+            Some(pb::ExcData {
+                kind: Some(pb::exc_data::Kind::KeyErrorString(_))
+            })
+        ));
+        let value_error = raised_exception_from_component(RaisedError {
+            exc_type: "ValueError".to_owned(),
+            message: "boom".to_owned(),
+        });
+        assert!(value_error.data.is_none());
+    }
+}

@@ -32,8 +32,9 @@ use std::{
 };
 
 use monty_types::{
-    BuiltinsFunctions, CallArgs, MAX_TIMEZONE_OFFSET_SECONDS, MIN_TIMEZONE_OFFSET_SECONDS, MontyComplex, MontyDate,
-    MontyDateTime, MontyFileHandle, MontyTime, MontyTimeDelta, MontyTimeZone, MontyType, MontyUuid, SourceRange,
+    BuiltinsFunctions, CallArgs, ExcType, MAX_TIMEZONE_OFFSET_SECONDS, MIN_TIMEZONE_OFFSET_SECONDS, MontyComplex,
+    MontyDate, MontyDateTime, MontyFileHandle, MontyTime, MontyTimeDelta, MontyTimeZone, MontyType, MontyUuid,
+    SourceRange,
     unstable::{self, ClassEq, ClassHash, ClassTypeNode, GraphError, MontyGraph, MontyNode, NodeId},
 };
 use num_bigint::{BigInt, Sign};
@@ -451,11 +452,27 @@ fn encode_node(node: &MontyNode, buf: &mut impl BufMut) {
             encode_int32(1, tz.offset_seconds, buf);
             encode_opt_str(2, tz.name.as_deref(), buf);
         }
-        MontyNode::Exception { exc_type, arg } => {
+        MontyNode::Exception {
+            exc_type,
+            arg,
+            key_error_string,
+        } => {
             let name = exc_type.to_string();
-            encode_message_key(tag::EXCEPTION, str_len(1, &name) + opt_str_len(2, arg.as_deref()), buf);
+            let flag_len = if *key_error_string {
+                encoding::bool::encoded_len(3, &true)
+            } else {
+                0
+            };
+            encode_message_key(
+                tag::EXCEPTION,
+                str_len(1, &name) + opt_str_len(2, arg.as_deref()) + flag_len,
+                buf,
+            );
             encode_str(1, &name, buf);
             encode_opt_str(2, arg.as_deref(), buf);
+            if *key_error_string {
+                encoding::bool::encode(3, &true, buf);
+            }
         }
         MontyNode::Type(t) => encoding::message::encode(tag::TYPE, &builtin_type_to_pb(*t), buf),
         MontyNode::ClassType(class) => {
@@ -539,9 +556,22 @@ fn node_len(node: &MontyNode) -> usize {
         MontyNode::Time(t) => submessage_len(tag::TIME, time_len(t)),
         MontyNode::TimeDelta(td) => encoding::message::encoded_len(tag::TIMEDELTA, &timedelta_to_proto(td)),
         MontyNode::TimeZone(tz) => submessage_len(tag::TIMEZONE, timezone_len(tz)),
-        MontyNode::Exception { exc_type, arg } => {
+        MontyNode::Exception {
+            exc_type,
+            arg,
+            key_error_string,
+        } => {
             let name = exc_type.to_string();
-            submessage_len(tag::EXCEPTION, str_len(1, &name) + opt_str_len(2, arg.as_deref()))
+            submessage_len(
+                tag::EXCEPTION,
+                str_len(1, &name)
+                    + opt_str_len(2, arg.as_deref())
+                    + if *key_error_string {
+                        encoding::bool::encoded_len(3, &true)
+                    } else {
+                        0
+                    },
+            )
         }
         MontyNode::Type(t) => encoding::message::encoded_len(tag::TYPE, &builtin_type_to_pb(*t)),
         MontyNode::ClassType(class) => submessage_len(tag::TYPE, class_type_len(class)),
@@ -967,7 +997,12 @@ fn node_from_proto(node: pb::MontyNode) -> Result<MontyNode, DecodeError> {
         }),
         Kind::Exception(value) => {
             let (exc_type, arg) = exc_type_from_wire(value.exc_type, value.arg, decode_budget::charge)?;
-            MontyNode::Exception { exc_type, arg }
+            let key_error_string = value.key_error_string && exc_type == ExcType::KeyError && arg.is_some();
+            MontyNode::Exception {
+                exc_type,
+                arg,
+                key_error_string,
+            }
         }
         Kind::BuiltinFunction(name) => MontyNode::BuiltinFunction(
             name.parse::<BuiltinsFunctions>()

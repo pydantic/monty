@@ -178,7 +178,12 @@ impl MontyObject {
     /// An exception instance as a value (not raised), with its message.
     #[must_use]
     pub fn exception(exc_type: ExcType, arg: Option<String>) -> Self {
-        Self::leaf(MontyNode::Exception { exc_type, arg })
+        let key_error_string = exc_type == ExcType::KeyError && arg.is_some();
+        Self::leaf(MontyNode::Exception {
+            exc_type,
+            arg,
+            key_error_string,
+        })
     }
 
     /// A host function the sandbox calls back by `name`.
@@ -819,7 +824,7 @@ impl<'a> ObjectRef<'a> {
                 }
                 f.write_char(')')
             }
-            MontyNode::Exception { exc_type, arg } => {
+            MontyNode::Exception { exc_type, arg, .. } => {
                 let type_str: &'static str = exc_type.into();
                 write!(f, "{type_str}(")?;
                 if let Some(arg) = arg {

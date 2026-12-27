@@ -201,7 +201,9 @@ impl VM<'_> {
                 .ok_or_else(|| SimpleException::new_msg(ExcType::TypeError, "package must be a string"))?,
             _ => {
                 let name = get("__name__")
-                    .ok_or_else(|| SimpleException::new_msg(ExcType::KeyError, "'__name__' not in globals"))?
+                    .ok_or_else(|| {
+                        SimpleException::new_msg(ExcType::KeyError, "'__name__' not in globals").with_key_error_string()
+                    })?
                     .as_str_heap(self.heap, self.interns)
                     .ok_or_else(|| SimpleException::new_msg(ExcType::TypeError, "__name__ must be a string"))?;
                 match get("__path__") {

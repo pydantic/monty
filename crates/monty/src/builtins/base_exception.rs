@@ -196,7 +196,11 @@ pub(crate) fn init_exception_instance(
     }
 
     let old_args = match vm.heap.read(heap_id) {
-        HeapReadOutput::Exception(exc) => mem::replace(&mut exc.get_mut(vm.heap).args, new_args),
+        HeapReadOutput::Exception(exc) => {
+            let exc = exc.get_mut(vm.heap);
+            exc.key_error_string = false;
+            mem::replace(&mut exc.args, new_args)
+        }
         _ => unreachable!(),
     };
     old_args.drop_with(vm);

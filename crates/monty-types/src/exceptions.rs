@@ -25,6 +25,18 @@ pub struct MontyException {
     traceback: Vec<StackFrame>,
     /// Structured payload for exception types that carry more than a message.
     data: ExcData,
+    /// Whether `message` is a `KeyError`'s single string argument, which Python
+    /// renders with `repr()` quoting in `str()` and traceback summaries.
+    #[serde(default, skip_serializing_if = "is_false")]
+    key_error_string: bool,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "signature required by serde's skip_serializing_if"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Number of identical consecutive frames to show before collapsing.
@@ -71,7 +83,11 @@ impl fmt::Display for MontyException {
         }
 
         if let Some(msg) = &self.message {
-            write!(f, "{}: {}", self.exc_type, msg)
+            if self.key_error_string {
+                write!(f, "{}: {}", self.exc_type, StringRepr(msg))
+            } else {
+                write!(f, "{}: {}", self.exc_type, msg)
+            }
         } else {
             write!(f, "{}", self.exc_type)
         }
@@ -86,11 +102,13 @@ impl MontyException {
     /// You can't provide a traceback here, it's send when raising the exception.
     #[must_use]
     pub fn new(exc_type: ExcType, message: Option<String>) -> Self {
+        let key_error_string = exc_type == ExcType::KeyError && message.is_some();
         Self {
             exc_type,
             message,
             traceback: vec![],
             data: ExcData::None,
+            key_error_string,
         }
     }
 
@@ -108,7 +126,23 @@ impl MontyException {
             message,
             traceback,
             data: ExcData::None,
+            key_error_string: false,
         }
+    }
+
+    /// Marks `message` as a `KeyError`'s single string argument, so `summary()`
+    /// and `Display` quote it with Python's `repr()` rules like CPython's
+    /// `KeyError.__str__`.
+    #[must_use]
+    pub fn with_key_error_string(mut self) -> Self {
+        self.key_error_string = true;
+        self
+    }
+
+    /// Whether `message` is a `KeyError`'s single string argument.
+    #[must_use]
+    pub fn is_key_error_string(&self) -> bool {
+        self.key_error_string
     }
 
     /// Attaches a structured payload — see [`ExcData`]. Public for
@@ -165,6 +199,7 @@ impl MontyException {
             message: Some(err.to_string()),
             traceback: vec![],
             data: ExcData::None,
+            key_error_string: false,
         }
     }
 
@@ -205,7 +240,11 @@ impl MontyException {
     #[must_use]
     pub fn summary(&self) -> String {
         if let Some(msg) = &self.message {
-            format!("{}: {}", self.exc_type, msg)
+            if self.key_error_string {
+                format!("{}: {}", self.exc_type, StringRepr(msg))
+            } else {
+                format!("{}: {}", self.exc_type, msg)
+            }
         } else {
             self.exc_type.to_string()
         }

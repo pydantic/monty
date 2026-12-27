@@ -98,6 +98,32 @@ fn unhandled_exception_args_formatting() {
 }
 
 #[test]
+fn unhandled_key_error_traceback_summary() {
+    let cases = [
+        ("{}['missing']", "KeyError: 'missing'"),
+        ("raise KeyError('missing')", "KeyError: 'missing'"),
+        ("{}[1]", "KeyError: 1"),
+        ("raise KeyError(42)", "KeyError: 42"),
+        ("raise KeyError('a', 'b')", "KeyError: ('a', 'b')"),
+        ("{}.popitem()", "KeyError: 'popitem(): dictionary is empty'"),
+        ("set().pop()", "KeyError: 'pop from an empty set'"),
+        ("d = {}; d[10**5000]", "KeyError: <int>"),
+    ];
+
+    for (code, expected) in cases {
+        let mut run =
+            MontyRun::new(code.to_string(), "test.py", vec![], CompileOptions::default()).expect("should parse");
+        let err = run.run_no_limits(vec![]).expect_err("should raise exception");
+        let rendered = err.to_string();
+        assert!(
+            rendered.ends_with(expected),
+            "{code}: got {rendered:?}, expected ending {expected:?}"
+        );
+        assert_eq!(err.summary(), expected, "{code}");
+    }
+}
+
+#[test]
 fn exported_exception_values() {
     let cases = [
         ("ValueError()", "ValueError()"),

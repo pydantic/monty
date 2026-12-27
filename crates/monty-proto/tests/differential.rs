@@ -170,6 +170,7 @@ fn corpus() -> Vec<MontyObject> {
         }),
         MontyObject::exception(ExcType::ValueError, None),
         MontyObject::exception(ExcType::JsonDecodeError, Some(String::new())),
+        MontyObject::exception(ExcType::KeyError, Some("missing".to_owned())),
         MontyObject::type_object(MontyType::Int),
         MontyObject::type_object(MontyType::Exception(ExcType::KeyError)),
         MontyObject::class_type("Foo", MontyUuid::from_u128(0xF00), false, false, []),
@@ -390,9 +391,14 @@ fn node_to_oracle(node: &MontyNode) -> oracle::MontyNode {
             offset_seconds: tz.offset_seconds,
             name: tz.name.clone(),
         }),
-        MontyNode::Exception { exc_type, arg } => Kind::Exception(oracle::Exception {
+        MontyNode::Exception {
+            exc_type,
+            arg,
+            key_error_string,
+        } => Kind::Exception(oracle::Exception {
             exc_type: exc_type.to_string(),
             arg: arg.clone(),
+            key_error_string: *key_error_string,
         }),
         MontyNode::Type(t) => Kind::Type(oracle::Type {
             name: t.to_string(),
@@ -739,6 +745,7 @@ fn unknown_exception_names_fall_back_to_exception() {
             kind: Some(Kind::Exception(oracle::Exception {
                 exc_type: "statistics.FutureError".to_owned(),
                 arg: Some("boom".to_owned()),
+                key_error_string: false,
             })),
         }],
     }
@@ -747,6 +754,7 @@ fn unknown_exception_names_fall_back_to_exception() {
     expected.push(MontyNode::Exception {
         exc_type: ExcType::Exception,
         arg: Some("statistics.FutureError: boom".to_owned()),
+        key_error_string: false,
     });
     assert_eq!(decode_wire(&bytes).expect("unknown names decode"), expected);
 }

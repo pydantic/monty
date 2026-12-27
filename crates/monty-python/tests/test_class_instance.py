@@ -230,7 +230,7 @@ def test_lazy_attr_host_error_uncaught(session: MontySession):
     inputs = {'v': ClassInstance(Vault(), lazy_attrs='all')}
     with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
         session.feed_run('v.secret', inputs=inputs)
-    assert str(exc_info.value) == snapshot('KeyError: boom')
+    assert str(exc_info.value) == snapshot("KeyError: 'boom'")
     inner = exc_info.value.exception()
     assert isinstance(inner, KeyError)
     assert inner.args[0] == snapshot('boom')
@@ -243,7 +243,7 @@ def test_lazy_attr_host_error_bypasses_hasattr_getattr_defaults(session: MontySe
     inputs = {'v': ClassInstance(Vault(), lazy_attrs='all')}
     with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
         session.feed_run(code, inputs=inputs)
-    assert str(exc_info.value) == snapshot('KeyError: boom')
+    assert str(exc_info.value) == snapshot("KeyError: 'boom'")
     assert session.feed_run('v.fine') == snapshot(1)
 
 
@@ -1171,7 +1171,7 @@ async def test_async_lazy_attr_host_error_raised_in_sandbox():
             assert await session.feed_run(LAZY_ERROR_CODE, inputs=inputs) == snapshot("'boom'")
             with pytest.raises(pydantic_monty.MontyRuntimeError) as exc_info:
                 await session.feed_run("hasattr(v, 'secret')")
-            assert str(exc_info.value) == snapshot('KeyError: boom')
+            assert str(exc_info.value) == snapshot("KeyError: 'boom'")
             code = 'try:\n    r = v.amount\nexcept TypeError as e:\n    r = str(e)\nr'
             assert await session.feed_run(code) == snapshot(
                 'Cannot convert fractions.Fraction to Monty value — wrap class instances in pydantic_monty.ClassInstance(...)'

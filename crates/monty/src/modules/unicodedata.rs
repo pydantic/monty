@@ -140,7 +140,11 @@ fn uni_lookup(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let name = value.try_as_str(vm)?;
     match unicode_names2::character(name) {
         Some(c) => Ok(Value::from_str(c.to_string(), vm.heap)),
-        None => Err(SimpleException::new_msg(ExcType::KeyError, format!("undefined character name '{name}'")).into()),
+        None => Err(
+            SimpleException::new_msg(ExcType::KeyError, format!("undefined character name '{name}'"))
+                .with_key_error_string()
+                .into(),
+        ),
     }
 }
 

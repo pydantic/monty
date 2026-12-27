@@ -69,6 +69,8 @@ export interface MontyException {
   __monty_type__: 'Exception'
   excType: string
   message: string
+  /** Whether `message` is a `KeyError`'s single string argument. */
+  keyErrorString?: boolean
 }
 
 /** Optional keyword-style arguments for [`MontyFileHandle`]. */

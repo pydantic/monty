@@ -217,6 +217,7 @@ export class ArenaEncoder {
           val: {
             excType: String(object.excType),
             ...(typeof object.message === 'string' ? { message: object.message } : {}),
+            keyErrorString: object.keyErrorString === true,
           },
         })
       case 'ClassInstance':
@@ -685,7 +686,12 @@ function decodeNode(
     case 'timezone':
       return { [TYPE_MARKER]: 'TimeZone', ...node.val }
     case 'exception':
-      return { [TYPE_MARKER]: 'Exception', excType: node.val.excType, message: node.val.message ?? '' }
+      return {
+        [TYPE_MARKER]: 'Exception',
+        excType: node.val.excType,
+        message: node.val.message ?? '',
+        ...(node.val.keyErrorString ? { keyErrorString: true } : {}),
+      }
     case 'type-name':
       return { [TYPE_MARKER]: 'Type', value: node.val }
     case 'class-type':
