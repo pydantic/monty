@@ -12,12 +12,13 @@ mod grpc_mock;
 mod snapshot_telemetry;
 
 #[cfg(feature = "telemetry")]
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::{
     fs,
     future::{Ready, pending, ready},
     pin::pin,
     sync::{
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
@@ -33,7 +34,7 @@ use http::{Response as HttpResponse, StatusCode};
 use monty_pool::telemetry::{TelemetryAdapter, TelemetryAdapterHandle, configure_telemetry_adapter};
 use monty_pool::{
     Checkout, CheckoutOptions, MetadataFn, MountSpec, MountSpecMode, Persistence, Pool, PoolConfig, PoolError,
-    PrintFuture, RemoteCause, RemoteDisconnect, ReplConfig, ResumeValue, TurnEvent,
+    PrintFuture, RemoteCause, RemoteDisconnect, ReplConfig, ResumeValue, StreamedCall, TurnEvent,
 };
 use monty_proto::{
     MAX_FRAME_LEN, WireFunctionCall, decode_frame, encode_to_capped_vec, grpc::Cause, pb, resume_call_from_proto,
@@ -41,7 +42,7 @@ use monty_proto::{
 // only the Linux CPU-server test names the clock
 #[cfg(target_os = "linux")]
 use monty_types::ExecutionClock;
-use monty_types::{CallArgs, ExtFunctionResult, MontyObject, PrintStream, ResourceLimits, SourceRange};
+use monty_types::{CallArgs, ExcType, ExtFunctionResult, MontyObject, PrintStream, ResourceLimits, SourceRange};
 #[cfg(feature = "telemetry")]
 use opentelemetry::trace::{SpanId, TraceId};
 #[cfg(feature = "telemetry")]
@@ -2715,6 +2716,320 @@ fn expect_streaming_feed(socket: &mut MockStream, code: &str) {
     }
 }
 
+/// A `StreamedCalls` event carrying one call per entry of `calls`: its ID and
+/// the length of its one string argument.
+fn streamed_calls(calls: &[(u32, usize)]) -> pb::worker_event::Kind {
+    let calls: Vec<_> = calls
+        .iter()
+        .map(|&(call_id, arg_len)| {
+            let args = CallArgs::from(vec![MontyObject::string("x".repeat(arg_len))]);
+            WireFunctionCall::new("fetch".to_owned(), args, call_id, None, false, position())
+        })
+        .collect();
+    pb::worker_event::Kind::StreamedCalls(pb::StreamedCalls { calls: calls.into() })
+}
+
+/// A `ResolveFutures` turn-ender naming `pending_call_ids`.
+fn resolve_futures(pending_call_ids: &[u32]) -> pb::worker_event::Kind {
+    pb::worker_event::Kind::ResolveFutures(pb::ResolveFutures {
+        pending_call_ids: pending_call_ids.to_vec().into(),
+        position: None,
+    })
+}
+
+/// A remote checkout whose streamed-call arguments are capped at 256 KiB, with
+/// a handler that keeps every started call, as a host with unsettled futures does.
+async fn capped_streaming_checkout(url: &str) -> (Pool, Checkout, Arc<Mutex<Vec<StreamedCall>>>) {
+    let mut config = PoolConfig::remote(url);
+    config.max_processes = 1;
+    config.request_timeout = Some(Duration::from_secs(10));
+    config.max_decode_bytes = 1024 * 1024;
+    let pool = Pool::new(config).await.expect("pool");
+    let mut checkout = pool.checkout(&ReplConfig::default()).await.expect("checkout");
+    let started = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&started);
+    checkout.set_streamed_call_handler(Some(Box::new(move |call| {
+        sink.lock().unwrap().push(call);
+        Box::pin(ready(()))
+    })));
+    (pool, checkout, started)
+}
+
+/// A worker cannot shrink what a large call is charged by sending it in one
+/// frame with a small call: the frame stays charged until both are answered.
+/// Three such frames hold 300 KB of arguments, past the 256 KiB budget, though
+/// the host has answered every small call.
+#[tokio::test]
+async fn an_answered_small_call_does_not_refund_its_frames_large_call() {
+    let mock = MockServer::start().await;
+    let url = mock.url();
+    let server = thread::spawn(move || {
+        let mut socket = mock.accept();
+        expect_configure(&mut socket);
+        expect_streaming_feed(&mut socket, "fetch()");
+        for large in [1, 3] {
+            send_kind(&mut socket, streamed_calls(&[(large, 100_000), (large + 1, 1)]));
+            send_kind(&mut socket, resolve_futures(&[large, large + 1]));
+            let request = try_read_request(&mut socket).expect("resume futures");
+            assert!(
+                matches!(request.kind, Some(pb::client_request::Kind::ResumeFutures(_))),
+                "expected ResumeFutures, got {request:?}"
+            );
+        }
+        send_kind(&mut socket, streamed_calls(&[(5, 100_000), (6, 1)]));
+        // a checkout that took the third frame waits for the turn to end
+        send_kind(&mut socket, resolve_futures(&[5, 6]));
+        while try_read_request(&mut socket).is_some() {}
+    });
+
+    let (_pool, mut checkout, started) = capped_streaming_checkout(&url).await;
+    let mut result = checkout.feed("fetch()", vec![], vec![], false, &mut no_print).await;
+    for small in [2, 4] {
+        assert!(matches!(result, Ok(TurnEvent::ResolveFutures { .. })), "got {result:?}");
+        let results = vec![(small, ResumeValue::Return(MontyObject::none()))];
+        result = checkout.resume_futures(results, &mut no_print).await;
+    }
+    let Err(PoolError::Runtime(exc)) = result else {
+        panic!("expected the argument budget to end the session, got {result:?}");
+    };
+    assert_eq!(exc.exc_type(), ExcType::MemoryError);
+    insta::assert_snapshot!(
+        exc.message().unwrap(),
+        @"streamed calls held more than 262144 bytes of arguments; the session was ended"
+    );
+    // the third frame's calls never reached the host
+    let started_ids: Vec<u32> = started.lock().unwrap().iter().map(|call| call.call_id).collect();
+    assert_eq!(started_ids, [1, 2, 3, 4]);
+    drop(checkout);
+    join_server(server).await;
+}
+
+/// One result would settle both calls of a repeated ID, so a frame naming an ID
+/// twice is a protocol violation and neither call reaches the handler.
+#[tokio::test]
+async fn a_call_id_repeated_in_one_streamed_frame_is_a_protocol_violation() {
+    let mock = MockServer::start().await;
+    let url = mock.url();
+    let server = thread::spawn(move || {
+        let mut socket = mock.accept();
+        expect_configure(&mut socket);
+        expect_streaming_feed(&mut socket, "fetch()");
+        send_kind(&mut socket, streamed_calls(&[(7, 100_000), (7, 1)]));
+        send_kind(&mut socket, resolve_futures(&[7]));
+        while try_read_request(&mut socket).is_some() {}
+    });
+
+    let (_pool, mut checkout, started) = capped_streaming_checkout(&url).await;
+    let err = checkout
+        .feed("fetch()", vec![], vec![], false, &mut no_print)
+        .await
+        .expect_err("the repeated ID ends the session");
+    insta::assert_snapshot!(
+        err.to_string(),
+        @"monty worker protocol error: worker reused call 7 before its result was sent"
+    );
+    assert!(started.lock().unwrap().is_empty());
+    drop(checkout);
+    join_server(server).await;
+}
+
+/// A call's ID stays taken until the host sends its result, across frames too:
+/// a second frame reusing it is a protocol violation.
+#[tokio::test]
+async fn a_streamed_call_id_reused_while_in_flight_is_a_protocol_violation() {
+    let mock = MockServer::start().await;
+    let url = mock.url();
+    let server = thread::spawn(move || {
+        let mut socket = mock.accept();
+        expect_configure(&mut socket);
+        expect_streaming_feed(&mut socket, "fetch()");
+        send_kind(&mut socket, streamed_calls(&[(7, 100_000)]));
+        send_kind(&mut socket, streamed_calls(&[(7, 100_000)]));
+        send_kind(&mut socket, resolve_futures(&[7]));
+        while try_read_request(&mut socket).is_some() {}
+    });
+
+    let (_pool, mut checkout, started) = capped_streaming_checkout(&url).await;
+    let err = checkout
+        .feed("fetch()", vec![], vec![], false, &mut no_print)
+        .await
+        .expect_err("the reused ID ends the session");
+    insta::assert_snapshot!(
+        err.to_string(),
+        @"monty worker protocol error: worker reused call 7 before its result was sent"
+    );
+    let started_ids: Vec<u32> = started.lock().unwrap().iter().map(|call| call.call_id).collect();
+    assert_eq!(started_ids, [7]);
+    drop(checkout);
+    join_server(server).await;
+}
+
+/// An eager zero-length `asyncio.sleep`, which the host answers with `ResumeFutures`.
+fn eager_sleep(call_id: u32) -> pb::worker_event::Kind {
+    pb::worker_event::Kind::OsCall(pb::OsCall {
+        call_id,
+        values: None,
+        allow_eager_await: true,
+        position: Some((&position()).into()),
+        call: Some(pb::os_call::Call::AsyncSystemSleep(pb::os_call::AsyncSleep {
+            delay: 0.0,
+        })),
+    })
+}
+
+/// The host answers an eager call with `ResumeFutures` under the call's ID, so
+/// a suspending call sharing an unanswered streamed call's ID would have its
+/// answer release that call's arguments: the session ends at the suspension.
+#[tokio::test]
+async fn an_os_call_reusing_a_streamed_call_id_is_a_protocol_violation() {
+    let mock = MockServer::start().await;
+    let url = mock.url();
+    let server = thread::spawn(move || {
+        let mut socket = mock.accept();
+        expect_configure(&mut socket);
+        expect_streaming_feed(&mut socket, "fetch()");
+        // a checkout that answers each sleep is sent the next round, three in all
+        for call_id in 1..=3 {
+            send_kind(&mut socket, streamed_calls(&[(call_id, 100_000)]));
+            send_kind(&mut socket, eager_sleep(call_id));
+            if try_read_request(&mut socket).is_none() {
+                return;
+            }
+        }
+        send_complete(&mut socket);
+        while try_read_request(&mut socket).is_some() {}
+    });
+
+    let (_pool, mut checkout, started) = capped_streaming_checkout(&url).await;
+    let mut result = checkout.feed("fetch()", vec![], vec![], false, &mut no_print).await;
+    // answer the sleeps as a host would, for as long as the checkout hands them over
+    while let Ok(TurnEvent::OsCall { call_id, .. }) = result {
+        let results = vec![(call_id, ResumeValue::Return(MontyObject::none()))];
+        result = checkout.resume_futures(results, &mut no_print).await;
+    }
+    let err = result.expect_err("the reused ID ends the session");
+    insta::assert_snapshot!(
+        err.to_string(),
+        @"monty worker protocol error: worker reused call 1 before its result was sent"
+    );
+    // the first sleep never reached the host, so nothing answered under the streamed call's ID
+    let started_ids: Vec<u32> = started.lock().unwrap().iter().map(|call| call.call_id).collect();
+    assert_eq!(started_ids, [1]);
+    drop(checkout);
+    join_server(server).await;
+}
+
+/// As for an OS call: a host function call may not take an unanswered streamed call's ID.
+#[tokio::test]
+async fn a_function_call_reusing_a_streamed_call_id_is_a_protocol_violation() {
+    let mock = MockServer::start().await;
+    let url = mock.url();
+    let server = thread::spawn(move || {
+        let mut socket = mock.accept();
+        expect_configure(&mut socket);
+        expect_streaming_feed(&mut socket, "fetch()");
+        send_kind(&mut socket, streamed_calls(&[(1, 100_000)]));
+        send_kind(&mut socket, function_call(1));
+        while try_read_request(&mut socket).is_some() {}
+    });
+
+    let (_pool, mut checkout, _started) = capped_streaming_checkout(&url).await;
+    let err = checkout
+        .feed("fetch()", vec![], vec![], false, &mut no_print)
+        .await
+        .expect_err("the reused ID ends the session");
+    insta::assert_snapshot!(
+        err.to_string(),
+        @"monty worker protocol error: worker reused call 1 before its result was sent"
+    );
+    drop(checkout);
+    join_server(server).await;
+}
+
+/// A call the host answered with a future keeps its ID until that future is
+/// settled: a streamed call taking the ID would be released by the future's result.
+#[tokio::test]
+async fn a_streamed_call_reusing_a_deferred_calls_id_is_a_protocol_violation() {
+    let mock = MockServer::start().await;
+    let url = mock.url();
+    let server = thread::spawn(move || {
+        let mut socket = mock.accept();
+        expect_configure(&mut socket);
+        expect_streaming_feed(&mut socket, "fetch()");
+        send_kind(&mut socket, function_call(1));
+        expect_resume_call(&mut socket, 1);
+        send_kind(&mut socket, streamed_calls(&[(1, 100_000)]));
+        send_kind(&mut socket, resolve_futures(&[1]));
+        while try_read_request(&mut socket).is_some() {}
+    });
+
+    let (_pool, mut checkout, started) = capped_streaming_checkout(&url).await;
+    let event = checkout
+        .feed("fetch()", vec![], vec![], false, &mut no_print)
+        .await
+        .expect("feed");
+    assert!(
+        matches!(event, TurnEvent::FunctionCall { call_id: 1, .. }),
+        "got {event:?}"
+    );
+    let err = checkout
+        .resume(ResumeValue::Future, &mut no_print)
+        .await
+        .expect_err("the reused ID ends the session");
+    insta::assert_snapshot!(
+        err.to_string(),
+        @"monty worker protocol error: worker reused call 1 before its result was sent"
+    );
+    assert!(started.lock().unwrap().is_empty());
+    drop(checkout);
+    join_server(server).await;
+}
+
+/// Once the host has settled a deferred call's future, or answered a call
+/// outright, its ID is free: a later streamed call may carry it.
+#[tokio::test]
+async fn a_settled_calls_id_is_free_for_a_streamed_call() {
+    let mock = MockServer::start().await;
+    let url = mock.url();
+    let server = thread::spawn(move || {
+        let mut socket = mock.accept();
+        expect_configure(&mut socket);
+        expect_streaming_feed(&mut socket, "fetch()");
+        send_kind(&mut socket, function_call(1));
+        expect_resume_call(&mut socket, 1);
+        send_kind(&mut socket, resolve_futures(&[1]));
+        let request = try_read_request(&mut socket).expect("resume futures");
+        assert!(
+            matches!(request.kind, Some(pb::client_request::Kind::ResumeFutures(_))),
+            "expected ResumeFutures, got {request:?}"
+        );
+        send_kind(&mut socket, streamed_calls(&[(1, 1)]));
+        send_complete(&mut socket);
+        while try_read_request(&mut socket).is_some() {}
+    });
+
+    let (_pool, mut checkout, started) = capped_streaming_checkout(&url).await;
+    let event = checkout
+        .feed("fetch()", vec![], vec![], false, &mut no_print)
+        .await
+        .expect("feed");
+    assert!(
+        matches!(event, TurnEvent::FunctionCall { call_id: 1, .. }),
+        "got {event:?}"
+    );
+    let event = checkout
+        .resume(ResumeValue::Future, &mut no_print)
+        .await
+        .expect("resume");
+    assert!(matches!(event, TurnEvent::ResolveFutures { .. }), "got {event:?}");
+    let results = vec![(1, ResumeValue::Return(MontyObject::none()))];
+    let event = checkout.resume_futures(results, &mut no_print).await.expect("settle");
+    assert!(matches!(event, TurnEvent::Complete(_)), "got {event:?}");
+    assert_eq!(started.lock().unwrap().len(), 1);
+    checkout.finish().await.expect("finish");
+    join_server(server).await;
+}
+
 /// The redial re-sends the session's `Configure`, so the resumed session keeps
 /// the profile the first one asked for.
 #[tokio::test]
@@ -2761,6 +3076,49 @@ async fn resume_resends_the_profile() {
     join_server(server).await;
     let profiles: Vec<_> = profile_rx.iter().collect();
     assert_eq!(profiles, [Some("gpu".to_owned()), Some("gpu".to_owned())]);
+}
+
+/// A call answered with a future is announced again when the relay shuts down
+/// without running the answer: its ID is the same call's, not a reuse.
+#[tokio::test]
+async fn shutdown_reannounces_a_call_the_unrun_answer_deferred() {
+    let mock = MockServer::start().await;
+    let url = mock.url();
+    let server = thread::spawn(move || {
+        let mut socket = mock.accept();
+        configure_with_session_id(&mut socket, b"sess-1");
+        expect_feed(&mut socket, "ext()");
+        send_kind(&mut socket, function_call(7));
+        expect_resume_call(&mut socket, 7);
+        send_kind(&mut socket, shutdown(Some(b"sess-1")));
+        let mut socket = mock.accept();
+        expect_configure(&mut socket);
+        expect_load(&mut socket, b"sess-1");
+        send_with_session_id(&mut socket, function_call(7), b"sess-2");
+        expect_resume_call(&mut socket, 7);
+        send_complete(&mut socket);
+        while try_read_request(&mut socket).is_some() {}
+    });
+
+    let (_pool, mut checkout) = remote_checkout(&url).await;
+    let event = checkout
+        .feed("ext()", vec![], vec![], false, &mut no_print)
+        .await
+        .expect("feed");
+    assert!(
+        matches!(event, TurnEvent::FunctionCall { call_id: 7, .. }),
+        "got {event:?}"
+    );
+    let event = checkout
+        .resume(ResumeValue::Future, &mut no_print)
+        .await
+        .expect("the drain is invisible to the caller");
+    assert!(
+        matches!(event, TurnEvent::Complete(ref v) if *v == MontyObject::int(42)),
+        "got {event:?}"
+    );
+    checkout.finish().await.expect("finish");
+    join_server(server).await;
 }
 
 #[tokio::test]

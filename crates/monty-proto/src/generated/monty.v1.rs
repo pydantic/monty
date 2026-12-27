@@ -1217,6 +1217,17 @@ pub struct Print {
 /// number of calls; `allow_eager_await` is always false on them. A session
 /// starts at most `max_suspensions` calls this way; later calls suspend with
 /// `FunctionCall`, so the client's suspension budget still ends a runaway loop.
+///
+/// A client may cap the argument bytes of the calls it has not answered. It
+/// counts an event's whole encoded size until it has sent a result for every
+/// call in the event, so a worker that batches calls holds more of that budget
+/// for longer than one sending a call per event.
+///
+/// A `call_id` stays taken until the client has sent its result. Until then no
+/// `StreamedCalls`, `FunctionCall` or `OsCall` may carry it again, and no
+/// streamed call may carry the `call_id` of a call the client answered with
+/// `ExtFunctionResult.future` and has not settled. The client ends the session
+/// on either as a protocol violation.
 #[derive(Clone, PartialEq, crate::budgeted_prost::Message)]
 #[prost(prost_path = "crate::budgeted_prost")]
 pub struct StreamedCalls {

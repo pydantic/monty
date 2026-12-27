@@ -39,7 +39,7 @@ use crate::telemetry::{
 use crate::{
     CrashCause, PoolConfig, PoolError, RemoteCause, cpu,
     pool::{CapacityGuard, PoolInner},
-    streamed_args::{StreamedArgs, streamed_args_limit},
+    streamed_args::{ChargeError, StreamedArgs, streamed_args_limit},
     worker::Worker,
 };
 
@@ -2035,6 +2035,11 @@ impl Checkout {
         // the `Load` below carries it, opening the new worker's session
         self.pending_configure = Some(Box::new(configure));
         let expected = self.pending.as_ref().map(PendingKey::of);
+        // the relay did not run the answer to this call, so no future is owed
+        // for it yet: the `Load` reply announces it again under the same ID
+        if let Some(Pending::Call { call_id, .. }) = &self.pending {
+            self.streamed_args.undefer(*call_id);
+        }
         let timeout = self.pool.config.request_timeout;
         let mut no_print = on_print_sync(|_, _| {});
         // a re-announced suspension counts and charges itself again on arrival,
@@ -2413,8 +2418,17 @@ impl Checkout {
                     calls.truncate(self.budget.streamed_call_room(calls.len()));
                     let call_ids: Vec<u32> = calls.iter().map(|call| call.call_id).collect();
                     let frame_len = self.worker.as_ref().map_or(0, Worker::last_frame_len);
-                    if !call_ids.is_empty() && !self.streamed_args.charge(frame_len, &call_ids) {
-                        return Err(self.streamed_args_exceeded());
+                    if !call_ids.is_empty() {
+                        match self.streamed_args.charge(frame_len, &call_ids) {
+                            Ok(()) => {}
+                            Err(ChargeError::OverLimit) => return Err(self.streamed_args_exceeded()),
+                            // one result would settle both calls, so neither may reach the handler
+                            Err(ChargeError::DuplicateCall(call_id)) => {
+                                return Err(self.protocol_violation(format!(
+                                    "worker reused call {call_id} before its result was sent"
+                                )));
+                            }
+                        }
                     }
                     for mut call in calls {
                         let position = suspension_position(call.position.take());
@@ -2460,6 +2474,7 @@ impl Checkout {
                     }
                 }
                 Some(pb::worker_event::Kind::FunctionCall(mut call)) => {
+                    self.check_call_id_is_free(call.call_id)?;
                     let position = suspension_position(call.position.take());
                     self.pending = Some(Pending::Call {
                         call_id: call.call_id,
@@ -2484,6 +2499,7 @@ impl Checkout {
                     // `restore`) decodes into a typed `OsFunctionCall`; a
                     // payload the worker could never legitimately produce is a
                     // protocol violation.
+                    self.check_call_id_is_free(call.call_id)?;
                     let position = suspension_position(call.position.take());
                     let mut allow_eager_await = call.allow_eager_await;
                     let (call_id, function_call) = match os_call_from_proto(call) {
@@ -2710,11 +2726,21 @@ impl Checkout {
                 }
                 // a new turn starts only once its request is out, so a refused
                 // request leaves the previous feed's state as it was
-                // the host is done with these calls' arguments once their results are out
-                if let Some(pb::client_request::Kind::ResumeFutures(resume)) = &request.message.kind {
-                    for result in &resume.results {
-                        self.streamed_args.release(result.call_id);
+                match &request.message.kind {
+                    // the host is done with these calls' arguments once their results are out
+                    Some(pb::client_request::Kind::ResumeFutures(resume)) => {
+                        for result in &resume.results {
+                            self.streamed_args.release(result.call_id);
+                        }
                     }
+                    // the host now owes this ID a result, so no streamed call may take it
+                    Some(pb::client_request::Kind::ResumeCall(resume)) => {
+                        let result = resume.result.as_ref().and_then(|result| result.kind.as_ref());
+                        if matches!(result, Some(pb::ext_function_result::Kind::Future(_))) {
+                            self.streamed_args.defer(resume.call_id);
+                        }
+                    }
+                    _ => {}
                 }
                 if !self.reloading
                     && matches!(
@@ -2929,6 +2955,17 @@ impl Checkout {
         }
         self.end_feed_state();
         error
+    }
+
+    /// Refuses a suspending call under an ID the host still owes a future's
+    /// result for. The host settles futures by ID alone, so answering the new
+    /// call would otherwise settle the older one and release its arguments.
+    fn check_call_id_is_free(&mut self, call_id: u32) -> Result<(), PoolError> {
+        if self.streamed_args.holds(call_id) {
+            Err(self.protocol_violation(format!("worker reused call {call_id} before its result was sent")))
+        } else {
+            Ok(())
+        }
     }
 
     /// Ends the session once streamed calls' unsettled arguments pass their
