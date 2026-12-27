@@ -265,6 +265,17 @@ fn format_row(
                 )?;
             }
         }
+        // The reader skips spaces after a space delimiter, so it would drop an unquoted empty field.
+        if field_buffer.is_empty() && dialect.delimiter == ' ' && dialect.skipinitialspace {
+            if dialect.quoting == Quoting::None
+                || (matches!(item, Value::None) && matches!(dialect.quoting, Quoting::Strings | Quoting::Notnull))
+            {
+                return Err(ExcType::csv_error(
+                    "empty field must be quoted if delimiter is a space and skipinitialspace is true",
+                ));
+            }
+            quoted = true;
+        }
         append_field(dialect, field_buffer.as_str(), quoted, index > 0, out)?;
     }
     // A lone empty field would write as an empty line, which reads back as no record at all.

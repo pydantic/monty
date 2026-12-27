@@ -180,6 +180,33 @@ for quoting, row in ((csv.QUOTE_NONE, ['']), (csv.QUOTE_STRINGS, [None]), (csv.Q
     except csv.Error as exc:
         assert str(exc) == 'single empty field record must be quoted'
 
+# === Empty fields with a space delimiter and skipinitialspace ===
+# The reader skips an unquoted empty field here, so the writer must quote it or refuse to write it.
+spaced = {'delimiter': ' ', 'skipinitialspace': True}
+for row in (['', ''], [None, None]):
+    assert wr([row], **spaced) == '"" ""\r\n'
+    assert wr([row], delimiter=' ') == ' \r\n'
+    assert wr([row], skipinitialspace=True) == ',\r\n'
+    assert wr([row], quoting=csv.QUOTE_NONNUMERIC, **spaced) == '"" ""\r\n'
+assert wr([[''], [None]], **spaced) == '""\r\n""\r\n'
+line = wr([['a', '', 1]], **spaced)
+assert line == 'a "" 1\r\n'
+assert next(csv.reader([line], **spaced)) == ['a', '', '1']
+for quoting in (csv.QUOTE_STRINGS, csv.QUOTE_NOTNULL):
+    assert wr([['', '']], quoting=quoting, **spaced) == '"" ""\r\n'
+for params, row in (
+    ({'quoting': csv.QUOTE_NONE}, ['a', '']),
+    ({'quoting': csv.QUOTE_NONE}, [None]),
+    ({'quotechar': None}, ['a', '']),
+    ({'quoting': csv.QUOTE_STRINGS}, ['a', None]),
+    ({'quoting': csv.QUOTE_NOTNULL}, ['a', None]),
+):
+    try:
+        wr([row], **params, **spaced)
+        assert False, 'expected csv.Error'
+    except csv.Error as exc:
+        assert str(exc) == 'empty field must be quoted if delimiter is a space and skipinitialspace is true'
+
 # === Line terminator characters inside fields ===
 assert wr([['a\r\nb']]) == '"a\r\nb"\r\n'
 assert wr([['a;b']], lineterminator=';') == '"a;b";'
