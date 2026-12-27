@@ -70,17 +70,17 @@ impl Codec {
     /// matches it against the normalized names and aliases.
     fn find_normalized(name: &str) -> Option<Self> {
         match normalize_encoding(name).as_str() {
-            "utf_8" | "utf8" | "utf" | "u8" | "cp65001" | "utf8_ucs2" | "utf8_ucs4" => Some(Self::Utf8),
+            "utf_8" | "utf8" | "utf" | "u8" | "cp65001" | "utf8_ucs2" | "utf8_ucs4" | "csutf8" => Some(Self::Utf8),
             "ascii" | "646" | "us" | "us_ascii" | "cp367" | "ibm367" | "csascii" | "ansi_x3.4_1968"
             | "ansi_x3_4_1968" | "ansi_x3.4_1986" | "iso646_us" | "iso_646.irv_1991" | "iso_ir_6" => Some(Self::Ascii),
             "latin_1" | "latin1" | "latin" | "l1" | "8859" | "cp819" | "csisolatin1" | "ibm819" | "iso8859"
             | "iso8859_1" | "iso_8859_1" | "iso_8859_1_1987" | "iso_ir_100" => Some(Self::Latin1),
-            "utf_16" | "u16" | "utf16" => Some(Self::Utf16(None)),
-            "utf_16_le" | "utf_16le" | "unicodelittleunmarked" => Some(Self::Utf16(Some(Endian::Little))),
-            "utf_16_be" | "utf_16be" | "unicodebigunmarked" => Some(Self::Utf16(Some(Endian::Big))),
-            "utf_32" | "u32" | "utf32" => Some(Self::Utf32(None)),
-            "utf_32_le" | "utf_32le" => Some(Self::Utf32(Some(Endian::Little))),
-            "utf_32_be" | "utf_32be" => Some(Self::Utf32(Some(Endian::Big))),
+            "utf_16" | "u16" | "utf16" | "csutf16" => Some(Self::Utf16(None)),
+            "utf_16_le" | "utf_16le" | "unicodelittleunmarked" | "csutf16le" => Some(Self::Utf16(Some(Endian::Little))),
+            "utf_16_be" | "utf_16be" | "unicodebigunmarked" | "csutf16be" => Some(Self::Utf16(Some(Endian::Big))),
+            "utf_32" | "u32" | "utf32" | "csutf32" => Some(Self::Utf32(None)),
+            "utf_32_le" | "utf_32le" | "csutf32le" => Some(Self::Utf32(Some(Endian::Little))),
+            "utf_32_be" | "utf_32be" | "csutf32be" => Some(Self::Utf32(Some(Endian::Big))),
             _ => None,
         }
     }

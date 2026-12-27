@@ -18,6 +18,7 @@ use crate::{
     percent_format::percent_format_bytes,
     py_attrs::PyAttrs,
     py_value::PyValue,
+    resource_checks::repeated_len,
     types::{
         BytesIterator, LazyHeapSet, PyTrait, Slice, Type, TypeRef,
         bytes::{
@@ -367,8 +368,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
         let Some(count) = other.py_value(vm).repeat_count(vm)? else {
             return Ok(false);
         };
-        // `__index__` can resize the receiver; budget against its length after conversion.
-        let total = self.get(vm.heap).bytes.len().saturating_mul(count);
+        // `__index__` can resize the receiver; use its length after conversion.
+        let total = repeated_len(self.get(vm.heap).bytes.len(), count, 1)?;
         self.prepare_resize(total, vm)?;
         fill_repeated(&mut self.get_mut(vm.heap).bytes, total);
         Ok(true)

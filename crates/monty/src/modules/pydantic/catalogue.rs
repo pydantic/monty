@@ -6,7 +6,7 @@
 //! byte. A variant holds exactly the fields its template names; `context()`
 //! reports them in declaration order, which is the order `errors()` shows.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use monty_types::{LARGE_RESULT_THRESHOLD, MontyObject, ResourceTracker, ValidationInputType};
 use num_bigint::BigInt;
@@ -136,7 +136,7 @@ error_types! {
     BytesInvalidEncoding "bytes_invalid_encoding" { encoding: String, encoding_error: String },
     ValueError "value_error" { error: ErrorValue },
     AssertionError "assertion_error" { error: ErrorValue },
-    LiteralError "literal_error" { expected: Rc<String> },
+    LiteralError "literal_error" { expected: Arc<String> },
     MissingSentinelError "missing_sentinel_error" {},
     EllipsisError "ellipsis_error" {},
     DateType "date_type" {},
@@ -503,7 +503,7 @@ impl CtxField for String {
     }
 }
 
-impl CtxField for Rc<String> {
+impl CtxField for Arc<String> {
     fn from_context(ctx: &[(Value, Value)], field: &str, variant: &str, vm: &mut VM<'_>) -> RunResult<Self> {
         String::from_context(ctx, field, variant, vm).map(Self::new)
     }

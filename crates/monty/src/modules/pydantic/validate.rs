@@ -7,7 +7,7 @@
 //! collected rather than raised at the first failure: a list reports every
 //! bad item, a dataclass every bad field.
 
-use std::{mem, rc::Rc};
+use std::{mem, sync::Arc};
 
 use monty_types::LocItem;
 use smallvec::SmallVec;
@@ -784,7 +784,7 @@ fn push_choice_errors(
 ) -> RunResult<()> {
     let mut lines = DropGuard::new(lines, vm);
     let (_, vm) = lines.as_parts();
-    let name = arena.union_member_name(choice, vm.heap.tracker())?;
+    let name = Arc::new(arena.name(choice, vm.heap.tracker())?);
     // drop-lint: ignore call std::vec::IntoIter<modules::pydantic::errors::LineError> -- TODO: triage
     errors.extend(lines.into_inner().into_iter().map(|line| line.with_union_member(&name)));
     Ok(())
@@ -817,7 +817,7 @@ fn validate_literal<I: Input>(literal: &LiteralValidator, input: &mut I, vm: &mu
         Some(choice) => Ok(choice.clone_with_heap(vm.heap)),
         None => input.error(
             ErrorType::LiteralError {
-                expected: Rc::clone(&literal.expected),
+                expected: Arc::clone(&literal.expected),
             },
             vm,
         ),

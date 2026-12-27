@@ -26,6 +26,20 @@ use crate::{
     value::Value,
 };
 
+// Hosts hold a paused interpreter across `.await` on multi-threaded async
+// runtimes, for example while `ResolveFutures` waits on external calls, so the
+// run state must stay `Send`. A heap value holding an `Rc`, or a `RefCell`
+// behind an `Arc`, breaks this.
+const _: () = {
+    const fn assert_send<T: Send>() {}
+    assert_send::<crate::MontyRun>();
+    assert_send::<RunProgress>();
+    assert_send::<FunctionCall>();
+    assert_send::<OsCall>();
+    assert_send::<NameLookup>();
+    assert_send::<ResolveFutures>();
+};
+
 // ---------------------------------------------------------------------------
 // RunProgress enum
 // ---------------------------------------------------------------------------

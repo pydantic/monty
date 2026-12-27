@@ -29,6 +29,11 @@
 # Python virtualenvs
 .venv/
 
+# sdists and wheels; maturin 1.17.0 packs its own temporary file from an unignored `--out` directory
+/crates/monty-python/dist/
+/crates/monty-runtime/dist/
+/packages/pydantic-monty/dist/
+
 # mkdocs build output
 /site/
 

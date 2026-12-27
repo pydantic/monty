@@ -7,6 +7,7 @@
 use std::mem;
 
 use monty_types::{MontyUuid, OsFunctionCall};
+use smallvec::{SmallVec, smallvec};
 
 use super::{
     CallFrame, FrameGlobals, FrameNamespace, MissingNames, VM, attr::PendingLookupEffect, function_namespace,
@@ -32,7 +33,7 @@ use crate::{
     types::{
         Dict, GenericAlias, Instance, PyTrait, Tuple, Type, TypeRef, descriptor,
         generic_alias::AliasOrigin,
-        instance::{class_defines, class_lookup, resolve_attribute},
+        instance::{InstanceCallee, class_defines, class_lookup, resolve_attribute},
         str::PyStr,
     },
     value::{Marker, PreparedMethod, VALUE_SIZE, Value},
@@ -264,6 +265,17 @@ impl<'h> VM<'h> {
     /// pops the keyword values, positional args, and callable from the stack,
     /// builds the appropriate `ArgValues`, and calls the function.
     pub(super) fn exec_call_function_kw(&mut self, pos_count: usize, kw_count: usize) -> Result<CallResult, RunError> {
+        // The keyword names follow the instruction inline; read them all before choosing a path.
+        let kw_names: SmallVec<[StringId; 8]> = (0..kw_count)
+            .map(|_| StringId::from_index(self.current_frame.fetch_u16()))
+            .collect();
+        let callable_index = self.stack.len() - kw_count - pos_count - 1;
+        if let Value::DefFunction(func_id) = self.stack[callable_index]
+            && let Some(result) = self.try_call_exact_keyword_function(func_id, callable_index, pos_count, &kw_names)
+        {
+            return result;
+        }
+
         // Pop keyword values (TOS is last kwarg value)
         let kw_values = self.pop_n(kw_count);
 
@@ -277,8 +289,9 @@ impl<'h> VM<'h> {
 
         // Build kwargs directly as Vec<(StringId, Value)>
         let mut kwargs_inline = Vec::with_capacity(kw_count);
+        let mut names = kw_names.into_iter();
         for value in kw_values {
-            let name_id = StringId::from_index(this.current_frame.fetch_u16());
+            let name_id = names.next().expect("one name per keyword value");
             kwargs_inline.push((name_id, value));
         }
 
@@ -482,6 +495,9 @@ impl<'h> VM<'h> {
     /// Pops the object and arguments from the stack, calls the attribute,
     /// and returns a `CallResult` which may indicate an OS or external call.
     pub(super) fn exec_call_attr(&mut self, name_id: StringId, arg_count: usize) -> Result<CallResult, RunError> {
+        if let Some(result) = self.try_call_instance_attr(name_id, arg_count) {
+            return result;
+        }
         let args = self.pop_n_args(arg_count);
         let obj = self.pop();
         self.call_attr(obj, name_id, args)
@@ -498,6 +514,9 @@ impl<'h> VM<'h> {
     ) -> Result<CallResult, RunError> {
         // Prepared positional calls use this opcode too. Keep one or two arguments inline.
         if kw_count == 0 {
+            if prepared && let Some(result) = self.try_call_exact_prepared(pos_count) {
+                return result;
+            }
             let args = self.pop_n_args(pos_count);
             return self.invoke_stack_attr(name_id, args, prepared);
         }
@@ -982,6 +1001,104 @@ impl<'h> VM<'h> {
         }
     }
 
+    /// `f(a, b=x, c=y)` to a plain `def` whose keyword arguments name distinct parameters
+    /// that the positional arguments left unfilled, so every parameter is supplied exactly
+    /// once. Reorders the keyword values on the stack into parameter order and pushes the
+    /// frame like a positional call. `None` leaves the stack untouched for the general binder,
+    /// which also reports every argument error.
+    fn try_call_exact_keyword_function(
+        &mut self,
+        func_id: FunctionId,
+        callable_index: usize,
+        pos_count: usize,
+        kw_names: &[StringId],
+    ) -> Option<Result<CallResult, RunError>> {
+        let func = self.interns.get_function(func_id);
+        if func.exact_positional_call() != Some(ExactPositionalCall::Sync(pos_count + kw_names.len())) {
+            return None;
+        }
+        // order[j] is the keyword index that fills parameter `pos_count + j`.
+        let mut order: SmallVec<[Option<usize>; 8]> = smallvec![None; kw_names.len()];
+        for (k, &name) in kw_names.iter().enumerate() {
+            let slot = func.signature.keyword_slot(name)?.checked_sub(pos_count)?;
+            let entry = order.get_mut(slot)?;
+            if entry.replace(k).is_some() {
+                return None;
+            }
+        }
+        // Permute in place so parameter j holds keyword value order[j]: follow each cycle with swaps.
+        let kw_values = &mut self.stack[callable_index + 1 + pos_count..];
+        let mut placed: SmallVec<[bool; 8]> = smallvec![false; order.len()];
+        for start in 0..order.len() {
+            let mut slot = start;
+            while !placed[slot] {
+                placed[slot] = true;
+                let source = order[slot].expect("every slot is filled");
+                if source == start {
+                    break;
+                }
+                kw_values.swap(slot, source);
+                slot = source;
+            }
+        }
+        Some(self.call_exact_sync_function(func_id, func, callable_index))
+    }
+
+    /// `obj.name(...)` on an instance: the general path for an instance receiver, resolving the
+    /// attribute once. A plain `def` taking exactly `self` and these positional arguments runs
+    /// with the receiver and arguments already on the stack as its parameters, as
+    /// [`Self::try_call_exact_def_function`] does for direct calls. `None` for other receivers.
+    fn try_call_instance_attr(&mut self, name_id: StringId, arg_count: usize) -> Option<Result<CallResult, RunError>> {
+        let receiver_index = self.stack.len() - arg_count - 1;
+        let Value::Ref(id) = self.stack[receiver_index] else {
+            return None;
+        };
+        if !matches!(self.heap.get(id), HeapData::Instance(_)) {
+            return None;
+        }
+        let callee = InstanceCallee::resolve(id, self.interns.get_str(name_id), self);
+        Some(match callee {
+            InstanceCallee::Method(Value::DefFunction(func_id), receiver)
+                if receiver == id
+                    && self.interns.get_function(func_id).exact_positional_call()
+                        == Some(ExactPositionalCall::Sync(arg_count + 1)) =>
+            {
+                self.push_exact_sync_frame(func_id, self.interns.get_function(func_id), receiver_index)
+            }
+            callee => {
+                let args = self.pop_n_args(arg_count);
+                let obj = self.pop();
+                let this = self;
+                defer_drop!(obj, this);
+                callee.call(id, &PyStr::Interned(name_id), args, this)
+            }
+        })
+        // drop-lint: ignore drop types::instance::InstanceCallee -- only the exact arm leaves it, holding a DefFunction.
+    }
+
+    /// A prepared call `[receiver, target, args...]` whose target is a plain `def` taking
+    /// exactly the receiver and these positional arguments: dropping the target leaves the
+    /// frame's parameters in place. `None` leaves the stack untouched for the general path.
+    fn try_call_exact_prepared(&mut self, arg_count: usize) -> Option<Result<CallResult, RunError>> {
+        let target_index = self.stack.len() - arg_count - 1;
+        let Value::DefFunction(func_id) = self.stack[target_index] else {
+            return None;
+        };
+        if matches!(self.stack[target_index - 1], Value::Undefined) {
+            return None;
+        }
+        let func = self.interns.get_function(func_id);
+        match func.exact_positional_call() {
+            Some(ExactPositionalCall::Sync(count)) if count == arg_count + 1 => {
+                let target = self.stack.remove(target_index);
+                debug_assert_exact_callable(&target, func_id);
+                Some(self.push_exact_sync_frame(func_id, func, target_index - 1))
+                // drop-lint: ignore drop value::Value -- the target is a DefFunction, which holds no heap reference.
+            }
+            _ => None,
+        }
+    }
+
     /// Pushes a simple function frame using arguments already present on the VM stack.
     ///
     /// Removing the immediate callable shifts its arguments into the parameter
@@ -992,20 +1109,31 @@ impl<'h> VM<'h> {
         func: &'h Function,
         callable_index: usize,
     ) -> Result<CallResult, RunError> {
+        let callable = self.stack.remove(callable_index);
+        debug_assert_exact_callable(&callable, func_id);
+        self.push_exact_sync_frame(func_id, func, callable_index)
+        // drop-lint: ignore drop value::Value -- the callable is a DefFunction, which holds no heap reference.
+    }
+
+    /// Pushes a frame for `func` whose parameters are the stack values from `locals_base` up.
+    fn push_exact_sync_frame(
+        &mut self,
+        func_id: FunctionId,
+        func: &'h Function,
+        locals_base: usize,
+    ) -> Result<CallResult, RunError> {
         let call_offset = self.current_offset();
         let namespace_size = func.namespace_size;
         let locals_count = u16::try_from(namespace_size).expect("function namespace size exceeds u16");
         let code = &func.code;
 
-        let callable = self.stack.remove(callable_index);
-        debug_assert_exact_callable(&callable, func_id);
         self.stack
-            .resize_with(callable_index + namespace_size, || Value::Undefined);
+            .resize_with(locals_base + namespace_size, || Value::Undefined);
 
         let exc_stack_base = self.exception_stack.len();
         self.push_frame(CallFrame::new_function(
             code,
-            callable_index,
+            locals_base,
             locals_count,
             exc_stack_base,
             func_id,
@@ -1014,7 +1142,6 @@ impl<'h> VM<'h> {
         ))?;
 
         Ok(CallResult::FramePushed)
-        // drop-lint: ignore 2 drop value::Value — TODO: triage refcount finding.
     }
 
     /// Creates a coroutine by moving exact positional arguments into its namespace.

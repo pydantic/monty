@@ -1473,6 +1473,20 @@ fn bytearray_hex_respects_memory_limits() {
 }
 
 #[test]
+fn bytearray_inplace_repeat_overflow_is_catchable_with_a_memory_limit() {
+    let mut child = ChildProc::with_memory_limit(BYTEARRAY_LIMIT);
+    for data in ["b'ab'", "b'abc'"] {
+        let code = format!(
+            "import sys\na = bytearray({data})\n\
+             try:\n    a *= sys.maxsize\nexcept MemoryError:\n    pass\n\
+             else:\n    raise AssertionError('expected MemoryError')\na == {data}"
+        );
+        assert_eq!(child.feed_complete(&code), MontyObject::bool(true));
+    }
+    child.shutdown();
+}
+
+#[test]
 fn bytearray_mutation_with_spare_capacity_needs_no_memory() {
     let mut child = ChildProc::with_memory_limit(BYTEARRAY_LIMIT);
     assert_eq!(

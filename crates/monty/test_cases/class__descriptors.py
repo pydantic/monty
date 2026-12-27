@@ -745,3 +745,144 @@ grandchild.late = 'stored'
 HookBase.late = property(lambda self: 'inherited')
 assert grandchild.late == 'inherited'
 assert getattr(grandchild, 'late') == 'inherited'
+
+
+# === Assignment statements ignore setter results, whatever the setter's shape ===
+log = []
+
+
+def make_setter():
+    tag = 'closure'
+
+    def setter(self, value):
+        log.append((tag, value))
+        return 'ignored'
+
+    return setter
+
+
+def default_setter(self, value, extra='default'):
+    log.append((extra, value))
+    return 'ignored'
+
+
+def gen_setter(self, value):
+    log.append(('gen body', value))
+    yield value
+
+
+class Setters:
+    @property
+    def plain(self):
+        return 'plain'
+
+    @plain.setter
+    def plain(self, value):
+        log.append(('plain', value))
+        return 'ignored'
+
+    closure = property(None, make_setter())
+    defaulted = property(None, default_setter)
+    gen = property(None, gen_setter)
+
+
+obj = Setters()
+obj.plain = 1
+obj.closure = 2
+obj.defaulted = 3
+obj.gen = 4
+assert log == [('plain', 1), ('closure', 2), ('default', 3)]
+assert setattr(obj, 'plain', 5) is None
+assert log[-1] == ('plain', 5)
+assert obj.plain == 'plain'
+
+
+class UserSet:
+    def __get__(self, obj, owner):
+        return 'got'
+
+    def __set__(self, obj, value):
+        log.append(('user', obj.__class__.__name__, value))
+        return 'ignored'
+
+
+class UserSetOwner:
+    attr = UserSet()
+
+
+log.clear()
+owner_obj = UserSetOwner()
+owner_obj.attr = 1
+assert setattr(owner_obj, 'attr', 2) is None
+assert log == [('user', 'UserSetOwner', 1), ('user', 'UserSetOwner', 2)]
+assert owner_obj.attr == 'got'
+
+
+# __set__ that is not a plain function keeps the general path
+class StaticSet:
+    def __get__(self, obj, owner):
+        return 'got'
+
+    @staticmethod
+    def __set__(*args):
+        log.append(('static', len(args)))
+
+
+class StaticSetOwner:
+    attr = StaticSet()
+
+
+log.clear()
+StaticSetOwner().attr = 1
+assert log == [('static', 2)]
+
+
+# a read-only property and a delete-only descriptor still reject assignment
+class NoSetter:
+    @property
+    def x(self):
+        return 1
+
+
+try:
+    NoSetter().x = 2
+    assert False, 'expected AttributeError'
+except AttributeError as exc:
+    assert str(exc) == "property 'x' of 'NoSetter' object has no setter"
+
+
+class OnlyDelete:
+    def __get__(self, obj, owner):
+        return 'got'
+
+    def __delete__(self, obj):
+        pass
+
+
+class OnlyDeleteOwner:
+    attr = OnlyDelete()
+
+
+try:
+    OnlyDeleteOwner().attr = 1
+    assert False, 'expected AttributeError'
+except AttributeError as exc:
+    assert str(exc) == '__set__'
+
+
+# a setter that assigns through itself recurses like any other call
+class Countdown:
+    @property
+    def n(self):
+        return self._n
+
+    @n.setter
+    def n(self, value):
+        self._n = value
+        if value > 0:
+            self.n = value - 1
+
+
+c = Countdown()
+c.n = 10
+assert c.n == 0

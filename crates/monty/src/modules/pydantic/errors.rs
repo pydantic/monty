@@ -11,7 +11,6 @@
 
 use std::{
     fmt::{self, Write},
-    rc::Rc,
     sync::Arc,
 };
 
@@ -69,7 +68,7 @@ pub(crate) struct LineError {
 #[derive(Debug)]
 enum PendingLoc {
     Item(LocItem),
-    UnionMember(Rc<String>),
+    UnionMember(Arc<String>),
 }
 
 impl PendingLoc {
@@ -106,8 +105,8 @@ impl LineError {
     }
 
     /// Prefixes the location with a shared union member label.
-    pub(crate) fn with_union_member(mut self, name: &Rc<String>) -> Self {
-        self.loc.push(PendingLoc::UnionMember(Rc::clone(name)));
+    pub(crate) fn with_union_member(mut self, name: &Arc<String>) -> Self {
+        self.loc.push(PendingLoc::UnionMember(Arc::clone(name)));
         self
     }
 

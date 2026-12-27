@@ -1,13 +1,13 @@
 //! `pydantic.TypeAdapter`: a validator arena built once from a type hint,
 //! with the methods that run it.
 //!
-//! The arena is shared through an `Rc` so a validation can run Python (a
+//! The arena is shared through an `Arc` so a validation can run Python (a
 //! `default_factory`, `__post_init__`) while reading it without borrowing
 //! the heap entry. Each adapter owns its arena outright: the only other
 //! handles are those of validations in flight, whose method call holds a
 //! reference to the adapter, so the arena is unshared whenever it is freed.
 
-use std::{cell::RefCell, fmt::Write, mem, rc::Rc};
+use std::{cell::RefCell, fmt::Write, mem, sync::Arc};
 
 use jiter::Jiter;
 use monty_types::ValidationInputType;
@@ -44,10 +44,10 @@ use crate::{
 /// A built `TypeAdapter`.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct TypeAdapter {
-    arena: Rc<Arena>,
+    arena: Arc<Arena>,
     root: ValidatorId,
     /// The root validator's name: the `ValidationError` title.
-    title: Rc<String>,
+    title: Arc<String>,
     /// The hint the adapter was built from, an OWNED reference; `repr()`
     /// displays it on demand, as pydantic's `__repr__` does.
     hint: Value,
@@ -99,12 +99,12 @@ impl TypeAdapter {
         let mut arena = DropGuard::new(Arena::default(), vm);
         let (arena_mut, vm) = arena.as_parts_mut();
         let root = build::build(hint_value, arena_mut, vm)?;
-        let title = Rc::new(arena_mut.name(root, vm.heap.tracker())?);
+        let title = Arc::new(arena_mut.name(root, vm.heap.tracker())?);
         let (arena, _) = arena.into_parts();
         let (hint, vm) = hint.into_parts();
         let adapter = Self {
             // drop-lint: ignore call modules::pydantic::arena::Arena -- TODO: triage
-            arena: Rc::new(arena),
+            arena: Arc::new(arena),
             root,
             title,
             hint,
@@ -135,11 +135,11 @@ impl<C: ContainsHeap> DropWithContext<C> for TypeAdapter {
     }
 }
 
-/// The arena of an adapter being freed. A validation clones the `Rc` only for
+/// The arena of an adapter being freed. A validation clones the `Arc` only for
 /// the length of a method call, which holds a reference to the adapter, and a
 /// copy rebuilds the arena, so nothing else can share it by now.
-fn unshared(arena: &mut Rc<Arena>) -> &mut Arena {
-    Rc::get_mut(arena).expect("a freed adapter's arena is unshared")
+fn unshared(arena: &mut Arc<Arena>) -> &mut Arena {
+    Arc::get_mut(arena).expect("a freed adapter's arena is unshared")
 }
 
 /// The class attributes instances also see: `__module__`, which a Python
@@ -181,9 +181,9 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
     /// validation can run Python without borrowing the heap entry. The method
     /// call holding `self` keeps the adapter, and so the values its arena
     /// owns, alive while the handle exists.
-    fn arena_handle(&self, vm: &VM<'h>) -> (Rc<Arena>, ValidatorId, Rc<String>) {
+    fn arena_handle(&self, vm: &VM<'h>) -> (Arc<Arena>, ValidatorId, Arc<String>) {
         let this = self.get(vm.heap);
-        (Rc::clone(&this.arena), this.root, Rc::clone(&this.title))
+        (Arc::clone(&this.arena), this.root, Arc::clone(&this.title))
     }
 
     /// A new adapter over a copy of this one's validators, for `copy.copy`
@@ -192,9 +192,9 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
         let this = self.get(vm.heap);
         let adapter = TypeAdapter {
             // drop-lint: ignore call modules::pydantic::arena::Arena -- TODO: triage
-            arena: Rc::new(this.arena.clone_with_heap(vm)?),
+            arena: Arc::new(this.arena.clone_with_heap(vm)?),
             root: this.root,
-            title: Rc::clone(&this.title),
+            title: Arc::clone(&this.title),
             hint: this.hint.clone_with_heap(vm.heap),
         };
         Ok(Value::Ref(vm.heap.allocate(HeapData::TypeAdapter(Box::new(adapter)))))

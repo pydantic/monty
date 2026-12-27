@@ -644,6 +644,15 @@ impl Signature {
             .map_or_default(|v| v.iter().filter(|&x| x.is_some()).count())
     }
 
+    /// The namespace slot of the positional-or-keyword parameter `name`, which a keyword
+    /// argument can bind. Positional-only and keyword-only parameters are never returned.
+    pub(crate) fn keyword_slot(&self, name: StringId) -> Option<usize> {
+        let args = self.args.as_deref()?;
+        args.iter()
+            .position(|&param| param == name)
+            .map(|i| self.pos_arg_count() + i)
+    }
+
     /// Whether the signature declares a first positional parameter, excluding `*args`.
     pub(crate) fn has_positional_param(&self) -> bool {
         self.pos_arg_count() != 0 || self.arg_count() != 0

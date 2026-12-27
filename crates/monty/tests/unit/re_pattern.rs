@@ -1,4 +1,4 @@
-use std::{rc::Rc, thread, time::Duration};
+use std::{borrow::Cow, ptr, thread, time::Duration};
 
 use monty_types::{ResourceLimits, ResourceTracker};
 
@@ -14,12 +14,17 @@ fn nonempty_retry_is_retained_only_by_standalone_patterns() {
     let standalone = shared.clone_for_python(&tracker).unwrap();
 
     let first = shared.nonempty_regex(&tracker).unwrap().unwrap();
-    let second = shared.nonempty_regex(&tracker).unwrap().unwrap();
-    assert!(!Rc::ptr_eq(&first, &second));
+    assert!(
+        matches!(first, Cow::Owned(_)),
+        "a cache entry compiles its retry per scan"
+    );
 
     let first = standalone.nonempty_regex(&tracker).unwrap().unwrap();
     let second = standalone.nonempty_regex(&tracker).unwrap().unwrap();
-    assert!(Rc::ptr_eq(&first, &second));
+    let (Cow::Borrowed(first), Cow::Borrowed(second)) = (first, second) else {
+        panic!("a standalone pattern lends its cached retry");
+    };
+    assert!(ptr::eq(first, second));
 }
 
 #[test]

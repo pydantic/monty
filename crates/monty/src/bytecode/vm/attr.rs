@@ -213,7 +213,7 @@ impl VM<'_> {
             return Ok(CallResult::Value(Value::None));
         }
         // py_set_attr takes ownership of value and drops it on error
-        descriptor::set_attr(obj, &PyStr::Interned(name_id), value, this)
+        descriptor::set_attr(obj, &PyStr::Interned(name_id), value, true, this)
     }
 }
 
