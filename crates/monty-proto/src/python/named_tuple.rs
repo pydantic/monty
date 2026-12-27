@@ -13,7 +13,7 @@ use pyo3::{
     types::{PyDict, PyList, PySet, PyString, PyTuple, PyType},
 };
 
-use super::convert::import_builtins;
+use super::{convert::import_builtins, native_stack::NativeCall};
 
 /// The class's docstring, shown by `help()` and the API docs' stub.
 const DOC: &str = "A namedtuple returned by the sandbox: a tuple whose fields are also attributes.
@@ -169,6 +169,7 @@ fn del_attr(slf: &Bound<'_, PyAny>, _name: &Bound<'_, PyAny>) -> PyResult<()> {
 #[pyfunction]
 #[pyo3(name = "__repr__")]
 fn repr(slf: &Bound<'_, PyAny>) -> PyResult<String> {
+    let _call = NativeCall::enter("while getting the repr of a MontyNamedTuple")?;
     let mut parts = Vec::new();
     for (name, value) in fields(slf)?.into_iter().zip(slf.try_iter()?) {
         parts.push(format!("{name}={}", value?.repr()?));

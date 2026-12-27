@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from collections.abc import Mapping
 from dataclasses import FrozenInstanceError, dataclass
@@ -1707,35 +1708,282 @@ result
     assert monty_run(code, inputs={'x': x}) == snapshot(('USD', "name 'Decimal' is not defined"))
 
 
-def test_deep_proxy_chain_hash_raises_recursion_error(monty_run: RunMonty):
-    """CPython's `hash()` has no recursion guard, so a long chain of proxies
-    hashed through their fields would overflow the host's stack; a sandbox
-    `__hash__` that never recursed lets the sandbox build such a key."""
+DEEP_NODES = (
+    '@dataclass\nclass N:\n    nxt: object\n    def __hash__(self):\n        return 1\n'
+    'def build(leaf, wrap, cls=N):\n    nodes = [cls(leaf)]\n    for _ in range(5000):\n        nodes.append(cls(wrap(nodes[-1])))\n'
+    '    return nodes\n'
+)
+
+
+def test_deep_proxy_chain_key(monty_run: RunMonty):
+    """CPython's `hash()` has no recursion guard before 3.15, so proxies are hashed leaf first on an explicit
+    stack: a long chain of them is a valid key. A sandbox `__hash__` that never recursed lets the sandbox build
+    such a key."""
+    code = 'nodes = build(None, lambda n: n)\n(nodes, {nodes[-1]: 0}, build(None, lambda n: n))'
+    nodes, keyed, equal = monty_run(DATACLASS_IMPORT + DEEP_NODES + code)
+    assert next(iter(keyed)) is nodes[-1]
+    assert hash(equal[-1]) == hash(nodes[-1])
+
+
+@pytest.mark.parametrize(
+    'wrap',
+    [
+        pytest.param('lambda n: n', id='direct'),
+        pytest.param('lambda n: (((n,), 1),)', id='tuples'),
+        pytest.param('lambda n: T(n, (n,))', id='namedtuple'),
+    ],
+)
+def test_deep_proxy_chain_hashes(monty_run: RunMonty, wrap: str):
+    """Hashing a deep chain uses no native stack per level, whatever tuples lie between the proxies."""
     code = (
-        '@dataclass\nclass N:\n    nxt: object\n    def __hash__(self):\n        return 1\n'
-        'nodes = [N(None)]\nfor _ in range(5000):\n    nodes.append(N(nodes[-1]))\n'
-        '(nodes, {nodes[-1]: 0})'
+        'from collections import namedtuple\n'
+        "T = namedtuple('T', ['a', 'b'])\n"
+        f'wrap = {wrap}\n'
+        '[build(None, wrap), build(None, wrap), build(0, wrap)]'
     )
-    with pytest.raises(MontyRuntimeError) as exc_info:
-        monty_run(DATACLASS_IMPORT + code)
-    assert repr(exc_info.value) == snapshot(
-        'MontyRuntimeError(RecursionError: cannot convert the result to a Python value: maximum recursion depth exceeded while hashing a dict or set key)'
+    first, second, different = monty_run(DATACLASS_IMPORT + DEEP_NODES + code)
+    assert hash(first[-1]) == hash(second[-1])
+    assert hash(first[-1]) != hash(different[-1])
+
+
+def test_deep_proxy_chain_hash_errors(monty_run: RunMonty):
+    """An unhashable value or a missing field at the bottom of a deep chain raises from the top of it too.
+    A proxy standing in for a user `__hash__` leaves out a field it cannot hash."""
+    code = (
+        '@dataclass(frozen=True)\nclass F:\n    nxt: object\n'
+        '@dataclass\nclass P:\n    x: int\n    y: int\n    def __init__(self, x):\n        self.x = x\n'
+        '    def __hash__(self):\n        return 0\n'
+        '[build([], lambda n: n, F), build(N([]), lambda n: n), build(P(1), lambda n: n)]'
+    )
+    unhashable, skips_field, missing = monty_run(DATACLASS_IMPORT + DEEP_NODES + code)
+    messages: list[object] = []
+    for proxy in (unhashable[-1], unhashable[0], missing[-1], missing[0]):
+        with pytest.raises((TypeError, AttributeError)) as exc_info:
+            hash(proxy)
+        messages.append(f'{type(exc_info.value).__name__}: {exc_info.value}')
+    assert messages == snapshot(
+        [
+            "TypeError: unhashable type: 'list'",
+            "TypeError: unhashable type: 'list'",
+            "AttributeError: 'P' object has no attribute 'y'",
+            "AttributeError: 'P' object has no attribute 'y'",
+        ]
+    )
+    assert hash(skips_field[-1]) == hash(skips_field[-1])
+
+
+SMALL_STACK_SCRIPT = """
+import sys
+import threading
+
+from pydantic_monty import Monty
+
+CODE = '''
+from dataclasses import dataclass
+
+DECORATOR
+class Node:
+    next: object
+    HASH
+
+def build():
+    nodes = [Node(None)]
+    for _ in range(DEPTH - 1):
+        nodes.append(Node(nodes[-1]))
+    return nodes
+
+nodes = build()
+[nodes[:-1], {nodes[-1]: 1}, build()]  # the lists first, so every level is exported
+'''
+
+
+def receive():
+    kind, depth, action = sys.argv[1:]
+    decorator, own_hash = {
+        'frozen': ('@dataclass(frozen=True)', ''),
+        'own-hash': ('@dataclass', 'def __hash__(self): return 1'),
+    }[kind]
+    code = CODE.replace('DECORATOR', decorator).replace('HASH', own_hash).replace('DEPTH', depth)
+    with Monty() as pool, pool.checkout() as session:
+        _, keyed, others = session.feed_run(code)
+    (key,) = keyed
+    other = others[-1]
+    try:
+        if action == 'hash':
+            assert hash(key) == hash(other)
+        elif action == 'eq':
+            assert key == other
+        else:
+            repr(key)
+    except RecursionError:
+        print('RecursionError')
+    else:
+        print('done')
+
+
+threading.stack_size(1024 * 1024)
+thread = threading.Thread(target=receive)
+thread.start()
+thread.join()
+"""
+
+
+@pytest.mark.parametrize(
+    'args,expected',
+    [
+        # the sandbox's own hash of a frozen dataclass recurses, so its chain stays under the recursion limit
+        pytest.param(['frozen', '999', 'hash'], 'done\n', id='frozen-key'),
+        pytest.param(['own-hash', '20000', 'hash'], 'done\n', id='own-hash-key'),
+        pytest.param(['own-hash', '20000', 'eq'], 'RecursionError\n', id='eq'),
+        pytest.param(['own-hash', '20000', 'repr'], 'RecursionError\n', id='repr'),
+    ],
+)
+def test_deep_proxy_chain_on_small_thread_stack(args: list[str], expected: str):
+    """Converting, hashing, comparing and printing a deep chain of proxies on a thread with a 1 MiB stack
+    converts it or raises, where recursing once per level would overflow the stack and kill the host.
+    Each case runs in its own process, so a crash fails the case and not the test run."""
+    process = subprocess.run(
+        [sys.executable, '-c', SMALL_STACK_SCRIPT, *args], capture_output=True, text=True, timeout=120
+    )
+    assert (process.returncode, process.stdout, process.stderr) == (0, expected, '')
+
+
+RESULT_SCRIPT = """
+import sys
+import threading
+
+from pydantic_monty import Monty
+
+code, action = sys.argv[1:]
+
+
+def receive():
+    try:
+        with Monty() as pool, pool.checkout() as session:
+            result = session.feed_run(code)
+        if action == 'repr':
+            repr(result[-1])
+    except Exception as exc:
+        print(f'{type(exc).__name__}: {exc}')
+    else:
+        print('done')
+
+
+threading.stack_size(1024 * 1024)
+thread = threading.Thread(target=receive)
+thread.start()
+thread.join()
+"""
+
+
+def result_on_small_thread_stack(code: str, action: str) -> tuple[int, str, str]:
+    """Runs `code` and then `action` on its result on a thread with a 1 MiB stack, in a process of its own so
+    that a stack overflow fails the calling test and not the test run."""
+    process = subprocess.run(
+        [sys.executable, '-c', RESULT_SCRIPT, code, action], capture_output=True, text=True, timeout=120
+    )
+    return process.returncode, process.stdout, process.stderr
+
+
+COLLIDING_KEYS = (
+    DATACLASS_IMPORT + '@dataclass\nclass K:\n    value: object\n    def __hash__(self):\n        return self.h\n'
+    'def deep(leaf, wrap, depth):\n    levels = [leaf]\n    for _ in range(depth):\n        levels.append(wrap(levels[-1]))\n'
+    '    return levels\n'
+    'def key(levels, h):\n    k = K(levels[-1])\n    k.h = h\n    return k\n'
+)
+
+
+@pytest.mark.parametrize('wrap', ['lambda v: [v]', 'lambda v: (v,)', 'lambda v: {0: v}'], ids=['list', 'tuple', 'dict'])
+@pytest.mark.parametrize('container', ['{a: 1, b: 2}', '{a, b}', 'frozenset([a, b])'], ids=['dict', 'set', 'frozenset'])
+def test_deep_colliding_keys_rejected(wrap: str, container: str):
+    """Two keys that share a host hash are compared when the second is inserted, and `==` recurses through
+    their containers. A dataclass with its own `__hash__` hashes on the host without its unhashable fields, so
+    two that differ only deep inside a list collide; they are rejected before the comparison runs."""
+    code = (
+        f'la, lb = deep([1], {wrap}, 20000), deep([2], {wrap}, 20000)\n'
+        f'a, b = key(la, 1), key(lb, 2)\n[la, lb, {container}]'
+    )
+    assert result_on_small_thread_stack(COLLIDING_KEYS + code, 'convert') == snapshot(
+        (
+            0,
+            'MontyRuntimeError: RecursionError: cannot convert the result to a Python value: maximum recursion depth exceeded while comparing dict or set keys\n',
+            '',
+        )
     )
 
 
-def test_deep_proxy_chain_hashes_from_the_leaf_up(monty_run: RunMonty):
-    """A depth error is not cached, so hashing a deep chain bottom-up works."""
+@pytest.mark.parametrize('depth,expected', [(97, 2), (98, None)])
+def test_colliding_key_depth_limit(monty_run: RunMonty, depth: int, expected: int | None):
+    """Colliding keys may nest 100 levels that `==` recurses through, the key itself included."""
     code = (
-        '@dataclass\nclass N:\n    nxt: object\n    def __hash__(self):\n        return 1\n'
-        'nodes = [N(None)]\nfor _ in range(5000):\n    nodes.append(N(nodes[-1]))\nnodes'
+        f'la, lb = deep([1], lambda v: [v], {depth}), deep([2], lambda v: [v], {depth})\n'
+        '{key(la, 1): 1, key(lb, 2): 2}'
     )
-    nodes = monty_run(DATACLASS_IMPORT + code)
-    with pytest.raises(RecursionError) as exc_info:
-        hash(nodes[-1])
-    assert exc_info.value.args[0] == snapshot('maximum recursion depth exceeded while hashing a MontyClassProxy')
-    for node in nodes:
-        hash(node)
-    assert hash(nodes[-1]) == hash(nodes[-1])
+    if expected is None:
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            monty_run(COLLIDING_KEYS + code)
+        assert repr(exc_info.value) == snapshot(
+            'MontyRuntimeError(RecursionError: cannot convert the result to a Python value: maximum recursion depth exceeded while comparing dict or set keys)'
+        )
+    else:
+        assert len(monty_run(COLLIDING_KEYS + code)) == expected
+
+
+def test_deep_keys_with_distinct_hashes(monty_run: RunMonty):
+    """Keys that do not share a hash are never compared, so their depth is not limited."""
+    code = (
+        'la, lb = deep([1], lambda v: [v], 5000), deep([2], lambda v: [v], 5000)\n'
+        '@dataclass(frozen=True)\nclass F:\n    tag: int\n    value: object\n    def __hash__(self):\n        return 0\n'
+        '[la, lb, {F(1, la[-1]): 1, F(2, lb[-1]): 2}]'
+    )
+    assert len(monty_run(COLLIDING_KEYS + code)[2]) == 2
+
+
+def test_failed_conversion_releases_deep_chain():
+    """A conversion that fails after building a deep chain releases it last node first. First node first, the
+    last reference to the top of the chain would free every level in one recursive deallocation."""
+    code = (
+        'nodes = deep(None, lambda v: K(v), 20000)\n'
+        'tuples = deep((), lambda v: (v,), 600)\n'
+        '[nodes, [nodes[-1]], tuples, {tuples[-1]: 1}]'
+    )
+    assert result_on_small_thread_stack(COLLIDING_KEYS + code, 'convert') == snapshot(
+        (
+            0,
+            'MontyRuntimeError: RecursionError: cannot convert the result to a Python value: maximum recursion depth exceeded while hashing a dict or set key\n',
+            '',
+        )
+    )
+
+
+def test_deep_namedtuple_repr_on_small_thread_stack():
+    """`repr()` of namedtuples nested inside one another raises once the stack runs low."""
+    code = (
+        "from collections import namedtuple\nT = namedtuple('T', ['nxt'])\n"
+        'levels = [T(None)]\nfor _ in range(20000):\n    levels.append(T(levels[-1]))\nlevels'
+    )
+    returncode, stdout, stderr = result_on_small_thread_stack(code, 'repr')
+    assert (returncode, stdout.split(':')[0], stderr) == (0, 'RecursionError', '')
+
+
+def test_set_and_frozenset_fields_hash_alike(monty_run: RunMonty):
+    """A proxy that leaves unhashable fields out of its hash leaves out a frozenset too, at any depth: it
+    equals a set, so equal proxies would otherwise hash differently."""
+    code = (
+        '@dataclass\nclass C:\n    value: object\n    def __hash__(self):\n        return 0\n'
+        '@dataclass(frozen=True)\nclass F:\n    value: object\n'
+        'pairs = [(C(s), C(frozenset(s))) for s in [{1}]]\n'
+        'pairs.append((C(({1}, 2)), C((frozenset({1}), 2))))\n'
+        'pairs.append((C(F({1})), C(F(frozenset({1})))))\n'
+        'pairs.append((C((F(({1},)),)), C((F((frozenset({1}),)),))))\n'
+        '[pairs, F(frozenset({1})), F(frozenset({1})), F(frozenset({2}))]'
+    )
+    pairs, frozen, same, different = monty_run(DATACLASS_IMPORT + code)
+    for with_set, with_frozenset in pairs:
+        assert with_set == with_frozenset
+        assert hash(with_set) == hash(with_frozenset)
+    assert hash(frozen) == hash(same)
+    assert hash(frozen) != hash(different)
 
 
 def test_hash_errors_keep_no_message_per_instance(monty_run: RunMonty):

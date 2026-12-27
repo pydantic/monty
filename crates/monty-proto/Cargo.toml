@@ -29,6 +29,8 @@ monty-type-checking = { workspace = true, optional = true }
 pyo3 = { workspace = true, optional = true, features = ["num-bigint"] }
 # Optional: the `python` feature iterates `MontyType` to build its round-trip table
 strum = { workspace = true, optional = true }
+# Optional: the `python` feature refuses to recurse when the native stack is nearly used up
+stacker = { workspace = true, optional = true }
 # Optional: the `grpc` feature's codec and status vocabulary (no transport)
 tonic = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
@@ -47,7 +49,7 @@ generate = ["dep:prost-build", "dep:protox", "dep:heck"]
 # Enables the `python` module: PyO3-based conversions between Python objects
 # and `MontyObject`/`MontyException`. Off by default so pure-Rust consumers
 # (monty-pool, monty-runtime) never build or link against libpython.
-python = ["dep:pyo3", "dep:strum"]
+python = ["dep:pyo3", "dep:strum", "dep:stacker"]
 # Enables the `grpc` module: the session RPC path, the opaque-bytes codec and
 # the status a server ends a stream with. Off by default so the stdio-only
 # runtime never links tonic.
