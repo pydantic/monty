@@ -736,7 +736,33 @@ assert datetime.datetime.fromisoformat('2024W011 10:00:05+01:00') == datetime.da
     2024, 1, 1, 10, 0, 5, tzinfo=datetime.timezone(datetime.timedelta(hours=1))
 )
 
-for bad in ['2024-W01x', '2024-W01-1x', '0000-W01-1', '2024W01x', '2024W011x']:
+# A digit after the week is the weekday only when the `HH` pair does not start
+# there: CPython reads `2024W01110:00` as `2024W01` + '1' + '10:00', so the day
+# stays 1 and the digit ends up as the separator
+assert datetime.datetime.fromisoformat('2024W01110:00') == datetime.datetime(2024, 1, 1, 10, 0)
+assert datetime.datetime.fromisoformat('2024W01210:00') == datetime.datetime(2024, 1, 1, 10, 0)
+assert datetime.datetime.fromisoformat('2024W011T10:00') == datetime.datetime(2024, 1, 1, 10, 0)
+assert datetime.datetime.fromisoformat('2024W01110:00:30.123456') == datetime.datetime(
+    2024, 1, 1, 10, 0, 30, 123456
+)
+assert datetime.datetime.fromisoformat('2020W53110:00') == datetime.datetime(2020, 12, 28, 10, 0)
+assert datetime.datetime.fromisoformat('2024-W01110:00') == datetime.datetime(2024, 1, 1, 10, 0)
+# a digit right after the day reads as `HH` when it is not a weekday: CPython
+# reads `2024-W01-10:00` as `2024-W01` + '-' + '10:00', so the day stays 1
+assert datetime.datetime.fromisoformat('2024-W01-10:00') == datetime.datetime(2024, 1, 1, 10, 0)
+
+for bad in [
+    '2024-W01x',
+    '2024-W01-1x',
+    '0000-W01-1',
+    '2024W01x',
+    '2024W011x',
+    '2024W0110:00',
+    '2024W0111T10:00',
+    '2024-W01-110:00',
+    '2021W531T10:00',
+    '2024W018 10:00',
+]:
     try:
         datetime.datetime.fromisoformat(bad)
         assert False, 'expected ValueError'

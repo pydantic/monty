@@ -305,14 +305,41 @@ pub(crate) fn parse_iso_week_date(s: &str) -> Option<RunResult<CivilDate>> {
 }
 
 /// The length of the ISO week date part a string starts with, if any; used by
-/// `datetime.fromisoformat` to split the date from the time component.
+/// `datetime.fromisoformat` to split the date from the time component. This
+/// mirrors CPython's `_find_isoformat_datetime_separator`: every character is
+/// allowed as the separator, so the split can only be guessed — a digit after
+/// the week or the day might belong to the following `HH` pair instead.
 pub(crate) fn iso_week_date_len(s: &str) -> Option<usize> {
     let b = s.as_bytes();
     match (b.get(4), b.get(5)) {
-        // Compact `YYYYWww`; a digit right after the week is the weekday.
-        (Some(b'W'), _) => Some(if b.get(7).is_some_and(u8::is_ascii_digit) { 8 } else { 7 }),
-        // Extended `YYYY-Www`, and `YYYY-Www-D` when the weekday is separated.
-        (Some(b'-'), Some(b'W')) => Some(if b.get(8) == Some(&b'-') { 10 } else { 8 }),
+        // Compact `YYYYWww` (7) or `YYYYWwwd` (8): scan the digit run after the
+        // week. Time digits come in pairs, so if the run ends at an even index
+        // it starts with the separator (`YYYYWww`), and if it ends at an odd
+        // index it ends inside an `HH` pair and its first digit is the weekday
+        // (`YYYYWwwd`); a run of 0 or 1 digits ends on the separator itself.
+        (Some(b'W'), _) => {
+            let mut idx = 7;
+            while b.get(idx).is_some_and(u8::is_ascii_digit) {
+                idx += 1;
+            }
+            Some(if idx < 9 {
+                idx
+            } else if idx % 2 == 0 {
+                7
+            } else {
+                8
+            })
+        }
+        // Extended `YYYY-Www` (8), and `YYYY-Www-D` (10) — unless a digit
+        // follows the day, which makes an `HH` pair likelier than a separated
+        // weekday, so the date is read as `YYYY-Www` with a `-` separator.
+        (Some(b'-'), Some(b'W')) => Some(
+            if b.len() > 8 && b[8] == b'-' && !(b.len() > 10 && b.get(10).is_some_and(u8::is_ascii_digit)) {
+                10
+            } else {
+                8
+            },
+        ),
         _ => None,
     }
 }

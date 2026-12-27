@@ -1546,7 +1546,21 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         // rewritten as `YYYY-MM-DD` before parsing the rest.
         let date_len = date::iso_week_date_len(&s).unwrap_or(8);
         let rewritten = match s.get(..date_len).and_then(date::parse_iso_week_date) {
-            Some(date) => Some(format!("{}{}", date?, &s[date_len..])),
+            Some(date) => {
+                let date = date?;
+                let rest = &s[date_len..];
+                // CPython lets any single character separate the date from the
+                // time, but speedate only accepts `T`, `t`, ' ' and `_` — so
+                // another ASCII separator (e.g. the digit in `2024W01110:00`)
+                // is rewritten as ' '.
+                Some(match rest.as_bytes().first() {
+                    Some(&sep) if sep.is_ascii() && !matches!(sep, b'T' | b't' | b' ' | b'_') => {
+                        let time = &rest[1..];
+                        format!("{date} {time}")
+                    }
+                    _ => format!("{date}{rest}"),
+                })
+            }
             None => None,
         };
         let dt = parse_iso_datetime(rewritten.as_deref().unwrap_or(&s), heap)
