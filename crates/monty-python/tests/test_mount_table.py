@@ -1,8 +1,8 @@
 """Tests for MountDir filesystem mount support.
 
-These test the Rust-backed mount system that services filesystem operations
-on the host side of the worker pool, with optional Python fallback for
-non-filesystem ops via `os=`.
+The worker pool handles filesystem operations covered by a mount.
+The optional `os=` callback can handle reads from unmounted paths
+and non-filesystem calls such as `os.getenv`.
 
 Mounts are host-side: a `MountDir` only contributes its configuration
 (virtual path, host path, mode, resource limits) — the pool builds a fresh mount
@@ -362,7 +362,7 @@ def test_unmounted_path_denied(monty_run: RunMonty, test_dir: Path):
 
 
 # =============================================================================
-# Fallback via os= for non-filesystem ops
+# Fallback via os= for calls not covered by a mount
 # =============================================================================
 
 
@@ -384,19 +384,17 @@ def test_no_fallback_not_implemented(monty_run: RunMonty, test_dir: Path):
     assert 'is not supported in this environment' in str(exc_info.value)
 
 
-def test_mounted_calls_do_not_reach_os_callback(monty_run: RunMonty, test_dir: Path):
-    """Filesystem calls covered by a mount are serviced by the pool and
-    never reach the `os=` callback."""
-    calls: list[str] = []
+def test_only_unmounted_reads_reach_os_callback(monty_run: RunMonty, test_dir: Path):
+    calls: list[tuple[str, str]] = []
 
     def fallback(*, name: str, args: tuple[object, ...], **_: object) -> object:
-        calls.append(name)
-        return None
+        calls.append((name, str(args[0])))
+        return 'from callback'
 
-    md = MountDir(host_path=str(test_dir), virtual_path='/data', mode='read-only')
-    result = monty_run("from pathlib import Path; Path('/data/hello.txt').read_text()", mount=md, os=fallback)
-    assert result == snapshot('hello world')
-    assert calls == []
+    code = "from pathlib import Path; Path('/data/hello.txt').read_text(), Path('/other/file.txt').read_text()"
+    with MountDir(host_path=test_dir, virtual_path='/data', mode='read-only') as md:
+        assert monty_run(code, mount=md, os=fallback) == snapshot(('hello world', 'from callback'))
+    assert calls == snapshot([('Path.read_text', '/other/file.txt')])
 
 
 @pytest.mark.parametrize(
