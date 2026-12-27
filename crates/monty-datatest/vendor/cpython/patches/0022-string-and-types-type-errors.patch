@@ -266,9 +266,10 @@ Type-check excluded probes and deliberate runtime edge cases without changing up
 @@ -700,10 +700,10 @@
          except OSError as e:
              exc = e
-         self.assertIsInstance(exc.__traceback__, types.TracebackType)
+-        self.assertIsInstance(exc.__traceback__, types.TracebackType)
 -        self.assertIsInstance(exc.__traceback__.tb_frame, types.FrameType)
-+        self.assertIsInstance(exc.__traceback__.tb_frame, types.FrameType)  # ty: ignore[missing-union-attribute]
++        self.assertIsInstance(exc.__traceback__, types.TracebackType)  # ty: ignore[missing-attribute]
++        self.assertIsInstance(exc.__traceback__.tb_frame, types.FrameType)  # ty: ignore[missing-attribute]
  
      def test_capsule_type(self):
 -        import _datetime
