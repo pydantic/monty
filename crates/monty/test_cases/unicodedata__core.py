@@ -27,6 +27,8 @@ assert u.name('A') == 'LATIN CAPITAL LETTER A'
 assert u.name(NFC_E) == 'LATIN SMALL LETTER E WITH ACUTE'
 assert u.lookup('LATIN SMALL LETTER A') == 'a'
 assert u.lookup('GREEK SMALL LETTER ALPHA') == 'α'
+assert u.lookup(b'LATIN CAPITAL LETTER A') == 'A'
+assert u.lookup(b'greek small letter alpha') == 'α'
 assert u.name(UNNAMED, 'DEFAULT') == 'DEFAULT'
 
 # An unknown name raises KeyError whose single arg is the (unquoted) message;
@@ -36,6 +38,28 @@ try:
     assert False, 'expected lookup of an unknown name to raise'
 except KeyError as exc:
     assert exc.args[0] == "undefined character name 'NOPE NOT A NAME'"
+
+for name, message in (
+    (b'NO SUCH CHARACTER', "undefined character name 'NO SUCH CHARACTER'"),
+    (b'\xff', "undefined character name '�'"),
+    (b'NO SUCH CHARACTER\0ignored', "undefined character name 'NO SUCH CHARACTER'"),
+    (b'x' * 257, 'name too long'),
+):
+    try:
+        u.lookup(name)
+        assert False, 'expected KeyError for unknown character name'
+    except KeyError as exc:
+        assert exc.args == (message,)
+
+for name, message in (
+    (42, "a bytes-like object is required, not 'int'"),
+    (bytearray(b'A'), 'lookup() argument must be read-only bytes-like object, not bytearray'),
+):
+    try:
+        u.lookup(name)
+        assert False, 'expected TypeError for an unsupported name type'
+    except TypeError as exc:
+        assert str(exc) == message
 
 # === combining ===
 assert u.combining('a') == 0
