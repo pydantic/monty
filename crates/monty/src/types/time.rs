@@ -342,6 +342,61 @@ pub(crate) fn from_boundary_components(
     Ok(time)
 }
 
+/// Rewrites the time forms CPython's `fromisoformat` accepts and speedate does
+/// not as `HH:MM[:SS[.ffffff]]` with an `HH:MM` offset.
+///
+/// Those are a leading `T`, a bare hour (`14`), the compact clock (`1407`,
+/// `140709`), an hour-only offset (`+05`), a comma before the fraction, and
+/// fractions of more than 6 digits, which CPython truncates. Returns `None` when
+/// the clock has no such form, so callers parse the original string.
+fn expand_iso_time(original: &str) -> Option<String> {
+    let s = original.strip_prefix('T').unwrap_or(original);
+    let (clock, offset) = s.split_at(s.find(['Z', '+', '-']).unwrap_or(s.len()));
+    let (clock, fraction) = match clock.split_once(['.', ',']) {
+        Some((clock, fraction)) => (clock, Some(fraction)),
+        None => (clock, None),
+    };
+    // Most strings are already in a form speedate reads: skip the copy.
+    if s.len() == original.len()
+        && clock.contains(':')
+        && offset.len() != 3
+        && fraction.is_none_or(|fraction| fraction.len() <= 6 && !s.contains(','))
+    {
+        return None;
+    }
+    let is_digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+
+    let mut expanded = String::with_capacity(s.len() + 4);
+    if clock.contains(':') {
+        expanded.push_str(clock);
+    } else if is_digits(clock) && matches!(clock.len(), 2 | 4 | 6) {
+        expanded.push_str(&clock[..2]);
+        expanded.push(':');
+        expanded.push_str(clock.get(2..4).unwrap_or("00"));
+        if let Some(second) = clock.get(4..6) {
+            expanded.push(':');
+            expanded.push_str(second);
+        } else if fraction.is_some() {
+            // Only seconds can have a fraction: CPython rejects `14.5` and `1407.5`.
+            return None;
+        }
+    } else {
+        return None;
+    }
+    if let Some(fraction) = fraction {
+        if !is_digits(fraction) {
+            return None;
+        }
+        expanded.push('.');
+        expanded.push_str(&fraction[..fraction.len().min(6)]);
+    }
+    expanded.push_str(offset);
+    if offset.len() == 3 {
+        expanded.push_str(":00");
+    }
+    Some(expanded)
+}
+
 /// Formats a `Time` as `HH[:MM[:SS[.fff[fff]]]][±HH:MM[:SS]]` for `isoformat()`
 /// and `str()`, at the precision `spec` asks for.
 fn format_isoformat(time: &Time, offset_seconds: Option<i32>, spec: TimeSpec) -> String {
@@ -715,7 +770,8 @@ impl<'heap> PyAttrs<'heap> for PyTimeImpl {
         value.drop_with(vm.heap);
         let s = s?;
 
-        let parsed = speedate::Time::parse_str(&s)
+        let expanded = expand_iso_time(&s);
+        let parsed = speedate::Time::parse_str(expanded.as_deref().unwrap_or(&s))
             .map_err(|_| SimpleException::new_msg(ExcType::ValueError, format!("Invalid isoformat string: '{s}'")))?;
         let mut time = from_components(
             i32::from(parsed.hour),
