@@ -242,10 +242,16 @@ identity instead, and its hash follows whatever `==` it ends up with:
 - A class with `__eq__` and no `__hash__` stays unhashable. A frozen dataclass
     with a body `__eq__` hashes by identity, since its proxies compare by
     identity.
-- Hashing a chain of proxies nested through their fields more than 1000 deep
-    raises `RecursionError` on the host, even where the sandbox's own
-    `__hash__` never recursed. A returned dict or set keyed by such a proxy
-    fails to convert.
+- A proxy that hashes its fields is not `hash()` of a tuple of them, as the generated `__hash__` is: the host
+    combines the field hashes itself, without recursion, so proxies nested through their fields to any depth hash.
+- `==` and `repr()` of proxies nested through their fields recurse on the host's native stack.
+    Each proxy's `__eq__` and `__repr__` raises `RecursionError` when it is entered with less than 32 KiB of stack
+    left on the calling thread, where CPython's own limit has not stopped the recursion first.
+    On a platform that does not report the stack, they raise past 100 nested proxies instead.
+    The check runs only in the proxy's own methods.
+    CPython's list, tuple, dict and set code between two proxies is bounded only by CPython, which before 3.14
+    counts calls and does not measure the stack, so hundreds of containers nested between two proxies can still
+    overflow a small stack (see [host-values.md](host-values.md#deeply-nested-results)).
 - For the sandbox's own answer, compare there:
     `session.feed_run('a == b', inputs={'a': p, 'b': q})`. This only works while
     both objects are still referenced in the sandbox.

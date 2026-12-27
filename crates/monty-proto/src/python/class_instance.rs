@@ -17,7 +17,7 @@
 //! the worker and is reused by CPython.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
     ptr,
@@ -30,12 +30,17 @@ use monty_types::{
 };
 use pyo3::{
     Bound,
-    exceptions::{PyAttributeError, PyRecursionError, PyRuntimeError, PyTypeError, PyValueError},
+    exceptions::{PyAttributeError, PyRuntimeError, PyTypeError, PyValueError},
     intern,
     prelude::*,
     pyclass::CompareOp,
     sync::PyOnceLock,
     types::{PyBytes, PyDict, PyString, PyTuple},
+};
+
+use super::{
+    native_stack::NativeCall,
+    proxy_hash::{HashFailure, HashOutcome, ValueHash, hash_proxy},
 };
 
 /// Checks if a Python object is a `pydantic_monty.ClassInstance` wrapper.
@@ -228,9 +233,25 @@ impl ClassHeader {
 
     /// The `AttributeError` a generated method raises for a field the
     /// instance never set. Built per raise and never cached (see
-    /// [`PyMontyClassProxy::__hash__`]), so nothing keeps one per field.
+    /// [`HashFailure::MissingField`]), so nothing keeps one per field.
     fn missing_field_error(&self, field: &str) -> PyErr {
         PyAttributeError::new_err(format!("'{}' object has no attribute '{field}'", self.name))
+    }
+
+    /// [`Self::missing_field_error`] for the hashed field at index `field`.
+    pub(super) fn missing_hashed_field_error(&self, field: usize) -> PyErr {
+        let name = self.hashed_fields().and_then(|fields| fields.get(field));
+        self.missing_field_error(name.map_or("?", String::as_str))
+    }
+
+    /// The fields an instance's hash covers, where its `==` compares fields: the generated `__hash__`'s, or the
+    /// compared ones beside a user `__hash__` the host cannot run. `None` for an unhashable or id-compared class.
+    fn hashed_fields(&self) -> Option<&[String]> {
+        match (&self.hash, &self.eq) {
+            (ClassHash::Fields(fields), ClassEq::Fields(_))
+            | (ClassHash::Identity | ClassHash::Custom, ClassEq::Fields(fields)) => Some(fields),
+            (ClassHash::Unhashable, _) | (_, ClassEq::Identity | ClassEq::Custom) => None,
+        }
     }
 }
 
@@ -263,7 +284,7 @@ pub struct PyMontyClassProxy {
     pub(super) class_attributes: Py<PyDict>,
     /// `__hash__`'s result, computed once: a shared sub-object is one proxy,
     /// so caching keeps hashing a graph of nested dataclasses linear.
-    pub(super) hash: OnceLock<Result<u64, PyErr>>,
+    pub(super) hash: OnceLock<HashOutcome>,
     /// Whether an attribute reaches a host object (a registered instance or
     /// class), directly or through containers. Replaying the class's rule
     /// would call that object's `__eq__` / `__hash__`, which are host code the
@@ -302,6 +323,7 @@ impl PyMontyClassProxy {
 
     /// `MontyClassProxy(name='Point', attributes={'x': 1})`
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let _call = NativeCall::enter("while getting the repr of a MontyClassProxy")?;
         let attrs_repr: String = self.attributes.bind(py).repr()?.extract()?;
         Ok(format!(
             "MontyClassProxy(name='{}', attributes={attrs_repr})",
@@ -338,60 +360,70 @@ impl PyMontyClassProxy {
     /// Mirrors the sandbox's hash rule, consistently with `__eq__`: a
     /// `@dataclass` that compares fields hashes them, an unhashable class
     /// raises `TypeError`, and anything compared by id hashes the instance id.
-    /// The result is cached, errors included except the depth limit's and a
-    /// missing field's.
-    fn __hash__(&self, py: Python<'_>) -> PyResult<u64> {
-        let cached = if let Some(cached) = self.hash.get() {
-            cached
-        } else {
-            let computed = HashDepth::enter().and_then(|_depth| self.compute_hash(py));
-            // Hitting the depth limit depends on where hashing started, not
-            // on this proxy, so a later, shallower hash may still succeed. A
-            // missing field's message names the field, so caching it would
-            // keep one per proxy for the sandbox to multiply.
-            if computed.as_ref().is_err_and(|err| {
-                err.is_instance_of::<PyRecursionError>(py) || err.is_instance_of::<PyAttributeError>(py)
-            }) {
-                return computed;
-            }
-            self.hash.get_or_init(|| computed)
-        };
-        cached.as_ref().copied().map_err(|err| err.clone_ref(py))
+    /// The result is cached, errors included.
+    fn __hash__(slf: &Bound<'_, Self>) -> PyResult<u64> {
+        hash_proxy(slf)
     }
 }
 
 impl PyMontyClassProxy {
-    /// The hash `__hash__` caches.
-    fn compute_hash(&self, py: Python<'_>) -> PyResult<u64> {
-        match (&self.class_type.hash, &self.class_type.eq) {
-            (ClassHash::Unhashable, _) => Err(self.class_type.unhashable_error(py)),
-            // `==` compares ids for these (see `__eq__`)
-            _ if self.holds_host_objects => Ok(hash_uuid(&self.instance_id)),
-            (ClassHash::Fields(fields), ClassEq::Fields(_)) => {
-                let mut hasher = DefaultHasher::new();
-                PyTuple::new(py, self.field_values(py, fields)?)?
-                    .hash()?
-                    .hash(&mut hasher);
-                Ok(hasher.finish())
+    /// The cached hash outcome, or the one that needs no field hashed: an unhashable class's `TypeError`, or the
+    /// id hash of a proxy that `==` compares by id. `None` until [`hash_proxy`] has hashed the fields.
+    pub(super) fn known_hash(&self, py: Python<'_>) -> Option<&HashOutcome> {
+        self.hash.get().or_else(|| {
+            if self.class_type.hash == ClassHash::Unhashable {
+                let failure = HashFailure::Unhashable(self.class_type.unhashable_error(py));
+                Some(self.hash.get_or_init(|| Err(failure)))
+            } else if self.hashed_fields().is_none() {
+                Some(
+                    self.hash
+                        .get_or_init(|| Ok(ValueHash::plain(hash_uuid(&self.instance_id)))),
+                )
+            } else {
+                None
             }
-            // A user `__hash__` beside a generated `__eq__`: the host cannot
-            // run it, and an identity hash would split equal proxies, so it
-            // hashes what `__eq__` compares, skipping values it cannot hash.
-            (ClassHash::Identity | ClassHash::Custom, ClassEq::Fields(fields)) => {
-                let mut hasher = DefaultHasher::new();
-                for value in self.field_values(py, fields)? {
-                    match value.hash() {
-                        Ok(hash) => hash.hash(&mut hasher),
-                        Err(err) if err.is_instance_of::<PyTypeError>(py) => {}
-                        Err(err) => return Err(err),
-                    }
+        })
+    }
+
+    /// Caches the outcome of hashing the fields.
+    pub(super) fn cache_hash(&self, outcome: HashOutcome) {
+        self.hash.get_or_init(|| outcome);
+    }
+
+    /// The values of the fields the hash covers, in order, or the failure for the first one the instance never
+    /// set. Call only where [`Self::known_hash`] is `None`; any other proxy hashes no field.
+    pub(super) fn hashed_values<'py>(&self, py: Python<'py>) -> PyResult<Result<Vec<Bound<'py, PyAny>>, HashFailure>> {
+        let attributes = self.attributes.bind(py);
+        let fields = self.hashed_fields().unwrap_or_default();
+        let mut values = Vec::with_capacity(fields.len());
+        for (index, field) in fields.iter().enumerate() {
+            match attributes.get_item(field)? {
+                Some(value) => values.push(value),
+                None => {
+                    return Ok(Err(HashFailure::MissingField {
+                        class: Arc::clone(&self.class_type),
+                        field: index,
+                    }));
                 }
-                Ok(hasher.finish())
             }
-            // `==` compares instance ids here, so only an id hash stays
-            // consistent with it: a field hash (a frozen dataclass with a body
-            // `__eq__`) could differ between snapshots of one object.
-            (_, ClassEq::Identity | ClassEq::Custom) => Ok(hash_uuid(&self.instance_id)),
+        }
+        Ok(Ok(values))
+    }
+
+    /// Whether the hash leaves out field values that cannot be hashed. A user `__hash__` beside a generated
+    /// `__eq__` does: the host cannot run it, and an identity hash would split equal proxies, so it hashes what
+    /// `__eq__` compares and can hash.
+    pub(super) fn skips_unhashable_fields(&self) -> bool {
+        matches!(self.class_type.hash, ClassHash::Identity | ClassHash::Custom)
+    }
+
+    /// The fields the hash covers; `None` where it covers none (see [`ClassHeader::hashed_fields`]) or where the
+    /// proxy holds host objects, which `==` compares by id.
+    fn hashed_fields(&self) -> Option<&[String]> {
+        if self.holds_host_objects {
+            None
+        } else {
+            self.class_type.hashed_fields()
         }
     }
 
@@ -404,6 +436,7 @@ impl PyMontyClassProxy {
     /// the sandbox's `self is other` check makes it.
     fn fields_equal(&self, py: Python<'_>, other: &Self, fields: &[String]) -> PyResult<bool> {
         let same_object = self.instance_id == other.instance_id;
+        let _call = NativeCall::enter("while comparing a MontyClassProxy")?;
         EqualPairs::compare(self, other, || {
             for field in fields {
                 let a = self.field_value(py, field)?;
@@ -414,11 +447,6 @@ impl PyMontyClassProxy {
             }
             Ok(true)
         })
-    }
-
-    /// The values of `fields`, in order.
-    fn field_values<'py>(&self, py: Python<'py>, fields: &[String]) -> PyResult<Vec<Bound<'py, PyAny>>> {
-        fields.iter().map(|field| self.field_value(py, field)).collect()
     }
 
     /// One field's value, raising the `AttributeError` the generated method
@@ -434,38 +462,6 @@ impl PyMontyClassProxy {
 thread_local! {
     /// See [`EqualPairs`].
     static EQUAL_PAIRS: RefCell<EqualPairs> = RefCell::new(EqualPairs::default());
-    /// See [`HashDepth`].
-    static HASH_DEPTH: Cell<usize> = const { Cell::new(0) };
-}
-
-/// How many proxy hashes may nest on one thread, matching the default
-/// recursion limit.
-const MAX_HASH_DEPTH: usize = 1000;
-
-/// One level of nested proxy hashing. CPython's `hash()` has no recursion
-/// guard (unlike `==`), so a long chain of proxies linked through fields would
-/// otherwise overflow the host's native stack.
-struct HashDepth;
-
-impl HashDepth {
-    /// Enters one level, raising `RecursionError` past [`MAX_HASH_DEPTH`].
-    fn enter() -> PyResult<Self> {
-        let depth = HASH_DEPTH.get();
-        if depth < MAX_HASH_DEPTH {
-            HASH_DEPTH.set(depth + 1);
-            Ok(Self)
-        } else {
-            Err(PyRecursionError::new_err(
-                "maximum recursion depth exceeded while hashing a MontyClassProxy",
-            ))
-        }
-    }
-}
-
-impl Drop for HashDepth {
-    fn drop(&mut self) {
-        HASH_DEPTH.set(HASH_DEPTH.get() - 1);
-    }
 }
 
 /// Proxy pairs found equal during the outermost proxy `==` on this thread.

@@ -27,6 +27,7 @@ use super::{
     exceptions::exc_monty_to_py,
     external_module::PyExternalModule,
     named_tuple::monty_named_tuple_type,
+    proxy_hash::hash_reachable_proxies,
     std_type_proxy::{PyMontyStdTypeProxy, StdTypeRef},
 };
 
@@ -50,12 +51,20 @@ const MIN_KEY_HASH_BUDGET: u64 = 1 << 24;
 /// arena itself, always fit.
 const KEY_HASH_BUDGET_PER_UNIT: u64 = 4;
 
-/// How deeply a dict or set key may nest values that hashing recurses through.
+/// How deeply a dict or set key may nest tuples and namedtuples.
 ///
-/// CPython's tuple hash has no recursion guard, so a tuple nested ~100,000 deep
-/// overflows the host's native stack. The sandbox caches tuple hashes, and a
-/// leaf-first list exports each level before the next, so it can send one.
-const MAX_KEY_HASH_DEPTH: u32 = 1000;
+/// CPython's tuple hash recurses once per level, with no guard before 3.15, at around 100 bytes of native stack
+/// each: this limit keeps a key to a few tens of KiB, whatever stack the converting thread has.
+/// The sandbox caches tuple hashes, and a leaf-first list exports each level before the next, so it can send a
+/// tuple nested far deeper. Dataclass instances do not count: their hashes are computed without recursion.
+const MAX_KEY_HASH_DEPTH: u32 = 200;
+
+/// How deeply two dict or set keys that share a hash may nest values that `==` recurses through.
+///
+/// Inserting the second runs `==`, which recurses once per level through tuples, lists, dicts, sets and compared
+/// dataclass fields, bounded before CPython 3.14 by a call count and not by the stack the converting thread has.
+/// Keys with distinct hashes are never compared, so they may nest to any depth.
+const MAX_KEY_COMPARE_DEPTH: u32 = 100;
 
 /// Converts one value to a native Python object. A class instance found in
 /// `store` resolves to the ORIGINAL wrapped object (identity preserved);
@@ -73,7 +82,20 @@ pub fn monty_to_py(py: Python<'_>, value: &MontyObject, store: &InstanceStore) -
 /// resolves to the registered class or one `MontyClassTypeProxy` shared by
 /// every instance of it.
 pub struct DecodedArena {
-    built: Vec<Py<PyAny>>,
+    built: Built,
+}
+
+/// The objects built for an arena's nodes, by index, released last node first.
+///
+/// A node's children have lower indices, so in that order each release frees at most one object.
+/// Released first node first, the last reference to the top of a deep chain would free the whole chain in one
+/// recursive deallocation: after a failed conversion, or for nodes that no root reaches.
+struct Built(Vec<Py<PyAny>>);
+
+impl Drop for Built {
+    fn drop(&mut self) {
+        while self.0.pop().is_some() {}
+    }
 }
 
 impl DecodedArena {
@@ -83,7 +105,7 @@ impl DecodedArena {
             py,
             graph,
             store,
-            built: Vec::with_capacity(graph.len()),
+            built: Built(Vec::with_capacity(graph.len())),
             namedtuple_headers: HashMap::new(),
             classes: HashMap::new(),
             host_objects: Vec::with_capacity(graph.len()),
@@ -95,7 +117,7 @@ impl DecodedArena {
         };
         for node in graph.nodes() {
             let obj = decoder.decode(node)?;
-            decoder.built.push(obj);
+            decoder.built.0.push(obj);
             let holds = decoder.holds_host_objects(node);
             decoder.host_objects.push(holds);
             let size = KeySize::of(node, graph, &decoder.key_sizes, &decoder.host_objects);
@@ -107,7 +129,7 @@ impl DecodedArena {
     /// The object for `id`, which the arena's validation put in range.
     #[must_use]
     pub fn get(&self, py: Python<'_>, id: NodeId) -> Py<PyAny> {
-        self.built[id.index()].clone_ref(py)
+        self.built.0[id.index()].clone_ref(py)
     }
 }
 
@@ -116,8 +138,6 @@ struct Decoder<'a, 'py> {
     py: Python<'py>,
     graph: &'a MontyGraph,
     store: &'a InstanceStore,
-    /// Objects built so far, one per node decoded.
-    built: Vec<Py<PyAny>>,
     /// The type name and field names as Python objects, built once per distinct
     /// pair so every instance of a type in this arena shares them.
     namedtuple_headers: HashMap<(&'a str, &'a [String]), NamedTupleHeader>,
@@ -137,6 +157,9 @@ struct Decoder<'a, 'py> {
     key_hash_work: u64,
     /// The expanded key size this arena may hash: see [`MIN_KEY_HASH_BUDGET`].
     key_hash_budget: u64,
+    /// Objects built so far, one per node decoded. The last field, so that the class attrs above, which hold
+    /// built objects, are released before it.
+    built: Built,
 }
 
 /// A namedtuple's type name and field names, as passed to `MontyNamedTuple`.
@@ -222,7 +245,7 @@ impl<'a> Decoder<'a, '_> {
                     Ok(class)
                 } else {
                     // this node's id: nodes decode in order
-                    let id = NodeId(u32::try_from(self.built.len()).expect("arena node ids fit in u32"));
+                    let id = NodeId(u32::try_from(self.built.0.len()).expect("arena node ids fit in u32"));
                     let (class_type, attributes) = self.class_parts(id)?;
                     let proxy = PyMontyClassTypeProxy { class_type, attributes };
                     Ok(Py::new(py, proxy)?.into_any())
@@ -286,7 +309,7 @@ impl<'a> Decoder<'a, '_> {
 
     /// The object built for a child node.
     fn child(&self, id: NodeId) -> Py<PyAny> {
-        self.built[id.index()].clone_ref(self.py)
+        self.built.0[id.index()].clone_ref(self.py)
     }
 
     /// The objects built for a node's children, in order.
@@ -297,8 +320,10 @@ impl<'a> Decoder<'a, '_> {
     /// Charges the work CPython does hashing `keys` and inserting them into one
     /// dict or set, failing once the arena exceeds its budgets.
     ///
-    /// A key nested past [`MAX_KEY_HASH_DEPTH`] is rejected before it is hashed.
-    /// Hashing a key is charged its [`KeySize::hash`], before it is hashed. Each
+    /// A key nested past [`MAX_KEY_HASH_DEPTH`] is rejected before it is hashed, and one nested past
+    /// [`MAX_KEY_COMPARE_DEPTH`] before it is compared with a key of the same hash.
+    /// Hashing a key is charged its [`KeySize::hash`], before it is hashed. The
+    /// dataclass proxies it holds are hashed first, without recursion. Each
     /// key is compared with every earlier key of the same hash, which costs at
     /// most its [`KeySize::compare`], charged per earlier key. Each key is hashed
     /// once more than the insertion does. Attr dicts are not charged: their keys
@@ -318,11 +343,19 @@ impl<'a> Decoder<'a, '_> {
                     "dict or set keys nest too many shared values to hash",
                 ));
             }
+            let key = self.built.0[key.index()].bind(self.py);
+            hash_reachable_proxies(key)?;
             // an unhashable key is left for the insertion to reject with its own message
-            let Ok(hash) = self.built[key.index()].bind(self.py).hash() else {
+            let Ok(hash) = key.hash() else {
                 continue;
             };
             let earlier = seen.entry(hash).or_default();
+            // the insertion compares this key with the earlier ones, to its full depth if they are equal that far
+            if *earlier > 0 && size.compare_depth > MAX_KEY_COMPARE_DEPTH {
+                return Err(PyRecursionError::new_err(
+                    "maximum recursion depth exceeded while comparing dict or set keys",
+                ));
+            }
             self.key_collisions = self.key_collisions.saturating_add(earlier.saturating_mul(size.compare));
             *earlier += 1;
             if self.key_collisions > MAX_KEY_COLLISIONS {
@@ -393,9 +426,12 @@ struct KeySize {
     /// What `==` walks, lists, dicts and sets included: a dataclass proxy's
     /// `==` compares every field, while its hash may skip the unhashable ones.
     compare: u64,
-    /// How deeply hashing recurses natively, checked against [`MAX_KEY_HASH_DEPTH`].
-    /// A frozenset hashes its items' stored hashes, so it does not recurse.
+    /// How deeply CPython's tuple hash recurses, checked against [`MAX_KEY_HASH_DEPTH`].
+    /// A frozenset hashes its items' stored hashes and an instance returns its cached hash, so neither recurses.
     hash_depth: u32,
+    /// How deeply `==` recurses natively, checked against [`MAX_KEY_COMPARE_DEPTH`]: through every container and
+    /// through the fields of an instance compared by them.
+    compare_depth: u32,
 }
 
 impl KeySize {
@@ -409,6 +445,7 @@ impl KeySize {
             hash: own,
             compare: own,
             hash_depth: 1,
+            compare_depth: 1,
         };
         let add = |size: Self, id: &NodeId| {
             let child = sizes[id.index()];
@@ -416,6 +453,7 @@ impl KeySize {
                 hash: size.hash.saturating_add(child.hash),
                 compare: size.compare.saturating_add(child.compare),
                 hash_depth: size.hash_depth.max(child.hash_depth.saturating_add(1)),
+                compare_depth: size.compare_depth.max(child.compare_depth.saturating_add(1)),
             }
         };
         match node {
@@ -440,24 +478,33 @@ impl KeySize {
                     if class.hash == ClassHash::Unhashable {
                         Self {
                             compare: fields.compare,
+                            compare_depth: fields.compare_depth,
                             ..leaf
                         }
                     } else {
-                        fields
+                        Self {
+                            hash_depth: 1,
+                            ..fields
+                        }
                     }
                 }
             }
-            MontyNode::List(items) | MontyNode::Set(items) => Self {
-                compare: items.iter().fold(leaf, add).compare,
-                ..leaf
-            },
-            MontyNode::Dict(pairs) => Self {
-                compare: pairs
-                    .iter()
-                    .fold(leaf, |size, (key, value)| add(add(size, key), value))
-                    .compare,
-                ..leaf
-            },
+            MontyNode::List(items) | MontyNode::Set(items) => {
+                let compared = items.iter().fold(leaf, add);
+                Self {
+                    compare: compared.compare,
+                    compare_depth: compared.compare_depth,
+                    ..leaf
+                }
+            }
+            MontyNode::Dict(pairs) => {
+                let compared = pairs.iter().fold(leaf, |size, (key, value)| add(add(size, key), value));
+                Self {
+                    compare: compared.compare,
+                    compare_depth: compared.compare_depth,
+                    ..leaf
+                }
+            }
             _ => leaf,
         }
     }

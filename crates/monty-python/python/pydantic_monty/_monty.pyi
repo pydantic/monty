@@ -455,8 +455,9 @@ class MontyClassProxy:
     comparison, as is any rule for a proxy whose attributes hold a host
     object (whose own `__eq__` / `__hash__` would run). The hash follows `==`: the compared fields, or the `id` (even
     for a user-defined `__hash__`). A class the sandbox cannot hash raises
-    `TypeError` from `hash()`, and proxies nested over 1000 deep through their
-    fields raise `RecursionError`.
+    `TypeError` from `hash()`. `hash()` does not recurse, so proxies nested to
+    any depth through their fields hash. `==` and `repr()` do recurse, and raise
+    `RecursionError` when the calling thread has under 32 KiB of stack left.
     """
 
     @property

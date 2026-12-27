@@ -126,6 +126,8 @@ jiff = { version = "1.0", default-features = false, features = [
 ] }
 # `phf` backs `#[strum(use_phf)]`, used only on large `EnumString` enums (see AGENTS.md).
 strum = { version = "0.28", features = ["derive", "phf"] }
+# `monty-proto`'s `python` feature reads the remaining native stack through its safe API.
+stacker = "0.1.25"
 itoa = "1"
 ahash = { version = "0.8.0", features = ["serde"] }
 indexmap = "2"

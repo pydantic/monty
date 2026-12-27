@@ -994,34 +994,42 @@ def test_instances_sharing_a_value_decode(monty_run: RunMonty, container: str):
 DEEP_CHAIN = 'nodes = [()]\nfor _ in range(2000):\n    nodes.append((nodes[-1],))\n'
 
 
-@pytest.mark.parametrize(
-    'code',
-    [
-        # hashing each level as it is built keeps the sandbox's (cached) hash shallow
-        pytest.param('for t in nodes:\n    hash(t)\n(nodes, {nodes[-1]: None})', id='tuple'),
-        # the sandbox runs the body `__hash__`; the proxy hashes the field instead
-        pytest.param(
-            'from dataclasses import dataclass\n'
-            '@dataclass\nclass K:\n    value: object\n    def __hash__(self):\n        return 0\n'
-            '(nodes, {K(nodes[-1]): None})',
-            id='dataclass_field',
-        ),
-    ],
-)
-def test_deep_key_rejected(monty_run: RunMonty, code: str):
-    """A key nested too deeply for CPython's unguarded tuple hash, which
-    overflows the host's stack around 100,000 levels, is rejected before hashing."""
+def test_deep_key_rejected(monty_run: RunMonty):
+    """A key nesting tuples too deeply for CPython's recursive tuple hash is rejected before hashing.
+    Hashing each level as it is built keeps the sandbox's (cached) hash shallow."""
     with pytest.raises(MontyRuntimeError) as exc_info:
-        monty_run(DEEP_CHAIN + code)
+        monty_run(DEEP_CHAIN + 'for t in nodes:\n    hash(t)\n(nodes, {nodes[-1]: None})')
     assert repr(exc_info.value) == snapshot(
         'MontyRuntimeError(RecursionError: cannot convert the result to a Python value: maximum recursion depth exceeded while hashing a dict or set key)'
     )
 
 
-def test_nested_tuple_key_under_depth_limit(monty_run: RunMonty):
-    """A key nested below the depth limit decodes."""
-    result = monty_run('t = ()\nfor _ in range(900):\n    t = (t,)\n{t: 1}')
-    assert list(result.values()) == snapshot([1])
+def test_deep_tuple_in_dataclass_key(monty_run: RunMonty):
+    """A dataclass key is hashed without recursion, so tuples nested inside its fields are not limited.
+    The sandbox runs the body `__hash__`; the proxy hashes the field instead."""
+    code = (
+        'from dataclasses import dataclass\n'
+        '@dataclass\nclass K:\n    value: object\n    def __hash__(self):\n        return 0\n'
+        '(nodes, {K(nodes[-1]): None}, K(nodes[-1]), K(nodes[-2]))'
+    )
+    _, keyed, same, other = monty_run(DEEP_CHAIN + code)
+    (key,) = keyed
+    assert hash(key) == hash(same)
+    assert hash(key) != hash(other)
+
+
+@pytest.mark.parametrize('levels,converts', [(199, True), (200, False)])
+def test_nested_tuple_key_depth_limit(monty_run: RunMonty, levels: int, converts: bool):
+    """A key may nest 200 tuples, the innermost included."""
+    code = f't = ()\nfor _ in range({levels}):\n    t = (t,)\n{{t: 1}}'
+    if converts:
+        assert list(monty_run(code).values()) == snapshot([1])
+    else:
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            monty_run(code)
+        assert repr(exc_info.value) == snapshot(
+            'MontyRuntimeError(RecursionError: cannot convert the result to a Python value: maximum recursion depth exceeded while hashing a dict or set key)'
+        )
 
 
 def test_undecodable_result_feed_start(session: MontySession):

@@ -940,8 +940,12 @@ jobs:
           manylinux: ${{ matrix.manylinux || 'manylinux_2_28' }}
           args: --release --out dist -i 3.11 3.12 3.13 3.14 3.14t 3.15 3.15t
           rust-toolchain: stable
-          docker-options: -e CI
+          docker-options: -e CI -e CFLAGS_s390x_unknown_linux_gnu
           working-directory: crates/monty-python
+        env:
+          # The s390x cross assembler defaults to z900, which lacks the `lay`
+          # instruction `psm` (via `monty-proto`'s `stacker`) uses; z10 is Rust's baseline.
+          CFLAGS_s390x_unknown_linux_gnu: -march=z10
 
       - uses: actions/upload-artifact@v7.0.2
         with:

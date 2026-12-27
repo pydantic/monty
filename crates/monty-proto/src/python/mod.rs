@@ -27,6 +27,8 @@ mod encode;
 mod exceptions;
 mod external_module;
 mod named_tuple;
+mod native_stack;
+mod proxy_hash;
 mod std_type_proxy;
 
 pub use class_instance::{

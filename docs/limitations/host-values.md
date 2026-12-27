@@ -122,8 +122,16 @@ Instances compared by `id` count as one value.
 It also rejects a value whose keys nest one tuple many times, like `a = (a, a)` repeated: counting repeats, the sizes
 of all its dict and set keys may total 16 million, or four times the size of the whole value, whichever is larger.
 This total leaves out values inside lists, dicts and sets, which hashing never reaches.
-A key whose tuples, namedtuples and hashed dataclass fields nest more than 1000 deep is rejected with `RecursionError`,
-since CPython's tuple hash has no recursion guard and overflows the host's stack at around 100,000 levels.
+A key whose tuples and namedtuples nest more than 200 deep is rejected with `RecursionError`.
+CPython's tuple hash recurses on the host's native stack, with no guard before CPython 3.15, and the host may be
+converting on a thread with a small one.
+Dataclass instances in a key do not count, nor do the tuples inside their fields: a Python host hashes those without
+recursion (see [classes.md](classes.md)).
+Two keys of one dict or set that share a hash are compared with `==` when the second is inserted, which recurses
+through tuples, lists, dicts, sets and compared dataclass fields.
+Such a key is rejected with `RecursionError` when it nests those more than 100 deep.
+A dataclass with its own `__hash__` can produce one: the host hashes the fields its `__eq__` compares, leaving out
+those it cannot hash, so two instances that differ only inside a list field share a hash.
 A Python host raises [`MontyRuntimeError`][pydantic_monty.MontyRuntimeError] for such a result, with the original
 exception type and the message prefixed `cannot convert the result to a Python value: `.
 
@@ -147,12 +155,28 @@ Field access, indexing, equality, `repr`, `_fields`, `_asdict()`, `_replace()` a
 - Fields starting with `_`, which `rename=True` produces, are kept, though a host namedtuple class cannot have them.
 - Each instance carries a `__dict__`, so it costs more memory than a `collections.namedtuple` instance, and field
     access goes through `__getattr__` rather than a C accessor, so it is slower.
+- `repr()` of namedtuples nested inside one another raises `RecursionError` when the calling thread has less than
+    32 KiB of native stack left, as `==` and `repr()` of dataclass proxies do (see [classes.md](classes.md)).
 
 JavaScript hosts receive sandbox named tuples as `__tuple__`-marked arrays (positional access only, for backward
 compatibility). Going the other way, host-to-sandbox inputs accept `StatResult` or a `MontyNamedTupleInput` marker
 (`{ __monty_type__: 'NamedTuple', typeName, fieldNames, values }`) to construct a Python named tuple inside the sandbox.
 `typeName` and every entry in `fieldNames` must be non-empty strings, `fieldNames` must not contain duplicates, and
 `fieldNames` and `values` must have the same length.
+
+## Deeply nested results
+
+The wire imposes no nesting limit, and a list built leaf first exports each level before the next, so a result can
+nest lists, tuples, dicts or dataclass instances tens of thousands deep.
+A Python host converts such a value without recursion, but what the host then does with it runs in CPython.
+On CPython before 3.14, `==`, `repr()` and deallocation of nested containers are bounded by a call count, not by
+the native stack of the calling thread.
+There, comparing or printing such a result, or dropping the last reference to it, can overflow a thread with a
+small stack (2 MiB or less in the cases measured) and end the host process.
+CPython 3.14 and later check the remaining stack in `==` and `repr()` and raise `RecursionError`.
+A conversion that fails releases what it built one object at a time, so the failure itself does not recurse.
+Hosts that run untrusted code on CPython 3.13 or earlier should convert and use results on threads with a
+default-sized stack.
 
 ## Message size
 
