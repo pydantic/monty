@@ -140,6 +140,8 @@ Divergences:
 match pydantic, including the `For further information visit https://errors.pydantic.dev/2.14/v/...` lines.
 Divergences:
 
+- **Direct `ValidationError.__new__(ValidationError, ...)` calls raise `TypeError`.** Monty does not expose
+    the native Pydantic allocator. Use `ValidationError.from_exception_data(...)` to build a validation error.
 - **Inputs in `errors()` are snapshots.** The exception stores a copy of each failing input: scalars,
     containers, temporal values and decimals come back as equal new objects, not the same ones, and an
     instance, function or other object with no snapshot form comes back as its `repr()` string; an exception

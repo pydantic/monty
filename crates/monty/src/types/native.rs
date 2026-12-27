@@ -20,7 +20,7 @@ use strum::VariantNames;
 use crate::{
     args::ArgValues,
     builtins::{
-        base_exception::PyBaseExceptionImpl,
+        base_exception,
         filter::builtin_filter,
         iter::builtin_iter,
         map::builtin_map,
@@ -1117,53 +1117,66 @@ native_types! {
         .ctor(Constructor::Value(TypeAdapter::init)),
     /// The base of every ordinary exception.
     Exception("Exception", BaseException)
+        .attrs(<base_exception::Exception as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::Exception),
     /// The root of every exception class.
     BaseException("BaseException", Object)
-        .attrs(<PyBaseExceptionImpl as PyAttrs<'static>>::TABLE)
+        .attrs(<base_exception::BaseException as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::BaseException),
     SystemExit("SystemExit", BaseException)
+        .attrs(<base_exception::SystemExit as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::SystemExit),
     KeyboardInterrupt("KeyboardInterrupt", BaseException)
+        .attrs(<base_exception::KeyboardInterrupt as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::KeyboardInterrupt),
     ArithmeticError("ArithmeticError", Exception)
+        .attrs(<base_exception::ArithmeticError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::ArithmeticError),
     OverflowError("OverflowError", ArithmeticError)
+        .attrs(<base_exception::OverflowError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::OverflowError),
     ZeroDivisionError("ZeroDivisionError", ArithmeticError)
+        .attrs(<base_exception::ZeroDivisionError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::ZeroDivisionError),
     LookupError("LookupError", Exception)
+        .attrs(<base_exception::LookupError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::LookupError),
     IndexError("IndexError", LookupError)
+        .attrs(<base_exception::IndexError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::IndexError),
     KeyError("KeyError", LookupError)
         .builtin()
         .exc(ExcType::KeyError),
     RuntimeError("RuntimeError", Exception)
+        .attrs(<base_exception::RuntimeError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::RuntimeError),
     NotImplementedError("NotImplementedError", RuntimeError)
+        .attrs(<base_exception::NotImplementedError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::NotImplementedError),
     RecursionError("RecursionError", RuntimeError)
+        .attrs(<base_exception::RecursionError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::RecursionError),
     AttributeError("AttributeError", Exception)
+        .attrs(<base_exception::AttributeError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::AttributeError),
     /// Subclass of AttributeError (from dataclasses module).
     FrozenInstanceError("FrozenInstanceError", AttributeError)
         .exc(ExcType::FrozenInstanceError),
     NameError("NameError", Exception)
+        .attrs(<base_exception::NameError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::NameError),
     /// Subclass of NameError - for accessing local variable before assignment.
@@ -1171,15 +1184,18 @@ native_types! {
         .builtin()
         .exc(ExcType::UnboundLocalError),
     ValueError("ValueError", Exception)
+        .attrs(<base_exception::ValueError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::ValueError),
     /// Subclass of ValueError - for encoding/decoding errors.
     UnicodeDecodeError("UnicodeDecodeError", ValueError)
+        .attrs(<base_exception::UnicodeDecodeError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::UnicodeDecodeError),
     /// Subclass of ValueError - for encoding errors (e.g. `str.encode('ascii')`
     /// on a string containing non-ASCII characters).
     UnicodeEncodeError("UnicodeEncodeError", ValueError)
+        .attrs(<base_exception::UnicodeEncodeError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::UnicodeEncodeError),
     /// Subclass of ValueError for invalid JSON syntax in `json.loads()`.
@@ -1190,6 +1206,7 @@ native_types! {
         .exc(ExcType::TomlDecodeError),
     /// Import-related errors (module not found, name not in module).
     ImportError("ImportError", Exception)
+        .attrs(<base_exception::ImportError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::ImportError),
     /// Subclass of ImportError - for when a module cannot be found.
@@ -1198,6 +1215,7 @@ native_types! {
         .exc(ExcType::ModuleNotFoundError),
     /// OS-related errors (file not found, permission denied, etc.)
     OSError("OSError", Exception)
+        .attrs(<base_exception::OSError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::OSError),
     /// Subclass of OSError - for when a file or directory cannot be found.
@@ -1241,18 +1259,22 @@ native_types! {
         .builtin()
         .exc(ExcType::BlockingIOError),
     AssertionError("AssertionError", Exception)
+        .attrs(<base_exception::AssertionError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::AssertionError),
     MemoryError("MemoryError", Exception)
+        .attrs(<base_exception::MemoryError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::MemoryError),
     StopIteration("StopIteration", Exception)
+        .attrs(<base_exception::StopIteration as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::StopIteration),
     SyntaxError("SyntaxError", Exception)
         .builtin()
         .exc(ExcType::SyntaxError),
     TypeError("TypeError", Exception)
+        .attrs(<base_exception::TypeError as PyAttrs<'static>>::TABLE)
         .builtin()
         .exc(ExcType::TypeError),
     /// `re.PatternError` - raised for invalid regex patterns or unsupported regex features.
@@ -1411,7 +1433,10 @@ native_types! {
         .iterator()
         .sync_iterable()
         .attrs(IteratorMethods::TABLE),
-    BufferError("BufferError", Exception).builtin().exc(ExcType::BufferError),
+    BufferError("BufferError", Exception)
+        .attrs(<base_exception::BufferError as PyAttrs<'static>>::TABLE)
+        .builtin()
+        .exc(ExcType::BufferError),
 }
 
 #[cfg(test)]

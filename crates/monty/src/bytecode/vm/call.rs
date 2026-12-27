@@ -405,6 +405,7 @@ impl<'h> VM<'h> {
                 // In particular, a named tuple field can shadow a tuple method.
                 HeapData::Class(_)
                 | HeapData::Instance(_)
+                | HeapData::Exception(_)
                 | HeapData::HostClass(_)
                 | HeapData::HostClassType(_)
                 | HeapData::Super(_)
