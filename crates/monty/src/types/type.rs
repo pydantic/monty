@@ -25,6 +25,7 @@ use crate::{
     types::{
         BoundMethod, GenericAlias, LongInt, PyTrait, Tuple, TypeRef,
         bytes::bytes_repr,
+        class::mro_tuple,
         long_int::INT_MAX_STR_DIGITS,
         str::{PyStr, StringRepr},
         unicode_type::ascii_decimal_digits,
@@ -232,8 +233,8 @@ impl Type {
             "__name__" | "__qualname__" => Value::from_str(self.dunder_name(), vm.heap),
             "__module__" => Value::from_str(self.dunder_module(), vm.heap),
             "__doc__" => Value::None,
-            "__bases__" => Tuple::allocate(self.def().bases.iter().copied().map(Value::from).collect(), vm.heap),
-            "__mro__" => Tuple::allocate(self.mro().map(Value::from).collect(), vm.heap),
+            "__bases__" => Tuple::allocate(self.def().bases.iter().copied().map(Value::from), vm.heap),
+            "__mro__" => mro_tuple(self.into(), vm.heap),
             // `type.mro` is the method itself; any other type's is bound to that type.
             "__class__" => Value::from(Self::Type),
             "mro" => {

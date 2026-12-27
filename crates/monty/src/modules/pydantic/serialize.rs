@@ -19,7 +19,6 @@ use std::{mem::ManuallyDrop, str};
 use ahash::AHashSet;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
-use smallvec::SmallVec;
 
 use crate::{
     bytecode::VM,
@@ -835,7 +834,7 @@ impl Out {
                 let values = build_all(items, vm)?;
                 match kind {
                     SeqKind::List => Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(values))))),
-                    SeqKind::Tuple => Ok(Tuple::allocate(SmallVec::from_vec(values), vm.heap)),
+                    SeqKind::Tuple => Ok(Tuple::allocate(values, vm.heap)),
                     SeqKind::Set | SeqKind::FrozenSet => build_set(values, kind == SeqKind::FrozenSet, vm),
                 }
             }

@@ -5,10 +5,11 @@
 //! writing to the owning class. Class hints must therefore account for possible future hooks.
 
 use super::{
-    Dict, TupleVec, Type, bind_method,
+    Dict, Type, bind_method,
     builtin_descriptor::{self, BuiltinDescriptor, DescriptorMethod},
     instance::{class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
     str::PyStr,
+    tuple::{TupleBuilder, tuple_items_allocation_size},
 };
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
@@ -17,7 +18,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
-    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
+    heap::{DropGuard, DropWithContext, HEAP_ENTRY_SIZE, Heap, HeapData, HeapId},
     intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
     py_value::PyValue,
@@ -351,7 +352,7 @@ pub(crate) fn call_attr<'h>(
 /// Keep call arguments alive in Python containers while a getter suspends.
 pub(crate) fn pack_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Value)> {
     let (pos, kwargs) = args.into_parts();
-    let pos = Tuple::allocate(pos.collect(), vm.heap);
+    let pos = Tuple::allocate(pos, vm.heap);
     defer_drop!(pos, vm);
     let kwargs = pack_kwargs(kwargs, vm)?;
     Ok((pos.clone_with_heap(vm.heap), kwargs))
@@ -440,11 +441,8 @@ pub(crate) fn bind_and_call(
 }
 
 /// Execute a mutation hook as an ordinary frame and ignore its result.
-pub(crate) fn discard_call(function: Value, args: TupleVec, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    vm.call_frozen_exact(
-        FrozenFunction::DescriptorDiscard,
-        [function, Tuple::allocate(args, vm.heap)],
-    )
+pub(crate) fn discard_call(function: Value, args: Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    vm.call_frozen_exact(FrozenFunction::DescriptorDiscard, [function, args])
 }
 
 /// Descriptor writes use a continuation because Python ignores a setter's return value.
@@ -588,25 +586,37 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
     let HeapData::Class(cls) = vm.heap.get(*id) else {
         unreachable!()
     };
-    let members = cls
-        .namespace()
-        .iter()
-        .filter(|(_, member)| may_have_name_hook(member, vm))
-        .map(|(name, member)| {
-            Tuple::two(
-                [member.clone_with_heap(vm.heap), name.clone_with_heap(vm.heap)],
-                vm.heap,
-            )
-        })
-        .collect::<TupleVec>();
-    if members.is_empty() {
+    let candidates = || {
+        cls.namespace()
+            .iter()
+            .filter(|(_, member)| may_have_name_hook(member, vm))
+    };
+    let count = candidates().count();
+    if count == 0 {
         run_init_subclass(*id, kwargs, vm)?;
         return Ok(CallResult::Value(class.clone_with_heap(vm.heap)));
     }
-    let mut members = DropGuard::new(members, vm);
-    let kwargs = pack_kwargs(kwargs, members.as_parts_mut().1)?;
+
+    // Each (descriptor, name) pair lives inline in its own heap entry. Only the
+    // outer tuple can need a separate buffer. No hooks run between the two passes.
+    let bytes = count
+        .saturating_add(1)
+        .saturating_mul(HEAP_ENTRY_SIZE)
+        .saturating_add(tuple_items_allocation_size(count));
+    if let Err(err) = vm.heap.tracker().check_allocation(bytes) {
+        kwargs.drop_with(vm);
+        return Err(err.into());
+    }
+    let mut members = TupleBuilder::with_capacity(count);
+    for (name, member) in candidates() {
+        members.push(Tuple::two(
+            [member.clone_with_heap(vm.heap), name.clone_with_heap(vm.heap)],
+            vm.heap,
+        ));
+    }
+    let mut members = DropGuard::new(members.finish(vm.heap), vm);
+    let kwargs = pack_kwargs(kwargs, members.ctx())?;
     let (members, vm) = members.into_parts();
-    let members = Tuple::allocate(members, vm.heap);
     vm.call_frozen_exact(
         FrozenFunction::DescriptorNames,
         [
