@@ -334,8 +334,10 @@ impl VM<'_> {
         if let Some(caught) = self.exception_stack.last() {
             let raised = caught.value().clone_with_heap(self.heap);
             let stored = match caught {
-                CaughtException::Frozen { error, .. } | CaughtException::Traced { error, .. } => Some(error),
-                CaughtException::Value(_) => None,
+                CaughtException::Traced { error, .. } => Some(error),
+                // Only an internal frame may reuse an internal handler's traceback.
+                CaughtException::Frozen { error, .. } if self.current_frame_is_frozen() => Some(error),
+                CaughtException::Frozen { .. } | CaughtException::Value(_) => None,
             };
             // Each re-raise from a deeper frame appends that frame's callers, so a
             // script re-raising in a loop could grow the chain without bound. Past
