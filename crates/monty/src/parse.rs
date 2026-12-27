@@ -805,10 +805,19 @@ impl<'a, 'i> Parser<'a, 'i> {
                 Ok(Node::FunctionDef { def, decorators })
             }
             Stmt::ClassDef(c) => self.parse_class_def(c),
-            Stmt::Return(ast::StmtReturn { value, .. }) => Ok(Node::Return(match value {
-                Some(value) => Some(self.parse_expression(*value)?),
-                None => None,
-            })),
+            Stmt::Return(ast::StmtReturn { value, range, .. }) => {
+                // Statements only reach here in a module, class or `def` body; only the last may return.
+                if !matches!(self.yield_scope, YieldScope::Function { .. }) {
+                    return Err(ParseError::syntax(
+                        "'return' outside function",
+                        self.convert_range(range),
+                    ));
+                }
+                Ok(Node::Return(match value {
+                    Some(value) => Some(self.parse_expression(*value)?),
+                    None => None,
+                }))
+            }
             Stmt::Delete(d) => self.parse_delete(d.targets),
             Stmt::TypeAlias(t) => Err(ParseError::not_implemented("type aliases", self.convert_range(t.range))),
             Stmt::Assign(ast::StmtAssign {

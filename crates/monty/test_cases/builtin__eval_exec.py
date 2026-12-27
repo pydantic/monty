@@ -174,6 +174,19 @@ try:
 except SyntaxError as e:
     assert str(e) == "'await' outside function (<string>, line 1)"
 try:
+    exec('x = 1\nreturn x')
+    assert False, 'expected SyntaxError'
+except SyntaxError as e:
+    assert str(e) == "'return' outside function (<string>, line 2)"
+try:
+    exec('for x in [1]:\n    if x:\n        return')
+    assert False, 'expected SyntaxError'
+except SyntaxError as e:
+    assert str(e) == "'return' outside function (<string>, line 3)"
+ns = {}
+exec('def f():\n    return 1', ns)
+assert ns['f']() == 1
+try:
     eval('lambda: await x')
     assert False, 'expected SyntaxError'
 except SyntaxError as e:
