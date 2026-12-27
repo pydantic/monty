@@ -26,11 +26,15 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     frozen::{FrozenFunction, FrozenFunctions},
-    heap::{HeapData, HeapId},
+    heap::{HeapData, HeapId, HeapReadOutput},
     intern::{FunctionId, StaticStrings},
     modules::ModuleFunctions,
     string_builder::StringBuilder,
-    types::{LazyHeapSet, Module, PyTrait, Tuple, Type, forward_ref::format_code, generic_alias::repr_type_arg},
+    types::{
+        LazyHeapSet, Module, PyTrait, Tuple, Type,
+        forward_ref::format_code,
+        generic_alias::{bare_form_origin, repr_type_arg},
+    },
     value::{Marker, Value},
 };
 
@@ -63,6 +67,8 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         (StaticStrings::Cast, TypingFunctions::Cast),
         (StaticStrings::AssertType, TypingFunctions::AssertType),
         (StaticStrings::AssertNever, TypingFunctions::AssertNever),
+        (StaticStrings::GetOrigin, TypingFunctions::GetOrigin),
+        (StaticStrings::GetArgs, TypingFunctions::GetArgs),
     ] {
         module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Typing(function)), vm);
     }
@@ -102,7 +108,7 @@ const MARKER_ATTRS: &[StaticStrings] = &[
 ];
 
 /// `typing` module functions, each a Python-visible callable.
-#[monty_macros::explicit_discriminants(checksum = 0x126e_e9f4_b5e0_813c)]
+#[monty_macros::explicit_discriminants(checksum = 0xf3dc_47e6_b426_7df8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum TypingFunctions {
@@ -110,6 +116,8 @@ pub(crate) enum TypingFunctions {
     Cast = 1,
     AssertType = 2,
     AssertNever = 3,
+    GetOrigin = 4,
+    GetArgs = 5,
 }
 
 /// Dispatches a `typing` module function call.
@@ -119,7 +127,54 @@ pub(super) fn call(vm: &mut VM<'_>, function: TypingFunctions, args: ArgValues) 
         TypingFunctions::Cast => cast(vm, args),
         TypingFunctions::AssertType => assert_type(vm, args),
         TypingFunctions::AssertNever => assert_never(vm, args),
+        TypingFunctions::GetOrigin => get_origin(vm, args),
+        TypingFunctions::GetArgs => get_args(vm, args),
     }
+}
+
+/// Arguments of `typing.get_origin(tp)`.
+#[derive(FromArgs)]
+#[from_args(name = "get_origin", style = def)]
+struct GetOriginArgs {
+    tp: Value,
+}
+
+/// `typing.get_origin()`: the unsubscripted form of an alias or union (`list` for `list[int]`), else `None`.
+fn get_origin(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    let GetOriginArgs { tp } = GetOriginArgs::from_args(args, vm)?;
+    defer_drop!(tp, vm);
+    let origin = match tp {
+        Value::Marker(form) => bare_form_origin(*form),
+        Value::Ref(id) => match vm.heap.get(*id) {
+            HeapData::GenericAlias(alias) => alias.typing_origin(vm.heap),
+            HeapData::Union(_) => Value::from(Type::Union),
+            _ => Value::None,
+        },
+        _ => Value::None,
+    };
+    Ok(CallResult::Value(origin))
+}
+
+/// Arguments of `typing.get_args(tp)`.
+#[derive(FromArgs)]
+#[from_args(name = "get_args", style = def)]
+struct GetArgsArgs {
+    tp: Value,
+}
+
+/// `typing.get_args()`: the subscript of an alias or union as a tuple, else `()`.
+fn get_args(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    let GetArgsArgs { tp } = GetArgsArgs::from_args(args, vm)?;
+    defer_drop!(tp, vm);
+    let type_args = match tp {
+        Value::Ref(id) => match vm.heap.read(*id) {
+            HeapReadOutput::GenericAlias(alias) => alias.typing_args(vm)?,
+            HeapReadOutput::Union(union) => union.get(vm.heap).args(vm.heap),
+            _ => Tuple::empty(vm.heap),
+        },
+        _ => Tuple::empty(vm.heap),
+    };
+    Ok(CallResult::Value(type_args))
 }
 
 /// Arguments of `typing.cast(typ, val)`.

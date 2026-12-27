@@ -1887,7 +1887,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // The suspendable tuple constructor retains its compiled helper in the session.
         (
             "import typing\ns = 'x' * 600\nu = typing.Union[tuple(list[i, s] for i in range(2_000))]\nlen(repr(u))",
-            1_109_803,
+            1_112_425,
         ),
         // `dict | dict` snapshots the left pairs and builds the merged dict
         // while that snapshot is live, so both are preflighted together.
@@ -1912,31 +1912,31 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             1_105_672,
         ),
         // A `typing` alias copies its subscript into its `__args__`.
-        ("from typing import Tuple\nTuple[(None,) * 40_000]", 1_328_439),
+        ("from typing import Tuple\nTuple[(None,) * 40_000]", 1_330_527),
         // `Literal` copies its values to deduplicate them, `Callable` its
         // parameter list; both copies are preflighted.
-        ("from typing import Literal\nLiteral[(None,) * 40_000]", 1_328_451),
-        ("from typing import Callable\nCallable[[None] * 40_000, int]", 1_328_489),
+        ("from typing import Literal\nLiteral[(None,) * 40_000]", 1_330_539),
+        ("from typing import Callable\nCallable[[None] * 40_000, int]", 1_330_577),
         // `__metadata__` copies an `Annotated` alias's metadata, preflighted too.
         (
             "from typing import Annotated\nmeta = (None,) * 12_000\na = Annotated[(int,) + meta]\njunk = [None] * 30_000\na.__metadata__",
-            1_175_222,
+            1_177_310,
         ),
         // Flattening a nested `Annotated` copies both aliases' arguments into
         // one buffer, preflighted as a whole.
         (
             "from typing import Annotated\nmeta = (None,) * 12_000\ninner = Annotated[(int,) + meta]\nAnnotated[(inner,) + meta]",
-            1_411_475,
+            1_413_563,
         ),
         // Comparing or hashing a `Literal` copies its values again, so an alias
         // that fits is refused when the copy would not.
         (
             "from typing import Literal\nL = Literal[tuple(range(10_000))]\njunk = [None] * 40_000\nL == L",
-            1_111_133,
+            1_113_221,
         ),
         (
             "from typing import Literal\nL = Literal[tuple(range(10_000))]\njunk = [None] * 40_000\nhash(L)",
-            1_111_134,
+            1_113_222,
         ),
         // `deque.extend` preflights exact-hint iterators up front.
         (

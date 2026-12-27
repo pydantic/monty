@@ -1904,12 +1904,16 @@ pub enum StaticStrings {
     Get,
     /// `annotationlib.get_annotations()` function.
     GetAnnotations,
+    /// `typing.get_args()` function.
+    GetArgs,
     /// `asyncio.Task.get_coro()` method.
     GetCoro,
     /// `csv.get_dialect()` function.
     GetDialect,
     /// `asyncio.Task.get_name()` method.
     GetName,
+    /// `typing.get_origin()` function.
+    GetOrigin,
     /// `typing.get_type_hints()` function.
     GetTypeHints,
     /// `os.path.getatime()` function.
@@ -3323,6 +3327,8 @@ pub enum StaticStrings {
     Total,
     /// `timedelta.total_seconds()` method.
     TotalSeconds,
+    /// Parameter name `tp` — `typing.get_origin(tp)`, `typing.get_args(tp)`.
+    Tp,
     /// `fnmatch.translate()` function and `str.translate()` method.
     Translate,
     /// Kwarg name `traps` — `decimal.Context()`.

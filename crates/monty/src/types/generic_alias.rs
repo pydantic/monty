@@ -146,16 +146,20 @@ impl GenericAlias {
     pub(crate) fn origin_value(&self, heap: &HeapReader<'_>) -> Value {
         match self.origin {
             AliasOrigin::Builtin(origin) => Value::from(origin),
-            AliasOrigin::Special(form) => match form.0 {
-                StaticStrings::ListType => Value::from(Type::List),
-                StaticStrings::DictType => Value::from(Type::Dict),
-                StaticStrings::TupleType => Value::from(Type::Tuple),
-                StaticStrings::SetType => Value::from(Type::Set),
-                StaticStrings::FrozenSet => Value::from(Type::FrozenSet),
-                StaticStrings::Type => Value::from(Type::Type),
-                StaticStrings::Annotated => self.annotated_type(heap),
-                _ => Value::Marker(form),
+            AliasOrigin::Special(Marker(StaticStrings::Annotated)) => self.annotated_type(heap),
+            AliasOrigin::Special(form) => match form_builtin(form) {
+                Some(ty) => Value::from(ty),
+                None => Value::Marker(form),
             },
+        }
+    }
+
+    /// `typing.get_origin()`: `__origin__`, except that `Annotated[T, ...]` reports `Annotated`.
+    pub(crate) fn typing_origin(&self, heap: &HeapReader<'_>) -> Value {
+        if self.is_annotated() {
+            Value::Marker(Marker(StaticStrings::Annotated))
+        } else {
+            self.origin_value(heap)
         }
     }
 
@@ -204,6 +208,27 @@ impl<'h> HeapObjectRead<'h, GenericAlias> {
     fn parts(&self, vm: &mut VM<'h>) -> (AliasOrigin, Value) {
         let this = self.get(vm.heap);
         (this.origin, this.args.clone_with_heap(vm))
+    }
+
+    /// `typing.get_args()`: the stored args, `Annotated` metadata included, with `Callable`'s
+    /// parameters regrouped into a list (`([int], str)`) unless they are `...`.
+    pub(crate) fn typing_args(&self, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (origin, args) = self.parts(vm);
+        let keeps_flat = origin != CALLABLE || {
+            let Some(items) = args.get_as::<Tuple>(vm.heap) else {
+                unreachable!("GenericAlias::args is always a tuple")
+            };
+            matches!(items.as_slice(), [Value::Ellipsis, _])
+        };
+        if keeps_flat {
+            Ok(args)
+        } else {
+            defer_drop!(args, vm);
+            let mut items = tuple_items(args, vm)?;
+            let result = items.pop().expect("Callable stores a result");
+            let params = Value::Ref(vm.heap.allocate(HeapData::List(List::new(items.into_vec()))));
+            Ok(Tuple::allocate(smallvec![params, result], vm.heap))
+        }
     }
 
     /// `__args__`, owned: the stored tuple, or for `Annotated` its type alone.
@@ -735,9 +760,9 @@ fn literal_hash(args: &Value, vm: &mut VM<'_>) -> RunResult<Option<HashValue>> {
 }
 
 /// `Callable[[a, b], r]` stores `(a, b, r)`, as CPython's `_CallableGenericAlias`
-/// does: a parameter list flattens, while `...` and a single bare parameter
-/// stand alone. Takes ownership of the `(params, result)` pair; the copy of
-/// the list is preflighted like any container copy.
+/// does: a parameter list or tuple flattens, while `...` and a single bare
+/// parameter stand alone. Takes ownership of the `(params, result)` pair; the
+/// copy of the parameters is preflighted like any container copy.
 fn callable_params(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     defer_drop!(key, vm);
     let Some(pair) = key.read_as::<Tuple>(vm.heap) else {
@@ -751,6 +776,8 @@ fn callable_params(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
             .tracker()
             .check_allocation(items.len().saturating_mul(VALUE_SIZE))?;
         items.cloned(vm.heap).collect::<TupleVec>()
+    } else if params.read_as::<Tuple>(vm.heap).is_some() {
+        tuple_items(params, vm)?
     } else {
         smallvec![params.clone_with_heap(vm)]
     };
@@ -761,6 +788,29 @@ fn callable_params(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
 /// Whether `name` is a `__dunder__`, which CPython's alias never forwards to its origin.
 fn is_dunder(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
+}
+
+/// The builtin type a `typing` alias stands for, as `typing.List` is `list`.
+fn form_builtin(form: Marker) -> Option<Type> {
+    match form.0 {
+        StaticStrings::ListType => Some(Type::List),
+        StaticStrings::DictType => Some(Type::Dict),
+        StaticStrings::TupleType => Some(Type::Tuple),
+        StaticStrings::SetType => Some(Type::Set),
+        StaticStrings::FrozenSet => Some(Type::FrozenSet),
+        StaticStrings::Type => Some(Type::Type),
+        _ => None,
+    }
+}
+
+/// `typing.get_origin()` of a bare form: the builtin it aliases (`List` is `list`), itself for
+/// `Generic` and the `collections.abc` stand-ins Monty lacks the classes of, else `None`.
+pub(crate) fn bare_form_origin(form: Marker) -> Value {
+    match form_builtin(form) {
+        Some(ty) => Value::from(ty),
+        None if is_abc_form(form) || form.0 == StaticStrings::Generic => Value::Marker(form),
+        None => Value::None,
+    }
 }
 
 /// Whether `form` stands in for a `collections.abc` class in CPython

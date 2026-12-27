@@ -14,15 +14,14 @@ Annotations are compiled and evaluated lazily, as in CPython 3.14 (see [Annotati
 `Generator`, `ClassVar`, `Final`, `Literal`, `TypeVar`, `Generic`,
 `Protocol`, `Annotated`, `Self`, `Never`, `NoReturn`, `TYPE_CHECKING`,
 `ForwardRef` (the [`annotationlib`](annotationlib.md) type),
-`cast`, `assert_type`, `assert_never` and
+`cast`, `assert_type`, `assert_never`, `get_origin`, `get_args` and
 [`get_type_hints`](#get_type_hints).
 
 `TYPE_CHECKING` is `False`, as in CPython at runtime.
 
 ## Not implemented
 
-- `get_args`, `get_origin`,
-    `overload`, `final`, `runtime_checkable`, `NewType`,
+- `overload`, `final`, `runtime_checkable`, `NewType`,
     `NamedTuple`, `TypedDict`, `dataclass_transform`, `ParamSpec`,
     `Concatenate`, `Unpack`, `TypeAlias`, `TypeAliasType`, `LiteralString`,
     `evaluate_forward_ref`.
@@ -153,6 +152,9 @@ Divergences:
     compare unequal (`List[int] != list[int]`).
 - **`__origin__` of `Callable`, `Sequence`, `Mapping`, `Iterable`, `Iterator` and `Generator` is the `typing` form**,
     where CPython gives the `collections.abc` class, which Monty does not have.
+    `get_origin()` follows suit for these forms, bare or subscripted: `get_origin(Callable[[int], str])` and
+    `get_origin(Callable)` are `typing.Callable`, where CPython gives `collections.abc.Callable`.
+    `get_args()` matches CPython for every alias, including `Callable`'s `([int], str)` grouping.
 - **Arguments are not validated** beyond `Annotated` needing two, `ClassVar` / `Final` one and `Callable` a
     parameter list and a result: `List[int, str]` and `Type[3]` are accepted as written where CPython raises.
 - **Dunder attributes raise `AttributeError`**: `__name__` and `__qualname__`, where CPython gives the form's
