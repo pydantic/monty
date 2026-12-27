@@ -1632,8 +1632,7 @@ impl<'h> VM<'h> {
                 Opcode::BinarySubscr => {
                     let index = self.pop();
                     let obj = self.pop();
-                    let result = obj.py_getitem(&index, self);
-                    obj.drop_with(self);
+                    let result = obj.into_getitem(&index, self);
                     index.drop_with(self);
                     match result {
                         Ok(v) => self.push(v),

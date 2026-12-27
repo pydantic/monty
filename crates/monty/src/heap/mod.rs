@@ -165,64 +165,81 @@ impl<'a> HeapReader<'a> {
     /// # Panics
     /// Panics if the value ID is invalid, the value has already been freed, or
     /// the refcount would reach zero while active `HeapRead` readers exist.
+    #[inline]
     pub fn dec_ref(&mut self, id: HeapId) {
-        let mut current_id = id;
-        // A fresh Vec is deliberate: it costs nothing unless children are
-        // actually pushed, whereas pooling it on the Heap was measured
-        // (CodSpeed, PR #536) to add take/restore traffic to every call.
-        let mut work_stack = Vec::new();
-        loop {
-            // Using `HeapPtr` avoids the possibility of aliasing with live borrows
-            // held by `HeapRead` handles.
-            let ptr = self.read_ptr(current_id);
-            let heap_entry = ptr.entry(self);
-            if heap_entry.refcount.get() > 1 {
-                heap_entry.refcount.update(|r| r - 1);
+        self.dec_ref_at(id, self.read_ptr(id));
+    }
 
-                let is_gc_tracked = ptr.data(self).is_gc_tracked();
-                if is_gc_tracked && heap_entry.color.get() != CcColor::Purple {
-                    // The refcount survived — a newly unreachable cycle could
-                    // now be hiding. Flag it as a candidate for the next `collect_cycles`.
-                    heap_entry.color.set(CcColor::Purple);
-                    self.heap.purple_count += 1;
-                }
-            } else {
-                debug_assert!(
-                    current_id != EMPTY_TUPLE_ID,
-                    "HeapReader::dec_ref: empty-tuple singleton's heap-owned refcount must never reach zero",
-                );
-                assert!(
-                    heap_entry.readers.get() == 0,
-                    "HeapReader::dec_ref: cannot free HeapId({}) with {} active reader(s)",
-                    current_id.index(),
-                    heap_entry.readers.get(),
-                );
-                // If the entry was a pending cycle candidate, decrement
-                // `purple_count` to reflect that it is leaving the heap before
-                // the collector reaches it.
-                if heap_entry.color.get() == CcColor::Purple {
-                    self.heap.purple_count -= 1;
-                }
-                // Remove weak-index entries before the slot becomes available for reuse.
-                let weak_key = Heap::weak_index_key(ptr.data(self));
-                self.heap.remove_weak_index_entry(weak_key, current_id);
-
-                // It is not possible to free from `HeapPtr` because it is created through
-                // a &self borrow on `StableHeap`. At least this repeated lookup is already
-                // on the slow path.
-                let mut value = self.heap.entries.entry(current_id).expect("already looked up").free();
-
-                // Collect child IDs and push onto work stack for iterative processing
-                py_dec_ref_ids_for_data(value.data.0.get_mut(), &mut work_stack);
-                // drop-lint: ignore drop heap::HeapEntry -- The heap hook disarms the
-                // payload and queues all owned child IDs for decref below.
-            }
-
-            let Some(next_id) = work_stack.pop() else {
-                break;
-            };
-            current_id = next_id;
+    /// Only the last release needs the iterative destruction stack.
+    #[inline]
+    fn dec_ref_at(&mut self, id: HeapId, ptr: HeapPtr<'a>) {
+        if !self.decrement_shared(ptr) {
+            self.free_with_children(id, ptr);
         }
+    }
+
+    /// Returns false for the final reference, leaving it for the freeing path.
+    #[inline]
+    fn decrement_shared(&mut self, ptr: HeapPtr<'a>) -> bool {
+        let entry = ptr.entry(self);
+        let count = entry.refcount.get();
+        if count <= 1 {
+            return false;
+        }
+        entry.refcount.set(count - 1);
+        // Once enrolled, an object needn't be classified on each later release.
+        if entry.color.get() != CcColor::Purple && ptr.data(self).is_gc_tracked() {
+            entry.color.set(CcColor::Purple);
+            self.heap.purple_count += 1;
+        }
+        true
+    }
+
+    /// Free iteratively, so a deep chain of uniquely owned children cannot overflow the stack.
+    #[inline(never)]
+    fn free_with_children(&mut self, id: HeapId, ptr: HeapPtr<'a>) {
+        let mut work_stack = Vec::new();
+        self.free_one(id, ptr, &mut work_stack);
+        while let Some(child) = work_stack.pop() {
+            let ptr = self.read_ptr(child);
+            if !self.decrement_shared(ptr) {
+                self.free_one(child, ptr, &mut work_stack);
+            }
+        }
+    }
+
+    /// Remove one dying object and enqueue the references it owned.
+    fn free_one(&mut self, id: HeapId, ptr: HeapPtr<'a>, work_stack: &mut Vec<HeapId>) {
+        let heap_entry = ptr.entry(self);
+        debug_assert!(
+            id != EMPTY_TUPLE_ID,
+            "HeapReader::dec_ref: empty-tuple singleton's heap-owned refcount must never reach zero",
+        );
+        assert!(
+            heap_entry.readers.get() == 0,
+            "HeapReader::dec_ref: cannot free HeapId({}) with {} active reader(s)",
+            id.index(),
+            heap_entry.readers.get(),
+        );
+        // If the entry was a pending cycle candidate, decrement
+        // `purple_count` to reflect that it is leaving the heap before
+        // the collector reaches it.
+        if heap_entry.color.get() == CcColor::Purple {
+            self.heap.purple_count -= 1;
+        }
+        // Remove weak-index entries before the slot becomes available for reuse.
+        let weak_key = Heap::weak_index_key(ptr.data(self));
+        self.heap.remove_weak_index_entry(weak_key, id);
+
+        // It is not possible to free from `HeapPtr` because it is created through
+        // a &self borrow on `StableHeap`. At least this repeated lookup is already
+        // on the slow path.
+        let mut value = self.heap.entries.entry(id).expect("already looked up").free();
+
+        // Collect child IDs and push onto work stack for iterative processing
+        py_dec_ref_ids_for_data(value.data.0.get_mut(), work_stack);
+        // drop-lint: ignore drop heap::HeapEntry -- The heap hook disarms the
+        // payload and queues all owned child IDs for decref below.
     }
 
     /// Checks whether the session is due for automatic cycle collection.
@@ -567,6 +584,41 @@ macro_rules! define_heap_read_support {
 }
 
 crate::heap_data::heap_payloads!(define_heap_read_support);
+
+/// An owned operand and its stable slot, kept together for one VM operation.
+/// The operand keeps the slot live through callbacks, until the operation releases it.
+pub(crate) struct HeapOperand<'h> {
+    /// Owns the reference transferred from the VM stack.
+    id: HeapId,
+    ptr: HeapPtr<'h>,
+}
+
+impl<'h> HeapOperand<'h> {
+    /// Consumes a heap-backed value, retaining its reference until cleanup.
+    pub(crate) fn new(value: Value, heap: &HeapReader<'h>) -> Self {
+        let id = value.into_ref_id().expect("expected a heap operand");
+        Self {
+            id,
+            ptr: heap.read_ptr(id),
+        }
+    }
+
+    /// Borrows the payload for a non-reentrant operation.
+    pub(crate) fn data<'r>(&self, heap: &'r HeapReader<'h>) -> &'r HeapData {
+        self.ptr.data(heap)
+    }
+
+    /// Opens a guard for operations that can re-enter Python.
+    pub(crate) fn read(&self, heap: &HeapReader<'h>) -> HeapReadOutput<'h> {
+        self.ptr.read(self.id, heap)
+    }
+}
+
+impl<'h> DropWithContext<HeapReader<'h>> for HeapOperand<'h> {
+    fn drop_with(self, heap: &mut HeapReader<'h>) {
+        heap.dec_ref_at(self.id, self.ptr);
+    }
+}
 
 /// A newly allocated heap object with its initial owned reference.
 ///
@@ -1607,6 +1659,7 @@ impl Heap {
     ///
     /// # Panics
     /// Panics if the value ID is invalid or the value has already been freed.
+    #[inline]
     pub fn inc_ref(&self, id: HeapId) {
         let value = self.entries.get(id);
         value.refcount.update(|r| r + 1);
