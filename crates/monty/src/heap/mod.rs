@@ -2347,6 +2347,12 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
         HeapData::Exception(exc) => {
             exc.child_ids().for_each(on_child);
         }
+        // Mirror `py_dec_ref_ids_for_data`: a view owns a reference to the array holding its elements.
+        HeapData::NdArray(array) => {
+            if let Some(id) = array.base_id() {
+                on_child(id);
+            }
+        }
         // Leaf types with no heap references
         _ => {}
     }
@@ -2506,6 +2512,8 @@ fn py_dec_ref_ids_for_data(data: &mut HeapData, stack: &mut Vec<HeapId>) {
         HeapData::DecimalContextManager(manager) => manager.py_dec_ref_ids(stack),
         // Release the owned `__cause__` / `__context__` references (mirrors `for_each_child_id`).
         HeapData::Exception(exc) => exc.py_dec_ref_ids(stack),
+        // Release a view's reference to the array holding its elements (mirrors `for_each_child_id`).
+        HeapData::NdArray(array) => array.py_dec_ref_ids(stack),
         // other types have no nested heap references
         _ => {}
     }

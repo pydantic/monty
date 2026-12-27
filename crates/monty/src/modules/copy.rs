@@ -174,6 +174,7 @@ fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
                 Ok(Value::Ref(vm.heap.allocate(HeapData::BytesIo(Box::new(copy)))))
             }
             HeapReadOutput::ByteArray(bytes) => bytes.allocate_copy(vm),
+            HeapReadOutput::NdArray(array) => array.allocate_copy(vm),
             // `Context.__copy__`: the same settings and flags in a new object.
             HeapReadOutput::DecimalContext(context) => {
                 let settings = *context.get(vm.heap);
@@ -258,6 +259,7 @@ pub(crate) fn deep_copy(source: &Value, memo: &mut Memo, vm: &mut VM<'_>) -> Run
             // A stream holds no references, so its deep copy is its shallow one.
             HeapReadOutput::StringIo(_) | HeapReadOutput::BytesIo(_) => shallow_copy(source, vm),
             HeapReadOutput::ByteArray(bytes) => bytes.allocate_copy(vm),
+            HeapReadOutput::NdArray(array) => array.allocate_copy(vm),
             // A context holds no references, so its deep copy is its shallow one.
             HeapReadOutput::DecimalContext(context) => {
                 let settings = *context.get(vm.heap);
@@ -329,6 +331,7 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
         | HeapReadOutput::BoundMethod(_)
         | HeapReadOutput::Partial(_)
         | HeapReadOutput::ByteArray(_)
+        | HeapReadOutput::NdArray(_)
         | HeapReadOutput::Random(_)
         | HeapReadOutput::StringIo(_)
         | HeapReadOutput::BytesIo(_)
@@ -357,6 +360,7 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
         | HeapReadOutput::DateTime(_)
         | HeapReadOutput::TimeDelta(_)
         | HeapReadOutput::TimeZone(_)
+        | HeapReadOutput::NdDType(_)
         | HeapReadOutput::Path(_)
         // Classes and functions. A `def`/`lambda` only reaches the heap once
         // it captures an enclosing scope or evaluates a default; a plain one

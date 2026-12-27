@@ -10,6 +10,7 @@
 use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_macros::pyattrs;
+use monty_numpy::random::BitSource;
 use monty_types::{RandomSeed, RandomStart, ResourceTracker};
 use num_bigint::{BigInt, BigUint};
 use serde::{Deserialize, Serialize};
@@ -44,11 +45,14 @@ const LOWER_MASK: u32 = 0x7fff_ffff;
 /// Entropy bytes per state vector, matching CPython's `random_seed_urandom`.
 pub(crate) const SEED_BYTES: usize = N * 4;
 
-/// Module generator and initialization stream, preserved across REPL feeds and dumps.
+/// Module generators and initialization stream, preserved across REPL feeds and dumps.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct SessionRandom {
     /// The generator behind `random.random()` and friends.
     pub(crate) module: Random,
+    /// The generator behind `numpy.random.rand()` and friends.
+    #[serde(default)]
+    pub(crate) numpy: Random,
     /// Lazily derived from [`RandomStart::Seed`] for unseeded instances and `seed()`.
     /// Produces deterministic states distinct from the module generator's.
     derived: Option<Mt19937>,
@@ -100,6 +104,31 @@ pub(crate) struct Random {
     rng: Option<Mt19937>,
     /// `gauss()`'s spare deviate, cleared by every reseed as CPython does.
     gauss_next: Option<f64>,
+    /// Which class the generator is an instance of.
+    #[serde(default)]
+    kind: RandomKind,
+}
+
+/// The classes a [`Random`] on the heap can be an instance of.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum RandomKind {
+    /// `random.Random`.
+    #[default]
+    Python,
+    /// `numpy.random.RandomState`.
+    NumpyRandomState,
+    /// `numpy.random.Generator`.
+    NumpyGenerator,
+}
+
+impl RandomKind {
+    pub(crate) fn py_type(self) -> Type {
+        match self {
+            Self::Python => Type::Random,
+            Self::NumpyRandomState => Type::NpRandomState,
+            Self::NumpyGenerator => Type::NpGenerator,
+        }
+    }
 }
 
 impl Random {
@@ -107,8 +136,27 @@ impl Random {
     pub(crate) fn seeded(rng: Mt19937) -> Self {
         Self {
             rng: Some(rng),
-            gauss_next: None,
+            ..Self::default()
         }
+    }
+
+    /// An instance of the class `kind`, seeded with `rng` or left for its first draw to seed.
+    pub(crate) fn of_kind(kind: RandomKind, rng: Option<Mt19937>) -> Self {
+        Self {
+            rng,
+            gauss_next: None,
+            kind,
+        }
+    }
+
+    pub(crate) fn kind(&self) -> RandomKind {
+        self.kind
+    }
+
+    /// The core generator with the spare normal deviate, for `numpy.random`'s draws.
+    pub(crate) fn parts(&mut self) -> (&mut Mt19937, &mut Option<f64>) {
+        let rng = self.rng.as_mut().expect("random generator drawn from while unseeded");
+        (rng, &mut self.gauss_next)
     }
 
     pub(crate) fn is_seeded(&self) -> bool {
@@ -117,7 +165,7 @@ impl Random {
 
     /// Installs a new core state, dropping the cached gaussian deviate.
     pub(crate) fn reseed(&mut self, rng: Mt19937) {
-        *self = Self::seeded(rng);
+        *self = Self::of_kind(self.kind, Some(rng));
     }
 
     /// The core generator; callers check [`Self::is_seeded`] first.
@@ -165,8 +213,8 @@ struct RandomInitArgs {
 /// The `version` `seed()` uses when none is given.
 pub(crate) const SEED_VERSION_DEFAULT: i64 = 2;
 
-/// Which generator a `random` operation acts on: the module-level one on the
-/// VM, or a `random.Random` instance on the heap.
+/// Which generator a `random` operation acts on: a module-level one on the
+/// VM, or a generator instance on the heap.
 ///
 /// Carried by the entropy suspension (`PostConversionEffect::SeedRandom`) so
 /// the resume can seed the right generator; the instance form holds no
@@ -175,14 +223,17 @@ pub(crate) const SEED_VERSION_DEFAULT: i64 = 2;
 pub(crate) enum RandomTarget {
     /// The module-level generator behind `random.random()` and friends.
     Global,
-    /// A `random.Random` instance.
+    /// A `random.Random`, `numpy.random.RandomState` or `numpy.random.Generator` instance.
     Instance(HeapId),
+    /// The module-level generator behind `numpy.random.rand()` and friends.
+    Numpy,
 }
 
 impl RandomTarget {
     pub(crate) fn is_seeded(self, vm: &VM<'_>) -> bool {
         match self {
             Self::Global => vm.random.module.is_seeded(),
+            Self::Numpy => vm.random.numpy.is_seeded(),
             Self::Instance(id) => match vm.heap.get(id) {
                 HeapData::Random(random) => random.is_seeded(),
                 _ => unreachable!("RandomTarget::Instance points at a non-Random heap entry"),
@@ -212,6 +263,7 @@ impl RandomTarget {
     fn restore(self, vm: &mut VM<'_>, random: Random) {
         match self {
             Self::Global => vm.random.module = random,
+            Self::Numpy => vm.random.numpy = random,
             Self::Instance(id) => match vm.heap.read(id) {
                 HeapReadOutput::Random(handle) => *handle.get_mut(vm.heap) = random,
                 _ => unreachable!("RandomTarget::Instance points at a non-Random heap entry"),
@@ -223,8 +275,13 @@ impl RandomTarget {
     fn take(self, vm: &mut VM<'_>) -> Random {
         match self {
             Self::Global => mem::take(&mut vm.random.module),
+            Self::Numpy => mem::take(&mut vm.random.numpy),
             Self::Instance(id) => match vm.heap.read(id) {
-                HeapReadOutput::Random(handle) => mem::take(handle.get_mut(vm.heap)),
+                HeapReadOutput::Random(handle) => {
+                    let random = handle.get_mut(vm.heap);
+                    let placeholder = Random::of_kind(random.kind, None);
+                    mem::replace(random, placeholder)
+                }
                 _ => unreachable!("RandomTarget::Instance points at a non-Random heap entry"),
             },
         }
@@ -469,8 +526,9 @@ impl Mt19937 {
         Self::from_key(&words)
     }
 
-    /// `init_genrand`: the linear seeding `init_by_array` starts from.
-    fn init_genrand(seed: u32) -> Self {
+    /// `init_genrand`: the linear seeding `init_by_array` starts from, and
+    /// NumPy's `RandomState` uses for an int seed.
+    pub(crate) fn init_genrand(seed: u32) -> Self {
         let mut state = vec![0u32; N];
         state[0] = seed;
         for i in 1..N {
@@ -621,6 +679,12 @@ impl Mt19937 {
     }
 }
 
+impl BitSource for Mt19937 {
+    fn next_u32(&mut self) -> u32 {
+        Self::next_u32(self)
+    }
+}
+
 // ============================================================================
 // Heap object glue
 // ============================================================================
@@ -632,12 +696,15 @@ impl HeapItem for Random {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Random> {
-    fn py_type(&self, _: &VM<'h>) -> TypeRef {
-        Type::Random.into()
+    fn py_type(&self, vm: &VM<'h>) -> TypeRef {
+        self.get(vm.heap).kind.py_type().into()
     }
 
-    fn py_type_name(&self, _: &VM<'h>) -> Cow<'h, str> {
-        Cow::Borrowed("Random")
+    fn py_type_name(&self, vm: &VM<'h>) -> Cow<'h, str> {
+        Cow::Borrowed(match self.get(vm.heap).kind {
+            RandomKind::Python => "Random",
+            kind => kind.py_type().name(),
+        })
     }
 
     /// Generators hash by identity, as any class without `__eq__` does.
@@ -645,17 +712,20 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Random> {
         Ok(Some(identity_hash(self.id())))
     }
 
-    fn py_repr_fmt(&self, f: &mut impl Write, _vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        Ok(write!(
-            f,
-            "<random.Random object at 0x{:x}>",
-            self.py_identity().encoded()
-        )?)
+    fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
+        let identity = self.py_identity().encoded();
+        Ok(match self.get(vm.heap).kind {
+            RandomKind::Python => write!(f, "<random.Random object at 0x{identity:x}>"),
+            RandomKind::NumpyRandomState => write!(f, "RandomState(MT19937) at 0x{identity:X}"),
+            RandomKind::NumpyGenerator => write!(f, "Generator(MT19937) at 0x{identity:X}"),
+        }?)
     }
 
     /// `VERSION`, the state-format number `getstate()` reports.
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        Ok((attr.static_string(vm) == Some(StaticStrings::RandomVersion)).then_some(CallResult::Value(Value::Int(3))))
+        let version = attr.static_string(vm) == Some(StaticStrings::RandomVersion)
+            && self.get(vm.heap).kind == RandomKind::Python;
+        Ok(version.then_some(CallResult::Value(Value::Int(3))))
     }
 }
 
@@ -672,6 +742,7 @@ impl<'h> HeapRead<'h, Random> {
         let copy = Random {
             rng: source.rng.clone(),
             gauss_next: source.gauss_next,
+            kind: source.kind,
         };
         Value::allocate(copy, vm.heap)
     }

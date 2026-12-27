@@ -2377,6 +2377,7 @@ dependencies = [
  "memchr",
  "minicbor-serde",
  "monty-macros",
+ "monty-numpy",
  "monty-types",
  "num-bigint",
  "num-integer",
@@ -2518,6 +2519,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "monty-numpy"
+version = "1.8.0-beta.2"
+dependencies = [
+ "bytemuck",
+ "serde",
+ "serde_bytes",
+ "smallvec",
 ]
 
 [[package]]

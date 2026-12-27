@@ -31,7 +31,10 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{ContainsHeap, DropGuard, DropWithContext},
     intern::StaticStrings,
-    modules::ModuleFunctions,
+    modules::{
+        ModuleFunctions,
+        numpy_random::{self, NumpyRandomFunctions},
+    },
     os_dispatch::{PostConversionEffect, urandom_reply_error},
     resource_checks::try_vec_with_capacity,
     types::{
@@ -137,7 +140,10 @@ pub(crate) fn random_dispatch(
             if !target.is_seeded(vm) {
                 match vm.random.first_state(target, &vm.env.os_policy.random_start) {
                     Ok(Some(state)) => target.reseed(vm, state),
-                    Ok(None) => return Ok(request_entropy(target, Some(RandomRetry { function, args }), vm)),
+                    Ok(None) => {
+                        let function = RetryFunction::Random(function);
+                        return Ok(request_entropy(target, Some(RandomRetry { function, args }), vm));
+                    }
                     Err(err) => {
                         args.drop_with(vm);
                         return Err(err);
@@ -153,8 +159,24 @@ pub(crate) fn random_dispatch(
 /// [`apply_seed_random`]. Owns the call's arguments across the yield.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct RandomRetry {
-    function: RandomFunctions,
+    function: RetryFunction,
     args: ArgValues,
+}
+
+/// The function a [`RandomRetry`] replays: a `random` one is written as its bare name.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum RetryFunction {
+    Random(RandomFunctions),
+    Numpy { numpy: NumpyRandomFunctions },
+}
+
+impl RandomRetry {
+    /// A `numpy.random` draw to replay.
+    pub(crate) fn numpy(function: NumpyRandomFunctions, args: ArgValues) -> Self {
+        let function = RetryFunction::Numpy { numpy: function };
+        Self { function, args }
+    }
 }
 
 impl<C: ContainsHeap> DropWithContext<C> for RandomRetry {
@@ -165,7 +187,7 @@ impl<C: ContainsHeap> DropWithContext<C> for RandomRetry {
 
 /// Suspends for [`SEED_BYTES`] of host entropy, pinning an instance target
 /// across the yield (released by [`apply_seed_random`] or the effect's `release`).
-fn request_entropy(target: RandomTarget, retry: Option<RandomRetry>, vm: &mut VM<'_>) -> CallResult {
+pub(crate) fn request_entropy(target: RandomTarget, retry: Option<RandomRetry>, vm: &mut VM<'_>) -> CallResult {
     if let RandomTarget::Instance(id) = target {
         vm.heap.inc_ref(id);
     }
@@ -217,7 +239,10 @@ fn seed_from_reply(
     target.reseed(vm, rng);
     match retry {
         None => Ok(Value::None),
-        Some(RandomRetry { function, args }) => match random_dispatch(target, function, args, vm)? {
+        Some(RandomRetry { function, args }) => match match function {
+            RetryFunction::Random(function) => random_dispatch(target, function, args, vm),
+            RetryFunction::Numpy { numpy } => numpy_random::dispatch(target, numpy, args, vm),
+        }? {
             CallResult::Value(value) => Ok(value),
             other => {
                 other.drop_with(vm);

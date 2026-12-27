@@ -26,6 +26,7 @@ use crate::{
             encode_text, fill_repeated, try_bytes_from_size,
         },
         instance::class_defines,
+        ndarray::buffer_bytes,
         slice::slice_len,
     },
     value::{Value, eq_bytes},
@@ -131,6 +132,9 @@ struct InitArgs {
 fn collect_bytes(value: &Value, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
     if let Some(bytes) = value.as_buffer(vm) {
         return copy_buffer(bytes, vm.heap);
+    }
+    if let Some(bytes) = buffer_bytes(value, vm)? {
+        return Ok(bytes);
     }
     let iterator = value.py_iter(vm)?.require_synchronous(vm)?;
     collect_iterator(iterator, vm, byte_value)

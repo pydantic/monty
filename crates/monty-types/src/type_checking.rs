@@ -270,6 +270,7 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "json",
     "keyword",
     "math",
+    "numpy",
     "operator",
     "os",
     "pathlib",

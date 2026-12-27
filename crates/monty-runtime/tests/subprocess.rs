@@ -1052,6 +1052,16 @@ fn small_memory_limit_leaves_normal_work_alone() {
     child.shutdown();
 }
 
+/// `np.array_equal` compares views where they lie: a copy of either would not fit the limit.
+#[test]
+fn array_equal_of_views_needs_no_copy() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(1024 * 1024));
+    let code = "import numpy as np\na = np.zeros((300, 300))\nint(np.array_equal(a.T, a[::-1].T))";
+    assert_eq!(child.feed_complete(code), MontyObject::int(1));
+    child.shutdown();
+}
+
 /// Building the indent must reject oversized allocations even for an empty document.
 #[test]
 fn json_large_indent_preserves_the_worker() {
@@ -1944,12 +1954,12 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             16_046_344,
         ),
         // `re.finditer` preflights the matches it builds from its scanned spans as a whole.
-        ("import re\nre.finditer('ab', 'ab ' * 10_000)", 2_718_261),
-        ("import re\nre.finditer('(a)(b)', 'ab ' * 10_000)", 3_597_165),
+        ("import re\nre.finditer('ab', 'ab ' * 10_000)", 2_719_319),
+        ("import re\nre.finditer('(a)(b)', 'ab ' * 10_000)", 3_598_285),
         // A callable `re.sub` preflights its match objects and its copy of the subject together.
         (
             "import re\ns = 'a' * 1_500 + 'b' * 400_000\nre.sub('a', lambda m: '', s)",
-            1_414_358,
+            1_415_400,
         ),
         // Splits check the result list's growth directly.
         ("('ab,' * 100_000).split(',')", 1_393_248),
@@ -2091,7 +2101,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // `quantize` and the largest finite value (`next_minus` from infinity) under
         // a large `prec`.
         ("import decimal\nint(decimal.Decimal('1e3000000'))", 3_048_794),
-        ("import decimal\nf'{decimal.Decimal(\"1e3000000\"):f}'", 3_048_685),
+        ("import decimal\nf'{decimal.Decimal(\"1e3000000\"):f}'", 3_049_714),
         (
             "import decimal\ndecimal.getcontext().prec = 3_000_000\ndecimal.Decimal(1) / 3",
             3_049_086,
@@ -2107,6 +2117,107 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         (
             "import decimal\ndecimal.getcontext().prec = 3_000_000\ndecimal.Decimal('Infinity').next_minus()",
             3_049_186,
+        ),
+        // `numpy`: every element buffer, including temporaries, is preflighted through the tracker.
+        ("import numpy as np\nnp.zeros(1_000_000)", 8_066_512),
+        ("import numpy as np\nnp.arange(1_000_000)", 8_066_513),
+        ("import numpy as np\nnp.linspace(0, 1, 1_000_000)", 8_066_529),
+        ("import numpy as np\na = np.zeros(80_000)\na + a", 1_346_647),
+        ("import numpy as np\na = np.arange(60_000)\na + 0.5", 1_506_650),
+        ("import numpy as np\na = np.zeros(80_000)\na[a == 0]", 1_427_067),
+        ("import numpy as np\na = np.zeros(120_000)\na[::2] + 1", 1_507_101),
+        ("import numpy as np\na = np.zeros(80_000)\na.copy()", 1_346_650),
+        ("import numpy as np\na = np.zeros(80_000)\nnp.sqrt(a)", 1_346_948),
+        ("import numpy as np\na = np.zeros(80_000)\na.astype(int)", 1_346_975),
+        ("import numpy as np\na = np.zeros(80_000)\na += a", 1_346_680),
+        ("import numpy as np\na = np.zeros(100_000)\na.tolist()", 2_466_661),
+        ("import numpy as np\nx = [0.5] * 40_000\nnp.array(x)", 1_099_819),
+        // An overlapping assignment copies its source, and an in-place operator with no in-place loop
+        // builds a temporary.
+        ("import numpy as np\na = np.zeros(100_000)\na[1:] = a[:-1]", 1_667_097),
+        (
+            "import numpy as np\na = np.zeros(100_000)\nv = a[:]\nv **= 3",
+            1_667_115,
+        ),
+        (
+            "import numpy as np\na = np.zeros(55_000)\na[:] = np.arange(55_000)[::-1]",
+            1_387_256,
+        ),
+        // Joining, index arrays, sorting and the reductions that build temporaries.
+        (
+            "import numpy as np\na = np.zeros(60_000)\nnp.concatenate([a, a])",
+            1_508_376,
+        ),
+        (
+            "import numpy as np\na = np.zeros(60_000)\na[np.arange(60_000)]",
+            1_507_086,
+        ),
+        (
+            "import numpy as np\na = np.zeros(60_000)\na[np.arange(60_000)] = a",
+            1_507_090,
+        ),
+        (
+            "import numpy as np\na = np.zeros(60_000)\nnp.where(a == 0, a, 1.0)",
+            1_087_138,
+        ),
+        ("import numpy as np\na = np.zeros(80_000)\nnp.sort(a)", 1_346_948),
+        ("import numpy as np\na = np.zeros(80_000)\na.argsort()", 1_986_661),
+        ("import numpy as np\na = np.zeros(80_000)\na.cumsum()", 1_346_650),
+        ("import numpy as np\na = np.zeros(80_000)\na.std()", 1_346_650),
+        ("import numpy as np\na = np.ones(100_000)\na.nonzero()", 1_766_661),
+        ("import numpy as np\nnp.eye(400)", 1_346_496),
+        // Random draws, and the order a shuffle builds beside its copy.
+        (
+            "import numpy as np\nnp.random.seed(0)\nnp.random.rand(200_000)",
+            1_669_342,
+        ),
+        (
+            "import numpy as np\nnp.random.seed(0)\nnp.random.permutation(100_000)",
+            1_669_357,
+        ),
+        (
+            "import numpy as np\na = np.zeros(60_000)\nnp.random.seed(0)\nnp.random.shuffle(a)",
+            1_509_496,
+        ),
+        ("import numpy as np\nnp.repeat(np.zeros(50_000), 4)", 2_066_947),
+        ("import numpy as np\nnp.tile(np.zeros(50_000), 4)", 2_066_961),
+        ("import numpy as np\nnp.pad(np.zeros(100_000), 50_000)", 2_466_990),
+        ("import numpy as np\na = np.zeros((300, 300))\na @ a", 1_506_979),
+        (
+            "import numpy as np\nnp.meshgrid(np.zeros(400), np.zeros(400))",
+            1_357_502,
+        ),
+        ("import numpy as np\nnp.outer(np.zeros(400), np.zeros(400))", 1_359_883),
+        (
+            "import numpy as np\nnp.unique(np.zeros(60_000), return_inverse=True)",
+            2_946_981,
+        ),
+        (
+            "import numpy as np\nnp.convolve(np.zeros(40_000), np.zeros(40_000))",
+            1_347_092,
+        ),
+        ("import numpy as np\nnp.bincount([500_000])", 4_066_611),
+        (
+            "import numpy as np\nnp.histogram(np.zeros(10), bins=500_000)",
+            4_067_053,
+        ),
+        ("import numpy as np\nnp.diag(np.zeros(500))", 2_070_643),
+        ("import numpy as np\nnp.cumsum(np.zeros((300, 300)), axis=0)", 1_506_996),
+        // A reduction over several axes and a sort along one copy the array; index arrays in a tuple
+        // list their positions.
+        ("import numpy as np\nnp.zeros((40, 40, 40)).sum(axis=(0, 2))", 1_090_932),
+        ("import numpy as np\nnp.sort(np.zeros((300, 300)), axis=0)", 1_506_986),
+        (
+            "import numpy as np\na = np.zeros((300, 300))\na[:, np.arange(300)]",
+            1_514_346,
+        ),
+        (
+            "import numpy as np\ni = np.zeros(70_000, dtype=int)\nnp.zeros((10, 10))[i, i]",
+            1_188_021,
+        ),
+        (
+            "import numpy as np\ni = np.zeros(70_000, dtype=int)\nnp.zeros((10, 10))[i, i] = 1.0",
+            1_188_035,
         ),
     ];
 

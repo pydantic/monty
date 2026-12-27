@@ -323,10 +323,10 @@ Python's default `AbstractOS.urandom()` raises `MemoryError` before allocating w
 `max_urandom_bytes`, 1 MiB by default; `OSAccess(max_urandom_bytes=...)` sets the cap.
 A custom handler allocates in the host process, outside the worker's memory limit, so it must apply its own cap.
 
-The `random` module calls the handler only under `random_start='call_host'`.
-By default it uses worker OS entropy.
+The `random` and `numpy.random` modules call the handler only under `random_start='call_host'`.
+By default they use worker OS entropy.
 For reproducible runs, configure a seed: `{'seed': ...}` in Python, `{ seed }` in JavaScript, or `RandomStart::Seed` in Rust.
-An explicit `random.seed(42)` overrides this policy.
+An explicit `random.seed(42)` or `np.random.seed(42)` overrides this policy for its own module.
 See [random](../limitations/random.md).
 
 ### Waiting
