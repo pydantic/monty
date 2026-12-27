@@ -25,3 +25,10 @@ assert os.getenv('VIRTUAL_USER', 'other') == 'testuser'
 
 # === os.getenv() with empty string existing var ===
 assert os.getenv('VIRTUAL_EMPTY', 'not_used') == ''
+
+# === os.getenv() accepts key and default as keyword arguments ===
+assert os.getenv(key='VIRTUAL_HOME') == '/virtual/home'
+assert os.getenv('NONEXISTENT', default='fallback') == 'fallback'
+assert os.getenv(key='NONEXISTENT', default='fallback') == 'fallback'
+assert os.getenv(default='fallback', key='VIRTUAL_USER') == 'testuser'
+assert os.getenv(**{'key': 'VIRTUAL_HOME'}) == '/virtual/home'
