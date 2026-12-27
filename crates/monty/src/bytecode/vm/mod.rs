@@ -1669,7 +1669,9 @@ impl<'h> VM<'h> {
                 Opcode::LoadAttr => {
                     let name_idx = self.current_frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
-                    handle_call_result!(self, self.load_attr(name_id));
+                    if !self.try_load_instance_attr(name_id) {
+                        handle_call_result!(self, self.load_attr(name_id));
+                    }
                 }
                 Opcode::LoadSubmodule => {
                     let (name_idx, path_idx) = self.current_frame.fetch_u16_u16();

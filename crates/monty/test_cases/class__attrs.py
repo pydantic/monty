@@ -41,6 +41,13 @@ setattr(p, 'fresh', 'n')
 assert p.fresh == 'n'
 assert not hasattr(q, 'fresh'), 'instance attr not shared with other instances'
 
+# Compile the reads after setattr so the stored names have no interned ID yet.
+for field in [''.join(['xq', 'z']), ''.join(['a_long_computed', '_field_name'])]:
+    setattr(p, field, q)
+    assert eval('p.' + field) is q
+
+assert Point(q).x is q
+
 # === A computed name can also be the value, including during replacement ===
 shared_name = ''.join(['shared', '_attribute'])
 setattr(p, shared_name, shared_name)
@@ -90,6 +97,38 @@ cls = p.__class__
 assert cls(5).x == 5
 assert p.__class__(6).x == 6
 assert p.__class__(7).__class__ is Point
+
+
+# Read at one bytecode site across different layouts, deletions and class changes.
+class Fields:
+    x = 'class'
+
+
+def read_x(obj):
+    return obj.x
+
+
+left = Fields()
+left.x = 1
+left.y = 2
+right = Fields()
+right.y = 3
+right.x = 4
+for _ in range(3):
+    assert read_x(left) == 1
+    assert read_x(right) == 4
+
+right.x = left
+assert read_x(right) is left
+del right.x
+assert read_x(right) == 'class'
+right.x = 5
+assert read_x(right) == 5
+assert read_x(Fields()) == 'class'
+assert read_x(left) == 1
+Fields.x = property(lambda obj: obj.y)
+assert read_x(left) == 2
+assert read_x(right) == 3
 
 
 # === __doc__ ===
