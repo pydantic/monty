@@ -37,6 +37,7 @@ exit
 filter
 format
 getattr
+globals
 hasattr
 hash
 help

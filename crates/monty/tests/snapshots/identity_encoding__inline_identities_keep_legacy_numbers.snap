@@ -48,6 +48,7 @@ ascii: 2098538
 callable: 2098570
 BaseException.__new__: 2098602
 BaseException.__init__: 2098634
+globals: 2098666
 Exception: 2105354
 BaseException: 2105386
 SystemExit: 2105418

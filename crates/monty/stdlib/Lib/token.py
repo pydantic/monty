@@ -79,7 +79,7 @@ N_TOKENS = 69
 NT_OFFSET = 256
 
 tok_name = {value: name
-            for name, value in locals().items()
+            for name, value in globals().items()
             if isinstance(value, int) and not name.startswith('_')}
 __all__.extend(tok_name.values())
 
