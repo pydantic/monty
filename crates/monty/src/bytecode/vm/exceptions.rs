@@ -16,7 +16,7 @@ use crate::{
     expressions::CmpOperator,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::{StaticStrings, StringId},
-    types::{LazyHeapSet, PyTrait, Tuple, Type, TypeRef},
+    types::{LazyHeapSet, PyTrait, Type, TypeRef, sequence::SequenceItems},
     value::Value,
 };
 
@@ -814,20 +814,21 @@ impl VM<'_> {
         if let Some(handler) = self.exception_class(exc_type) {
             return Ok(raised.is_subclass_of(handler, self.heap));
         }
-        // Flat tuple of exception classes. CPython does not descend into
+        // Flat plain or named tuple of exception classes. CPython does not descend into
         // nested tuples in this position, so neither do we.
-        let Some(tuple) = exc_type.get_as::<Tuple>(self.heap) else {
+        let Some(tuple) = exc_type
+            .ref_id()
+            .and_then(|id| SequenceItems::from_tuple(self.heap.get(id)))
+        else {
             // A non-tuple heap value (e.g. an exception instance) is not a
             // valid exception type for an `except` clause.
             return Err(ExcType::except_invalid_type_error());
         };
         let mut matched = false;
-        for value in tuple.as_slice() {
+        for handler in tuple.map(|value| self.exception_class(value)) {
             // A nested tuple or any non-exception value is rejected exactly as
             // CPython rejects it, even if a previous element already matched.
-            let handler = self
-                .exception_class(value)
-                .ok_or_else(ExcType::except_invalid_type_error)?;
+            let handler = handler.ok_or_else(ExcType::except_invalid_type_error)?;
             matched = matched || raised.is_subclass_of(handler, self.heap);
         }
         Ok(matched)

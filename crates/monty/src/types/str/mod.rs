@@ -44,6 +44,7 @@ use crate::{
         LazyHeapSet, Slice, Tuple, Type, TypeRef,
         list::ListBuilder,
         py_trait::PyObjectIdentity,
+        sequence::SequenceItems,
         slice::{SearchRange, search_range, slice_collect_iterator},
     },
     value::{Value, eq_str},
@@ -1765,16 +1766,13 @@ fn affix_matches(
         return Ok(check(text));
     }
 
-    if let Some(tuple) = affix.get_as::<Tuple>(vm.heap) {
-        for item in tuple.as_slice() {
-            let Some(text) = item.as_str(vm) else {
-                return Err(ExcType::type_error_affix_tuple_item(
-                    short_method,
-                    "str",
-                    &item.py_type_name(vm),
-                ));
-            };
-            if check(text) {
+    if let Some(tuple) = affix.ref_id().and_then(|id| SequenceItems::from_tuple(vm.heap.get(id))) {
+        for matched in tuple.map(|item| {
+            item.as_str(vm)
+                .map(check)
+                .ok_or_else(|| ExcType::type_error_affix_tuple_item(short_method, "str", &item.py_type_name(vm)))
+        }) {
+            if matched? {
                 return Ok(true);
             }
         }

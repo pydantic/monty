@@ -135,8 +135,8 @@ It differs from CPython's:
 - **`isinstance(obj, T)`** — `T` must be a built-in type (`int`, `str`,
     `list`, ...), a built-in exception class, a sandbox-defined class (see
     [classes.md](classes.md)), a `|` union of those (see [typing.md](typing.md)),
-    or a tuple of those. Passing a host-supplied dataclass / namedtuple as the
-    second argument raises `TypeError`.
+    or a tuple of those. Passing a host-supplied dataclass as the second
+    argument raises `TypeError`.
 - **`iter()`** — see [iter.md](iter.md) for iterator and `iter(callable, sentinel)` divergences.
 - **`pow(base, exp)` and `base ** exp` with integer operands** raise `OverflowError: exponent too large` for positive exponents above `2**64 - 1`, except for bases 0, 1 and -1.
     Within that range, an oversized result can still exceed the [memory budget](../resource-limits.md#memory).
