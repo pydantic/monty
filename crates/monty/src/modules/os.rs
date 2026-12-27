@@ -313,30 +313,42 @@ fn chdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     })
 }
 
+/// `os.getenv(key, default=None)` argument shape. CPython implements
+/// `os.getenv` as a Python `def`, so `style = def` binds `key` and `default`
+/// by keyword as well as by position.
+#[derive(FromArgs)]
+#[from_args(name = "getenv", style = def)]
+struct GetenvCallArgs {
+    key: Value,
+    #[from_args(default = Value::None)]
+    default: Value,
+}
+
 /// Implementation of `os.getenv(key, default=None)`.
 ///
-/// Hand-rolled rather than `FromArgs`-derived so the `key`-must-be-`str`
+/// The `key`-must-be-`str` check is done by hand rather than by a `FromArgs` converter so the
 /// error matches CPython's wording exactly — CPython routes `os.getenv`
 /// through `os.environ.__getitem__`, whose `check_str` helper raises
 /// `TypeError("str expected, not <type>")`. That wording is bespoke to
 /// `os._Environ` in the CPython stdlib, so it lives inline here rather
 /// than as a shared helper.
 fn getenv(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let (key_value, default_value) = args.get_one_two_args("os.getenv", vm.heap)?;
+    let GetenvCallArgs {
+        key: key_value,
+        default,
+    } = GetenvCallArgs::from_args(args, vm)?;
     if let Some(key) = key_value.as_str(vm) {
         let key = key.to_owned();
         key_value.drop_with(vm.heap);
         Ok(CallResult::OsCall(OsFunctionCall::Getenv(GetenvArgs {
             key,
-            default: MontyObject::export(default_value.unwrap_or(Value::None), vm)?,
+            default: MontyObject::export(default, vm)?,
         })))
     } else {
         let type_name = key_value.py_type_name_heap(vm.heap, vm.interns);
         key_value.drop_with(vm.heap);
 
-        if let Some(d) = default_value {
-            d.drop_with(vm.heap);
-        }
+        default.drop_with(vm.heap);
         Err(ExcType::type_error(format!("str expected, not {type_name}")))
     }
 }
