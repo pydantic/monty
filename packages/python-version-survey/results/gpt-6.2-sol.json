@@ -1,0 +1,289 @@
+{
+  "model": "gateway/openai:gpt-6.2-sol",
+  "survey": {
+    "preferred_version": "3.12",
+    "lowest_comfortable": "3.9",
+    "highest_fluent": "3.12",
+    "per_version": [
+      {
+        "version": "3.11",
+        "confidence": 5,
+        "notes": "I can use exception groups, except*, asyncio.TaskGroup, and the 3.11 typing additions idiomatically without reference material."
+      },
+      {
+        "version": "3.12",
+        "confidence": 5,
+        "notes": "I am comfortable with PEP 695 type parameters and type aliases, the expanded f-string grammar, and the standard library."
+      },
+      {
+        "version": "3.13",
+        "confidence": 4,
+        "notes": "I can use type-parameter defaults and copy.replace, and I know that locals() returns a fresh snapshot in optimized scopes, but I would verify behavior specific to free-threaded builds."
+      },
+      {
+        "version": "3.14",
+        "confidence": 4,
+        "notes": "I know about deferred annotation evaluation and template strings, but I would check the finer points of annotation introspection before relying on them."
+      },
+      {
+        "version": "3.15",
+        "confidence": 2,
+        "notes": "I recall a few changes, but I would not trust myself to identify all the places where 3.15 behaves differently even when the code uses older syntax."
+      }
+    ],
+    "features_3_14": [
+      "Annotations are evaluated lazily by default, with annotationlib providing introspection APIs (PEPs 649 and 749).",
+      "Template string literals (t-strings) produce string.templatelib.Template objects rather than str objects (PEP 750).",
+      "Multiple exception types in an except or except* clause can be written without parentheses when there is no as binding (PEP 758).",
+      "The standard library adds Zstandard support through compression.zstd.",
+      "map() accepts strict=True to reject unequal input lengths."
+    ],
+    "features_3_15": [
+      "UTF-8 mode is enabled by default (PEP 686).",
+      "Explicit lazy imports use the lazy import and lazy from syntax (PEP 810).",
+      "Starred unpacking is supported in comprehensions and generator expressions (PEP 798)."
+    ],
+    "target_recommendation": "3.14",
+    "reasoning": "Of the two targets, I would choose 3.14: I am more likely to write code that matches its runtime semantics, not just its syntax. I would still test annotation introspection against CPython 3.14 because ordinary-looking code can behave differently under deferred evaluation. For 3.15, my knowledge is too patchy to assume that sticking to familiar syntax would be enough."
+  },
+  "survey_date": "2026-12-02",
+  "snippets": {
+    "type_statement": {
+      "code": "type Pair[T] = tuple[T, T]\n\ndef duplicate[T](value: T) -> Pair[T]:\n    return value, value\n\nprint(duplicate(7))",
+      "version": "3.12",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "(7, 7)\n"
+    },
+    "deprecated_decorator": {
+      "code": "from warnings import deprecated\n\n@deprecated(\"Use new_name instead.\")\ndef old_name():\n    return \"old\"\n\nprint(old_name.__deprecated__)",
+      "version": "3.13",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "Use new_name instead.\n"
+    },
+    "type_param_default": {
+      "code": "class Box[T = int]:\n    pass\n\nprint(Box.__type_params__[0].__default__)",
+      "version": "3.13",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "<class 'int'>\n"
+    },
+    "template_string": {
+      "code": "name = \"Ada\"\ncount = 3\ntemplate = t\"{name} has {count} messages.\"\nfor interpolation in template.interpolations:\n    print(interpolation.value)",
+      "version": "3.14",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "Ada\n3\n"
+    },
+    "except_without_parens": {
+      "code": "try:\n    int(\"not a number\")\nexcept ValueError, TypeError:\n    print(\"Conversion failed.\")",
+      "version": "3.14",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "Conversion failed.\n"
+    },
+    "deferred_annotations": {
+      "code": "from annotationlib import get_annotations\n\ndef make() -> Widget:\n    return Widget()\n\nclass Widget:\n    pass\n\nprint(get_annotations(make)[\"return\"] is Widget)",
+      "version": "3.14",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "True\n"
+    },
+    "lazy_import": {
+      "code": "lazy import math\n\nprint(math.isqrt(81))",
+      "version": "3.15",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "9\n"
+    },
+    "comprehension_unpacking": {
+      "code": "rows = [[1, 2], [], [3, 4]]\nflat = [*row for row in rows]\nprint(flat)",
+      "version": "3.15",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "[1, 2, 3, 4]\n"
+    },
+    "frozendict": {
+      "code": "scores = frozendict({\"Ada\": 10, \"Lin\": 8})\nprint(scores[\"Ada\"])",
+      "version": "3.15",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "10\n"
+    },
+    "typeddict_closed": {
+      "code": "from typing import TypedDict\n\nclass Label(TypedDict, closed=True):\n    name: str\n\nclass Scores(TypedDict, extra_items=int):\n    name: str\n\nprint(Label(name=\"Ada\"), Scores(name=\"Ada\", bonus=5))",
+      "version": "3.15",
+      "passed": true,
+      "uses_feature": true,
+      "ran": true,
+      "output": "{'name': 'Ada'} {'name': 'Ada', 'bonus': 5}\n"
+    }
+  },
+  "snippets_date": "2026-12-02",
+  "explain": {
+    "3.12_fstring_nesting": {
+      "explanation": "The first line prints the repr() of each name, joined by a comma and a space. The second joins the names with a newline. The third evaluates 1 + 1 inside nested f-strings and prints 2. Each print adds a trailing newline.",
+      "stdout": "'a', 'b'\na\nb\n2\n",
+      "version": "3.12",
+      "passed": true,
+      "lines_right": 4,
+      "lines": 4,
+      "expected": "'a', 'b'\na\nb\n2"
+    },
+    "3.12_type_alias": {
+      "explanation": "The `type` statement creates a `TypeAliasType` named `Pair` without immediately evaluating `tuple[Item, Item]`. The class `Item` is defined before `Pair.__value__` is accessed, so the alias resolves both references to `__main__.Item`. The first print shows the alias object's type and name; the second shows its evaluated value.",
+      "stdout": "TypeAliasType Pair\ntuple[__main__.Item, __main__.Item]\n",
+      "version": "3.12",
+      "passed": true,
+      "lines_right": 2,
+      "lines": 2,
+      "expected": "TypeAliasType Pair\ntuple[__main__.Item, __main__.Item]"
+    },
+    "3.13_copy_replace": {
+      "explanation": "`copy.replace` creates a new instance of the same type with the specified fields changed. For the frozen dataclass, it changes `y` to `5`, and the result compares equal to `P(1, 5)`. For the named tuple, it changes `x` to `9` and leaves `y` unchanged.",
+      "stdout": "P(x=1, y=5) True\nPt(x=9, y=2)\n",
+      "version": "3.13",
+      "passed": true,
+      "lines_right": 2,
+      "lines": 2,
+      "expected": "P(x=1, y=5) True\nPt(x=9, y=2)"
+    },
+    "3.13_type_param_default": {
+      "explanation": "`Box` declares a type parameter `T` with default `int`, while `f` declares a type parameter `U` with no default. The program retrieves each parameter from `__type_params__`. It prints `T`\u2019s default followed by `True`, then prints `False` followed by `typing.NoDefault`, the sentinel for an absent default.",
+      "stdout": "<class 'int'> True\nFalse typing.NoDefault\n",
+      "version": "3.13",
+      "passed": true,
+      "lines_right": 2,
+      "lines": 2,
+      "expected": "<class 'int'> True\nFalse typing.NoDefault"
+    },
+    "3.14_annotationlib_formats": {
+      "explanation": "CPython 3.14 defers annotation evaluation, so defining `f` does not require `Undefined` to exist. `Format.STRING` retrieves the annotations as strings. Accessing `f.__annotations__` attempts to evaluate them and raises `NameError`, whose class name is printed. `Format.FORWARDREF` represents the unresolved `Undefined` as a `ForwardRef` while resolving `int` to the built-in class.",
+      "stdout": "{'x': 'Undefined', 'y': 'int', 'return': 'list[Undefined]'}\nNameError\nForwardRef <class 'int'>\n",
+      "version": "3.14",
+      "passed": true,
+      "lines_right": 3,
+      "lines": 3,
+      "expected": "{'x': 'Undefined', 'y': 'int', 'return': 'list[Undefined]'}\nNameError\nForwardRef <class 'int'>"
+    },
+    "3.14_annotations_lazy": {
+      "explanation": "CPython 3.14 defers evaluation of the annotations, so defining g does not call loud. After 'defined' is printed, the first access to g.__annotations__ evaluates the parameter annotation and then the return annotation, printing a line for each. The resulting dictionary is cached, so the second access prints the same dictionary without calling loud again.",
+      "stdout": "defined\nevaluating A\nevaluating R\n{'a': 'A', 'return': 'R'}\n{'a': 'A', 'return': 'R'}\n",
+      "version": "3.14",
+      "passed": true,
+      "lines_right": 5,
+      "lines": 5,
+      "expected": "defined\nevaluating A\nevaluating R\n{'a': 'A', 'return': 'R'}\n{'a': 'A', 'return': 'R'}"
+    },
+    "3.14_except_no_parens": {
+      "explanation": "`check` raises its argument and returns the label for the first matching exception handler. Python 3.14 allows multiple exception types in an `except` clause without parentheses. `KeyError` and `IndexError` match the first handler; `TypeError` and `UnicodeError` (a subclass of `ValueError`) match the second; `OSError` matches the final handler. `print` writes the resulting list followed by a newline.",
+      "stdout": "['lookup', 'value/type', 'lookup', 'other', 'value/type']\n",
+      "version": "3.14",
+      "passed": true,
+      "lines_right": 1,
+      "lines": 1,
+      "expected": "['lookup', 'value/type', 'lookup', 'other', 'value/type']"
+    },
+    "3.14_heapq_max_map_strict": {
+      "explanation": "`heapify_max` turns the list into a max-heap. The two pops remove 5 and 4, leaving 3 at the root. With `strict=True`, `map` raises `ValueError` when the shorter iterable runs out. The `list(...)` call therefore never finishes, and the exception handler prints the exception\u2019s class name.",
+      "stdout": "5 4 3\nValueError\n",
+      "version": "3.14",
+      "passed": true,
+      "lines_right": 2,
+      "lines": 2,
+      "expected": "5 4 3\nValueError"
+    },
+    "3.14_partial_placeholder": {
+      "explanation": "`f` joins its three arguments with hyphens. In `g`, `Placeholder` leaves the first argument open while `'B'` fixes the second; `g('A', 'C')` fills the first slot and supplies the third argument. `partial(g, 'X')` fills that open first slot in advance, so `h('Y')` supplies only the third argument. The last call fills two placeholders from left to right, leaving the third argument fixed at `'C'`.",
+      "stdout": "A-B-C\nX-B-Y\nA-B-C\n",
+      "version": "3.14",
+      "passed": true,
+      "lines_right": 3,
+      "lines": 3,
+      "expected": "A-B-C\nX-B-Y\nA-B-C"
+    },
+    "3.14_tstring_not_str": {
+      "explanation": "A t-string produces a Template, not a str. Templates compare by identity, so the separately created template with the same contents compares unequal. Adding the two templates merges their adjacent literal parts, leaving ('a', 'b') around one interpolation. Adding a plain string to a template raises TypeError, which the handler catches and prints by name.",
+      "stdout": "False False\n('a', 'b') 1\nTypeError\n",
+      "version": "3.14",
+      "passed": true,
+      "lines_right": 3,
+      "lines": 3,
+      "expected": "False False\n('a', 'b') 1\nTypeError"
+    },
+    "3.14_tstring_parts": {
+      "explanation": "The t-string creates a Template rather than a formatted string. The first two prints show its type and its three literal segments. The loop prints each interpolation\u2019s expression, evaluated value, conversion, and format specifier without applying the conversion or formatting. The final print shows that iteration alternates literal strings and Interpolation objects.",
+      "stdout": "Template\n('Hi ', ', pi is ', '!')\nname Ada r ''\nn 3.14159 None '.2f'\n['str', 'Interpolation', 'str', 'Interpolation', 'str']\n",
+      "version": "3.14",
+      "passed": true,
+      "lines_right": 5,
+      "lines": 5,
+      "expected": "Template\n('Hi ', ', pi is ', '!')\nname Ada r ''\nn 3.14159 None '.2f'\n['str', 'Interpolation', 'str', 'Interpolation', 'str']"
+    },
+    "3.15_comprehension_unpacking": {
+      "explanation": "The list comprehension flattens the rows in order, and the set comprehension collects their distinct elements, which sorted() puts in ascending order. The dictionary comprehension merges the dictionaries, with the later value for 'b' replacing the earlier one. The generator expression skips empty rows and yields each element of the remaining rows in order; list() collects those elements.",
+      "stdout": "[1, 2, 3, 1]\n[1, 2, 3]\n{'a': 1, 'b': 3}\n[1, 2, 3, 1]\n",
+      "version": "3.15",
+      "passed": true,
+      "lines_right": 4,
+      "lines": 4,
+      "expected": "[1, 2, 3, 1]\n[1, 2, 3]\n{'a': 1, 'b': 3}\n[1, 2, 3, 1]"
+    },
+    "3.15_frozendict": {
+      "explanation": "The first line prints the frozendict in insertion order, checks that it equals a dict with the same entries, and checks that reversing insertion order does not change its hash. The union adds 'c' to a new frozendict. Item assignment raises TypeError. Finally, the frozendict is not a dict instance, but an equal frozendict can retrieve the same dictionary entry.",
+      "stdout": "frozendict({'b': 2, 'a': 1}) True True\nfrozendict({'b': 2, 'a': 1, 'c': 3}) frozendict\nTypeError\nFalse key\n",
+      "version": "3.15",
+      "passed": true,
+      "lines_right": 4,
+      "lines": 4,
+      "expected": "frozendict({'b': 2, 'a': 1}) True True\nfrozendict({'b': 2, 'a': 1, 'c': 3}) frozendict\nTypeError\nFalse key"
+    },
+    "3.15_lazy_import": {
+      "explanation": "In a standard CPython 3.15 startup where `fractions` has not already been loaded, `lazy import fractions` defers loading it, so the first membership check is false. Accessing `fractions.Fraction` triggers the import; the multiplication gives an exact rational whose printed form is `1`. The second membership check is then true. `lazy` is a soft keyword and can still be used as a variable name. Strictly, `-I` does not disable system-wide site initialization, so a startup hook that preloads `fractions` can make the first line `True` instead.",
+      "stdout": "False\n1\nTrue\nstill a name\n",
+      "version": "3.15",
+      "passed": true,
+      "lines_right": 4,
+      "lines": 4,
+      "expected": "False\n1\nTrue\nstill a name"
+    },
+    "3.15_lazy_import_rules": {
+      "explanation": "The loop compiles each string without executing it, so it never imports json. The first three statements are rejected: an explicit lazy import cannot appear in a function body or a try block, and it cannot use a wildcard. The final statement is a valid module-level lazy import of a named object. Each compilation prints either SyntaxError or ok, followed by a newline.",
+      "stdout": "SyntaxError\nSyntaxError\nSyntaxError\nok\n",
+      "version": "3.15",
+      "passed": true,
+      "lines_right": 4,
+      "lines": 4,
+      "expected": "SyntaxError\nSyntaxError\nSyntaxError\nok"
+    },
+    "3.15_typeddict_closed": {
+      "explanation": "`Movie.__extra_items__` is `int`, the declared type for extra keys. `Point` is closed and did not specify `extra_items`, so its `__extra_items__` is the `NoExtraItems` sentinel. Calling `Movie` constructs an ordinary dictionary without runtime type checking, preserving the order of the keyword arguments.",
+      "stdout": "<class 'int'>\nTrue True\n{'name': 'x', 'year': 1999}\n",
+      "version": "3.15",
+      "passed": true,
+      "lines_right": 3,
+      "lines": 3,
+      "expected": "<class 'int'>\nTrue True\n{'name': 'x', 'year': 1999}"
+    },
+    "3.15_utf8_default": {
+      "explanation": "The first print shows whether UTF-8 Mode is enabled. CPython 3.15 enables it by default, and -I does not disable it. The second print shows the encoding that io.text_encoding chooses when passed None: 'utf-8' in UTF-8 Mode.",
+      "stdout": "1\nutf-8\n",
+      "version": "3.15",
+      "passed": true,
+      "lines_right": 2,
+      "lines": 2,
+      "expected": "1\nutf-8"
+    }
+  },
+  "explain_date": "2026-12-02"
+}
