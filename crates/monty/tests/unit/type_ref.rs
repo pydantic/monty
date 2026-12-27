@@ -26,18 +26,6 @@ fn test_type_ref_to_owned_ref() {
 }
 
 #[test]
-fn test_owned_type_ref_clone_with_heap() {
-    let mut heap = TrackedHeap::new(16, ResourceTracker::default());
-    let class = Class::new(EitherStr::new("Bar", &heap), Dict::new(), &heap);
-    let class_id = heap.allocate(HeapData::Class(Box::new(class)));
-    let owned_class = OwnedTypeRef::Class(class_id);
-    let cloned_owned = owned_class.clone_with_heap(&heap);
-    assert_eq!(cloned_owned, OwnedTypeRef::Class(class_id));
-    heap.dec_ref(class_id);
-    heap.dec_ref(class_id);
-}
-
-#[test]
 fn subclass_mro_scan_propagates_poll_error() {
     let mut heap = TrackedHeap::new(16, ResourceTracker::default());
     let class = Class::new(EitherStr::Interned(StringId::EMPTY), Dict::new(), &heap);

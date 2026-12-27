@@ -317,3 +317,16 @@ assert trap.called
 # KeyError str with non-string and bytes
 assert str(KeyError(123)) == '123'
 assert str(KeyError(b'abc')) == "b'abc'"
+
+# Inherited initializers preserve the concrete type and reject unknown keywords.
+for cls in (UnboundLocalError, ModuleNotFoundError):
+    err = BaseException.__new__(cls, 'original')
+    assert type(err) is cls
+    err.__init__('updated', name='missing')
+    assert err.name == 'missing'
+    try:
+        err.__init__('invalid', unexpected=1)
+    except TypeError as exc:
+        assert 'unexpected' in str(exc) and err.name == 'missing'
+    else:
+        assert False, 'unexpected keyword accepted'

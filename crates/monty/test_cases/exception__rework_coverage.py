@@ -126,6 +126,12 @@ e_cycle = ValueError(cycle_list)
 assert '...' in repr(e_cycle)
 
 # === copy.copy & copy.deepcopy ===
+missing = BaseException.__new__(ModuleNotFoundError, 'missing')
+for exc in (missing, copy.copy(missing), copy.deepcopy(missing)):
+    assert type(exc) is ModuleNotFoundError
+    assert isinstance(exc, ImportError)
+    assert repr(exc) == "ModuleNotFoundError('missing')"
+
 e_src = ValueError([1, 2], {'k': 3})
 e_src.custom = [4, 5]
 e_src.__cause__ = RuntimeError('cause')
