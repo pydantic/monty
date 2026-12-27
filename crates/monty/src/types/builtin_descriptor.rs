@@ -217,7 +217,7 @@ fn protocol_get(id: HeapId, instance: &Value, owner: Option<&Value>, vm: &mut VM
         }
         BuiltinDescriptor::Accessor { owner, name, .. } => {
             let (_, accessor) = native_access(*owner, *name, instance, vm)?;
-            (accessor.get)(&mut instance.py_value(vm), vm).map(CallResult::Value)
+            py_attrs::get_accessor(*owner, accessor, &mut instance.py_value(vm), vm).map(CallResult::Value)
         }
         BuiltinDescriptor::Property { fget, .. } => {
             let function = fget.clone_with_heap(vm);
@@ -602,8 +602,18 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
                 }
                 "__doc__" => {
                     let doc = match (*owner, vm.interns.get_str(*key)) {
-                        (Type::Complex, "real") => Value::from_str("the real part of a complex number", vm.heap),
-                        (Type::Complex, "imag") => Value::from_str("the imaginary part of a complex number", vm.heap),
+                        (Type::Complex | Type::Int | Type::Float, "real") => {
+                            Value::from_str("the real part of a complex number", vm.heap)
+                        }
+                        (Type::Complex | Type::Int | Type::Float, "imag") => {
+                            Value::from_str("the imaginary part of a complex number", vm.heap)
+                        }
+                        (Type::Int, "numerator") => {
+                            Value::from_str("the numerator of a rational number in lowest terms", vm.heap)
+                        }
+                        (Type::Int, "denominator") => {
+                            Value::from_str("the denominator of a rational number in lowest terms", vm.heap)
+                        }
                         _ => Value::None,
                     };
                     Some(CallResult::Value(doc))

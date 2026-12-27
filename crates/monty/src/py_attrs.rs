@@ -16,6 +16,7 @@ use crate::{
     types::{
         BoundMethod, PyTrait, Type, TypeRef,
         builtin_descriptor::{self, BuiltinDescriptor},
+        long_int::PyInt,
         str::PyStr,
     },
     value::Value,
@@ -292,7 +293,9 @@ pub(crate) fn read_member<'h>(
     let receiver = match definition {
         AttrDef::StaticMethod(_) => return Some(Ok(NativeMethod::static_method(owner, key, vm))),
         AttrDef::Value(_) => return None,
-        AttrDef::Accessor(accessor) => return Some((accessor.get)(&mut instance.py_value(vm), vm)),
+        AttrDef::Accessor(accessor) => {
+            return Some(get_accessor(owner, accessor, &mut instance.py_value(vm), vm));
+        }
         AttrDef::ClassMethod(_) => instance.py_class(vm).to_value(vm.heap),
         AttrDef::Method(_) => instance.clone_with_heap(vm),
     };
@@ -358,6 +361,23 @@ pub(crate) fn check_receiver<'h>(
         )));
     }
     Ok(())
+}
+
+/// Runs a native accessor, converting a `bool` receiver to the `int` view its getters expect.
+pub(crate) fn get_accessor<'h>(
+    owner: Type,
+    accessor: Accessor,
+    receiver: &mut PyValue<'h>,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    if owner == Type::Int
+        && let PyValue::Bool(value) = receiver
+    {
+        let mut int_view = PyValue::Int(PyInt::Small(i64::from(*value)));
+        (accessor.get)(&mut int_view, vm)
+    } else {
+        (accessor.get)(receiver, vm)
+    }
 }
 
 /// Invokes a resolved descriptor on a receiver compatible with its defining type.

@@ -28,7 +28,8 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
     Monty does not support custom metaclass `__init__` or `mro` hooks or callable factory metaclasses.
     See [class limitations](classes.md#inheritance).
 - Decorators on functions and classes
-- Native descriptors on [`complex`](complex.md#members) and [`decimal.Context`](decimal.md#contexts)
+- Native descriptors on [`complex`](complex.md#members), [`decimal.Context`](decimal.md#contexts),
+    and the `real` / `imag` / `numerator` / `denominator` attributes of `int`, `bool` and `float`
 - Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, all six rich comparison dunders, `__hash__`,
     `__iter__`/`__next__`, `__contains__`, `__bool__`/`__len__`, `__index__`, `__int__`/`__float__`, `__abs__`,
     `__round__`, `__floor__`/`__ceil__`/`__trunc__`, `__call__`, `__class_getitem__`, `__getitem__`/`__setitem__`/`__delitem__`,

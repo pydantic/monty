@@ -899,6 +899,26 @@ impl<'h> PyAttrs<'h> for PyIntImpl {
         Ok(integer.to_value(vm.heap))
     }
 
+    #[pyget(Real)]
+    fn real<'a>(integer: &PyInt<'a>, vm: &mut VM<'a>) -> Value {
+        integer.to_value(vm.heap)
+    }
+
+    #[pyget(Imag)]
+    fn imag<'a>(_integer: &PyInt<'a>, _vm: &mut VM<'a>) -> Value {
+        Value::Int(0)
+    }
+
+    #[pyget(Numerator)]
+    fn numerator<'a>(integer: &PyInt<'a>, vm: &mut VM<'a>) -> Value {
+        integer.to_value(vm.heap)
+    }
+
+    #[pyget(Denominator)]
+    fn denominator<'a>(_integer: &PyInt<'a>, _vm: &mut VM<'a>) -> Value {
+        Value::Int(1)
+    }
+
     #[pymethod(ToBytes)]
     fn to_bytes<'a>(integer: &PyInt<'a>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
         integer.to_bytes(args, vm)
