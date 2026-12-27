@@ -211,6 +211,28 @@ for source, expected in [
     except json.JSONDecodeError as exc:
         assert str(exc) == expected, f'invalid JSON message mismatch for {source!r}'
 
+# === truncated \u escapes ===
+# fewer than four characters after \u at end of input is a bad escape, not an unterminated string
+for source, expected in [
+    ('"\\u"', 'Invalid \\uXXXX escape: line 1 column 3 (char 2)'),
+    ('"\\u12"', 'Invalid \\uXXXX escape: line 1 column 3 (char 2)'),
+    ('"\\u123', 'Invalid \\uXXXX escape: line 1 column 3 (char 2)'),
+    ('"\\u\\u', 'Invalid \\uXXXX escape: line 1 column 3 (char 2)'),
+    ('"\\\\\\u12', 'Invalid \\uXXXX escape: line 1 column 5 (char 4)'),
+    ('[1,\n "é\\u1"', 'Invalid \\uXXXX escape: line 2 column 5 (char 8)'),
+    ('{"\\u12', 'Invalid \\uXXXX escape: line 1 column 4 (char 3)'),
+    ('"\\ud800\\udc"', 'Invalid \\uXXXX escape: line 1 column 9 (char 8)'),
+    (b'"\\u12"', 'Invalid \\uXXXX escape: line 1 column 3 (char 2)'),
+    # an escaped backslash before u, or four digits, leaves the string unterminated
+    ('"\\\\u12', 'Unterminated string starting at: line 1 column 1 (char 0)'),
+    ('"\\u1234', 'Unterminated string starting at: line 1 column 1 (char 0)'),
+]:
+    try:
+        json.loads(source)
+        assert False, f'invalid JSON should raise JSONDecodeError: {source!r}'
+    except json.JSONDecodeError as exc:
+        assert str(exc) == expected, f'invalid JSON message mismatch for {source!r}'
+
 # === byte order mark ===
 # `bytes` input is decoded as `utf-8-sig`; `str` input rejects the BOM
 assert json.loads(b'\xef\xbb\xbf[1]') == [1]
