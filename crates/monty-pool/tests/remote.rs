@@ -1510,22 +1510,28 @@ async fn suspension_limit_is_enforced_by_the_client() {
     join_server(server).await;
 }
 
-/// A worker that answers `AbortFeed` with another suspension is discarded
-/// rather than aborted again: servicing or re-aborting it would let a
-/// compromised worker run past the budget for as long as the turn deadline.
+/// Both host and budget aborts must reject another suspension before charging it.
 #[tokio::test]
 async fn a_suspension_answering_an_abort_is_a_protocol_violation() {
+    for explicit in [false, true] {
+        check_suspension_after_abort(explicit).await;
+    }
+}
+
+async fn check_suspension_after_abort(explicit: bool) {
     let (mock, config) = mock_pool_config().await;
     let server = thread::spawn(move || {
         let mut socket = mock.accept();
         expect_configure(&mut socket);
         expect_feed(&mut socket, "fetch()");
         send_kind(&mut socket, function_call(1));
-        assert!(matches!(
-            read_request(&mut socket),
-            pb::client_request::Kind::ResumeCall(_)
-        ));
-        send_kind(&mut socket, function_call(2));
+        if !explicit {
+            assert!(matches!(
+                read_request(&mut socket),
+                pb::client_request::Kind::ResumeCall(_)
+            ));
+            send_kind(&mut socket, function_call(2));
+        }
         assert!(matches!(
             read_request(&mut socket),
             pb::client_request::Kind::AbortFeed(_)
@@ -1548,10 +1554,14 @@ async fn a_suspension_answering_an_abort_is_a_protocol_violation() {
         .await
         .expect("feed");
     assert!(matches!(event, TurnEvent::FunctionCall { .. }));
-    let err = checkout
-        .resume(ResumeValue::Return(MontyObject::none()), &mut no_print)
-        .await
-        .unwrap_err();
+    let err = if explicit {
+        checkout.abort_feed().await.unwrap_err()
+    } else {
+        checkout
+            .resume(ResumeValue::Return(MontyObject::none()), &mut no_print)
+            .await
+            .unwrap_err()
+    };
     let PoolError::Protocol(msg) = err else {
         panic!("expected Protocol, got {err:?}");
     };
@@ -1560,6 +1570,61 @@ async fn a_suspension_answering_an_abort_is_a_protocol_violation() {
         checkout.feed("1", vec![], vec![], false, &mut no_print).await,
         Err(PoolError::Finished)
     ));
+    join_server(server).await;
+}
+
+/// Even a matching exception cannot acknowledge an abort if the feed is still suspended.
+#[tokio::test]
+async fn an_abort_acknowledgement_cannot_leave_the_feed_suspended() {
+    check_invalid_abort_reply(|socket, mut ack| {
+        ack.feed_suspended = Some(true);
+        send_event(socket, &ack);
+    })
+    .await;
+}
+
+/// The feed's handler must never start another call while the host is aborting.
+#[tokio::test]
+async fn streamed_calls_during_abort_end_the_session() {
+    check_invalid_abort_reply(|socket, ack| {
+        let call = WireFunctionCall::new("fetch".to_owned(), CallArgs::new(), 2, None, false, position());
+        send_kind(
+            socket,
+            pb::worker_event::Kind::StreamedCalls(pb::StreamedCalls {
+                calls: vec![call].into(),
+            }),
+        );
+        // The client may have closed the stream on the unexpected call already.
+        let _ = socket.send(encode_to_capped_vec(&ack).unwrap().into());
+    })
+    .await;
+}
+
+async fn check_invalid_abort_reply(reply: impl FnOnce(&mut MockStream, pb::WorkerEvent) + Send + 'static) {
+    let (mock, config) = mock_pool_config().await;
+    let server = thread::spawn(move || {
+        let mut socket = mock.accept();
+        expect_configure(&mut socket);
+        expect_streaming_feed(&mut socket, "pause()");
+        send_kind(&mut socket, function_call(1));
+        let pb::client_request::Kind::AbortFeed(abort) = read_request(&mut socket) else {
+            panic!("expected AbortFeed");
+        };
+        let ack = event_kind(pb::worker_event::Kind::Error(pb::Error {
+            exception: abort.exception,
+        }));
+        reply(&mut socket, ack);
+        assert!(try_read_request(&mut socket).is_none());
+    });
+    let pool = Pool::new(config).await.unwrap();
+    let mut checkout = pool.checkout(&ReplConfig::default()).await.unwrap();
+    checkout.set_streamed_call_handler(Some(Box::new(|_| panic!("call dispatched during abort"))));
+    checkout
+        .feed("pause()", vec![], vec![], false, &mut no_print)
+        .await
+        .unwrap();
+    assert!(matches!(checkout.abort_feed().await, Err(PoolError::Protocol(_))));
+    assert!(matches!(checkout.abort_feed().await, Err(PoolError::Finished)));
     join_server(server).await;
 }
 

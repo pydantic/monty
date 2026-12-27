@@ -192,7 +192,8 @@ def test_a_module_factory_runs_once_per_session_when_first_needed(pool: Monty):
         calls += 1
         return ExternalModule(TOOLS)
 
-    with pool.checkout(external_modules={'tools': factory}) as session:
+    session = pool.checkout(external_modules={'tools': factory})
+    with session:
         assert session.feed_run('1') == snapshot(1)
         assert calls == 0
         code = 'import tools\nimport tools as t\n[tools.add(1, 2), t.VERSION]'
@@ -201,6 +202,9 @@ def test_a_module_factory_runs_once_per_session_when_first_needed(pool: Monty):
         # the result stands for the module for the rest of the session
         assert session.feed_run('import tools\ntools.VERSION') == snapshot(3)
         assert calls == 1
+    with session:
+        assert session.feed_run('import tools\ntools.VERSION') == snapshot(3)
+        assert calls == snapshot(2)
 
 
 async def _async_tools() -> ExternalModule:

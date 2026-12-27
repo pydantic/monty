@@ -1615,17 +1615,7 @@ impl<'h> VM<'h> {
         let HeapReadOutput::ExternalFuture(fut) = this.heap.read(future_id) else {
             panic!("pending_externals entry doesn't point to an ExternalFuture")
         };
-        let awaiter = match mem::replace(
-            &mut fut.get_mut(this.heap).state,
-            ExternalFutureState::Failed(error.clone()),
-        ) {
-            ExternalFutureState::Pending { awaiter } => awaiter,
-            ExternalFutureState::Resolved(_) | ExternalFutureState::Failed(_) => {
-                panic!("fail_future: future was already resolved")
-            }
-        };
-        // A failed sleep never produces its result.
-        let sleep_result = fut.get_mut(this.heap).sleep_result.take();
+        let (awaiter, sleep_result) = fut.get_mut(this.heap).fail(error.clone());
         drop(fut);
         sleep_result.drop_with(this);
         if let Some(awaiter) = awaiter {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from pydantic_monty import (
     AsyncMonty,
     AsyncNameLookupSnapshot,
     ClassInstance,
+    ClassType,
     FunctionSnapshot,
     FutureSnapshot,
     Monty,
@@ -36,6 +38,10 @@ class _Counter:
 
     def add(self, n: int) -> int:
         return self.value + n
+
+    @staticmethod
+    def read() -> int:
+        return 42
 
 
 def test_function_call_suspends_then_completes(session: MontySession):
@@ -124,6 +130,104 @@ def test_name_lookup_resume_without_value_raises_name_error(session: MontySessio
     with pytest.raises(MontyRuntimeError) as exc_info:
         snap.resume()
     assert exc_info.value.display(format='msg') == snapshot("name 'missing' is not defined")
+
+
+@pytest.mark.parametrize('expression', ['lookup()', 'missing', "Path('/data').read_text()", 'await lookup()'])
+def test_abort_keeps_session_without_running_handlers(session: MontySession, expression: str):
+    snap = session.feed_start(f"""
+from pathlib import Path
+events = ['before']
+try:
+    {expression}
+except:
+    events.append('caught')
+finally:
+    events.append('cleanup')
+events.append('after')
+""")
+    if expression.startswith('await'):
+        assert isinstance(snap, FunctionSnapshot)
+        snap = snap.resume({'future': ...})
+        assert isinstance(snap, FutureSnapshot)
+    assert not isinstance(snap, MontyComplete)
+    assert snap.abort() is None
+    assert session.feed_run('events') == snapshot(['before'])
+    with pytest.raises(RuntimeError) as exc_info:
+        snap.dump()
+    assert str(exc_info.value) == snapshot('cannot dump a snapshot that has already been aborted')
+
+
+def test_abort_and_resume_are_mutually_exclusive(session: MontySession):
+    first = session.feed_start('first()')
+    assert isinstance(first, FunctionSnapshot)
+    first.abort()
+    second = session.feed_start('second()')
+    assert isinstance(second, FunctionSnapshot)
+    with pytest.raises(RuntimeError) as exc_info:
+        first.resume({'return_value': 1})
+    assert str(exc_info.value) == snapshot('snapshot has already been aborted')
+    with pytest.raises(RuntimeError) as exc_info:
+        first.abort()
+    assert str(exc_info.value) == snapshot('snapshot has already been aborted')
+    assert isinstance(second.resume({'return_value': 2}), MontyComplete)
+    with pytest.raises(RuntimeError) as exc_info:
+        second.abort()
+    assert str(exc_info.value) == snapshot('snapshot has already been resumed')
+
+
+@pytest.mark.parametrize('during_conversion', [False, True])
+def test_resume_losing_to_abort_cannot_grant_methods(session: MontySession, during_conversion: bool):
+    snap = session.feed_start('f()', inputs={'Counter': ClassType(_Counter)})
+    assert isinstance(snap, FunctionSnapshot)
+    abort = snap.abort
+
+    class Answer(tuple[int]):
+        @property
+        def _fields(self) -> tuple[str]:
+            abort()
+            return ('value',)
+
+    if not during_conversion:
+        abort()
+    with pytest.raises(RuntimeError) as exc_info:
+        snap.resume({'return_value': [ClassType(_Counter, allowed_methods={'read'}), Answer((1,))]})
+    assert str(exc_info.value) == snapshot('snapshot has already been aborted')
+    with pytest.raises(MontyRuntimeError) as denied:
+        session.feed_run('Counter.read()')
+    assert str(denied.value) == snapshot("AttributeError: type object '_Counter' has no attribute 'read'")
+
+
+def test_reentry_starts_with_fresh_host_permissions(pool: Monty):
+    session = pool.checkout()
+    with session:
+        allowed = ClassType(_Counter, allowed_methods={'read'})
+        assert session.feed_run('Counter.read()', inputs={'Counter': allowed}) == snapshot(42)
+    with session:
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            session.feed_run('type(c).read()', inputs={'c': ClassInstance(_Counter(1))})
+        assert str(exc_info.value) == snapshot("AttributeError: type object '_Counter' has no attribute 'read'")
+
+
+@pytest.mark.parametrize('abort', [True, False])
+def test_snapshot_cannot_drive_a_new_checkout(pool: Monty, abort: bool):
+    calls: list[int] = []
+    session = pool.checkout()
+    with session:
+        stale = session.feed_start('old(1)', external_lookup={'old': calls.append})
+        assert isinstance(stale, FunctionSnapshot)
+    with session:
+        current = session.feed_start('current()')
+        assert isinstance(current, FunctionSnapshot)
+        with pytest.raises(RuntimeError) as exc_info:
+            if abort:
+                stale.abort()
+            else:
+                stale.resume_auto()
+        assert str(exc_info.value) == snapshot('this checkout has already been finished')
+        assert calls == snapshot([])
+        done = current.resume({'return_value': 42})
+        assert isinstance(done, MontyComplete)
+        assert done.output == snapshot(42)
 
 
 def test_double_resume_raises(session: MontySession):
@@ -278,6 +382,32 @@ def test_position_survives_dump_and_load(pool: Monty):
         loaded_snap = session.load_snapshot(blob)
         assert isinstance(loaded_snap, FunctionSnapshot)
         assert loaded_snap.position.dict() == snapshot({'filename': '<python-input-0>', 'start': 4, 'end': 11})
+
+
+def test_failed_future_batch_discards_host_permissions(session: MontySession):
+    snap = session.feed_start('a = f()\nb = f()\nawait a', inputs={'Counter': ClassType(_Counter)})
+    assert isinstance(snap, FunctionSnapshot)
+    second = snap.resume({'future': ...})
+    assert isinstance(second, FunctionSnapshot)
+    pending = second.resume({'future': ...})
+    assert isinstance(pending, FutureSnapshot)
+    allowed = ClassType(_Counter, allowed_methods={'read'})
+    invalid: Any = {snap.call_id: {'return_value': allowed}, second.call_id: {'future': ...}}
+    with pytest.raises(TypeError) as exc_info:
+        pending.resume(invalid)
+    assert (
+        str(exc_info.value)
+        == f'future {second.call_id} cannot resolve to another future; provide a return value or exception'
+    )
+    pending.abort()
+    with pytest.raises(MontyRuntimeError) as denied:
+        session.feed_run('Counter.read()')
+    assert str(denied.value) == snapshot("AttributeError: type object '_Counter' has no attribute 'read'")
+
+    retry = session.feed_start('x = f()')
+    assert isinstance(retry, FunctionSnapshot)
+    assert isinstance(retry.resume({'return_value': allowed}), MontyComplete)
+    assert session.feed_run('x.read()') == snapshot(42)
 
 
 def test_future_cannot_resolve_to_future(session: MontySession):
@@ -517,6 +647,9 @@ def test_load_snapshot_on_idle_dump_raises(pool: Monty):
         # the failed load poisons the session — it is not retryable
         with pytest.raises(RuntimeError):
             session.feed_run('1 + 1')
+        with pytest.raises(RuntimeError) as nested:
+            session.__enter__()
+        assert str(nested.value) == snapshot('session is already entered')
 
 
 def test_load_idle_dump_after_a_suspended_dump_path(pool: Monty):
@@ -546,6 +679,115 @@ def test_load_after_feed_raises(pool: Monty):
         assert str(exc_info.value) == snapshot(
             'load_session / load_snapshot is only valid on a fresh session, before any feed_run / feed_start / load_session / load_snapshot'
         )
+
+
+@pytest.mark.parametrize('expression', ['lookup()', 'missing', 'await lookup()'])
+async def test_async_abort_restored_snapshot(expression: str):
+    async with AsyncMonty() as pool:
+        async with pool.checkout() as session:
+            snap = await session.feed_start(f'x = 41\nx = {expression}')
+            if expression.startswith('await'):
+                assert isinstance(snap, AsyncFunctionSnapshot)
+                snap = await snap.resume({'future': ...})
+                assert isinstance(snap, AsyncFutureSnapshot)
+            assert not isinstance(snap, MontyComplete)
+            state = snap.dump()
+        async with pool.checkout() as session:
+            restored = await session.load_snapshot(state)
+            assert not isinstance(restored, MontyComplete)
+            unused = restored.abort()
+            unused.close()
+            assert await restored.abort() is None
+            saved = await session.dump()
+        async with pool.checkout() as session:
+            await session.load_session(saved)
+            assert await session.feed_run('x + 1') == snapshot(42)
+
+
+@pytest.mark.parametrize('abort', [True, False])
+async def test_async_snapshot_cannot_drive_a_new_checkout(abort: bool):
+    calls: list[int] = []
+    async with AsyncMonty() as pool:
+        session = pool.checkout()
+        async with session:
+            stale = await session.feed_start('old(1)', external_lookup={'old': calls.append})
+            assert isinstance(stale, AsyncFunctionSnapshot)
+            operation = stale.abort() if abort else stale.resume_auto()
+        async with session:
+            current = await session.feed_start('current()')
+            assert isinstance(current, AsyncFunctionSnapshot)
+            with pytest.raises(RuntimeError) as exc_info:
+                await operation
+            assert str(exc_info.value) == snapshot('this checkout has already been finished')
+            assert calls == snapshot([])
+            done = await current.resume({'return_value': 42})
+            assert isinstance(done, MontyComplete)
+            assert done.output == snapshot(42)
+
+
+@pytest.mark.parametrize('expression', ['f()', 'missing', 'await f()'])
+async def test_unstarted_resume_cannot_grant_methods(expression: str):
+    async with AsyncMonty() as pool, pool.checkout() as session:
+        snap = await session.feed_start(expression, inputs={'Counter': ClassType(_Counter)})
+        answer = ClassType(_Counter, allowed_methods={'read'})
+        if expression == 'await f()':
+            assert isinstance(snap, AsyncFunctionSnapshot)
+            snap = await snap.resume({'future': ...})
+            assert isinstance(snap, AsyncFutureSnapshot)
+            unused = snap.resume({snap.pending_call_ids[0]: {'return_value': answer}})
+        elif isinstance(snap, AsyncNameLookupSnapshot):
+            unused = snap.resume(value=answer)
+        else:
+            assert isinstance(snap, AsyncFunctionSnapshot)
+            unused = snap.resume({'return_value': answer})
+        unused.close()
+        await snap.abort()
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            await session.feed_run('Counter.read()')
+        assert str(exc_info.value) == snapshot("AttributeError: type object '_Counter' has no attribute 'read'")
+
+
+async def test_abort_releases_host_answers_and_preserves_session():
+    finished = asyncio.Event()
+
+    async def fetch() -> int:
+        finished.set()
+        return 12
+
+    async with AsyncMonty() as pool:
+        session = pool.checkout()
+        async with session:
+            snap = await session.feed_start('x = 42\npending = fetch()\npause()', external_lookup={'fetch': fetch})
+            assert isinstance(snap, AsyncFunctionSnapshot)
+            pause = await snap.resume_auto()
+            assert isinstance(pause, AsyncFunctionSnapshot)
+            await pause.abort()
+            await asyncio.wait_for(finished.wait(), timeout=5)
+            state = await session.dump()
+        async with session:
+            await session.load_session(state)
+            with pytest.raises(MontyRuntimeError) as exc_info:
+                await session.feed_run('await pending')
+            assert str(exc_info.value) == snapshot('RuntimeError: the feed ended before this future resolved')
+            assert await session.feed_run('x') == snapshot(42)
+
+
+async def test_snapshot_dump_does_not_wait_for_async_abort():
+    async with AsyncMonty() as pool, pool.checkout() as session:
+        snap = await session.feed_start('x = 41\nx = f()')
+        assert isinstance(snap, AsyncFunctionSnapshot)
+        abort = asyncio.create_task(snap.abort())
+        await asyncio.sleep(0)
+        # Keep the event loop from polling the abort while dump runs. A thread
+        # lets the test time out and release the checkout if dump blocks.
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            try:
+                with pytest.raises(RuntimeError) as exc_info:
+                    executor.submit(snap.dump).result(timeout=5)
+                assert str(exc_info.value) == snapshot('cannot dump a snapshot that has already been aborted')
+            finally:
+                await abort
+        assert await session.feed_run('x + 1') == snapshot(42)
 
 
 async def test_async_function_call_suspends_then_completes():
@@ -969,8 +1211,25 @@ async def test_async_future_snapshot_resume_auto_rejection_preserves_manual_resu
             assert done.output == snapshot(42)
 
 
-@pytest.mark.parametrize('competing_auto', [False, True])
-async def test_async_future_snapshot_resume_auto_claims_once(competing_auto: bool):
+async def test_closed_future_snapshot_does_not_wait_for_host_work():
+    release = asyncio.Event()
+    async with AsyncMonty() as pool:
+        async with pool.checkout() as session:
+            code = 'import asyncio\nawait asyncio.gather(go(), go())'
+            snap = await session.feed_start(code, external_lookup={'go': release.wait})
+            while isinstance(snap, AsyncFunctionSnapshot):
+                snap = await asyncio.wait_for(snap.resume_auto(), timeout=5)
+            assert isinstance(snap, AsyncFutureSnapshot)
+        try:
+            with pytest.raises(RuntimeError) as exc_info:
+                await asyncio.wait_for(snap.resume_auto(), timeout=5)
+            assert str(exc_info.value) == snapshot('this checkout has already been finished')
+        finally:
+            release.set()
+
+
+@pytest.mark.parametrize('competing', ['resume', 'resume_auto', 'abort'])
+async def test_async_future_snapshot_resume_auto_claims_once(competing: str):
     release = asyncio.Event()
     calls: list[int] = []
 
@@ -992,7 +1251,9 @@ async def test_async_future_snapshot_resume_auto_claims_once(competing_auto: boo
             await asyncio.sleep(0)
             try:
                 with pytest.raises(RuntimeError) as exc_info:
-                    if competing_auto:
+                    if competing == 'abort':
+                        await asyncio.wait_for(snap.abort(), timeout=10)
+                    elif competing == 'resume_auto':
                         await asyncio.wait_for(snap.resume_auto(), timeout=10)
                     else:
                         await asyncio.wait_for(

@@ -1,7 +1,7 @@
 //! Tests that hosts can abort suspended feeds uncatchably to enforce limits.
 
 use insta::assert_snapshot;
-use monty::{MontyRepl, MontyRun, ReplProgress, RunProgress};
+use monty::{Dump, MontyRepl, MontyRun, ReplProgress, RunProgress, Session, SessionRef, dump};
 use monty_types::{
     CompileOptions, ExcType, ExtFunctionResult, MontyException, MontyObject, NameLookupResult, PrintWriter,
     ResourceTracker,
@@ -245,6 +245,47 @@ await main()
         repl.feed_run("x + 1", vec![], PrintWriter::Stdout).unwrap(),
         MontyObject::int(42)
     );
+}
+
+/// A future retained in globals cannot ask a later feed to settle the old call.
+#[test]
+fn repl_abort_fails_outstanding_futures() {
+    let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    let call = repl
+        .feed_start(
+            "pending = fetch()\ncheckpoint()\nawait pending",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap()
+        .into_function_call()
+        .unwrap();
+    let checkpoint = call
+        .resume_pending(PrintWriter::Disabled)
+        .unwrap()
+        .into_function_call()
+        .unwrap();
+    let mut repl = checkpoint
+        .abort(limit_exceeded(), PrintWriter::Disabled)
+        .unwrap_err()
+        .repl;
+    let bytes = dump("test.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session");
+    };
+    for session in [&mut repl, &mut restored] {
+        let message = session
+            .feed_run(
+                "try:\n    await pending\nexcept RuntimeError as e:\n    message = str(e)\nmessage",
+                vec![],
+                PrintWriter::Disabled,
+            )
+            .unwrap();
+        assert_eq!(
+            message,
+            MontyObject::string("the feed ended before this future resolved")
+        );
+    }
 }
 
 /// A REPL abort preserves earlier globals and skips code after the suspension.

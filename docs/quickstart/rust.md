@@ -125,6 +125,11 @@ It returns a [`TurnEvent`](../api/rust/monty-pool.md#turnevent):
 | [`NameLookup { name, object_id }`](../api/rust/monty-pool.md#turnevent) | The sandbox read an undefined name, or a lazy attribute of a host object when `object_id` is `Some`                                                                    | [`Checkout::resume_name_lookup`](../api/rust/monty-pool.md#checkout)             |
 | [`ResolveFutures { .. }`](../api/rust/monty-pool.md#turnevent)          | Every sandbox task is blocked on host futures                                                                                                                          | [`Checkout::resume_futures`](../api/rust/monty-pool.md#checkout)                 |
 
+At any suspension, [`Checkout::abort_feed`](../api/rust/monty-pool.md#checkout) ends the snippet and keeps the session available for another feed.
+Earlier changes persist at runtime, and no more sandbox code runs, including `finally` blocks.
+Awaiting an unresolved host future from the aborted feed raises `RuntimeError` in a later feed.
+The [type checker](../type-checking.md#sessions-accumulate) omits the aborted snippet from later checks.
+
 Every suspension variant also carries `position`, a `SourceRange` locating the suspending expression: the call, the
 name, or the `await` the main task is blocked on.
 
