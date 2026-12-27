@@ -8,6 +8,8 @@ use crate::{args::ArgValues, bytecode::VM, defer_drop, exception_private::RunRes
 /// The per-type arithmetic lives with the types themselves, reached through
 /// `__divmod__` / `__rdivmod__` like every other numeric operation.
 pub fn builtin_divmod(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    // CPython's divmod is positional-only, so a keyword is reported before arity.
+    let args = args.reject_kwargs("divmod", vm.heap)?;
     let (a, b) = args.get_two_args("divmod", vm.heap)?;
     defer_drop!(a, vm);
     defer_drop!(b, vm);
