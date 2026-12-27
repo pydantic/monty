@@ -2760,6 +2760,43 @@ async fn raw_turns_forward_only_streamed_calls_within_the_suspension_limit() {
     session.finish().await.unwrap();
 }
 
+/// The worker sends each started call in a frame of its own, however the
+/// sandbox batches them, so the argument budget's per-frame charge is one
+/// call's arguments: a large call and a small one never share a charge.
+#[tokio::test]
+async fn the_worker_streams_one_call_per_frame() {
+    let pool = Pool::new(streaming_config()).await.unwrap();
+    let mut session = pool.checkout(&ReplConfig::default()).await.unwrap();
+    let feed = pb::ClientRequest {
+        kind: Some(pb::client_request::Kind::Feed(pb::Feed {
+            code: "import asyncio\nawait asyncio.gather(f('x' * 100_000), f(1), f(2))".to_owned(),
+            inputs: vec![].into(),
+            values: None,
+            skip_type_check: false,
+            cwd: "/".to_owned(),
+            async_functions: vec!["f".to_owned()].into(),
+            stream_async_calls: true,
+            resolve_type_check_imports: false,
+        })),
+        ..pb::ClientRequest::default()
+    };
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&frames);
+    let mut on_event = move |event: &pb::WorkerEvent| {
+        if let Some(pb::worker_event::Kind::StreamedCalls(started)) = &event.kind {
+            let call_ids: Vec<u32> = started.calls.iter().map(|call| call.call_id).collect();
+            sink.lock().unwrap().push(call_ids);
+        }
+        Box::pin(ready(())) as PrintFuture
+    };
+    let event = session.turn_raw(&feed, &mut on_event).await.unwrap();
+    assert!(
+        matches!(event.kind, Some(pb::worker_event::Kind::ResolveFutures(_))),
+        "got {event:?}"
+    );
+    assert_eq!(*frames.lock().unwrap(), [[0], [1], [2]]);
+}
+
 /// Streamed calls whose results the host has not sent may hold at most a
 /// quarter of `max_decode_bytes` of arguments; past that the session ends with
 /// a `MemoryError`, as the worker's own memory limit does.

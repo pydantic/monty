@@ -105,6 +105,9 @@ sandbox made them; start the call there, and settle it with `resume_futures` onc
 Each started call counts against `max_suspensions`.
 Within a feed, calls whose results the host has not sent may hold at most a quarter of `PoolConfig::max_decode_bytes`
 (256 MiB by default) of arguments; past that the pool discards the worker and the session ends with a `MemoryError`.
+A worker frame carrying several calls stays charged until the host has answered all of them.
+A call ID stays taken until the host has sent its result, for a streamed call and for a call answered with
+`ResumeValue::Future` alike; a worker that reuses one before then is discarded with `PoolError::Protocol`.
 The count restarts with each feed, so a `StreamedCall` a handler keeps past its feed is the handler's to free.
 The default `SleepMode::System` sets `system_sleep` to the capped delay for the caller to await directly.
 `SleepMode::Zero` returns immediately.

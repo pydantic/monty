@@ -174,6 +174,7 @@ Sandbox code cannot inspect the remaining count.
 Async calls whose results the host has not yet sent back share a per-feed argument budget of 256 MiB by default.
 The budget is a quarter of the per-frame decode budget (`max_decode_bytes` on [`AsyncMontyRemote`][pydantic_monty.AsyncMontyRemote]).
 A call over that budget does not reach the host and ends the session.
+A worker message that carries several calls counts in full until the host has sent a result for each of them.
 
 Restoring a snapshot resets the count but keeps the saved limit, capped by any limit set on the restoring checkout.
 A host driving the interpreter directly must [enforce the count itself](quickstart/rust.md#host-functions-and-pausing).
