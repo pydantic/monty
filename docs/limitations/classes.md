@@ -103,8 +103,8 @@ order and error wording, but with these divergences:
     that is not a type raises a metaclass-conflict error.
 - Only `__doc__`, `__module__` (and `__hash__ = None` beside an `__eq__`) are synthesized into
     the namespace when absent, matching CPython. `Foo.__qualname__` resolves to `Foo.__name__` unless bound in the
-    namespace. CPython also exposes `__dict__`, `__weakref__`, etc.; those attributes raise `AttributeError`
-    in Monty, as for compiled classes.
+    namespace. CPython also exposes `__weakref__`, etc.; those attributes raise `AttributeError`
+    in Monty, as for compiled classes. `Foo.__dict__` is a read-only view of the namespace; see "What does NOT exist for user code" below.
 - The namespace must be a `dict`; CPython 3.15 also accepts a `frozendict`, which Monty does not implement.
 - **Non-string namespace keys raise `TypeError`**
     (`non-string key (int) in the namespace of class 'A'`). CPython accepts
@@ -428,10 +428,16 @@ every construction request. Divergences:
 - Subclassing native types and exceptions (see "Inheritance" above).
 - `__slots__`.
 - Abstract base classes (`abc.ABC`, `@abstractmethod`).
-- **Classes are barely introspectable**: `__dict__` and `dir()` are
-    unavailable (`cls.__name__`, `cls.__qualname__`, `cls.__module__`, `cls.__doc__` and `cls.__annotations__` work, see
-    [typing.md](typing.md#annotations)). A class decorator can therefore
-    inspect those attributes and annotated fields, but cannot enumerate the class namespace.
+- **Classes are only partly introspectable**: `dir()` is unavailable, while `cls.__name__`, `cls.__qualname__`,
+    `cls.__module__`, `cls.__doc__` and `cls.__annotations__` work (see [typing.md](typing.md#annotations)).
+    `cls.__dict__` works on user classes but not on native types such as `int`.
+    It is a read-only `mappingproxy` over the class's own namespace, as in CPython (see [types.md](types.md)), except:
+    - `[]`, `in`, `len()` and `get()` read the namespace live, but iteration, `keys()`, `values()`, `items()`,
+        `copy()`, `|`, `==` and `repr()` work on a snapshot taken when called, so a view kept from
+        `Foo.__dict__.keys()` does not see later class changes, and changing the class while iterating its
+        `__dict__` does not raise `RuntimeError`;
+    - it lacks `__dict__`, `__weakref__` and `__static_attributes__`, which CPython adds itself, and a compiled
+        class's namespace holds `__qualname__`, which CPython keeps out of it.
 - **Tracebacks from decorator application point at the whole `class` statement**
     (a span from the first decorator through the body, with the body elided as
     `...<N lines>...`), where CPython pins the individual decorator that raised.
@@ -477,7 +483,8 @@ every construction request. Divergences:
     `@dataclass(frozen=True)` instance, which it writes to and `obj.x = v`
     refuses — the same escape hatch CPython's generated `__init__` uses. On a
     class object it does not write at all, where `Foo.x = v` sets a class member.
-- `Foo.__dict__` and `obj.__dict__` raise `AttributeError`, as do explicit `obj.__repr__()` and `obj.__str__()`
+- `obj.__dict__` raises `AttributeError` (see the introspection entry above for `Foo.__dict__`), as do explicit
+    `obj.__repr__()` and `obj.__str__()`
     calls when the class does not define those methods.
     See [typing.md](typing.md#annotations) for `Foo.__annotate__`.
 - Class-body statements other than a `def`, a nested `class`, a simple

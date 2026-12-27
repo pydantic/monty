@@ -69,6 +69,7 @@ fn is_reversible(value: &Value, vm: &VM<'_>) -> bool {
                 | HeapData::DictKeysView(_)
                 | HeapData::DictItemsView(_)
                 | HeapData::DictValuesView(_)
+                | HeapData::MappingProxy(_)
         ),
         _ => false,
     }

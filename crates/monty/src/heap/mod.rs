@@ -2047,6 +2047,7 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
         HeapData::DictValuesView(view) => {
             on_child(view.dict_id());
         }
+        HeapData::MappingProxy(proxy) => on_child(proxy.target_id()),
         HeapData::Set(set) => {
             for value in set.storage().iter() {
                 if let Value::Ref(id) = value {
@@ -2365,6 +2366,7 @@ fn py_dec_ref_ids_for_data(data: &mut HeapData, stack: &mut Vec<HeapId>) {
         HeapData::DictKeysView(view) => view.py_dec_ref_ids(stack),
         HeapData::DictItemsView(view) => view.py_dec_ref_ids(stack),
         HeapData::DictValuesView(view) => view.py_dec_ref_ids(stack),
+        HeapData::MappingProxy(proxy) => proxy.py_dec_ref_ids(stack),
         HeapData::Set(s) => s.py_dec_ref_ids(stack),
         HeapData::FrozenSet(fs) => fs.py_dec_ref_ids(stack),
         HeapData::Closure(closure) => {

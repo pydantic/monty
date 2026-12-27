@@ -10,7 +10,7 @@ use crate::{
     resource_checks::check_estimated_size,
     types::{
         Dict, List, PyTrait, Set, Slice, Tuple, TupleVec, collect_iterable, collect_iterable_bounded,
-        instance::instance_defines_iter, sequence::SequenceItems, slice::value_to_option_i64,
+        instance::instance_defines_iter, mapping_proxy, sequence::SequenceItems, slice::value_to_option_i64,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -231,7 +231,7 @@ impl VM<'_> {
     fn dict_merge_inner(&mut self, func_name: impl FnOnce(&Self) -> String) -> Result<(), RunError> {
         let this = self;
 
-        let mapping = this.pop();
+        let mapping = mapping_proxy::resolve_mapping(this.pop(), this)?;
         defer_drop!(mapping, this);
         // DropGuard for dict_ref: pushed back on success via into_parts, dropped on error
         let mut dict_ref_guard = DropGuard::new(this.pop(), this);
@@ -304,7 +304,7 @@ impl VM<'_> {
     pub(super) fn dict_update(&mut self, depth: usize) -> Result<(), RunError> {
         let this = self;
 
-        let mapping = this.pop();
+        let mapping = mapping_proxy::resolve_mapping(this.pop(), this)?;
         defer_drop!(mapping, this);
 
         // Clone all key/value pairs out of the mapping before mutating the target dict

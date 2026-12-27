@@ -2350,6 +2350,10 @@ pub enum StaticStrings {
     /// `typing.Mapping` marker.
     #[strum(serialize = "Mapping")]
     Mapping,
+    /// `types.MappingProxyType(mapping=...)` — the constructor's parameter, which CPython also
+    /// accepts by keyword. Distinct from [`Self::Mapping`], the capitalized `typing.Mapping`.
+    #[strum(serialize = "mapping")]
+    MappingArg,
     /// `re.match()` / `pattern.match()` method
     Match,
     /// `@dataclass(match_args=...)`.

@@ -45,7 +45,7 @@ around a decoration will not catch these.
     decoration. These always read back as CPython's defaults (`f.init is True`, `f.kw_only is False`,
     `f.doc is None`).
 - **`Field.metadata` and `Field._field_type`** — raise
-    `NotImplementedError: Field.metadata is not yet supported, types.MappingProxyType is not implemented` (and likewise
+    `NotImplementedError: Field.metadata is not yet supported, frozendict is not implemented` (and likewise
     `dataclasses._FIELD`), the objects behind them being unimplemented.
 - **Module helpers** — `fields`, `asdict`, `astuple` and `replace` do not exist: accessing them raises
     `AttributeError`, not `NotImplementedError`, since the module has no such attribute.

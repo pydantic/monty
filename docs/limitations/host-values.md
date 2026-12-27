@@ -26,6 +26,9 @@ Iterators return type placeholders, and a host-function proxy returned from the 
 Python and JavaScript hosts cannot distinguish these from ordinary sandbox strings with the same text.
 Rust hosts can distinguish the corresponding `MontyNode` variants.
 
+A `mappingproxy`, such as `cls.__dict__`, is not one of these: it crosses as a `dict` holding the entries of the mapping
+it reads.
+
 Sandbox-defined class objects cross without class attributes.
 Passing a [`MontyClassTypeProxy`][pydantic_monty.MontyClassTypeProxy] back after its class has been freed raises
 [`MontyRuntimeError`][pydantic_monty.MontyRuntimeError].

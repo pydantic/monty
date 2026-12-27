@@ -198,6 +198,7 @@ macro_rules! forward_py_value {
             Self::DictKeysView($value) => $body,
             Self::DictItemsView($value) => $body,
             Self::DictValuesView($value) => $body,
+            Self::MappingProxy($value) => $body,
             Self::Set($value) => $body,
             Self::FrozenSet($value) => $body,
             Self::Range($value) => $body,
@@ -674,7 +675,10 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        if let Some(id) = self.repr_heap_id() {
+        // A `mappingproxy` guards its target's id instead, as CPython's guard sits on the mapping.
+        if let Some(id) = self.repr_heap_id()
+            && !matches!(self, Self::MappingProxy(_))
+        {
             if heap_ids.contains(&id) {
                 Ok(f.write_str(match self {
                     Self::List(_) | Self::Deque(_) => "[...]",

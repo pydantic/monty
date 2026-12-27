@@ -68,10 +68,7 @@ fn field_repr_matches_cpython() {
 /// `default`/`default_factory` are no longer among them: `MISSING` exists.
 #[test]
 fn unmodelled_field_attributes_are_not_implemented() {
-    for (attr, missing) in [
-        ("metadata", "types.MappingProxyType"),
-        ("_field_type", "dataclasses._FIELD"),
-    ] {
+    for (attr, missing) in [("metadata", "frozendict"), ("_field_type", "dataclasses._FIELD")] {
         assert_eq!(
             expect_error(&format!("Point.__dataclass_fields__['y'].{attr}")),
             format!("Field.{attr} is not yet supported, {missing} is not implemented")

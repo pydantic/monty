@@ -62,6 +62,8 @@ macro_rules! heap_payloads {
             DictKeysView(inline $crate::types::DictKeysView),
             DictItemsView(inline $crate::types::DictItemsView),
             DictValuesView(inline $crate::types::DictValuesView),
+            /// `mappingproxy`: `cls.__dict__` or `types.MappingProxyType(d)`.
+            MappingProxy(inline $crate::types::MappingProxy),
             #[serde(rename = "E")]
             Set(inline $crate::types::Set),
             #[serde(rename = "F")]
@@ -272,6 +274,7 @@ impl HeapData {
             | Self::DictKeysView(_)
             | Self::DictItemsView(_)
             | Self::DictValuesView(_)
+            | Self::MappingProxy(_)
             | Self::Set(_)
             | Self::FrozenSet(_)
             | Self::Closure(_)
@@ -400,6 +403,7 @@ impl HeapData {
             Self::DictKeysView(_) => Type::DictKeys,
             Self::DictItemsView(_) => Type::DictItems,
             Self::DictValuesView(_) => Type::DictValues,
+            Self::MappingProxy(_) => Type::MappingProxy,
             Self::Set(_) => Type::Set,
             Self::FrozenSet(_) => Type::FrozenSet,
             Self::Closure(_) | Self::FunctionDefaults(_) | Self::ExtFunction(_) => Type::Function,

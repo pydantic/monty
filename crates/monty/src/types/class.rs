@@ -4,7 +4,7 @@ use monty_types::MontyUuid;
 use smallvec::smallvec;
 
 use super::{
-    BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
+    BoundMethod, Dict, LazyHeapSet, MappingProxy, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
     instance::{class_dunder, class_member, is_method_value, namespace_member},
 };
 use crate::{
@@ -18,8 +18,8 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, identity_hash},
     heap::{
-        BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut,
-        HeapReader, heap_read_ref_as_field_mut,
+        BorrowedHeapRead, BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem,
+        HeapObjectRead, HeapRead, HeapReadMut, HeapReader, heap_read_ref_as_field, heap_read_ref_as_field_mut,
     },
     intern::{Interns, StaticStrings, StringId},
     py_attrs::NativeMethod,
@@ -218,6 +218,13 @@ impl Class {
     }
 }
 
+impl<'h> HeapRead<'h, Class> {
+    /// Borrows the inline namespace for reader-gated reads, as `cls.__dict__`'s proxy makes.
+    pub(crate) fn namespace(&self) -> BorrowedHeapRead<'_, 'h, Dict> {
+        heap_read_ref_as_field!(self, Class, namespace)
+    }
+}
+
 impl<'h> HeapReadMut<'h, Class> {
     /// Borrows the inline namespace for reader-gated attribute mutation.
     fn namespace_mut(&self) -> BorrowedHeapReadMut<'_, 'h, Dict> {
@@ -243,9 +250,10 @@ impl<'h> HeapReadMut<'h, Class> {
                 [name, value].drop_with(vm);
                 Err(ExcType::type_error("type controls __class__ and __bases__"))
             }
-            Some("__mro__") => {
+            Some(attr @ ("__mro__" | "__dict__")) => {
+                let error = ExcType::attribute_error_not_writable(attr, "type");
                 [name, value].drop_with(vm);
-                Err(ExcType::attribute_error_not_writable("__mro__", "type"))
+                Err(error)
             }
             Some("__qualname__") if !value.is_str(vm.heap) => {
                 let class_name = self.get(vm.heap).name.as_str(vm.heap, vm.interns).to_owned();
@@ -509,6 +517,11 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
         }
         "__bases__" => bases_tuple(class, vm.heap),
         "__mro__" => mro_tuple(class_id, vm.heap),
+        // A new read-only view over the live namespace on every read, as CPython's `type_dict` builds one.
+        "__dict__" => {
+            vm.heap.inc_ref(class_id);
+            Value::allocate(MappingProxy::Class(class_id), vm.heap)
+        }
         // Annotations are per class: an inherited `__annotate__` would describe the base.
         "__annotate__" | "__annotate_func__" => class
             .namespace

@@ -232,7 +232,8 @@ impl GraphExporter {
                 // (as its repr does too).
                 HeapData::List(_) | HeapData::Deque(_) => "[...]",
                 HeapData::Tuple(_) | HeapData::NamedTuple(_) => "(...)",
-                HeapData::Dict(_) => "{...}",
+                // A proxy exports as the dict it reads, so it takes a dict's placeholder.
+                HeapData::Dict(_) | HeapData::MappingProxy(_) => "{...}",
                 _ => "...",
             };
             return self.push_node(MontyNode::Cycle(placeholder.to_owned()));
@@ -345,6 +346,24 @@ impl GraphExporter {
                 defer_drop!(children, vm);
                 MontyNode::Dict(self.push_pairs(children, vm))
             }
+            // There is no host-side mappingproxy, so a proxy exports as the dict it reads.
+            HeapReadOutput::MappingProxy(proxy) => match proxy.backing_dict(vm) {
+                Ok(backing) => {
+                    defer_drop!(backing, vm);
+                    let Some(dict) = backing.get_as::<Dict>(vm.heap) else {
+                        unreachable!("a proxy's backing mapping is a dict")
+                    };
+                    let children = snapshot_dict_pairs(dict, vm.heap);
+                    defer_drop!(children, vm);
+                    MontyNode::Dict(self.push_pairs(children, vm))
+                }
+                Err(err) => {
+                    // Export errors are returned by `finish`, after releasing its pinned references.
+                    // drop-lint: ignore drop std::option::Option<exception_private::RunError> -- TODO: triage
+                    self.error = Some(err);
+                    MontyNode::Repr(String::new())
+                }
+            },
             HeapReadOutput::Set(set) => {
                 // Snapshot before recursing: a nested `__repr__` may mutate this set.
                 let children: Vec<Value> = {
