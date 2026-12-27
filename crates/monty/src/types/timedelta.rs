@@ -321,8 +321,10 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         + checked_component(hours, HOUR_MICROSECONDS)?
         + checked_component(minutes, MINUTE_MICROSECONDS)?
         + checked_component(seconds, MICROSECONDS_PER_SECOND)?
-        + checked_component(milliseconds, MILLISECONDS_PER_SECOND)?
-        + microseconds.0;
+        + checked_component(milliseconds, MILLISECONDS_PER_SECOND)?;
+    let total_microseconds = total_microseconds
+        .checked_add(microseconds.0)
+        .ok_or_else(ExcType::overflow_c_int)?;
 
     let delta = from_total_microseconds(total_microseconds)?;
     Ok(Value::allocate(delta, vm.heap))
@@ -339,7 +341,7 @@ struct TimedeltaArgs {
     #[from_args(default)]
     seconds: DeltaComponent,
     #[from_args(default)]
-    microseconds: DeltaComponent,
+    microseconds: MicrosecondsComponent,
     #[from_args(default)]
     milliseconds: DeltaComponent,
     #[from_args(default)]
@@ -350,8 +352,8 @@ struct TimedeltaArgs {
     weeks: DeltaComponent,
 }
 
-/// One `timedelta(...)` constructor component, held as `i128` so the
-/// microsecond-normalisation arithmetic in [`init`] cannot wrap.
+/// One `timedelta(...)` constructor component other than `microseconds`, held as
+/// `i128` so the microsecond-normalisation arithmetic in [`init`] cannot wrap.
 ///
 /// Carries its own `FromValue` impl (rather than a generic `i128` one)
 /// because the overflow semantics are timedelta-specific: CPython's
@@ -373,6 +375,41 @@ impl FromValue for DeltaComponent {
                 Err(FromValueFail::Raise(ExcType::overflow_c_int()))
             }
             other => Err(FromValueFail::WrongType(other)),
+        }
+    }
+
+    fn type_error(got: &str) -> RunError {
+        ExcType::type_error_not_integer(got)
+    }
+}
+
+/// The `microseconds` argument to `timedelta(...)`.
+///
+/// Unlike the other components, CPython adds this one as a Python int with a
+/// factor of 1, so values past `i64` are legal when the resulting day count
+/// still fits. A count that does not fit in `i128` is far outside that range
+/// and raises the same C `int` overflow CPython reports after converting days.
+#[derive(Clone, Copy, Default)]
+struct MicrosecondsComponent(i128);
+
+impl FromValue for MicrosecondsComponent {
+    const EXPECTED_TYPE_NAME: Option<&'static str> = Some("int");
+
+    fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail> {
+        match value {
+            Value::Bool(b) => Ok(Self(i128::from(b))),
+            Value::Int(i) => Ok(Self(i128::from(i))),
+            _ => {
+                let converted = value.as_long_int(vm).map(ToPrimitive::to_i128);
+                if let Some(converted) = converted {
+                    value.drop_with(vm);
+                    converted
+                        .map(Self)
+                        .ok_or_else(|| FromValueFail::Raise(ExcType::overflow_c_int()))
+                } else {
+                    Err(FromValueFail::WrongType(value))
+                }
+            }
         }
     }
 
