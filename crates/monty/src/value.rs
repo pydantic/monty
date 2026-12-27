@@ -34,6 +34,7 @@ use crate::{
         bytes::PyBytes,
         instance::{class_defines, instance_getattr, instance_str, subclass_overrides},
         long_int::{PyInt, bigint_divmod_tuple, bigint_eq_f64, bigint_eq_i64, i64_cmp_f64},
+        range::{InlineRange, PyRange},
         str::{InlineStr, PyStr},
     },
 };
@@ -70,6 +71,9 @@ pub(crate) enum Value {
     /// A short UTF-8 string stored directly in the value slot.
     #[serde(rename = "S")]
     InlineString(InlineStr),
+    /// A range with three signed 32-bit parameters.
+    #[serde(rename = "J")]
+    InlineRange(InlineRange),
     /// An interned bytes literal. The BytesId references the bytes in the Interns table.
     /// To get the actual bytes content, use `interns.get_bytes(bytes_id)`.
     #[serde(rename = "R")]
@@ -271,6 +275,7 @@ impl<'h> PyTrait<'h> for Value {
             Self::Float(_) => Type::Float.into(),
             Self::InternString(_) => Type::Str.into(),
             Self::InlineString(_) => Type::Str.into(),
+            Self::InlineRange(_) => Type::Range.into(),
             Self::InternBytes(_) => Type::Bytes.into(),
             Self::Builtin(c) => c.py_type().into(),
             Self::NativeMethod(method) => method.kind().into(),
@@ -307,6 +312,7 @@ impl<'h> PyTrait<'h> for Value {
                 _ => eq_str(vm.interns.get_str(*id), other, vm),
             }),
             Self::InlineString(text) => Ok(text.eq_value(other, vm)),
+            Self::InlineRange(range) => PyRange::Inline(*range).py_eq_impl(other, vm),
             Self::InternBytes(id) => Ok(match other {
                 // Fast path for the same interned bytes; otherwise compare content
                 // (interned bytes are not deduplicated, unlike strings).
@@ -730,9 +736,7 @@ impl<'h> PyTrait<'h> for Value {
 
     fn py_is_iterable(&self, vm: &VM<'_>) -> bool {
         match self {
-            // Interned string and bytes literals iterate without ever reaching
-            // the heap, so they answer here rather than through a heap-backed `PyValue`.
-            Self::InternString(_) | Self::InlineString(_) | Self::InternBytes(_) => true,
+            Self::InternString(_) | Self::InlineString(_) | Self::InternBytes(_) | Self::InlineRange(_) => true,
             Self::Ref(id) => PyValue::from_heap(*id, vm.heap).py_is_iterable(vm),
             _ => false,
         }
@@ -745,6 +749,7 @@ impl<'h> PyTrait<'h> for Value {
             match self {
                 Self::InternString(id) => PyStr::Interned(*id).py_iter(vm),
                 Self::InlineString(text) => PyStr::Inline(*text).py_iter(vm),
+                Self::InlineRange(range) => PyRange::Inline(*range).py_iter(vm),
                 Self::InternBytes(id) => Ok(CallResult::Value(BytesIterator::from_intern(*id, vm))),
                 _ => Err(ExcType::type_error_not_iterable(&self.py_type_name(vm))),
             }
@@ -784,6 +789,7 @@ impl Value {
         match self {
             Self::InternString(id) => PyValue::Str(PyStr::Interned(*id)),
             Self::InlineString(text) => PyValue::Str(PyStr::Inline(*text)),
+            Self::InlineRange(range) => PyValue::Range(PyRange::Inline(*range)),
             Self::InternBytes(id) => PyValue::Bytes(PyBytes::Interned(*id)),
             Self::Int(value) => PyValue::Int(PyInt::Small(*value)),
             Self::InternLongInt(id) => PyValue::Int(PyInt::Interned(*id)),
@@ -926,6 +932,7 @@ impl Value {
             Self::Float(_) => Type::Float,
             Self::InternString(_) => Type::Str,
             Self::InlineString(_) => Type::Str,
+            Self::InlineRange(_) => Type::Range,
             Self::InternBytes(_) => Type::Bytes,
             Self::Builtin(_) => Type::BuiltinFunction,
             Self::NativeMethod(method) => method.kind(),
@@ -1050,6 +1057,7 @@ impl Value {
         match self {
             Self::InternString(string_id) => PyStr::Interned(*string_id).py_hash(vm),
             Self::InlineString(text) => PyStr::Inline(*text).py_hash(vm),
+            Self::InlineRange(range) => PyRange::Inline(*range).py_hash(vm),
             Self::InternBytes(bytes_id) => Ok(Some(vm.interns.bytes_hash(*bytes_id))),
             Self::InternLongInt(long_int_id) => Ok(Some(vm.interns.long_int_hash(*long_int_id))),
             // Bool and int hash directly as their value, and are equivalent
@@ -1134,7 +1142,7 @@ impl Value {
     /// Returns `AttributeError` for other types or unknown attributes.
     pub fn py_getattr<'h>(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<CallResult> {
         match self {
-            Self::Int(_) | Self::InternLongInt(_) | Self::Bool(_) | Self::Float(_) => {
+            Self::Int(_) | Self::InternLongInt(_) | Self::Bool(_) | Self::Float(_) | Self::InlineRange(_) => {
                 if let Some(call_result) = dispatch_py_value!(self, vm, |view| view.py_getattr(attr, vm))? {
                     return Ok(call_result);
                 }
@@ -1748,6 +1756,7 @@ impl Value {
             Self::LazyImport(id) => Self::LazyImport(*id),
             Self::InternString(s) => Self::InternString(*s),
             Self::InlineString(text) => Self::InlineString(*text),
+            Self::InlineRange(range) => Self::InlineRange(*range),
             Self::InternBytes(b) => Self::InternBytes(*b),
             Self::InternLongInt(bi) => Self::InternLongInt(*bi),
             Self::Marker(m) => Self::Marker(*m),

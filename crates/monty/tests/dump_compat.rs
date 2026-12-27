@@ -882,6 +882,45 @@ fn types_fixture_loads_and_resumes() {
     assert_eq!(checked, MontyObject::string("done"));
 }
 
+/// A loop's position and the original range identity survive both dump shapes.
+#[test]
+fn range_loop_round_trip() {
+    let repl = MontyRepl::new("range.py", ResourceTracker::default(), CompileOptions::default());
+    let code = r"
+r = range(5, 0, -2)
+saved = id(r)
+seen = []
+for i in r:
+    if i == 3:
+        assert external == 42
+    seen.append(i)
+assert seen == [5, 3, 1] and list(r) == seen
+assert id(r) == saved and range(5, 0, -2) is r
+";
+    let progress = repl.feed_start(code, vec![], PrintWriter::Disabled).unwrap();
+    let bytes = dump("range.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+    let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected a suspended loop");
+    };
+    let lookup = restored.into_name_lookup().unwrap();
+    let (repl, _) = lookup
+        .resume(NameLookupResult::Value(MontyObject::int(42)), PrintWriter::Disabled)
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    let bytes = dump("range.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session");
+    };
+    restored
+        .feed_run(
+            "assert id(r) == saved and range(5, 0, -2) is r",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
+
 /// A partially consumed sequence iterator keeps its index and identity as a dict key.
 #[test]
 fn sequence_iterator_round_trip() {

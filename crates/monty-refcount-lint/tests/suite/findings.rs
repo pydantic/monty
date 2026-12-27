@@ -84,7 +84,17 @@ fn result_arms_with_and_without_unwind() {
 #[test]
 fn values_with_and_without_rust_drop_glue() {
     let program = include_str!("../fixtures/values.rs");
-    let value = "pub type HeapId = u32;\npub(crate) enum Value {\n    None,\n    Undefined,\n    Ref(HeapId),\n}\nimpl Value { fn drop_with(self) { std::process::abort() } }\n";
+    let value = r"
+pub type HeapId = u32;
+pub struct InlineRange(i32, i32, i32);
+pub(crate) enum Value {
+    None,
+    Undefined,
+    InlineRange(InlineRange),
+    Ref(HeapId),
+}
+impl Value { fn drop_with(self) { std::process::abort() } }
+";
     let glue = format!("{value}\nimpl Drop for Value {{ fn drop(&mut self) {{}} }}");
     insta::with_settings!({snapshot_path => "../snapshots"}, {
         assert_snapshot!("value_without_glue", Fixture::with_files(&[("lib.rs", program), ("value.rs", value)]).findings(""));

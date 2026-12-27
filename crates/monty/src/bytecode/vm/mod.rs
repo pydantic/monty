@@ -1723,13 +1723,30 @@ impl<'h> VM<'h> {
                 }
                 // Iteration - route through exception handling
                 Opcode::GetIter => {
+                    // Only a directly following ForIter owns this stack slot exclusively.
+                    // Yield-from and generator arguments still need real Python iterators.
+                    if matches!(self.peek(), Value::InlineRange(_))
+                        && self.current_frame.bytecode[self.current_frame.ip] == Opcode::ForIter as u8
+                    {
+                        continue;
+                    }
                     let value = self.pop();
                     handle_call_result!(self, value.into_py_iter(self));
                 }
                 Opcode::ForIter => {
                     let offset = self.current_frame.fetch_i16();
-                    let Value::Ref(heap_id) = *self.peek() else {
-                        return Err(RunError::internal("ForIter: expected iterator ref on stack"));
+                    let heap_id = match self.stack.last_mut().expect("stack underflow") {
+                        Value::InlineRange(range) => {
+                            if let Some(item) = range.next_for() {
+                                self.push(Value::Int(item));
+                            } else {
+                                self.pop().drop_with(self);
+                                jump_relative!(self.current_frame.ip, offset);
+                            }
+                            continue;
+                        }
+                        Value::Ref(id) => *id,
+                        _ => return Err(RunError::internal("ForIter: expected iterator on stack")),
                     };
                     let stack_base = self.stack.len();
                     let result = PyValue::from_heap(heap_id, self.heap).py_next(self);
