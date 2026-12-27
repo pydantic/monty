@@ -17,6 +17,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::FrozenFunction,
+    hash::HashValue,
     heap::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadMut, HeapReadOutput, HeapReader,
@@ -547,6 +548,36 @@ impl<'h> HeapRead<'h, Dict> {
             Ok(Some(entry.value.clone_with_heap(vm.heap)))
         } else {
             Ok(None)
+        }
+    }
+
+    /// Resolve common subscripts without preparing for Python comparisons.
+    /// Only the first same-hash key is safe to check here. A user-defined key
+    /// must get its comparison before any later exact match.
+    #[inline]
+    fn subscript_get(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        let hash = match key {
+            Value::InternString(id) => vm.interns.str_hash(*id),
+            Value::Int(i) => HashValue::new(i.cast_unsigned()),
+            _ => return self.dict_get(key, vm),
+        };
+        let dict = self.get(vm.heap);
+        if dict.kind.0.is_some() {
+            return self.get_known_hash(key, hash.raw(), vm);
+        }
+        let Some(slot) = dict.table.find(hash.raw(), |_| true) else {
+            return Ok(None);
+        };
+        let entry = dict.table.entry(&slot);
+        let equal = match (&entry.key, key) {
+            (Value::InternString(a), Value::InternString(b)) => a == b,
+            (Value::Int(a), Value::Int(b)) => a == b,
+            _ => probe_native_eq(&entry.key, key, vm) == Some(true),
+        };
+        if equal {
+            Ok(Some(entry.value.clone_with_heap(vm.heap)))
+        } else {
+            self.get_known_hash(key, hash.raw(), vm)
         }
     }
 }
@@ -1605,7 +1636,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
     /// defaultdict's miss inserts `factory()` instead, which re-enters the VM
     /// and so cannot happen behind this `&self` — see `heap_data::heap_subscript`.
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-        match self.dict_get(key, vm)? {
+        match self.subscript_get(key, vm)? {
             Some(value) => Ok(value),
             None if self.get(vm.heap).is_counter() => Ok(Value::Int(0)),
             None => Err(ExcType::key_error(key, vm)),

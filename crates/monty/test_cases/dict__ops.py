@@ -20,6 +20,33 @@ assert d['age'] == 30
 d = {1: 'one', 2: 'two'}
 assert d[1] == 'one'
 
+# The result must outlive the temporary dict that held its only reference.
+assert {'items': [1, 2]}['items'] == [1, 2]
+assert {-1: [3]}[-1] == [3]
+assert {True: 'bool'}[1] == 'bool'
+assert {2.0: 'float'}[2] == 'float'
+assert {''.join(['pri', 'ce']): 42}['price'] == 42
+
+
+# An earlier colliding key must get to compare before an exact integer hit.
+class SubscriptCollision:
+    def __init__(self):
+        self.comparisons = 0
+
+    def __hash__(self):
+        return 1
+
+    def __eq__(self, other):
+        self.comparisons += 1
+        return False
+
+
+colliding = SubscriptCollision()
+with_collision = {colliding: 'first', 1: 'second'}
+colliding.comparisons = 0
+assert with_collision[1] == 'second'
+assert colliding.comparisons == 1
+
 # === Dict subscript set ===
 d = {'a': 1}
 d['b'] = 2
