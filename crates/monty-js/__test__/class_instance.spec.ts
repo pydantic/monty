@@ -882,6 +882,85 @@ test('"all" exposes methods the class defines, not callables stored on the insta
   t.is(await run('b.run()', { inputs: { b: new ClassInstance(bag, { allowedMethods: ['run'] }) } }), 'ran')
 })
 
+test('"all" never evaluates an accessor reached through method syntax', async () => {
+  const events: string[] = []
+  class Base {
+    get inherited(): (x: string) => string {
+      events.push('inherited getter')
+      return (x) => `inherited(${x})`
+    }
+  }
+  class Service extends Base {
+    status(x: string): string {
+      return `status(${x})`
+    }
+    get secret(): (x: string) => string {
+      events.push('prototype getter')
+      return (x) => `secret(${x})`
+    }
+    set knob(value: string) {
+      events.push(`setter ${value}`)
+    }
+    static get admin(): (x: string) => string {
+      events.push('static getter')
+      return (x) => `admin(${x})`
+    }
+  }
+  const service = new Service()
+  Object.defineProperty(service, 'token', {
+    enumerable: true,
+    get() {
+      events.push('own getter')
+      return 'token'
+    },
+  })
+  Object.defineProperty(service, 'hook', {
+    get() {
+      events.push('own function getter')
+      return () => 'hooked'
+    },
+  })
+  const all = {
+    s: new ClassInstance(service, { allowedMethods: 'all' }),
+    Service: new ClassType(Service, { allowedMethods: 'all' }),
+  }
+  const code = [
+    "s.status('ok')",
+    "probe(lambda: s.secret('guest'))",
+    'probe(lambda: s.token())',
+    'probe(lambda: s.hook())',
+    "probe(lambda: s.inherited('guest'))",
+    "probe(lambda: s.knob('guest'))",
+    "probe(lambda: Service.admin('guest'))",
+  ]
+  t.deepEqual(await run(`${PROBE}[${code.join(', ')}]`, { inputs: all }), [
+    'status(ok)',
+    "'Service' object has no attribute 'secret'",
+    "'Service' object has no attribute 'token'",
+    "'Service' object has no attribute 'hook'",
+    "'Service' object has no attribute 'inherited'",
+    "'Service' object has no attribute 'knob'",
+    "type object 'Service' has no attribute 'admin'",
+  ])
+  t.deepEqual(events, [])
+
+  // the default policy denies the name before any lookup
+  const denied = await run(`${PROBE}probe(lambda: s.secret('guest'))`, { inputs: { s: new ClassInstance(service) } })
+  t.is(denied, "'Service' object has no attribute 'secret'")
+  t.deepEqual(events, [])
+
+  // an explicit list names whatever the host chose, a getter-returned callable included
+  const listed = {
+    s: new ClassInstance(service, { allowedMethods: ['secret'] }),
+    Service: new ClassType(Service, { allowedMethods: ['admin'] }),
+  }
+  t.deepEqual(await run("[s.secret('guest'), Service.admin('guest')]", { inputs: listed }), [
+    'secret(guest)',
+    'admin(guest)',
+  ])
+  t.deepEqual(events, ['prototype getter', 'static getter'])
+})
+
 test('a string policy other than "all" is rejected at construction', () => {
   const g = new Greeter('hi')
   t.throws(() => new ClassInstance(g, { allowedMethods: 'greet' as never }), {

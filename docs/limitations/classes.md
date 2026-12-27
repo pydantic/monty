@@ -321,7 +321,9 @@ value). Divergences from real CPython objects:
     called, where CPython would call it. An explicit set of names calls
     whatever `getattr` returns. In JS, `'all'` requires a function found on a
     prototype below `Object.prototype` / `Function.prototype`, so `toString()`,
-    `hasOwnProperty()`, `call()`, `bind()` and the like are absent; and
+    `hasOwnProperty()`, `call()`, `bind()` and the like are absent; a getter
+    or setter is refused without being run, even when the getter returns a
+    function, while an explicit list reads the property and calls the result; and
     `constructor`, `__proto__`, `prototype`, `arguments` and `caller` are
     refused under every policy, an explicit list included.
 - **Instances are not callable**: `x()` raises `TypeError: 'Point' object is not callable` under every wrapper policy,
@@ -397,7 +399,7 @@ every construction request. Divergences:
     instance method through the class (`Person.greet(other)`) raises
     `AttributeError: type object 'Person' has no attribute 'greet'`, where
     CPython would pass `other` as `self`. In JS, `'all'` exposes the class's
-    own static functions, none inherited from a base class.
+    own static functions, none inherited from a base class and no static getter.
 - With `init` absent or false, calling the class raises
     `TypeError: cannot instantiate host class 'Point'` (CPython would
     construct). That includes `type(x)()` on a plain `ClassInstance`: sending

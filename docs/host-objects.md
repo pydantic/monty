@@ -64,6 +64,8 @@ Method calls, lazy attribute reads and construction run your code on the host, w
 instance.
 `allowed_methods='all'` exposes the functions the class defines, not callables stored as attributes or nested classes;
 an explicit set exposes exactly the names you list.
+`'all'` skips a property or getter without running it, while an explicit set reads the named attribute and calls
+what it returns.
 Returning the object from sandbox code hands the host back the original object, not a copy.
 Sandbox code may set attributes, on its own copy only: the host object is never touched.
 
