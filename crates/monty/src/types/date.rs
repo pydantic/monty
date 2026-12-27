@@ -269,29 +269,78 @@ fn parse_iso_date(s: &str) -> Option<Date> {
     from_ymd(i32::from(parsed.year), i32::from(parsed.month), i32::from(parsed.day)).ok()
 }
 
-/// Parses the extended ISO week date forms `YYYY-Www` and `YYYY-Www-D`, which
-/// CPython's `fromisoformat` accepts since 3.11 (`YYYY-Www` is day 1).
+/// Parses the ISO week date forms `YYYY-Www`, `YYYY-Www-D`, `YYYYWww` and
+/// `YYYYWwwD`, which CPython's `fromisoformat` accepts since 3.11 (an omitted
+/// day is day 1; the compact forms are the same dates without separators).
 ///
 /// Returns `None` for any other string, so callers fall back to the calendar-date
 /// grammar and its `Invalid isoformat string` error. A valid week date past
 /// `9999-12-31` raises CPython's year error, as `fromisocalendar` does.
 pub(crate) fn parse_iso_week_date(s: &str) -> Option<RunResult<CivilDate>> {
     let b = s.as_bytes();
-    if !(b.len() == 8 || (b.len() == 10 && b[8] == b'-')) || b[4] != b'-' || b[5] != b'W' {
-        return None;
-    }
+    let (week, day) = match (b.get(4), b.get(5), b.len()) {
+        // Compact `YYYYWww`, and `YYYYWwwD` with the weekday digit.
+        (Some(b'W'), _, len @ (7 | 8)) => (&b[5..7], (len == 8).then(|| &b[7..8])),
+        // Extended `YYYY-Www`, and `YYYY-Www-D` with the weekday digit.
+        (Some(b'-'), Some(b'W'), 8) => (&b[6..8], None),
+        (Some(b'-'), Some(b'W'), 10) if b[8] == b'-' => (&b[6..8], Some(&b[9..10])),
+        _ => return None,
+    };
     let number = |digits: &[u8]| {
         digits
             .iter()
             .try_fold(0_i16, |n, &c| c.is_ascii_digit().then(|| n * 10 + i16::from(c - b'0')))
     };
     let year = number(&b[0..4]).filter(|year| *year >= 1)?;
-    let week = number(&b[6..8])?;
-    let day = if b.len() == 10 { number(&b[9..10])? } else { 1 };
+    let week = number(week)?;
+    let day = match day {
+        Some(day) => number(day)?,
+        None => 1,
+    };
     match iso_week_to_date(year, week.into(), day.into()) {
         Ok(date) => Some(Ok(date)),
         Err(IsoWeekError::YearOverflow) => Some(Err(year_out_of_range(10_000))),
         Err(IsoWeekError::Week | IsoWeekError::Weekday) => None,
+    }
+}
+
+/// The length of the ISO week date part a string starts with, if any; used by
+/// `datetime.fromisoformat` to split the date from the time component. This
+/// mirrors CPython's `_find_isoformat_datetime_separator`: every character is
+/// allowed as the separator, so the split can only be guessed — a digit after
+/// the week or the day might belong to the following `HH` pair instead.
+pub(crate) fn iso_week_date_len(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    match (b.get(4), b.get(5)) {
+        // Compact `YYYYWww` (7) or `YYYYWwwd` (8): scan the digit run after the
+        // week. Time digits come in pairs, so if the run ends at an even index
+        // it starts with the separator (`YYYYWww`), and if it ends at an odd
+        // index it ends inside an `HH` pair and its first digit is the weekday
+        // (`YYYYWwwd`); a run of 0 or 1 digits ends on the separator itself.
+        (Some(b'W'), _) => {
+            let mut idx = 7;
+            while b.get(idx).is_some_and(u8::is_ascii_digit) {
+                idx += 1;
+            }
+            Some(if idx < 9 {
+                idx
+            } else if idx % 2 == 0 {
+                7
+            } else {
+                8
+            })
+        }
+        // Extended `YYYY-Www` (8), and `YYYY-Www-D` (10) — unless a digit
+        // follows the day, which makes an `HH` pair likelier than a separated
+        // weekday, so the date is read as `YYYY-Www` with a `-` separator.
+        (Some(b'-'), Some(b'W')) => Some(
+            if b.len() > 8 && b[8] == b'-' && !(b.len() > 10 && b.get(10).is_some_and(u8::is_ascii_digit)) {
+                10
+            } else {
+                8
+            },
+        ),
+        _ => None,
     }
 }
 
