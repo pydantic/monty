@@ -6,7 +6,7 @@ use super::{Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::{Builtins, BuiltinsFunctions, object::PyObject},
     bytecode::{CallResult, RunReentryGuard, VM},
     comparison::{RichCompareOp, RichCompareResult},
     defer_drop,
@@ -22,9 +22,15 @@ use crate::{
         copy::{Memo, PyDeepCopy, deep_copy_attrs},
         dataclasses,
     },
+    py_attrs::Accessor,
+    py_value::PyValue,
     types::str::PyStr,
     value::Value,
 };
+
+fn phantom_object() -> Value {
+    Value::PhantomObject
+}
 
 /// An instance of a user-defined class.
 ///
@@ -44,16 +50,64 @@ pub(crate) struct Instance {
     /// to the host; dumped with the heap so it stays stable across restores.
     #[serde(rename = "U")]
     uuid: Option<MontyUuid>,
+    /// Native backing value for subclasses of native types (`PhantomObject` for plain instances).
+    #[serde(
+        rename = "N",
+        default = "phantom_object",
+        skip_serializing_if = "Value::is_phantom_object"
+    )]
+    native: Value,
 }
 
 impl Instance {
     /// Creates a new instance of `class` with the given initial attributes.
     #[must_use]
     pub fn new(class: HeapId, attrs: Dict) -> Self {
+        Self::with_native_value(class, Value::PhantomObject).with_attrs(attrs)
+    }
+
+    /// Creates a new instance of `class` backed by a native value.
+    #[must_use]
+    pub fn with_native_value(class: HeapId, native: Value) -> Self {
         Self {
             class,
-            attrs,
+            attrs: Dict::new(),
             uuid: None,
+            native,
+        }
+    }
+
+    fn with_attrs(mut self, attrs: Dict) -> Self {
+        self.attrs = attrs;
+        self
+    }
+
+    /// Returns the native backing value (or `Value::PhantomObject` for plain instances).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn native(&self) -> &Value {
+        &self.native
+    }
+
+    /// Returns the `TypeRef` of the instance's native backing (`Type::Object` for plain instances).
+    #[must_use]
+    pub(crate) fn native_type(&self, heap: &Heap) -> TypeRef {
+        self.native.py_type_heap(heap)
+    }
+
+    /// Visits any heap child referenced by `self.native`.
+    pub(crate) fn visit_native_children(&self, mut visit: impl FnMut(HeapId)) {
+        if let Value::Ref(id) = self.native {
+            visit(id);
+        }
+    }
+
+    /// Opens a `PyValue` view over the instance's native backing.
+    pub(crate) fn native_view<'h>(&self, receiver: HeapId, vm: &VM<'h>) -> PyValue<'h> {
+        if self.native.is_phantom_object() {
+            PyValue::Object(PyObject::Derived(vm.heap.read_as(receiver).expect("instance receiver")))
+        } else {
+            self.native.py_value(vm)
         }
     }
 
@@ -84,6 +138,11 @@ impl Instance {
 }
 
 impl<'h> HeapObjectRead<'h, Instance> {
+    /// Opens a `PyValue` view over the instance's native backing.
+    pub(crate) fn native_view(&self, vm: &VM<'h>) -> PyValue<'h> {
+        self.get(vm.heap).native_view(self.id(), vm)
+    }
+
     /// Explicit `__ne__` is independent of `__eq__`. Only the default truth-tests and negates equality.
     pub(crate) fn rich_ne(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<RichCompareResult>> {
         match call_comparison_dunder(self.id(), "__ne__", other, vm)? {
@@ -145,10 +204,15 @@ impl<'h> HeapRead<'h, Instance> {
     /// What `copy` builds before filling a copy's `__dict__`; CPython's reducer
     /// path skips `__init__` the same way.
     pub(crate) fn allocate_empty_like(&self, vm: &mut VM<'h>) -> HeapId {
-        let class_id = self.get(vm.heap).class();
+        let (class_id, native) = {
+            let original = self.get(vm.heap);
+            (original.class(), original.native.clone_with_heap(vm.heap))
+        };
         vm.heap.inc_ref(class_id);
         vm.heap
-            .allocate(HeapData::Instance(Box::new(Instance::new(class_id, Dict::new()))))
+            .allocate(HeapData::Instance(Box::new(Instance::with_native_value(
+                class_id, native,
+            ))))
     }
 }
 
@@ -193,18 +257,16 @@ impl<'h> HeapReadMut<'h, Instance> {
         }
     }
 
-    /// `obj.__class__ = cls` transfers the class reference when `cls` uses the ordinary instance layout.
-    /// A metaclass requires class-object storage, so assigning it raises a layout error.
+    /// `obj.__class__ = cls` transfers the class reference when `cls` uses the same native layout.
     fn assign_class(&self, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         match value {
-            Value::Ref(id)
-                if matches!(vm.heap.get(id), HeapData::Class(_)) && !TypeRef::Class(id).is_metaclass(vm.heap) =>
-            {
+            Value::Ref(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {
                 // The instance takes over `value`'s reference to the new class.
                 let class_id = value.into_ref_id().expect("matched a reference");
-                if TypeRef::Class(class_id).nearest_exc_type(vm.heap).is_some() {
-                    let new = TypeRef::Class(class_id).name(vm.heap, vm.interns);
-                    let old = class_name(self.get(vm.heap).class, vm.heap, vm.interns);
+                let old = self.get(vm.heap).class;
+                if self.get(vm.heap).native_type(vm.heap) != TypeRef::Class(class_id).native_base(vm.heap) {
+                    let new = class_name(class_id, vm.heap, vm.interns);
+                    let old = class_name(old, vm.heap, vm.interns);
                     Value::Ref(class_id).drop_with(vm);
                     return Err(ExcType::type_error(format!(
                         "__class__ assignment: '{new}' object layout differs from '{old}'"
@@ -242,8 +304,11 @@ macro_rules! instance_binary_slots {
     ($($method:ident => $dunder:literal,)*) => {
         $(
             fn $method(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-                let args = ArgValues::One(other.clone_with_heap(vm.heap));
-                call_binary_dunder(self.id(), $dunder, args, vm)
+                if let Some(func) = class_member(self.get(vm.heap).class, $dunder, vm) {
+                    let args = ArgValues::One(other.clone_with_heap(vm.heap));
+                    return call_binary_dunder(self.id(), func, args, vm);
+                }
+                self.native_view(vm).$method(other, vm)
             }
         )*
     };
@@ -335,11 +400,17 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     }
 
     fn py_pow_impl(&self, other: &Value, modulus: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        call_power_dunder(self.id(), "__pow__", other, modulus, vm)
+        if let Some(result) = call_power_dunder(self.id(), "__pow__", other, modulus, vm)? {
+            return Ok(Some(result));
+        }
+        self.native_view(vm).py_pow_impl(other, modulus, vm)
     }
 
     fn py_rpow_impl(&self, other: &Value, modulus: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        call_power_dunder(self.id(), "__rpow__", other, modulus, vm)
+        if let Some(result) = call_power_dunder(self.id(), "__rpow__", other, modulus, vm)? {
+            return Ok(Some(result));
+        }
+        self.native_view(vm).py_rpow_impl(other, modulus, vm)
     }
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -474,7 +545,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
             defer_drop!(s, vm);
             Ok(f.write_str(s.as_str(vm).expect("__repr__ result is validated"))?)
         } else {
-            self.py_default_repr_fmt(f, vm)
+            self.native_view(vm).py_repr_fmt(f, vm, heap_ids)
         }
     }
 
@@ -580,6 +651,7 @@ impl HeapItem for Instance {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         stack.push(self.class);
         self.attrs.py_dec_ref_ids(stack);
+        self.native.py_dec_ref_ids(stack);
     }
 }
 
@@ -600,6 +672,8 @@ pub(crate) enum InstanceCallee {
     Getter(Value),
     /// A method value to call with the receiver prepended.
     Method(Value, HeapId),
+    /// A native accessor whose getter reads the instance's native backing.
+    NativeAccessor(Accessor),
     /// A callable that takes the arguments as they are.
     Value(Value),
     /// Neither the instance nor its class provides the name.
@@ -614,6 +688,7 @@ impl InstanceCallee {
             descriptor::AttributeResolution::Method(member, receiver) => {
                 Self::Method(member.clone_with_heap(vm.heap), receiver)
             }
+            descriptor::AttributeResolution::NativeAccessor(accessor) => Self::NativeAccessor(accessor),
             resolution => match resolution.into_value(vm) {
                 Some(callable) => Self::Value(callable),
                 None => Self::Missing,
@@ -638,6 +713,13 @@ impl InstanceCallee {
                 defer_drop!(member, vm);
                 vm.heap.inc_ref(receiver);
                 vm.call_function(member, args.prepend(Value::Ref(receiver)))
+            }
+            Self::NativeAccessor(accessor) => {
+                let mut pending = DropGuard::new(args, vm);
+                let callable = read_native_accessor(accessor, id, pending.ctx())?;
+                let (args, vm) = pending.into_parts();
+                defer_drop!(callable, vm);
+                vm.call_function(callable, args)
             }
             Self::Value(callable) => {
                 defer_drop!(callable, vm);
@@ -681,6 +763,9 @@ pub(crate) fn resolve_attribute<'h>(
             defer_drop!(member, vm);
             descriptor::get(member, Some(id), instance_class(id, vm), vm)?
         }
+        descriptor::AttributeResolution::NativeAccessor(accessor) => {
+            CallResult::Value(read_native_accessor(accessor, id, vm)?)
+        }
         resolution => resolution.into_value(vm).map(CallResult::Value).ok_or_else(|| {
             ExcType::attribute_error(class_name(instance_class(id, vm), vm.heap, vm.interns), attr.as_str(vm))
         })?,
@@ -709,7 +794,9 @@ pub(crate) fn lookup_attribute_fast<'h>(object: &Value, attr: &PyStr<'h>, vm: &V
     match vm.heap.get(*id) {
         HeapData::HostClass(_) | HeapData::HostClassType(_) => FastAttributeLookupResult::HostLookup,
         HeapData::Instance(_) => match descriptor::resolve_instance(*id, attr.as_str(vm), vm) {
-            descriptor::AttributeResolution::Getter(_) => FastAttributeLookupResult::Inconclusive,
+            descriptor::AttributeResolution::Getter(_) | descriptor::AttributeResolution::NativeAccessor(_) => {
+                FastAttributeLookupResult::Inconclusive
+            }
             resolution => match resolution.into_value(vm) {
                 Some(value) => FastAttributeLookupResult::Found(value),
                 None => FastAttributeLookupResult::Missing,
@@ -729,6 +816,7 @@ pub(crate) fn instance_attr(id: HeapId, name: &str, vm: &mut VM<'_>) -> RunResul
                 .require_synchronous(vm)
                 .map(Some)
         }
+        descriptor::AttributeResolution::NativeAccessor(accessor) => read_native_accessor(accessor, id, vm).map(Some),
         resolution => Ok(resolution.into_value(vm)),
     }
 }
@@ -839,16 +927,17 @@ fn call_dunder_args_sync(
     }
 }
 
+/// Reads a native accessor against an instance's native backing without leaking a refcount.
+fn read_native_accessor(accessor: Accessor, id: HeapId, vm: &mut VM<'_>) -> RunResult<Value> {
+    let mut view = PyValue::from_heap(id, vm.heap).into_native(vm);
+    (accessor.get)(&mut view, vm)
+}
+
 /// Numeric binary slots alone translate `NotImplemented` into reflected fallback.
-fn call_binary_dunder(
-    self_id: HeapId,
-    dunder: &'static str,
-    args: ArgValues,
-    vm: &mut VM<'_>,
-) -> RunResult<Option<Value>> {
-    Ok(match call_dunder_args_sync(self_id, dunder, args, vm)? {
-        Some(Value::NotImplemented) => None,
-        result => result,
+fn call_binary_dunder(self_id: HeapId, func: Value, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
+    Ok(match call_dunder_member(self_id, func, args, vm)? {
+        Value::NotImplemented => None,
+        result => Some(result),
     })
 }
 
@@ -860,12 +949,16 @@ fn call_power_dunder(
     modulus: Option<&Value>,
     vm: &mut VM<'_>,
 ) -> RunResult<Option<Value>> {
+    let class_id = instance_class(self_id, vm);
+    let Some(func) = class_member(class_id, dunder, vm) else {
+        return Ok(None);
+    };
     let other = other.clone_with_heap(vm.heap);
     let args = match modulus {
         Some(modulus) => ArgValues::Two(other, modulus.clone_with_heap(vm.heap)),
         None => ArgValues::One(other),
     };
-    call_binary_dunder(self_id, dunder, args, vm)
+    call_binary_dunder(self_id, func, args, vm)
 }
 
 /// As [`instance_call_dunder_sync`], but a `None` member counts as absent.
@@ -976,6 +1069,12 @@ pub(crate) fn class_lookup<'v>(class_id: HeapId, name: &str, heap: &'v Heap, int
 /// tag check and the class lookup stays out of line.
 #[inline]
 pub(crate) fn subclass_overrides(lhs: &Value, rhs: &Value, dunder: Option<&str>, vm: &VM<'_>) -> bool {
+    if let Some(instance) = rhs.get_as::<Instance>(vm.heap)
+        && !instance.native.is_phantom_object()
+        && instance.native_type(vm.heap) == lhs.py_type_heap(vm.heap)
+    {
+        return dunder.is_none_or(|name| class_defines(instance.class, name, vm));
+    }
     match (lhs, rhs) {
         (Value::Ref(lhs_id), Value::Ref(rhs_id)) => heap_subclass_overrides(*lhs_id, *rhs_id, dunder, vm),
         _ => false,
@@ -1036,6 +1135,8 @@ pub(crate) fn class_instance_richcompare(
     };
     if let Some(result) = result {
         Ok(result)
+    } else if let Some(instance) = vm.heap.read_as::<Instance>(self_id) {
+        instance.native_view(vm).py_richcompare_impl(other, op, vm)
     } else if op == RichCompareOp::Eq {
         if matches!(other, Value::Ref(id) if *id == self_id) {
             Ok(Value::Bool(true))
@@ -1065,7 +1166,15 @@ pub(crate) fn rich_ne_id(self_id: HeapId, other: &Value, vm: &mut VM<'_>) -> Run
             Ok(None)
         }
         None => {
-            if matches!(other, Value::Ref(id) if *id == self_id) {
+            if let Some(instance) = vm.heap.read_as::<Instance>(self_id) {
+                match instance
+                    .native_view(vm)
+                    .py_richcompare_impl(other, RichCompareOp::Eq, vm)?
+                {
+                    Value::NotImplemented => Ok(None),
+                    result => Ok(Some(RichCompareResult::Negate(result))),
+                }
+            } else if matches!(other, Value::Ref(id) if *id == self_id) {
                 Ok(Some(RichCompareResult::Value(Value::Bool(false))))
             } else {
                 Ok(None)
@@ -1087,6 +1196,8 @@ pub(crate) fn class_instance_hash(self_id: HeapId, class_id: HeapId, vm: &mut VM
     } else if class_defines(class_id, "__eq__", vm) {
         // CPython's `type` sets `__hash__ = None` whenever `__eq__` is defined.
         Ok(None)
+    } else if let Some(instance) = vm.heap.read_as::<Instance>(self_id) {
+        instance.native_view(vm).py_hash(vm)
     } else {
         Ok(Some(identity_hash(self_id)))
     }
@@ -1296,5 +1407,60 @@ mod tests {
             );
         });
         state.drop_with(&mut heap);
+    }
+
+    #[test]
+    fn plain_instances_keep_their_dump_encoding() {
+        #[derive(serde::Serialize)]
+        struct PlainInstance {
+            #[serde(rename = "C")]
+            class: HeapId,
+            #[serde(rename = "A")]
+            attrs: Dict,
+            #[serde(rename = "U")]
+            uuid: Option<MontyUuid>,
+        }
+
+        let legacy = PlainInstance {
+            class: HeapId::from_index(3),
+            attrs: Dict::new(),
+            uuid: None,
+        };
+        let encoded = minicbor_serde::to_vec(&legacy).expect("serialize legacy instance");
+        let restored: Instance = minicbor_serde::from_slice(&encoded).expect("deserialize legacy instance");
+        assert!(restored.native().is_phantom_object());
+        let reencoded = minicbor_serde::to_vec(&restored).expect("re-serialize instance");
+        assert_eq!(encoded, reencoded);
+    }
+
+    #[test]
+    fn teardown_visits_each_owned_reference_once() {
+        let class = HeapId::from_index(1);
+        let backing = HeapId::from_index(2);
+        let mut instance = Instance::with_native_value(class, Value::Ref(backing));
+        let mut stack = Vec::new();
+        instance.py_dec_ref_ids(&mut stack);
+        assert_eq!(stack, vec![class, backing]);
+    }
+
+    #[test]
+    fn gc_visitor_includes_native_child() {
+        let class = HeapId::from_index(1);
+        let backing = HeapId::from_index(2);
+        let mut instance = Instance::with_native_value(class, Value::Ref(backing));
+        let mut children = Vec::new();
+        instance.visit_native_children(|id| children.push(id));
+        assert_eq!(children, vec![backing]);
+        instance.py_dec_ref_ids(&mut Vec::new());
+
+        let plain = Instance::new(class, Dict::new());
+        let mut plain_children = Vec::new();
+        plain.visit_native_children(|id| plain_children.push(id));
+        assert!(plain_children.is_empty());
+
+        let immediate = Instance::with_native_value(class, Value::Int(42));
+        let mut imm_children = Vec::new();
+        immediate.visit_native_children(|id| imm_children.push(id));
+        assert!(imm_children.is_empty());
     }
 }

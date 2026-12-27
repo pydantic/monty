@@ -112,7 +112,7 @@ impl Accessor {
     ) -> RunResult<()> {
         match (self.set, value) {
             // drop-lint: ignore call value::Value — TODO: triage refcount finding.
-            (Some(set), Some(value)) => set(&mut instance.py_value(vm), value, vm),
+            (Some(set), Some(value)) => set(&mut instance.native_value(vm), value, vm),
             (_, value) => {
                 value.drop_with(vm);
                 Err(if matches!(self.descriptor, Some(DescriptorKind::Member)) {
@@ -146,9 +146,11 @@ pub(crate) struct NativeMethod {
 impl NativeMethod {
     /// Returns the underlying builtin function without binding a receiver.
     pub(crate) fn static_method(owner: Type, key: StaticStrings, vm: &VM<'_>) -> Value {
-        // Preserve the published identity and dump encoding of `object.__new__`.
+        // Preserve the published identity and dump encoding of `object.__new__` and `BaseException.__new__`.
         if owner == Type::Object && key == StaticStrings::DunderNew {
             Value::from(BuiltinsFunctions::ObjectNew)
+        } else if owner == Type::BaseException && key == StaticStrings::DunderNew {
+            Value::from(BuiltinsFunctions::BaseExceptionNew)
         } else {
             Value::NativeMethod(Self {
                 owner,
@@ -268,13 +270,23 @@ impl PyAttrs<'_> for NativeMethod {
 
 /// Class reads expose descriptors without running their getters.
 pub(crate) fn read_class_member<'h>(ty: Type, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
+    read_class_member_for(ty, TypeRef::Native(ty), attr, vm)
+}
+
+/// Class reads for a native base or Python subclass, binding classmethods to `owner_class`.
+pub(crate) fn read_class_member_for<'h>(
+    ty: Type,
+    owner_class: TypeRef,
+    attr: &PyStr<'h>,
+    vm: &mut VM<'h>,
+) -> Option<Value> {
     let key = attr.static_string(vm)?;
     let (owner, definition) = ty.lookup_static_attr(key)?;
     let receiver = match definition {
         AttrDef::StaticMethod(_) => return Some(NativeMethod::static_method(owner, key, vm)),
         AttrDef::Value(get) => return Some(get(vm)),
         AttrDef::Accessor(accessor) => return accessor.class_descriptor(owner, key, vm),
-        AttrDef::ClassMethod(_) => Some(Value::from(ty)),
+        AttrDef::ClassMethod(_) => Some(owner_class.to_value(vm.heap)),
         AttrDef::Method(_) => None,
     };
     Some(NativeMethod::descriptor(owner, key, receiver, vm))
@@ -292,7 +304,7 @@ pub(crate) fn read_member<'h>(
     let receiver = match definition {
         AttrDef::StaticMethod(_) => return Some(Ok(NativeMethod::static_method(owner, key, vm))),
         AttrDef::Value(_) => return None,
-        AttrDef::Accessor(accessor) => return Some((accessor.get)(&mut instance.py_value(vm), vm)),
+        AttrDef::Accessor(accessor) => return Some((accessor.get)(&mut instance.native_value(vm), vm)),
         AttrDef::ClassMethod(_) => instance.py_class(vm).to_value(vm.heap),
         AttrDef::Method(_) => instance.clone_with_heap(vm),
     };
@@ -325,17 +337,11 @@ pub(crate) fn call_unbound<'h>(
     let mut pending = DropGuard::new((receiver, args), vm);
     let ((receiver, args), vm) = pending.as_parts_mut();
     // The guard owns the receiver until after the view drops.
-    let mut view = receiver.py_value(vm);
+    let view = receiver.py_value(vm);
     let receiver_type = view.py_type(vm);
     check_receiver(owner, attr, receiver_type, &view, vm)?;
     let args = mem::replace(args, ArgValues::Empty);
-    if receiver_type == owner {
-        // The handler can use the native view already opened for the type check.
-        call(&mut view, args, vm)
-    } else {
-        // Inherited native methods may need an adapter for the receiver layout.
-        call_method(owner, &mut view, attr, call, args, vm)
-    }
+    call_method(owner, view, attr, call, args, vm)
 }
 
 /// Explicit descriptor calls require an instance of the defining type or a subclass.
@@ -360,11 +366,23 @@ pub(crate) fn check_receiver<'h>(
     Ok(())
 }
 
-/// Invokes a resolved descriptor on a receiver compatible with its defining type.
+/// Invokes a resolved descriptor on a receiver, unwrapping any Python `Instance` to its native backing.
+pub(crate) fn call_method<'h>(
+    owner: Type,
+    receiver: PyValue<'h>,
+    attr: &PyStr<'h>,
+    call: MethodCall,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+) -> RunResult<CallResult> {
+    call_native_method(owner, &mut receiver.into_native(vm), attr, call, args, vm)
+}
+
+/// Invokes a resolved descriptor on a native receiver compatible with its defining type.
 ///
 /// The caller establishes compatibility through MRO lookup or explicit receiver validation.
 /// A registered adapter can translate a different native layout, such as `bool` for `int` methods.
-pub(crate) fn call_method<'h>(
+pub(crate) fn call_native_method<'h>(
     owner: Type,
     receiver: &mut PyValue<'h>,
     attr: &PyStr<'h>,

@@ -11,7 +11,7 @@ use crate::{
     frozen::{FrozenFunction, FrozenFunctions},
     heap::{HeapObjectRead, HeapReadOutput},
     types::{
-        Type, descriptor,
+        PyTrait, Type, descriptor,
         instance::{Instance, class_defines, class_member, validate_int_result},
     },
     value::Value,
@@ -102,7 +102,7 @@ impl<'h> HeapObjectRead<'h, Instance> {
                 [self.clone_value(vm.heap), Value::from(BuiltinsFunctions::Len)],
             )
         } else {
-            Ok(CallResult::Value(Value::Bool(true)))
+            self.native_view(vm).py_bool(vm)
         }
     }
 }

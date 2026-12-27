@@ -22,7 +22,7 @@ use crate::{
         HeapReader, heap_read_ref_as_field_mut,
     },
     intern::{Interns, StaticStrings, StringId},
-    py_attrs::NativeMethod,
+    py_attrs::{self, NativeMethod},
     types::{Tuple, Union, str::PyStr, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
@@ -208,7 +208,7 @@ impl Class {
         if let Some(value) = self.namespace.get_by_str(name, heap, interns) {
             return Ok(Some(value));
         }
-        let stop_at_base_exception = matches!(name, "__new__" | "__init__" | "__str__" | "__repr__");
+        let static_key = name.parse::<StaticStrings>().ok();
         for (index, ancestor) in self.mro.iter().enumerate() {
             poll(index)?;
             match ancestor {
@@ -219,8 +219,14 @@ impl Class {
                         return Ok(Some(value));
                     }
                 }
-                TypeRef::Native(ty) if stop_at_base_exception && ty.exc_type().is_some() => return Ok(None),
-                TypeRef::Native(_) => {}
+                TypeRef::Native(ty) => {
+                    if let Some(key) = static_key
+                        && let Some(attrs) = ty.def().attrs
+                        && (attrs.lookup)(key).is_some()
+                    {
+                        return Ok(None);
+                    }
+                }
             }
         }
         Ok(None)
@@ -545,9 +551,12 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
                 } else {
                     member
                 }
-            } else if let Some(native) = class.ancestors().iter().find_map(|ancestor| ancestor.native())
-                && let Some(member) = native.class_constant(attr, vm)
-            {
+            } else if let Some(member) = py_attrs::read_class_member_for(
+                TypeRef::Class(class_id).native_base(vm.heap),
+                TypeRef::Class(class_id),
+                attr,
+                vm,
+            ) {
                 if is_init_subclass {
                     vm.heap.inc_ref(class_id);
                     bind_init_subclass(Value::Ref(class_id), member, vm.heap)

@@ -70,6 +70,7 @@ impl Identity {
     pub(crate) fn new(value: &Value) -> Self {
         match value {
             Value::Undefined | Value::PreparedMethod(..) => Self::Undefined,
+            Value::PhantomObject => unreachable!("phantom object identity comes from the enclosing instance"),
             Value::Ellipsis => Self::Ellipsis,
             Value::NotImplemented => Self::NotImplemented,
             Value::None => Self::None,

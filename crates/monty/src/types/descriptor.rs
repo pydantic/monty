@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
-    builtins::{BuiltinsFunctions, object::object_method, type_::run_init_subclass},
+    builtins::{BuiltinsFunctions, type_::run_init_subclass},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -20,6 +20,7 @@ use crate::{
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
     intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
+    py_attrs::{Accessor, AttrDef, NativeMethod},
     py_value::PyValue,
     types::{OwnedTypeRef, PyTrait, Tuple, TypeRef},
     value::Value,
@@ -143,13 +144,12 @@ pub(crate) enum AttributeResolution<'a> {
     Value(&'a Value),
     /// A native function that binds the instance when read or called.
     Method(&'a Value, HeapId),
-    ObjectMethod(BuiltinsFunctions, Option<HeapId>),
+    /// A value already constructed or bound for the caller.
+    Resolved(Value),
     /// A descriptor whose getter may suspend.
     Getter(&'a Value),
-    /// The synthesized instance __class__ attribute.
-    Class(HeapId),
-    /// The `'__main__'` fallback for `__module__` on classes loaded from older dumps.
-    DefaultModule,
+    /// A native accessor whose getter reads the instance's native backing.
+    NativeAccessor(Accessor),
     /// Neither storage nor the class provides this name.
     Missing,
 }
@@ -160,34 +160,27 @@ impl AttributeResolution<'_> {
         match self {
             Self::Value(value) => Some(value.clone_with_heap(vm.heap)),
             Self::Method(value, receiver) => Some(bind_method(value, receiver, vm)),
-            Self::ObjectMethod(f, receiver) => {
-                let method = Value::from(f);
-                Some(match receiver {
-                    Some(id) => bind_method(&method, id, vm),
-                    None => method,
-                })
-                // drop-lint: ignore drop value::Value -- method is a builtin function, even when bound to a receiver.
-            }
-            Self::Class(class) => {
-                vm.heap.inc_ref(class);
-                Some(Value::Ref(class))
-            }
-            Self::DefaultModule => Some(Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain))),
-            Self::Getter(_) | Self::Missing => None,
+            Self::Resolved(value) => Some(value),
+            Self::Getter(_) | Self::NativeAccessor(_) | Self::Missing => None,
         }
     }
 }
 
 /// Apply read precedence once: data getter, instance storage, then the class member.
 pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> AttributeResolution<'a> {
-    let (class_id, stored) = match vm.heap.get(id) {
-        HeapData::Instance(instance) => (instance.class(), instance.attrs().get_by_str(name, vm.heap, vm.interns)),
+    let (class_id, native_base, stored) = match vm.heap.get(id) {
+        HeapData::Instance(instance) => (
+            instance.class(),
+            instance.native_type(vm.heap),
+            instance.attrs().get_by_str(name, vm.heap, vm.interns),
+        ),
         HeapData::Exception(exc) => {
             let OwnedTypeRef::Class(class_id) = exc.class() else {
                 unreachable!("instance resolver requires a class-backed exception")
             };
             (
                 class_id,
+                TypeRef::Class(class_id).native_base(vm.heap).into(),
                 exc.attrs
                     .as_ref()
                     .and_then(|attrs| attrs.get_by_str(name, vm.heap, vm.interns)),
@@ -228,18 +221,67 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
                 None => AttributeResolution::Value(member),
             },
             Some(member) => AttributeResolution::Value(member),
-            None if name == "__class__" => AttributeResolution::Class(class_id),
-            None if name == "__module__" => AttributeResolution::DefaultModule,
-            None if matches!(vm.heap.get(id), HeapData::Exception(_)) && name == "__init__" => {
-                AttributeResolution::ObjectMethod(BuiltinsFunctions::BaseExceptionInit, Some(id))
+            None if name == "__class__" => {
+                vm.heap.inc_ref(class_id);
+                AttributeResolution::Resolved(Value::Ref(class_id))
             }
-            None if matches!(vm.heap.get(id), HeapData::Exception(_)) && name == "__new__" => {
-                AttributeResolution::ObjectMethod(BuiltinsFunctions::BaseExceptionNew, None)
+            None if name == "__module__" => {
+                AttributeResolution::Resolved(Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain)))
             }
-            None => object_method(name).map_or(AttributeResolution::Missing, |f| {
-                AttributeResolution::ObjectMethod(f, implicit_receiver(name, id, class_id))
-            }),
+            None => inherited_member(native_base, id, class_id, name, vm),
         }
+    }
+}
+
+fn builtin_method(owner: Type, key: StaticStrings) -> Option<BuiltinsFunctions> {
+    Some(match (owner, key) {
+        (Type::Object, StaticStrings::DunderSetattr) => BuiltinsFunctions::ObjectSetattr,
+        (Type::Object, StaticStrings::DunderInit) => BuiltinsFunctions::ObjectInit,
+        (Type::Object, StaticStrings::DunderInitSubclass) => BuiltinsFunctions::ObjectInitSubclass,
+        (Type::BaseException, StaticStrings::DunderInit) => BuiltinsFunctions::BaseExceptionInit,
+        _ => return None,
+    })
+}
+
+fn inherited_member<'a>(
+    native_base: TypeRef,
+    id: HeapId,
+    class_id: HeapId,
+    name: &str,
+    vm: &'a VM<'_>,
+) -> AttributeResolution<'a> {
+    let Some(native) = native_base.native() else {
+        return AttributeResolution::Missing;
+    };
+    let Ok(key) = name.parse::<StaticStrings>() else {
+        return AttributeResolution::Missing;
+    };
+    let Some((owner, definition)) = native.lookup_static_attr(key) else {
+        return AttributeResolution::Missing;
+    };
+    match definition {
+        AttrDef::StaticMethod(_) => AttributeResolution::Resolved(NativeMethod::static_method(owner, key, vm)),
+        AttrDef::Method(_) => {
+            vm.heap.inc_ref(id);
+            AttributeResolution::Resolved(NativeMethod::descriptor(owner, key, Some(Value::Ref(id)), vm))
+        }
+        AttrDef::ClassMethod(_) => {
+            vm.heap.inc_ref(class_id);
+            AttributeResolution::Resolved(NativeMethod::descriptor(owner, key, Some(Value::Ref(class_id)), vm))
+        }
+        AttrDef::Value(_) => {
+            let Some(f) = builtin_method(owner, key) else {
+                return AttributeResolution::Missing;
+            };
+            let method = Value::from(f);
+            let value = match implicit_receiver(name, id, class_id) {
+                Some(receiver) => bind_method(&method, receiver, vm),
+                None => method,
+            };
+            // drop-lint: ignore drop value::Value -- method is a builtin function, even when bound to a receiver.
+            AttributeResolution::Resolved(value)
+        }
+        AttrDef::Accessor(accessor) => AttributeResolution::NativeAccessor(accessor),
     }
 }
 

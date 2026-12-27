@@ -130,3 +130,22 @@ try:
     assert False, 'expected TypeError for __class__ assignment across layouts'
 except TypeError as e:
     assert str(e) == "__class__ assignment: 'MyErr' object layout differs from 'Plain'"
+
+
+# 6. Native BaseException methods shadow later mixins in MRO
+class Mixin:
+    def __init__(self, *args):
+        self.mixin_init = True
+
+    def __str__(self):
+        return 'from mixin'
+
+
+class ExcBeforeMixin(Exception, Mixin):
+    pass
+
+
+e_mro = ExcBeforeMixin('ok')
+assert e_mro.args == ('ok',)
+assert not hasattr(e_mro, 'mixin_init')
+assert str(e_mro) == 'ok'

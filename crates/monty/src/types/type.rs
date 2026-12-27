@@ -154,6 +154,15 @@ impl Type {
         self.lookup_static_attr(attr.static_string(vm)?)
     }
 
+    /// A native base needs an allocator that understands its layout. Inheriting
+    /// `object.__new__` alone does not make a native type safe to subclass.
+    pub(crate) fn has_subclass_allocator(self) -> bool {
+        matches!(
+            self.lookup_static_attr(StaticStrings::DunderNew),
+            Some((owner, AttrDef::StaticMethod(_))) if self == Self::Object || owner != Self::Object
+        )
+    }
+
     pub(crate) fn lookup_static_attr(self, name: StaticStrings) -> Option<(Self, AttrDef)> {
         self.mro()
             .find_map(|owner| (owner.def().attrs?.lookup)(name).map(|definition| (owner, definition)))
@@ -180,7 +189,8 @@ impl Type {
                 defer_drop!(callable, vm);
                 vm.call_function(callable, args)
             }
-            Some((owner, AttrDef::Method(call))) => py_attrs::call_method(owner, obj, attr, call, args, vm),
+            Some((owner, AttrDef::Method(call))) if owner == self => call(obj, args, vm),
+            Some((owner, AttrDef::Method(call))) => py_attrs::call_native_method(owner, obj, attr, call, args, vm),
             Some((_, AttrDef::ClassMethod(call))) => match obj.class_method_receiver(vm) {
                 Some(class) => call(class, args, vm),
                 None => obj.call_dynamic_attr(vm, attr, args),

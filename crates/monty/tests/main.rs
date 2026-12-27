@@ -753,13 +753,7 @@ fn class_with_native_base_raises_type_error() {
         let err = ex.run_no_limits(vec![]).unwrap_err();
         assert_eq!(
             err.message(),
-            Some(
-                format!(
-                    "Monty does not support subclassing '{base}': classes can only inherit from classes defined in \
-                     Python, built-in exception types, object and type"
-                )
-                .as_str()
-            )
+            Some(format!("Monty does not support subclassing '{base}'").as_str())
         );
     }
 }

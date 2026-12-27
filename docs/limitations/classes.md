@@ -64,7 +64,7 @@ A plain function defined as `__class_getitem__` in the class body becomes a clas
 - **Native bases are limited to built-in exception types, `object`, and `type`.** Subclassing a native type CPython
     allows (`int`, `list`, `dict`, `datetime.date`, a
     `namedtuple` class, a host class, ...) raises
-    `TypeError: Monty does not support subclassing 'int': classes can only inherit from classes defined in Python, built-in exception types, object and type`.
+    `TypeError: Monty does not support subclassing 'int'`.
     Types CPython refuses (`bool`, `range`, ...) raise CPython's
     `type 'bool' is not an acceptable base type`. Built-in exception types
     can be subclassed (see [exceptions.md](exceptions.md)), subject to CPython's

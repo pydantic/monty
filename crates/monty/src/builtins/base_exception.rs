@@ -23,9 +23,9 @@ pub(crate) struct PyBaseExceptionImpl;
 impl<'h> PyAttrs<'h> for PyBaseExceptionImpl {
     type Receiver = HeapObjectRead<'h, PyException>;
 
-    #[pyvalue(DunderNew)]
-    fn __new__(_vm: &mut VM<'_>) -> Value {
-        Value::Builtin(Builtins::Function(BuiltinsFunctions::BaseExceptionNew))
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        builtin_base_exception_new(vm, args)
     }
 
     #[pyvalue(DunderInit)]

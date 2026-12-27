@@ -585,9 +585,8 @@ fn reject_metaclass_hooks(metaclass_id: HeapId, names: &[&str], vm: &VM<'_>) -> 
 /// Other native types CPython lets a class subclass are rejected (see `limitations/classes.md`).
 fn class_bases(bases: &Tuple, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
     let mut out: Vec<TypeRef> = Vec::with_capacity(bases.as_slice().len());
+    let mut seen_family: Option<Type> = None;
     let mut seen_layout_group: Option<Type> = None;
-    let mut has_metaclass_base = false;
-    let mut has_exc_base = false;
     for (index, base) in bases.as_slice().iter().enumerate() {
         vm.heap.tracker().check_time_every(index)?;
         let Some(base) = TypeRef::from_value(base, vm.heap) else {
@@ -595,37 +594,48 @@ fn class_bases(bases: &Tuple, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
         };
         let name = base.dunder_name(vm.heap, vm.interns);
         match base {
-            TypeRef::Native(Type::Object | Type::Type) => {}
+            TypeRef::Native(Type::Type) => {}
             TypeRef::Native(ty) if !ty.def().basetype => {
                 return Err(ExcType::type_error(format!(
                     "type '{}' is not an acceptable base type",
                     ty.name()
                 )));
             }
-            TypeRef::Native(ty) if ty.exc_type().is_some() => {}
+            TypeRef::Native(ty) if ty.has_subclass_allocator() => {}
             TypeRef::Class(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {}
             _ => {
                 return Err(ExcType::type_error(format!(
-                    "Monty does not support subclassing '{name}': classes can only inherit from classes \
-                     defined in Python, built-in exception types, object and type"
+                    "Monty does not support subclassing '{name}'"
                 )));
             }
         }
         if out.contains(&base) {
             return Err(ExcType::type_error(format!("duplicate base class {name}")));
         }
-        has_metaclass_base |= base.is_metaclass(vm.heap);
-        has_exc_base |= base.nearest_exc_type(vm.heap).is_some();
-        if has_metaclass_base && has_exc_base {
-            return Err(ExcType::type_error("multiple bases have instance lay-out conflict"));
-        }
-        if let Some(group) = base_layout_group(base, vm.heap, vm.heap.tracker())? {
-            if let Some(existing) = seen_layout_group {
-                if existing != group {
+        let native = base.native_base(vm.heap);
+        if native != Type::Object {
+            let family = if native.exc_type().is_some() {
+                Type::BaseException
+            } else {
+                native
+            };
+            if let Some(prev) = seen_family {
+                if prev != family {
                     return Err(ExcType::type_error("multiple bases have instance lay-out conflict"));
                 }
             } else {
-                seen_layout_group = Some(group);
+                seen_family = Some(family);
+            }
+            if family == Type::BaseException
+                && let Some(group) = base_layout_group(base, vm.heap, vm.heap.tracker())?
+            {
+                if let Some(existing) = seen_layout_group {
+                    if existing != group {
+                        return Err(ExcType::type_error("multiple bases have instance lay-out conflict"));
+                    }
+                } else {
+                    seen_layout_group = Some(group);
+                }
             }
         }
         out.push(base);

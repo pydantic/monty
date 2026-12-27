@@ -4563,6 +4563,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, PyException> {
                     defer_drop!(member, vm);
                     return descriptor::get(member, Some(self.id()), class_id, vm).map(Some);
                 }
+                descriptor::AttributeResolution::NativeAccessor(accessor) => {
+                    let mut view = PyValue::from_heap(self.id(), vm.heap).into_native(vm);
+                    return (accessor.get)(&mut view, vm).map(|value| Some(CallResult::Value(value)));
+                }
                 descriptor::AttributeResolution::Missing => {}
                 resolution => return Ok(resolution.into_value(vm).map(CallResult::Value)),
             }
