@@ -243,9 +243,10 @@ impl<'h> HeapReadMut<'h, Class> {
                 [name, value].drop_with(vm);
                 Err(ExcType::type_error("type controls __class__ and __bases__"))
             }
-            Some("__mro__") => {
+            Some(attr @ ("__mro__" | "__dict__")) => {
+                let error = ExcType::attribute_error_not_writable(attr, "type");
                 [name, value].drop_with(vm);
-                Err(ExcType::attribute_error_not_writable("__mro__", "type"))
+                Err(error)
             }
             Some("__qualname__") if !value.is_str(vm.heap) => {
                 let class_name = self.get(vm.heap).name.as_str(vm.heap, vm.interns).to_owned();
@@ -509,6 +510,8 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
         }
         "__bases__" => bases_tuple(class, vm.heap),
         "__mro__" => mro_tuple(class_id, vm.heap),
+        // A plain-dict copy where CPython gives a read-only `mappingproxy`, so writes never reach the class.
+        "__dict__" => annotations::class_namespace_copy(class_id, vm)?,
         // Annotations are per class: an inherited `__annotate__` would describe the base.
         "__annotate__" | "__annotate_func__" => class
             .namespace

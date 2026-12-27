@@ -181,3 +181,51 @@ for bad_attr in [
         pass
 
 print('introspection tests passed')
+
+
+# === cls.__dict__ holds the class's own members ===
+class OwnBase:
+    b = 1
+
+
+class Own(OwnBase):
+    """doc"""
+
+    x = 10
+
+    def m(self):
+        return 1
+
+
+own = Own.__dict__
+assert own['x'] == 10
+assert own['__doc__'] == 'doc'
+assert own['m'](None) == 1
+assert sorted(k for k in own if not k.startswith('__')) == ['m', 'x']
+# inherited and object-provided members are not listed
+assert Own.b == 1
+assert 'b' not in own
+assert '__init__' not in own and '__repr__' not in own
+assert own.get('__hash__', 'missing') == 'missing'
+
+
+# `__eq__` without `__hash__` stores `__hash__ = None` in the class itself
+class EqOnly:
+    def __eq__(self, other):
+        return True
+
+
+assert EqOnly.__dict__['__hash__'] is None
+
+# later class assignments show up in a fresh read
+Own.y = 5
+assert Own.__dict__['y'] == 5
+assert 'k' in type('T', (), {'k': 3}).__dict__
+
+# `__dict__` is a read-only attribute of `type`
+try:
+    Own.__dict__ = {}
+    assert False, 'expected AttributeError'
+except AttributeError as e:
+    assert str(e) == "attribute '__dict__' of 'type' objects is not writable"
+assert 'x' in Own.__dict__
