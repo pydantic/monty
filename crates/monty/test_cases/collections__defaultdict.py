@@ -233,3 +233,79 @@ dd |= {'b': 2}
 assert type(dd) is defaultdict
 assert dd == {'a': [1], 'b': 2}
 assert dd['c'] == []
+
+# === Deleting `default_factory` resets it to None ===
+dd_del = defaultdict(list)
+del dd_del.default_factory
+assert dd_del.default_factory is None
+# Deleting again when already None is a no-op
+delattr(dd_del, 'default_' + 'factory')
+assert dd_del.default_factory is None
+try:
+    dd_del['missing']
+    assert False, 'expected KeyError after deleting default_factory'
+except KeyError as e:
+    assert str(e) == "'missing'"
+
+
+# Heap-allocated closure and self-referential factories release cleanly on delete
+def make_closure_factory():
+    captured = [1, 2]
+    return lambda: captured
+
+
+dd_closure = defaultdict(make_closure_factory())
+del dd_closure.default_factory
+assert dd_closure.default_factory is None
+
+dd_self = defaultdict()
+dd_self.default_factory = dd_self
+del dd_self.default_factory
+assert dd_self.default_factory is None
+
+# Plain dicts and unknown defaultdict attributes still raise AttributeError
+try:
+    del {}.default_factory
+    assert False, 'expected AttributeError on plain dict'
+except AttributeError:
+    pass
+
+try:
+    del dd_del.nonexistent
+    assert False, 'expected AttributeError on unknown defaultdict attribute'
+except AttributeError:
+    pass
+
+# === Re-entrant default_factory keeps the value already inserted ===
+conflict_count = 0
+
+
+def reentrant_factory():
+    global conflict_count
+    conflict_count += 1
+    local_count = conflict_count
+    if conflict_count == 1:
+        dd_conflict['k']
+    return local_count
+
+
+dd_conflict = defaultdict(reentrant_factory)
+assert dd_conflict['k'] == 2
+assert dd_conflict['k'] == 2
+assert conflict_count == 2
+
+
+def direct_insert_factory():
+    dd_direct['k'] = 'inner'
+    return 'outer'
+
+
+dd_direct = defaultdict(direct_insert_factory)
+assert dd_direct['k'] == 'inner'
+assert dd_direct['k'] == 'inner'
+
+# Direct __missing__ call on an existing key preserves the existing value
+dd_existing = defaultdict(lambda: 'from_factory')
+dd_existing['a'] = 'existing'
+assert dd_existing.__missing__('a') == 'existing'
+assert dd_existing['a'] == 'existing'
