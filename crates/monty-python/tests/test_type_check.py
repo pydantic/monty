@@ -19,6 +19,7 @@ from pydantic_monty import (
     MontyError,
     MontyRuntimeError,
     MontySession,
+    MontySyntaxError,
     MontyTypingError,
     MountDir,
     TypeCheckFormat,
@@ -38,6 +39,13 @@ def tc_session(pool: Monty) -> Iterator[MontySession]:
 def test_type_check_no_errors(tc_session: MontySession):
     """Valid code passes type checking and executes."""
     assert tc_session.feed_run('1 + 2') == 3
+
+
+def test_type_check_return_outside_function_is_syntax_error(tc_session: MontySession):
+    """A module-level `return` is a MontySyntaxError before the type checker sees it."""
+    with pytest.raises(MontySyntaxError) as exc_info:
+        tc_session.feed_run('return 1')
+    assert str(exc_info.value) == snapshot("'return' outside function")
 
 
 def test_type_check_complex(tc_session: MontySession):

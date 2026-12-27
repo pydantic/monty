@@ -500,9 +500,10 @@ struct ComprehensionContext {
 
 /// The scope a `yield` would belong to, tracked so the enclosing `def` or `lambda`
 /// learns it is a generator and misplaced yields get CPython's `SyntaxError`s.
+/// It also marks where `return` is valid: only directly in a function body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum YieldScope {
-    /// Module or class body, where `yield` is an error.
+    /// Module or class body, where `yield` and `return` are errors.
     Outside,
     /// A `def` or `lambda` body; `yields` records whether one has been seen, and
     /// `is_async` rejects `yield from`.
@@ -805,10 +806,18 @@ impl<'a, 'i> Parser<'a, 'i> {
                 Ok(Node::FunctionDef { def, decorators })
             }
             Stmt::ClassDef(c) => self.parse_class_def(c),
-            Stmt::Return(ast::StmtReturn { value, .. }) => Ok(Node::Return(match value {
-                Some(value) => Some(self.parse_expression(*value)?),
-                None => None,
-            })),
+            Stmt::Return(ast::StmtReturn { value, range, .. }) => {
+                if !matches!(self.yield_scope, YieldScope::Function { .. }) {
+                    return Err(ParseError::syntax(
+                        "'return' outside function",
+                        self.convert_range(range),
+                    ));
+                }
+                Ok(Node::Return(match value {
+                    Some(value) => Some(self.parse_expression(*value)?),
+                    None => None,
+                }))
+            }
             Stmt::Delete(d) => self.parse_delete(d.targets),
             Stmt::TypeAlias(t) => Err(ParseError::not_implemented("type aliases", self.convert_range(t.range))),
             Stmt::Assign(ast::StmtAssign {
@@ -1606,6 +1615,14 @@ impl<'a, 'i> Parser<'a, 'i> {
         // and are qualified by the class. Not restored on error, which abandons the whole parse.
         let outer_yield_scope = mem::replace(&mut self.yield_scope, YieldScope::Outside);
         let outer_qualname_scope = self.enter_qualname_scope(name.name_id, false);
+        // CPython's syntax error for a return anywhere in a class body (including
+        // nested blocks) comes before Monty's class-body subset restriction.
+        if let Some(range) = find_class_body_return(&class.body) {
+            return Err(ParseError::syntax(
+                "'return' outside function",
+                self.convert_range(range),
+            ));
+        }
         for (i, stmt) in class.body.into_iter().enumerate() {
             match stmt {
                 Stmt::FunctionDef(function) => {
@@ -1737,6 +1754,13 @@ impl<'a, 'i> Parser<'a, 'i> {
                 | Stmt::ImportFrom(ast::StmtImportFrom { is_lazy: true, .. }) => {
                     self.parse_statement(stmt)?;
                     unreachable!("lazy imports are invalid in class bodies");
+                }
+                // CPython's own error comes before Monty's class-body restriction.
+                Stmt::Return(ast::StmtReturn { range, .. }) => {
+                    return Err(ParseError::syntax(
+                        "'return' outside function",
+                        self.convert_range(range),
+                    ));
                 }
                 // CPython's own error comes before Monty's class-body restriction.
                 Stmt::ImportFrom(ast::StmtImportFrom { names, .. })
@@ -3265,6 +3289,74 @@ fn convert_conversion_flag(flag: RuffConversionFlag) -> ConversionFlag {
         RuffConversionFlag::Repr => ConversionFlag::Repr,
         RuffConversionFlag::Ascii => ConversionFlag::Ascii,
     }
+}
+
+/// Finds a `return` in a class body, descending into nested blocks but not into
+/// nested function bodies (where `return` is valid). Inner classes are checked too.
+fn find_class_body_return(stmts: &[Stmt]) -> Option<TextRange> {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Return(ret) => return Some(ret.range),
+            Stmt::FunctionDef(_) => {}
+            Stmt::ClassDef(class) => {
+                if let Some(range) = find_class_body_return(&class.body) {
+                    return Some(range);
+                }
+            }
+            Stmt::If(if_stmt) => {
+                if let Some(range) = find_class_body_return(&if_stmt.body) {
+                    return Some(range);
+                }
+                for clause in &if_stmt.elif_else_clauses {
+                    if let Some(range) = find_class_body_return(&clause.body) {
+                        return Some(range);
+                    }
+                }
+            }
+            Stmt::For(for_stmt) => {
+                if let Some(range) =
+                    find_class_body_return(&for_stmt.body).or_else(|| find_class_body_return(&for_stmt.orelse))
+                {
+                    return Some(range);
+                }
+            }
+            Stmt::While(while_stmt) => {
+                if let Some(range) =
+                    find_class_body_return(&while_stmt.body).or_else(|| find_class_body_return(&while_stmt.orelse))
+                {
+                    return Some(range);
+                }
+            }
+            Stmt::With(with_stmt) => {
+                if let Some(range) = find_class_body_return(&with_stmt.body) {
+                    return Some(range);
+                }
+            }
+            Stmt::Try(try_stmt) => {
+                if let Some(range) = find_class_body_return(&try_stmt.body)
+                    .or_else(|| find_class_body_return(&try_stmt.orelse))
+                    .or_else(|| find_class_body_return(&try_stmt.finalbody))
+                {
+                    return Some(range);
+                }
+                for handler in &try_stmt.handlers {
+                    let ruff_python_ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    if let Some(range) = find_class_body_return(&handler.body) {
+                        return Some(range);
+                    }
+                }
+            }
+            Stmt::Match(match_stmt) => {
+                for case in &match_stmt.cases {
+                    if let Some(range) = find_class_body_return(&case.body) {
+                        return Some(range);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether `stmt` is a `from __future__ import ...` directive; a relative

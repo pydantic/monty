@@ -785,6 +785,14 @@ fn leading_future_imports_stay_first_behind_the_prelude() {
     assert_snapshot!(relative.unwrap(), @"main.py:2:1: error[invalid-syntax] __future__ imports must be at the top of the file");
 }
 
+/// `return` outside a function is left to Monty's parser, which reports CPython's `SyntaxError`
+/// instead of a typing error.
+#[test]
+fn return_outside_function_is_not_a_type_error() {
+    assert!(check("return 1", "main.py").is_none());
+    assert!(check("class C:\n    return 1", "main.py").is_none());
+}
+
 #[test]
 fn top_level_names_lists_what_stubs_bind() {
     let source = "\
