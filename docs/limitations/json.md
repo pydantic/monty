@@ -13,10 +13,10 @@ keyword is rejected. Fallback encoding is available through `dumps(default=...)`
 
 - `json.loads()` accepts `str`, `bytes` and `bytearray`. Monty decodes binary input as UTF-8 and skips a leading UTF-8 BOM.
     CPython also detects UTF-16 and UTF-32 input, which Monty rejects with `json.JSONDecodeError`.
-- `parse_float`, `parse_int`, and `parse_constant` are the only keyword arguments accepted.
+- `object_hook`, `array_hook`, `parse_float`, `parse_int`, and `parse_constant` are the supported keyword arguments.
     The callbacks are called synchronously and cannot perform host I/O or call external functions (see [classes.md](classes.md)).
     Truth-testing a callback to select the default parser is also synchronous.
-    Passing `cls`, `object_hook`, `object_pairs_hook`, or `array_hook` raises
+    Passing `cls` or `object_pairs_hook` raises
     `TypeError: JSONDecoder.__init__() got an unexpected keyword argument '...'`.
 - A non-empty array or object nested inside 200 others can raise `json.JSONDecodeError`
     (`recursion limit exceeded`) at its first item.
@@ -25,10 +25,10 @@ keyword is rejected. Fallback encoding is available through `dumps(default=...)`
     with `ValueError` (matching CPython's `int_max_str_digits` behaviour)
     rather than `JSONDecodeError`.
 
-## `json.load(fp)`
+## `json.load(fp, **kwargs)`
 
-`json.load(fp)` is `json.loads(fp.read())`, but accepts no keyword arguments other than `fp`.
-`parse_float`, `parse_int`, and `parse_constant` are only supported by `loads`.
+`json.load(fp, **kwargs)` is `json.loads(fp.read(), **kwargs)` and accepts the same decoding keyword arguments as `loads`
+(`object_hook`, `array_hook`, `parse_float`, `parse_int`, and `parse_constant`).
 A file from `open()` or `Path.open()` is read to EOF through the file's
 own buffering, so `load` suspends to the host only when the buffer has not
 been loaded yet by a read, `seek()` or iteration step (see [open.md](open.md)).

@@ -48,6 +48,109 @@ try:
 except ValueError as exc:
     assert str(exc) == "invalid literal for int() with base 10: '1.5'"
 
+# === loads object_hook ===
+assert json.loads('{}', object_hook=lambda d: ('empty', d)) == ('empty', {})
+assert json.loads('{"a": 1, "a": 2}', object_hook=lambda d: list(d.items())) == [('a', 2)]
+assert json.loads('{"a": 1}', object_hook=None) == {'a': 1}
+assert json.loads('{"a": 1}', object_hook=lambda d: None) is None
+
+seen_objects = []
+
+
+def _record_object(d):
+    seen_objects.append(dict(d))
+    return {**d, 'x': 1}
+
+
+assert json.loads('{"a": {"b": {}}}', object_hook=_record_object) == {
+    'a': {'b': {'x': 1}, 'x': 1},
+    'x': 1,
+}
+assert seen_objects == [{}, {'b': {'x': 1}}, {'a': {'b': {'x': 1}, 'x': 1}}]
+
+# object_hook checks `is not None`, not truthiness
+assert json.loads('1', object_hook=False) == 1
+for bad_hook, type_name in [(False, 'bool'), (0, 'int'), ('', 'str')]:
+    try:
+        json.loads('{}', object_hook=bad_hook)
+        assert False, 'expected TypeError'
+    except TypeError as exc:
+        assert str(exc) == f"'{type_name}' object is not callable"
+
+
+# Error inside nested object_hook releases partial containers cleanly
+def _fail_on_inner(d):
+    if 'boom' in d:
+        raise ValueError('object boom')
+    return d
+
+
+try:
+    json.loads('{"keep": [1, "heap" , {"a": 2}], "bad": {"boom": 1}}', object_hook=_fail_on_inner)
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    assert str(exc) == 'object boom'
+
+# Trailing data after a hooked root object still cleans up the hook's result
+try:
+    json.loads('{} extra', object_hook=lambda d: ['heap_result', d])
+    assert False, 'expected JSONDecodeError'
+except json.JSONDecodeError as exc:
+    assert str(exc) == 'Extra data: line 1 column 4 (char 3)'
+
+
+# Re-entrant json.loads inside object_hook (exercises string cache cleanup)
+def _reentrant_hook(d):
+    if 'nested_json' in d:
+        return json.loads(d['nested_json'])
+    return d
+
+
+assert json.loads(
+    '{"nested_json": "{\\"reentrant_sixteen_bytes\\": \\"another_cached_string_val\\"}"}',
+    object_hook=_reentrant_hook,
+) == {'reentrant_sixteen_bytes': 'another_cached_string_val'}
+
+# === loads array_hook ===
+assert json.loads('[]', array_hook=tuple) == ()
+assert json.loads('[1, 2, 3]', array_hook=tuple) == (1, 2, 3)
+assert json.loads('[[1], [2, [3]]]', array_hook=tuple) == ((1,), (2, (3,)))
+assert json.loads('[1, 2]', array_hook=None) == [1, 2]
+assert json.loads('[1, 2]', array_hook=lambda xs: None) is None
+
+# Combined object_hook, array_hook, and number/constant hooks
+combined = json.loads(
+    '{"items": [[1, 1.5], [2, NaN]]}',
+    object_hook=lambda d: ('obj', d),
+    array_hook=tuple,
+    parse_int=lambda s: int(s) * 10,
+    parse_float=Decimal,
+    parse_constant=str.lower,
+)
+assert combined == ('obj', {'items': ((10, Decimal('1.5')), (20, 'nan'))})
+
+# array_hook checks `is not None`, not truthiness
+assert json.loads('1', array_hook=False) == 1
+try:
+    json.loads('[]', array_hook=0)
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "'int' object is not callable"
+
+
+# Error inside nested array_hook releases partial containers cleanly
+def _fail_on_array(xs):
+    if xs == [2]:
+        raise RuntimeError('array boom')
+    return tuple(xs)
+
+
+try:
+    json.loads('{"a": [[1], [2]]}', array_hook=_fail_on_array)
+    assert False, 'expected RuntimeError'
+except RuntimeError as exc:
+    assert str(exc) == 'array boom'
+
 # === dumps basics ===
 assert json.dumps(None) == 'null'
 assert json.dumps(True) == 'true'
