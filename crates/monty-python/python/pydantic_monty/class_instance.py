@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import Coroutine, Iterable, Mapping
 from dataclasses import KW_ONLY, dataclass, field, fields, is_dataclass
 from inspect import iscoroutine
-from types import FunctionType
+from types import FunctionType, GetSetDescriptorType, MemberDescriptorType
 from typing import Any, Literal, TypeAlias, cast, get_type_hints
 from uuid import UUID, uuid4
 
@@ -34,6 +34,9 @@ Policy: TypeAlias = Iterable[str] | Literal['all'] | None
 """An exposure policy as accepted by the wrappers: `None` exposes nothing,
 `'all'` everything the wrapper deems public, an iterable of names exactly
 those. Normalised at construction, see `BaseWrapper.__post_init__`."""
+
+_ClassMethod: TypeAlias = 'FunctionType | classmethod[Any, ..., Any] | staticmethod[..., Any]'
+"""A raw class `__dict__` entry `allowed_methods='all'` can expose."""
 
 
 @dataclass
@@ -54,7 +57,8 @@ class BaseWrapper:
 
     allowed_methods: Policy = None
     """Methods the sandbox may call; `'all'` means functions defined on the
-    class only (no nested classes or callables stored as attributes)."""
+    class only (no nested classes or callables stored as attributes, including
+    one stored under a method's name)."""
 
     def __post_init__(self) -> None:
         """Normalises the policies: `None` and `'all'` stay, any other iterable
@@ -109,7 +113,7 @@ class BaseWrapper:
             raise TypeError(f'{type(self.value).__name__!r} object is not callable')
         if not self.method_allowed(name):
             raise self.attr_error(name)
-        method = self.get_attr(name, self.allowed_methods)
+        method = self.resolve_method(name)
         result = method(*args, **kwargs)
         if iscoroutine(result):
             return self._convert_awaited(name, result)
@@ -121,13 +125,29 @@ class BaseWrapper:
         return self.convert_value(name, await coro)
 
     def method_allowed(self, name: str) -> bool:
-        """Extra gate on `call_method` beyond the `allowed_methods` policy.
+        """Extra gate on `call_method`, checked before `resolve_method` under
+        every policy; the default refuses nothing.
 
-        Under `'all'` only functions defined on the class qualify, so a nested
-        class or a callable stored as an attribute is not exposed; an explicit
-        set calls whatever `getattr` returns, since the host named it.
+        Override to deny names. It can only narrow: returning `True` exposes
+        nothing that `resolve_method` would not serve.
         """
-        return self.allowed_methods != 'all' or _method_kind(self.value_type, name) is not None
+        return True
+
+    def resolve_method(self, name: str) -> Any:
+        """The callable `call_method` invokes for `name`, or `AttributeError`.
+
+        An explicit set calls whatever `get_attr` returns, since the host named
+        it. `'all'` binds the function found on the class without `get_attr` or
+        `getattr`, so no `__getattribute__` or property runs and the object
+        called is the one approved. An attribute stored under the name hides
+        the method, as in CPython, and is a stored callable: the call is denied.
+        """
+        if self.allowed_methods != 'all':
+            return self.get_attr(name, self.allowed_methods)
+        method = _class_method(self.value_type, name)
+        if method is None or _stored_attr_hides(self.value, name):
+            raise self.attr_error(name)
+        return cast(Any, method).__get__(self.value, self.value_type)
 
     def convert_value(self, /, name: str, value: Any) -> Any:
         """Hook to transform attribute values and method return values before
@@ -139,7 +159,12 @@ class BaseWrapper:
         return value
 
     def get_attr(self, name: str, policy: Policy) -> Any:
-        """Raw attribute access guarded by a normalised exposure policy (no conversion)."""
+        """Raw attribute access guarded by a normalised exposure policy (no conversion).
+
+        Serves lazy attributes and method calls under an explicit set. A method
+        call under `allowed_methods='all'` never reaches it; override
+        `method_allowed` to deny one.
+        """
         if policy != 'all' and (policy is None or name not in policy):
             raise self.attr_error(name)
         return getattr(self.value, name)
@@ -309,11 +334,21 @@ class ClassType(BaseWrapper):
         else:
             return super().call_method(name, args, kwargs)
 
-    def method_allowed(self, name: str) -> bool:
+    def resolve_method(self, name: str) -> Any:
         """Only classmethods and staticmethods are callable on the class, under
         every policy: an instance method reached through the class would take
-        an arbitrary sandbox value as `self`."""
-        return _method_kind(self.value_type, name) in ('classmethod', 'staticmethod')
+        an arbitrary sandbox value as `self`.
+
+        `'all'` binds the one found on the class, so a metaclass attribute of
+        the same name is never called; an explicit set calls what `get_attr` returns.
+        """
+        method = _class_method(self.value, name)
+        if not isinstance(method, (classmethod, staticmethod)):
+            raise self.attr_error(name)
+        elif self.allowed_methods == 'all':
+            return cast(Any, method).__get__(None, self.value)
+        else:
+            return self.get_attr(name, self.allowed_methods)
 
     def construct(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> ClassInstance:
         """Constructs an instance for the sandbox, re-checking the `init` policy.
@@ -367,23 +402,58 @@ def _normalize_policy(field_name: str, policy: Policy, collect: type[tuple[str, 
     return collect(policy)
 
 
-def _method_kind(cls: type[Any], name: str) -> Literal['function', 'classmethod', 'staticmethod'] | None:
-    """Classifies how `cls` defines `name`, from the raw `__dict__` entry of
-    the first class in the MRO that has it; `None` for anything that is not a
-    function defined on the class (a nested class, a constant, a builtin
-    slot wrapper, an absent name)."""
-    for klass in cls.__mro__:
-        if name in vars(klass):
-            raw = vars(klass)[name]
-            if isinstance(raw, classmethod):
-                return 'classmethod'
-            elif isinstance(raw, staticmethod):
-                return 'staticmethod'
-            elif isinstance(raw, FunctionType):
-                return 'function'
-            else:
-                return None
+def _class_method(cls: type[Any], name: str) -> _ClassMethod | None:
+    """How `cls` defines `name`: the raw `__dict__` entry of the first class
+    in the MRO that has it, or `None` for anything that is not a function
+    defined on the class (a nested class, a constant, a property or slot, a
+    builtin slot wrapper, an absent name)."""
+    for klass in _type_mro(cls):
+        namespace = _type_dict(klass)
+        if name in namespace:
+            raw: Any = namespace[name]
+            return cast(_ClassMethod, raw) if isinstance(raw, (FunctionType, classmethod, staticmethod)) else None
     return None
+
+
+def _stored_attr_hides(value: object, name: str) -> bool:
+    """Whether an attribute stored on `value` hides a function its class
+    defines as `name`: an instance `__dict__` entry, or for a class object an
+    entry anywhere in its own MRO.
+
+    Also true when the instance `__dict__` cannot be read for certain, as when
+    the class replaces the `__dict__` descriptor: the call is then denied.
+    """
+    cls = type(value)
+    if type in _type_mro(cls):
+        return any(name in _type_dict(klass) for klass in _type_mro(cast(type[Any], value)))
+    for klass in _type_mro(cls):
+        descriptor = _type_dict(klass).get('__dict__')
+        if descriptor is not None:
+            if not isinstance(descriptor, (GetSetDescriptorType, MemberDescriptorType)):
+                return True
+            try:
+                instance_dict = descriptor.__get__(value, cls)
+            except Exception:
+                return True
+            return not isinstance(instance_dict, dict) or dict[str, Any].__contains__(
+                cast(dict[str, Any], instance_dict), name
+            )
+    # no `__dict__` at all (`__slots__`), so nothing can be stored over a method
+    return False
+
+
+def _type_mro(cls: type[Any]) -> tuple[type[Any], ...]:
+    """`cls.__mro__` read from `type` itself, so a metaclass attribute named `__mro__` is not consulted."""
+    return _MRO_DESCRIPTOR.__get__(cls, type(cls))
+
+
+def _type_dict(cls: type[Any]) -> Mapping[str, Any]:
+    """`vars(cls)` read from `type` itself, so a metaclass attribute named `__dict__` is not consulted."""
+    return _DICT_DESCRIPTOR.__get__(cls, type(cls))
+
+
+_MRO_DESCRIPTOR: Any = vars(type)['__mro__']
+_DICT_DESCRIPTOR: Any = vars(type)['__dict__']
 
 
 def _slot_names(cls: type[Any]) -> list[str]:

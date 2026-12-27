@@ -64,6 +64,13 @@ Method calls, lazy attribute reads and construction run your code on the host, w
 instance.
 `allowed_methods='all'` exposes the functions the class defines, not callables stored as attributes or nested classes;
 an explicit set exposes exactly the names you list.
+Under `'all'` a Python host calls the class's function directly: a callable stored on the instance under a method's
+name hides that method, so the call raises `AttributeError`, and a custom `__getattribute__` is not consulted.
+That includes an instance that stores its own bound method (`self.handle = self.handle`, `mock.patch.object`); list
+such a name in an explicit set.
+To deny a method in a wrapper subclass, override `method_allowed`, which every method call checks first and which can
+only refuse.
+A `get_attr` override sees method calls made under an explicit set, not those made under `'all'`.
 Returning the object from sandbox code hands the host back the original object, not a copy.
 Sandbox code may set attributes, on its own copy only: the host object is never touched.
 
