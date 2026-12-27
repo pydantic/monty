@@ -1182,8 +1182,8 @@ fn bytes_strip_end<'a>(bytes: &'a [u8], chars: &[u8]) -> &'a [u8] {
     &bytes[..end]
 }
 
-/// Strips ASCII whitespace from both ends of the byte slice.
-fn bytes_strip_whitespace_both(bytes: &[u8]) -> &[u8] {
+/// Strips Python ASCII whitespace, including vertical tabs, from both ends of the byte slice.
+pub(in crate::types) fn bytes_strip_whitespace_both(bytes: &[u8]) -> &[u8] {
     let start = bytes.iter().position(|b| !is_py_whitespace(*b)).unwrap_or(bytes.len());
     let end = bytes
         .iter()

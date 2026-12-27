@@ -36,7 +36,15 @@ assert int('-0', 0) == 0
 assert int(b'12') == 12
 assert int(b'ff', 16) == 255
 assert int(b' -0x10 ', 0) == -16
+assert int(b'\v123\v') == 123
+assert int(bytearray(b' \v-0x10\v\t'), 0) == -16
 assert int('\u00a012\u00a0') == 12
+
+try:
+    int(b'1\v2')
+    assert False, 'expected ValueError'
+except ValueError as e:
+    assert str(e) == "invalid literal for int() with base 10: b'1\\x0b2'"
 
 # Bytes accept ASCII whitespace only, not UTF-8 encodings of Unicode whitespace.
 try:

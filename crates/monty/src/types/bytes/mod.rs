@@ -11,7 +11,7 @@ use monty_macros::pyattrs;
 pub use monty_types::{bytes_repr, bytes_repr_fmt};
 use num_traits::ToPrimitive;
 pub(super) use search::contains_subsequence;
-pub(super) use sequence::{ByteSequence, byte_value, fill_repeated};
+pub(super) use sequence::{ByteSequence, byte_value, bytes_strip_whitespace_both, fill_repeated};
 
 use super::{LazyHeapSet, PyTrait, Type, TypeRef};
 use crate::{

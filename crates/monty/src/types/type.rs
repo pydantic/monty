@@ -24,7 +24,7 @@ use crate::{
     py_value::PyValue,
     types::{
         BoundMethod, GenericAlias, LongInt, PyTrait, Tuple, TypeRef,
-        bytes::bytes_repr,
+        bytes::{bytes_repr, bytes_strip_whitespace_both},
         long_int::INT_MAX_STR_DIGITS,
         str::{PyStr, StringRepr},
         unicode_type::ascii_decimal_digits,
@@ -541,7 +541,7 @@ fn parse_int_from_str(value: &str, base: u32, heap: &Heap) -> RunResult<Value> {
 /// separators. Failures repr the input as a bytes literal, matching CPython.
 fn parse_int_from_bytes(bytes: &[u8], base: u32, heap: &Heap) -> RunResult<Value> {
     let invalid = || ExcType::value_error_invalid_literal_for_int(base, bytes_repr(bytes));
-    match str::from_utf8(bytes.trim_ascii()) {
+    match str::from_utf8(bytes_strip_whitespace_both(bytes)) {
         Ok(s) => parse_int_digits(s, base, &invalid, heap),
         Err(_) => Err(invalid()),
     }
