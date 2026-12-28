@@ -66,11 +66,9 @@ Divergences from CPython for custom exception subclasses:
     the nearest built-in exception base (e.g., `ExcType::ValueError` for `class MyValError(ValueError)`), while its class
     name is preserved in formatted traceback displays (`MyValError: message`) across both in-process execution and the
     wire protocol (`monty-proto` / `pydantic_monty` / `@pydantic/monty` / `monty-pool`).
-- **Unsupported dunder protocols**: Custom exception instances support `__init__`, `__new__`, `__str__`, `__repr__`,
-    `__eq__`/`__ne__` (and comparison dunders), `__hash__`, `__copy__`/`__deepcopy__`, and descriptor
-    `__get__`/`__set__`/`__delete__`. Other class dunders (`__bool__`, `__len__`, `__call__`, `__getitem__`,
-    `__contains__`, `__iter__`, `__int__`, arithmetic, `__enter__`/`__exit__`) are not dispatched on exception
-    instances.
+- **Unsupported dunder protocols**: Unlike ordinary user-class instances, custom exception instances do not dispatch
+    `__bool__`, `__len__`, `__call__`, `__getitem__`, `__contains__`, `__iter__`, `__int__`, arithmetic, or
+    `__enter__`/`__exit__`. See [classes.md](classes.md) for shared protocol support.
 - **Unhandled `KeyError` quoting**: Unhandled `KeyError` (and custom subclasses) tracebacks omit string quotes around
     the message (`KeyError: missing` instead of `KeyError: 'missing'`).
 - **Bare `raise CustomError` is synchronous**: Instantiating a bare exception class inside `raise CustomError` cannot

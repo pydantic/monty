@@ -1865,6 +1865,7 @@ assert str(sw) == 'stored'
 # BaseException.__init__ descriptor & ExplicitInit
 init_fn = BaseException.__init__
 assert init_fn.__objclass__ is BaseException
+assert object.__init__.__objclass__ is object
 
 
 class ExplicitInitErr(ValueError):

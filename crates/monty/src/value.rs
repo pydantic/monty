@@ -1177,6 +1177,9 @@ impl Value {
                 "__objclass__" if *func == BuiltinsFunctions::BaseExceptionInit => {
                     return Ok(CallResult::Value(Self::from(Type::BaseException)));
                 }
+                "__objclass__" if *func == BuiltinsFunctions::ObjectInit => {
+                    return Ok(CallResult::Value(Self::from(Type::Object)));
+                }
                 "__name__" => {
                     let full_name: &'static str = (*func).into();
                     let name = full_name.rsplit_once('.').map_or(full_name, |(_, n)| n);

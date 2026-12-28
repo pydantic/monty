@@ -2317,7 +2317,7 @@ fn custom_exception_unhandled_str_skips_args_formatting_and_dump_roundtrips() {
 boom_called = []
 
 class Boom:
-    def __str__(self):
+    def __repr__(self):
         boom_called.append(True)
         return "BOOM"
 
