@@ -293,6 +293,36 @@ except ValueError as exc:
         'https://github.com/python/cpython/issues/70647.'
     )
 
+# === strptime ISO year and week directives need each other and a weekday ===
+_iso_year = (
+    "ISO year directive '%G' must be used with the ISO week directive '%V' and a weekday directive "
+    "('%A', '%a', '%w', or '%u')."
+)
+_iso_week = (
+    "ISO week directive '%V' must be used with the ISO year directive '%G' and a weekday directive "
+    "('%A', '%a', '%w', or '%u')."
+)
+_iso_mixed = "ISO week directive '%V' is incompatible with the year directive '%Y'. Use the ISO year '%G' instead."
+_iso_julian = "Day of the year directive '%j' is not compatible with ISO year directive '%G'. Use '%Y' instead."
+for _text, _format, _message in [
+    ('2024-03-01', '%G-%m-%d', _iso_year),
+    ('2024', '%G', _iso_year),
+    ('2024 10', '%G %V', _iso_year),
+    ('2024 1', '%G %u', _iso_year),
+    ('10', '%V', _iso_week),
+    ('10 1', '%V %u', _iso_week),
+    ('2024 10', '%Y %V', _iso_week),
+    ('2024 10 1', '%Y %V %u', _iso_mixed),
+    ('24 10 Mon', '%y %V %a', _iso_mixed),
+    ('2024 060', '%G %j', _iso_julian),
+    ('2024 10 1 060', '%G %V %u %j', _iso_julian),
+]:
+    try:
+        datetime.datetime.strptime(_text, _format)
+        assert False, 'expected ValueError for an incomplete ISO week date'
+    except ValueError as exc:
+        assert str(exc) == _message
+
 # === strptime trailing data is reported before component and offset validation ===
 for _text, _format, _remaining in [
     ('12:30 extra', '%H:%M', ' extra'),
