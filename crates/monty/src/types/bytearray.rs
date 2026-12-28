@@ -93,7 +93,13 @@ impl ByteArray {
             None => Vec::new(),
             Some(value) => match try_bytes_from_size(value, vm)? {
                 Some(bytes) => bytes,
-                None => collect_bytes(value, vm)?,
+                None if value.py_is_iterable(vm) => collect_bytes(value, vm)?,
+                None => {
+                    return Err(ExcType::type_error(format!(
+                        "cannot convert '{}' object to bytearray",
+                        value.py_type_name(vm)
+                    )));
+                }
             },
         };
 
@@ -807,11 +813,11 @@ impl<'h> PyAttrs<'h> for ByteArray {
 
     #[pystaticmethod(Maketrans)]
     fn maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        bytes_maketrans(args, vm)
+        bytes_maketrans("bytearray.maketrans", args, vm)
     }
 
     #[pyclassmethod(Fromhex)]
     fn fromhex(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        bytes_fromhex(args, vm).map(|bytes| CallResult::Value(ByteArray::allocate(bytes, vm.heap)))
+        bytes_fromhex("bytearray.fromhex", args, vm).map(|bytes| CallResult::Value(ByteArray::allocate(bytes, vm.heap)))
     }
 }

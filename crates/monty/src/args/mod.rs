@@ -2,7 +2,7 @@ mod bind_native;
 mod bind_python;
 mod from_value;
 
-use std::{mem, slice, vec::IntoIter};
+use std::{fmt::Display, mem, slice, vec::IntoIter};
 
 use ahash::AHashSet;
 pub(crate) use bind_native::{Bound, ErrorFamily, Param, ParamKind, ParamSpec, bind};
@@ -89,7 +89,7 @@ impl ArgValues {
     }
 
     /// Rejects keywords before a positional-only function's arity or conversion checks.
-    pub(crate) fn reject_kwargs(self, name: &str, heap: &mut HeapReader<'_>) -> RunResult<Self> {
+    pub(crate) fn reject_kwargs(self, name: impl Display, heap: &mut HeapReader<'_>) -> RunResult<Self> {
         if self.has_kwargs() {
             self.drop_with(heap);
             Err(ExcType::type_error_no_kwargs(name))
@@ -101,7 +101,7 @@ impl ArgValues {
     /// Checks that exactly one positional argument was passed, returning it.
     ///
     /// On error, properly drops all contained values to maintain reference counts.
-    pub fn get_one_arg(self, name: &str, heap: &mut HeapReader<'_>) -> RunResult<Value> {
+    pub fn get_one_arg(self, name: impl Display, heap: &mut HeapReader<'_>) -> RunResult<Value> {
         match self {
             Self::One(a) => Ok(a),
             other => {
