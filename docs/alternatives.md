@@ -89,7 +89,7 @@ The tables round the numbers; the measured values are in each section below.
 
 - **Language completeness**: classes can inherit from Python classes, built-in exception types, `object` and `type`.
     Monty includes a subset of the standard library and has no `sys.path` or site-packages; unknown imports are
-    supplied by the host.
+    requested from the host, which may provide a host module or source from a mounted `.py` file.
     See [the Python subset](limitations/index.md).
 - **Security**: no filesystem, network or environment access except what you pass in; limits on execution time and
     memory, off unless you set them.
