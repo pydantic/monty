@@ -522,9 +522,10 @@ impl VM<'_> {
 /// (matching CPython 3.15); errors raised by `keys()` itself propagate.
 fn mapping_keys_iter(mapping: &Value, not_mapping: impl FnOnce(&str) -> RunError, vm: &mut VM<'_>) -> RunResult<Value> {
     let keys_attr = PyStr::Interned(vm.interns.intern_static(StaticStrings::Keys));
-    let keys_method = vm
-        .evaluate_call(|vm| mapping.py_getattr(&keys_attr, vm))
-        .map_err(|err| map_attr_error_to_not_mapping(err, mapping, not_mapping, vm))?;
+    let keys_method = match vm.evaluate_call(|vm| mapping.py_getattr(&keys_attr, vm)) {
+        Ok(method) => method,
+        Err(err) => return Err(map_attr_error_to_not_mapping(err, mapping, not_mapping, vm)),
+    };
     defer_drop!(keys_method, vm);
 
     let keys_obj = vm.evaluate_function(keys_method, ArgValues::Empty)?;
