@@ -273,8 +273,11 @@ impl<E, S: ScanSource<Error = E>> Reader<'_, S> {
         let child = if let Some(child) = self.nodes[parent].children.get(name) {
             *child
         } else {
-            let path = join(&self.nodes[parent].path, name);
-            self.source.charge(NODE_BYTES + path.len() + name.len())?;
+            // Charged before it is built: a name can be as long as a path may be.
+            let parent_path = &self.nodes[parent].path;
+            let path_len = parent_path.len() + 1 + name.len();
+            self.source.charge(NODE_BYTES + path_len + name.len())?;
+            let path = join(parent_path, name);
             let child = self.nodes.len();
             self.nodes.push(Node::new(Some(parent), path, Once::Unread));
             self.nodes[parent].children.insert(name.into(), child);
