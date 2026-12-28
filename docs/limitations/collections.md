@@ -1,16 +1,15 @@
 # `collections` module
 
-`deque`, `namedtuple`, `defaultdict`, and `Counter` are implemented and
-feature-complete against CPython 3.14 apart from the divergences below. The
-exact supported surface is pinned by the narrowed typeshed stub and
+`deque`, `namedtuple`, `defaultdict`, `Counter`, `UserDict`, `UserList`, and
+`UserString` are implemented against CPython 3.15 apart from the divergences
+below. The exact supported surface is pinned by the narrowed typeshed stub and
 `crates/monty/tests/collections.rs`. `defaultdict` and `Counter` are exposed as
 the type objects themselves (like `deque`), so `type(d) is defaultdict` and
 `isinstance(c, Counter)` hold.
 
 ## Not implemented
 
-`OrderedDict`, `ChainMap`, `UserDict`, `UserList`, `UserString`, and the
-`collections.abc` submodule. Importing one raises
+`OrderedDict`, `ChainMap`, and the `collections.abc` submodule. Importing one raises
 `ImportError: cannot import name 'OrderedDict' from 'collections' (<stdlib>/collections/__init__.py)` (or `AttributeError`
 as an attribute); `import collections.abc` raises `ModuleNotFoundError`. The
 narrowed typeshed stub makes `from collections import OrderedDict` a type error
@@ -91,3 +90,19 @@ Counting an unhashable element (`Counter([[1]])`, `Counter().update([[1]])`) rai
 `TypeError: cannot use 'list' as a dict key (unhashable type: 'list')`, where CPython's `_count_elements` says only
 `unhashable type: 'list'`.
 `Counter.subtract()` matches CPython, which counts through `dict.get()` there.
+
+## `UserDict`, `UserList`, and `UserString`
+
+Vendored from CPython 3.15.3 with the following temporary divergences:
+
+- **Do not inherit from `collections.abc` ABCs**: Monty does not yet vendor
+    `abc` or `_collections_abc`, so the mixin methods from `MutableMapping`,
+    `MutableSequence`, and `Sequence` are inlined on the classes instead.
+- **`__copy__` is omitted on `UserDict` and `UserList`**: CPython's `__copy__`
+    reads and writes `instance.__dict__`, which Monty does not expose yet.
+    `UserDict.copy()` and `UserList.copy()` still return a fresh copy of `self.data`.
+- **`UserDict.__or__` / `__ror__` do not accept `frozendict`**: Monty has no
+    `frozendict` builtin.
+- **`reversed()` does not accept `UserList` or `UserString`**: Monty's
+    `reversed()` builtin does not dispatch `__reversed__` on user instances
+    (see [classes.md](classes.md)); call `__reversed__()` directly instead.

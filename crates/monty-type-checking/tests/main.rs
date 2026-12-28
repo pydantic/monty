@@ -582,44 +582,25 @@ assert_type(Counter.fromkeys(['a']), Never)
     assert!(result.is_none(), "expected no type errors, got: {result:?}");
 }
 
-/// Conversely, names Monty does not implement (`OrderedDict`, `ChainMap`, the
-/// `User*` wrappers) are removed from the stub, so importing them is a type
-/// error rather than passing the checker and then failing at runtime with
-/// `ImportError`.
+/// Conversely, names Monty does not implement (`OrderedDict`, `ChainMap`) are
+/// removed from the stub, so importing them is a type error rather than passing
+/// the checker and then failing at runtime with `ImportError`.
 #[test]
 fn collections_unimplemented_names_are_unresolved() {
-    let code = "from collections import OrderedDict, ChainMap, UserDict, UserList, UserString\n";
+    let code = "from collections import OrderedDict, ChainMap\n";
     let diagnostics = check(code, "main.py").expect("expected missing-module-member errors");
     assert_snapshot!(diagnostics, @"
     error[missing-module-member]: Module `collections` has no member `OrderedDict`
      --> main.py:1:25
       |
-    1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
+    1 | from collections import OrderedDict, ChainMap
       |                         ^^^^^^^^^^^
 
     error[missing-module-member]: Module `collections` has no member `ChainMap`
      --> main.py:1:38
       |
-    1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
+    1 | from collections import OrderedDict, ChainMap
       |                                      ^^^^^^^^
-
-    error[missing-module-member]: Module `collections` has no member `UserDict`
-     --> main.py:1:48
-      |
-    1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
-      |                                                ^^^^^^^^
-
-    error[missing-module-member]: Module `collections` has no member `UserList`
-     --> main.py:1:58
-      |
-    1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
-      |                                                          ^^^^^^^^
-
-    error[missing-module-member]: Module `collections` has no member `UserString`
-     --> main.py:1:68
-      |
-    1 | from collections import OrderedDict, ChainMap, UserDict, UserList, UserString
-      |                                                                    ^^^^^^^^^^
     ");
 }
 

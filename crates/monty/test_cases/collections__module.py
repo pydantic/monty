@@ -8,7 +8,7 @@ for name in ('defaultdict', 'deque'):
     assert getattr(collections, name) is getattr(_collections, name)
 assert collections.__name__ == 'collections'
 assert not hasattr(_collections, '__all__')
-assert {'Counter', 'defaultdict', 'deque', 'namedtuple'} <= set(collections.__all__)
+assert {'Counter', 'UserDict', 'UserList', 'UserString', 'defaultdict', 'deque', 'namedtuple'} <= set(collections.__all__)
 assert all(hasattr(collections, name) for name in collections.__all__)
 
 # Sanity checks on the re-exported names.
