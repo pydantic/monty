@@ -280,8 +280,8 @@ Mount I/O runs on the host between protocol turns, outside `request_timeout` and
 clock is paused while the host works.
 The [OS call time limits](resource-limits.md#os-call-time) bound it instead: five seconds per call and sixty per
 session by default.
-A stalled NFS or FUSE volume blocks a feed until the pool abandons the call, one second after its limit, and kills
-the worker.
+A stalled NFS or FUSE volume blocks a feed until the pool abandons the call, one second after its limit by default,
+and kills the worker.
 The pool uses blocking threads for filesystem operations, so a stalled call does not block other sessions' timers.
 
 Neither cancelling the feed nor abandoning a call cancels an in-flight filesystem operation.

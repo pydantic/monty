@@ -145,7 +145,8 @@ export interface CheckoutOptions {
 
 /**
  * Sandbox resource limits. Omitted fields are unlimited except
- * `maxRecursionDepth` and `maxSuspensions`, which keep their 1000 defaults.
+ * `maxRecursionDepth` and `maxSuspensions`, which keep their 1000 defaults,
+ * and `maxOsDurationSecs` and `maxTotalOsDurationSecs`, which keep theirs (5 and 60).
  * The pool counts `maxSuspensions` per checkout and aborts an over-budget
  * feed with an uncatchable `RuntimeError`.
  *

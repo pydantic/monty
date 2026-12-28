@@ -987,6 +987,19 @@ impl ReplOsCall {
         self.snapshot.run(result, print)
     }
 
+    /// REPL mirror of [`crate::OsCall::try_resume_with`]: `Err` from `handler`
+    /// ends the feed as [`Self::abort`] does.
+    pub fn try_resume_with(
+        self,
+        print: PrintWriter<'_>,
+        handler: impl FnOnce(OsFunctionCall) -> Result<ExtFunctionResult, MontyException>,
+    ) -> Result<ReplProgress, Box<ReplStartError>> {
+        match handler(self.function_call) {
+            Ok(result) => self.snapshot.run(result, print),
+            Err(exc) => self.snapshot.abort(exc, print),
+        }
+    }
+
     /// Raises `exc` uncatchably at the suspended call.
     ///
     /// Resumes with the wait already performed; see

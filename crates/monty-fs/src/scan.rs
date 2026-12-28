@@ -139,7 +139,7 @@ impl MountSource<'_> {
         }
         match self.scan_list(path) {
             Ok(listing) => Ok(Some(listing)),
-            Err(err @ MountError::MemoryUsageLimitExceeded(_)) => Err(err),
+            Err(err @ (MountError::MemoryUsageLimitExceeded(_) | MountError::TimeLimitExceeded)) => Err(err),
             Err(_) => Ok(None),
         }
     }
@@ -180,7 +180,7 @@ impl MountSource<'_> {
         let target = resolve_virtual_path(path, ctx.mount_virtual).ok()?;
         let rel = target.for_dir_op();
         let read_dir = self.handles.read_dir(index, rel, ctx.mount_dir)?;
-        visible_entries(read_dir, ctx.mount_dir, rel, path, budget).ok()
+        visible_entries(read_dir, ctx.mount_dir, rel, path, budget, self.deadline).ok()
     }
 
     /// Describes the entry at virtual path `path` as the four predicates would,

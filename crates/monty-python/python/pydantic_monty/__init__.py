@@ -146,9 +146,10 @@ class ResourceLimits(TypedDict, total=False):
     Configuration for resource limits during code execution.
 
     All limits are optional. Omit a key — or set it to `None` explicitly —
-    to disable that limit, with two exceptions: `max_recursion_depth` and
-    `max_suspensions` cannot be disabled, and omitting either leaves its
-    1000 default in place.
+    to disable that limit, with four exceptions that cannot be disabled, where
+    omitting the key or setting `None` leaves the default in place:
+    `max_recursion_depth` and `max_suspensions` (1000 each),
+    `max_os_duration_secs` (5) and `max_total_os_duration_secs` (60).
 
     Both duration limits share one clock, which runs only while sandboxed
     code executes, never while suspended waiting on the host; they differ in

@@ -320,6 +320,19 @@ impl OsCall {
         self.snapshot.run(result, print)
     }
 
+    /// As [`Self::resume_with`], for a handler that may refuse to answer: `Err`
+    /// ends the feed as [`Self::abort`] does.
+    pub fn try_resume_with(
+        self,
+        print: PrintWriter<'_>,
+        handler: impl FnOnce(OsFunctionCall) -> Result<ExtFunctionResult, MontyException>,
+    ) -> Result<RunProgress, MontyException> {
+        match handler(self.function_call) {
+            Ok(result) => self.snapshot.run(result, print),
+            Err(exc) => self.snapshot.abort(exc, print),
+        }
+    }
+
     /// Resumes with the wait already performed, as [`FunctionCall::resume_eager`]
     /// does for a settled coroutine: the `await` that follows finds the sleep
     /// settled without a `ResolveFutures` round trip. Only use when

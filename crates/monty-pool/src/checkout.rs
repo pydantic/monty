@@ -1,5 +1,7 @@
 //! A checked-out worker: one REPL session, driven turn by turn.
 
+#[cfg(feature = "test-util")]
+use std::thread;
 use std::{
     borrow::Cow,
     fmt,
@@ -1382,8 +1384,9 @@ impl Checkout {
         let read = self
             .run_on_mounts(mounts, move |mounts, limit| mounts.read_module_within(&path, limit))
             .await?;
-        // This call cannot end the feed, so the answer to the import does.
-        self.os_time_spent_on_import = matches!(read, ModuleRead::Error(_)) && self.budget.os_time.exhausted();
+        // This call cannot end the feed, so the answer to the import does,
+        // whatever later candidates read.
+        self.os_time_spent_on_import |= matches!(read, ModuleRead::Error(_)) && self.budget.os_time.exhausted();
         Ok(read)
     }
 
@@ -2793,7 +2796,13 @@ impl Checkout {
             .map(|(allowance, grace)| allowance.saturating_add(grace));
         self.turn_in_flight = true;
         let started = Instant::now();
+        #[cfg(feature = "test-util")]
+        let stall = self.pool.config.mount_stall;
         let task = spawn_blocking(move || {
+            #[cfg(feature = "test-util")]
+            if let Some(stall) = stall {
+                thread::sleep(stall);
+            }
             let output = work(&mut mounts, allowance);
             (mounts, output)
         });

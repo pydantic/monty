@@ -193,8 +193,8 @@ impl ExecutionClock {
 /// [`DEFAULT_MAX_RECURSION_DEPTH`] and [`DEFAULT_MAX_SUSPENSIONS`]): unbounded
 /// recursion would let sandboxed code overflow the native stack and abort the
 /// process, and unbounded suspensions would let it loop on host calls. Use
-/// `ResourceLimits::default()` for the recursion-only defaults, or build
-/// custom limits with the builder pattern.
+/// `ResourceLimits::default()` for those defaults and the two OS call time
+/// limits (which `None` disables), or build custom limits with the builder pattern.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ResourceLimits {
     /// Maximum execution time per feed (`feed_start`, `feed_run` or `call_function`),
@@ -267,7 +267,8 @@ fn default_max_total_os_duration() -> Option<Duration> {
 }
 
 /// Creates a new ResourceLimits with all limits disabled, except max recursion
-/// depth and max suspensions, which are set to 1000.
+/// depth and max suspensions, which are set to 1000, and the two OS call time
+/// limits, set to [`DEFAULT_MAX_OS_DURATION`] and [`DEFAULT_MAX_TOTAL_OS_DURATION`].
 impl Default for ResourceLimits {
     fn default() -> Self {
         Self {

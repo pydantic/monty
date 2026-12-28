@@ -495,8 +495,8 @@ pub(super) fn scan_list(
     if let Some((host_dir, read_dir)) = host_dir_to_merge {
         let remaining = budget.shrink(transient_usage)?;
         let listing = match read_dir {
-            Some(read_dir) => visible_entries(read_dir, ctx.mount_dir, &host_dir, path, remaining)?,
-            None => host_list_visible_dir_entries(ctx.mount_dir, &host_dir, path, remaining)?,
+            Some(read_dir) => visible_entries(read_dir, ctx.mount_dir, &host_dir, path, remaining, ctx.deadline)?,
+            None => host_list_visible_dir_entries(ctx.mount_dir, &host_dir, path, remaining, ctx.deadline)?,
         };
         for (name, info) in listing {
             if !seen_names.contains(name.as_str()) {
@@ -1234,7 +1234,7 @@ fn iterdir(
 
     if let Some(host_dir) = host_dir_to_merge {
         let remaining = budget.shrink(transient_usage)?;
-        let names = host_list_visible_dir_entries(ctx.mount_dir, &host_dir, vpath, remaining.halved())?;
+        let names = host_list_visible_dir_entries(ctx.mount_dir, &host_dir, vpath, remaining.halved(), ctx.deadline)?;
         transient_usage = names.iter().fold(transient_usage, |usage, (name, _)| {
             usage
                 .saturating_add(as_u64(name.len()))

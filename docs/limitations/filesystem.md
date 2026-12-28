@@ -111,8 +111,8 @@ Consequences of the shared budget that have no CPython analogue:
 - A glob also charges each directory it reaches at each wildcard part, so a pattern that returns to the same
     directories many times (`'*/../' * 30 + '*'`) can raise `MemoryError` on a tree its single-part form reads.
 - A scan that outlasts the session's [OS call time limit](../resource-limits.md#os-call-time) (five seconds by
-    default) raises `TimeoutError: OS call exceeded its time limit`. CPython has no such limit; it bounds patterns
-    like `*/**/*/**/*` whose cost multiplies with every recursive part, and walks through symlink cycles.
+    default) raises `TimeoutError: OS call exceeded its time limit`. CPython has no such limit. Here it bounds
+    patterns like `*/**/*/**/*`, whose cost multiplies with every recursive part, and walks through symlink cycles.
     `Path.glob` and `os.walk` raise it, where they swallow or report every other `OSError` from a listing.
 - Paths deeper than [64 components](#at-most-64-path-components) are not listed, so a walk stops there.
 - `OverlayMemory` never follows symlinks, so a scan there reports them as neither files nor directories.

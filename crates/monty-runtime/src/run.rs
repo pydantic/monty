@@ -25,7 +25,7 @@ use monty::{
     MontyRepl, MontyRun, ReplContinuationMode, ReplProgress, RunProgress, detect_repl_continuation_mode,
     type_check_nesting_exception,
 };
-use monty_fs::{MountCallOutcome, MountMode, MountTable, OverlayState};
+use monty_fs::{MountCallOutcome, MountError, MountMode, MountTable, OverlayState};
 use monty_type_checking::{SourceFile, TypeCheckContext, TypeChecker, resolve_import_files};
 use monty_types::{
     CallArgs, CompileOptions, DEFAULT_MAX_SUSPENSIONS, ExcType, ExtFunctionResult, ImportArgs, ModuleFile, ModuleRead,
@@ -512,9 +512,9 @@ fn execute_repl_with_mounts(
         match progress {
             ReplProgress::Complete { repl, value } => return Ok((repl, value)),
             ReplProgress::OsCall(call) => {
-                let outcome = match host.refuse(&call.function_call) {
+                let outcome = match host.refuse_sleep(&call.function_call) {
                     Some(exc) => call.abort(exc, PrintWriter::Stdout),
-                    None => call.resume_with(PrintWriter::Stdout, |fc| host.handle_os_call(fc)),
+                    None => call.try_resume_with(PrintWriter::Stdout, |fc| host.handle_os_call(fc)),
                 };
                 match outcome {
                     Ok(p) => progress = p,
@@ -592,9 +592,9 @@ fn run_until_complete(
                     .map_err(|err| format!("{err}"))?;
             }
             RunProgress::OsCall(call) => {
-                let outcome = match host.refuse(&call.function_call) {
+                let outcome = match host.refuse_sleep(&call.function_call) {
                     Some(exc) => call.abort(exc, PrintWriter::Stdout),
-                    None => call.resume_with(PrintWriter::Stdout, |fc| host.handle_os_call(fc)),
+                    None => call.try_resume_with(PrintWriter::Stdout, |fc| host.handle_os_call(fc)),
                 };
                 progress = outcome.map_err(|err| format!("{err}"))?;
             }
@@ -700,42 +700,49 @@ impl HostOs {
         }
     }
 
-    /// Returns the error to abort the feed with when `call` must not be serviced:
-    /// a system sleep over `--max-total-sleep` (charged here, capped at `--max-sleep`),
-    /// or a call for the mounts once `--max-total-os-duration` is spent.
-    fn refuse(&mut self, call: &OsFunctionCall) -> Option<MontyException> {
+    /// Returns the error to abort the feed with when a system sleep would go
+    /// over `--max-total-sleep`, charging it here, capped at `--max-sleep`.
+    fn refuse_sleep(&mut self, call: &OsFunctionCall) -> Option<MontyException> {
         match (call, self.sleep_budget.as_mut()) {
             (OsFunctionCall::SystemSleep(delay) | OsFunctionCall::AsyncSystemSleep(delay), Some(budget)) => {
                 budget.charge((*delay).min(self.max_sleep))
             }
-            (OsFunctionCall::SystemSleep(_) | OsFunctionCall::AsyncSystemSleep(_), None) => None,
-            _ => (self.mounts.is_some() && self.os_time.exhausted()).then(|| self.os_time.exhausted_exception()),
+            _ => None,
         }
     }
 
     /// Waits for system sleeps, enforcing `--max-sleep` again in case the sandbox did not.
     /// Imports search the mounts for the module's file; other calls go to the
     /// mounts, transferring write payloads without copying.
-    fn handle_os_call(&mut self, call: OsFunctionCall) -> ExtFunctionResult {
+    ///
+    /// `Err` aborts the feed: a call the mounts would answer, or an import
+    /// read, found `--max-total-os-duration` spent.
+    fn handle_os_call(&mut self, call: OsFunctionCall) -> Result<ExtFunctionResult, MontyException> {
         if let OsFunctionCall::SystemSleep(delay) | OsFunctionCall::AsyncSystemSleep(delay) = call {
             thread::sleep(delay.min(self.max_sleep));
-            return MontyObject::none().into();
+            return Ok(MontyObject::none().into());
         }
         // The CLI has no host modules: an import is a file on the mounts or nothing.
         if let OsFunctionCall::Import(args) = &call {
-            let result = self.find_import_file(args).unwrap_or_else(|| call.no_handler_result());
-            return if let Some(expected) = self.checked_files.get(&args.module).filter(|file| !file.is_stub())
-                && let ExtFunctionResult::ModuleFile(actual) = &result
-                && actual != expected
-            {
-                MontyException::new(
-                    ExcType::RuntimeError,
-                    Some(format!("module '{}' changed after type checking", args.module)),
-                )
-                .into()
-            } else {
-                result
-            };
+            let found = self.find_import_file(args);
+            if matches!(&found, Some(ExtFunctionResult::Error(_))) && self.os_time.exhausted() {
+                return Err(self.os_time.exhausted_exception());
+            }
+            let result = found.unwrap_or_else(|| call.no_handler_result());
+            return Ok(
+                if let Some(expected) = self.checked_files.get(&args.module).filter(|file| !file.is_stub())
+                    && let ExtFunctionResult::ModuleFile(actual) = &result
+                    && actual != expected
+                {
+                    MontyException::new(
+                        ExcType::RuntimeError,
+                        Some(format!("module '{}' changed after type checking", args.module)),
+                    )
+                    .into()
+                } else {
+                    result
+                },
+            );
         }
         match self.mounts.as_mut() {
             Some(mounts) => {
@@ -743,12 +750,17 @@ impl HostOs {
                 let outcome = mounts.handle_os_call_within(call, self.os_time.allowance());
                 self.os_time.charge(started.elapsed());
                 match outcome {
-                    MountCallOutcome::Handled(Ok(obj)) => obj.into(),
-                    MountCallOutcome::Handled(Err(err)) => err.into_exception().into(),
-                    MountCallOutcome::NotHandled(call) => call.no_handler_result(),
+                    MountCallOutcome::Handled(Ok(obj)) => Ok(obj.into()),
+                    // The call that finds the total spent ends the feed; one the
+                    // per-call limit stopped with time to spare is the sandbox's to catch.
+                    MountCallOutcome::Handled(Err(MountError::TimeLimitExceeded)) if self.os_time.exhausted() => {
+                        Err(self.os_time.exhausted_exception())
+                    }
+                    MountCallOutcome::Handled(Err(err)) => Ok(err.into_exception().into()),
+                    MountCallOutcome::NotHandled(call) => Ok(call.no_handler_result()),
                 }
             }
-            None => call.no_handler_result(),
+            None => Ok(call.no_handler_result()),
         }
     }
 

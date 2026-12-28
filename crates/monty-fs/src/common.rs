@@ -442,8 +442,14 @@ pub(super) fn host_stat(dir: &Dir, rel: &str, vpath: &str) -> Result<MontyObject
 }
 
 /// Lists visible directory entries within the mount memory budget.
-pub(super) fn host_iterdir(dir: &Dir, rel: &str, vpath: &str, budget: MemoryBudget) -> Result<MontyObject, MountError> {
-    let entries = host_list_visible_dir_entries(dir, rel, vpath, budget.halved())?;
+pub(super) fn host_iterdir(
+    dir: &Dir,
+    rel: &str,
+    vpath: &str,
+    budget: MemoryBudget,
+    deadline: Deadline,
+) -> Result<MontyObject, MountError> {
+    let entries = host_list_visible_dir_entries(dir, rel, vpath, budget.halved(), deadline)?;
     let mut memory_usage = entries.iter().fold(0_u64, |usage, (name, _)| {
         usage
             .saturating_add(as_u64(name.len()))
@@ -496,29 +502,35 @@ pub(super) fn host_list_visible_dir_entries(
     rel: &str,
     vpath: &str,
     budget: MemoryBudget,
+    deadline: Deadline,
 ) -> Result<Vec<(String, EntryInfo)>, MountError> {
     // `read_dir` on a missing path reports ENOTDIR, but CPython raises
     // `FileNotFoundError`, so a failure reports the lookup's error if it fails too.
     let read_dir = dir
         .read_dir(rel)
         .map_err(|err| map_io(dir.metadata(rel).err().unwrap_or(err), vpath))?;
-    visible_entries(read_dir, dir, rel, vpath, budget)
+    visible_entries(read_dir, dir, rel, vpath, budget, deadline)
 }
 
 /// The visible entries of `read_dir`, a listing of mount-relative `rel`, as
 /// [`host_list_visible_dir_entries`] returns them; symlinks are resolved from
 /// `mount_dir`, the mount's own descriptor, whatever handle produced the listing.
+///
+/// Polls `deadline` as it reads, since one directory can hold as many entries
+/// as the host allows.
 pub(super) fn visible_entries(
     read_dir: ReadDir,
     mount_dir: &Dir,
     rel: &str,
     vpath: &str,
     budget: MemoryBudget,
+    deadline: Deadline,
 ) -> Result<Vec<(String, EntryInfo)>, MountError> {
     let mut entries = Vec::new();
     let mut memory_usage = 0_u64;
 
-    for entry in read_dir {
+    for (step, entry) in read_dir.enumerate() {
+        deadline.check_every(step)?;
         let entry = entry.map_err(|err| map_io(err, vpath))?;
         let file_type = entry.file_type().map_err(|err| map_io(err, vpath))?;
         let raw_name = entry.file_name();

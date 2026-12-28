@@ -558,6 +558,27 @@ fn scans_stop_at_their_time_limit() {
     }
 }
 
+/// Listing one directory polls the limit as it reads, in every mode, since a
+/// single directory can be as large as the host allows.
+#[test]
+fn a_large_listing_stops_at_its_time_limit() {
+    let dir = TempDir::new().unwrap();
+    for file in 0..8000 {
+        fs::write(dir.path().join(format!("f{file}")), "").unwrap();
+    }
+    let iterdir = || OsFunctionCall::Iterdir(MontyPath::new("/mnt".to_owned()));
+    for mode in all_modes() {
+        let mut table = mount(&dir, mode);
+        let outcome = table.handle_os_call_within(iterdir(), Some(Duration::from_micros(200)));
+        let MountCallOutcome::Handled(Err(err)) = outcome else {
+            panic!("the listing must stop at its limit");
+        };
+        assert!(matches!(err, MountError::TimeLimitExceeded), "got {err:?}");
+        let outcome = table.handle_os_call_within(iterdir(), Some(Duration::from_secs(60)));
+        assert!(matches!(outcome, MountCallOutcome::Handled(Ok(_))));
+    }
+}
+
 /// A spent limit refuses a covered call before it does any work, and leaves an
 /// uncovered one to the caller's fallback.
 #[test]

@@ -1153,36 +1153,62 @@ async fn total_os_call_time_limit_aborts_a_mounted_import() {
     let PoolError::Runtime(exc) = err else {
         panic!("expected Runtime, got {err:?}");
     };
+    assert_eq!(exc.exc_type(), ExcType::TimeoutError);
     assert_eq!(exc.message(), Some("OS call total time limit of 0ns exceeded"));
     session.finish().await.unwrap();
 }
 
-/// Mount work that polls no deadline (one large read) is abandoned once it
-/// outlasts its limit by `os_call_limit_grace`, and the worker is killed.
+/// A later candidate that no mount covers does not undo the abort an earlier
+/// candidate's read earned.
+#[tokio::test]
+async fn total_os_call_time_limit_outlasts_an_uncovered_import_candidate() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("helpers.py"), "x = 1").unwrap();
+    let mount = vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
+    let pool = Pool::new(config()).await.unwrap();
+    let mut session = checkout_with_os_limits(&pool, None, Some(Duration::ZERO)).await;
+    let code = "try:\n    import helpers\nexcept BaseException:\n    pass";
+    let event = session.feed(code, vec![], mount, false, &mut no_print).await.unwrap();
+    assert!(
+        matches!(&event, TurnEvent::OsCall { function_name, .. } if function_name == IMPORT_CALL),
+        "got {event:?}"
+    );
+    let covered = session.read_from_mounts("/mnt/helpers.py").await.unwrap();
+    assert!(matches!(covered, ModuleRead::Error(_)), "got {covered:?}");
+    let uncovered = session.read_from_mounts("/elsewhere/helpers.py").await.unwrap();
+    assert!(matches!(uncovered, ModuleRead::NotHandled), "got {uncovered:?}");
+    let err = session.resume(ResumeValue::NotFound, &mut no_print).await.unwrap_err();
+    let PoolError::Runtime(exc) = err else {
+        panic!("expected Runtime, got {err:?}");
+    };
+    assert_eq!(exc.exc_type(), ExcType::TimeoutError);
+    session.finish().await.unwrap();
+}
+
+/// Mount work that polls no deadline, as a stalled filesystem call does not,
+/// is abandoned once it outlasts its limit by `os_call_limit_grace`, and the
+/// worker is killed.
 #[tokio::test]
 async fn os_call_outliving_its_grace_kills_the_worker() {
     let dir = tempfile::tempdir().unwrap();
-    // sparse, so only the read costs anything; just under the mount memory limit
-    fs::File::create(dir.path().join("big.bin"))
-        .unwrap()
-        .set_len(49_000_000)
-        .unwrap();
+    fs::write(dir.path().join("data.txt"), "x").unwrap();
     let pool = Pool::new(PoolConfig {
-        os_call_limit_grace: Some(Duration::ZERO),
+        os_call_limit_grace: Some(Duration::from_millis(20)),
+        mount_stall: Some(Duration::from_millis(500)),
         ..config()
     })
     .await
     .unwrap();
-    let limit = Duration::from_micros(500);
+    let limit = Duration::from_millis(10);
     let mut session = checkout_with_os_limits(&pool, Some(limit), None).await;
-    let code = "from pathlib import Path\nPath('/mnt/big.bin').read_bytes()";
+    let code = "from pathlib import Path\nPath('/mnt/data.txt').read_text()";
     let mount = vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
     let result = session.feed(code, vec![], mount, false, &mut no_print).await;
     let err = feed_with_mounts(&mut session, result).await.unwrap_err();
     let PoolError::Timeout { timeout } = err else {
         panic!("expected Timeout, got {err:?}");
     };
-    assert_eq!(timeout, limit);
+    assert_eq!(timeout, Duration::from_millis(30));
     let err = session
         .feed("1", vec![], vec![], false, &mut no_print)
         .await

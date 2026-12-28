@@ -158,7 +158,7 @@ Filesystem calls that a [mount](filesystem.md) answers run on the host, while th
 Two limits bound that work, and neither is sent to the worker.
 
 `max_os_duration_secs` bounds one call.
-A scan (`os.walk`, `os.scandir`, `Path.glob`) and an overlay directory rename check it as they work, and raise a catchable `TimeoutError: OS call exceeded its time limit` in the sandbox.
+A directory listing, a scan (`os.walk`, `os.scandir`, `Path.glob`) and an overlay directory rename check it as they work, and raise a catchable `TimeoutError: OS call exceeded its time limit` in the sandbox.
 A glob raises it instead of returning the matches found so far.
 
 `max_total_os_duration_secs` bounds the time all such calls take over a checkout.
@@ -166,7 +166,8 @@ A call may take no longer than what is left of it.
 Once it is spent, the next call a mount would answer ends its feed with an uncatchable `TimeoutError: OS call total time limit of 60s exceeded`.
 The session stays usable, but the budget stays spent and is not restored by loading a snapshot.
 
-A call that checks neither limit, such as one blocked on a stalled network filesystem, is abandoned one second after its limit.
+A call that checks neither limit, such as one blocked on a stalled network filesystem, is abandoned one second after its limit by default.
+Rust hosts set that grace with `PoolConfig::os_call_limit_grace`, where `None` leaves a stalled call to block its feed.
 The pool then kills the worker and the host sees the same crash as for `request_timeout`.
 Calls your own `os=` handler answers are not timed.
 
@@ -224,7 +225,8 @@ Requests for those files count toward `max_suspensions`.
 
 ## After a limit fires
 
-Sandbox code cannot catch memory or time limit errors.
+Sandbox code cannot catch memory or execution time limit errors.
+The per-call [OS call time](#os-call-time) limit is the exception: its `TimeoutError` is catchable and leaves the session usable.
 Discard the session after either error, even if the checkout still accepts another feed: Monty does not guarantee that session state remains valid.
 If the worker was terminated, the session is already lost.
 
