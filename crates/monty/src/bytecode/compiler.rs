@@ -2356,7 +2356,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 }
             }
             ArgExprs::GeneralizedCall { args, kwargs } => {
-                // PEP 448: generalized unpacking — multiple *args or **kwargs.
+                // PEP 448: generalized unpacking — multiple *args, a positional after *args,
+                // or a keyword after **kwargs.
                 // Callable was already pushed above this match; delegate to the helper.
                 let func_name_id = self.get_callable_name_id(callable)?;
                 self.compile_generalized_call_body(args, kwargs, func_name_id, call_pos)?;
@@ -2854,22 +2855,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
 
                 // 2. Build kwargs dict (if any)
                 if has_kwargs {
-                    self.code.emit_u16(Opcode::BuildDict, 0)?;
-                    for kwarg in kwargs {
-                        match kwarg {
-                            CallKwarg::Named(kw) => {
-                                let key_const = self.code.add_const(Value::InternString(kw.key.name_id))?;
-                                self.code.emit_u16(Opcode::LoadConst, key_const)?;
-                                self.compile_expr(&kw.value)?;
-                                self.code.emit_u16(Opcode::BuildDict, 1)?;
-                                self.code.emit_u16(Opcode::MethodDictMerge, func_name_id)?;
-                            }
-                            CallKwarg::Unpack(e) => {
-                                self.compile_expr(e)?;
-                                self.code.emit_u16(Opcode::MethodDictMerge, func_name_id)?;
-                            }
-                        }
-                    }
+                    self.compile_generalized_kwargs(kwargs, Opcode::MethodDictMerge, func_name_id, call_pos)?;
                 }
 
                 // 3. Emit CallPreparedAttrExtended
@@ -2953,7 +2939,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         Ok(())
     }
 
-    /// Shared body for PEP 448 generalized calls with multiple `*args` and/or `**kwargs`.
+    /// Shared body for PEP 448 generalized calls (see `ArgExprs::GeneralizedCall`).
     ///
     /// Assumes the callable is already on the stack (pushed by the caller).
     /// Emits:
@@ -2992,31 +2978,61 @@ impl<'a, 'i> Compiler<'a, 'i> {
         // 2. Build kwargs dict (if any)
         let has_kwargs = !kwargs.is_empty();
         if has_kwargs {
-            // Start with an empty dict, then merge each kwarg one at a time via DictMerge
-            // so that duplicates (including Named+Unpack ordering) raise TypeError correctly.
-            self.code.emit_u16(Opcode::BuildDict, 0)?;
-            for kwarg in kwargs {
-                match kwarg {
-                    CallKwarg::Named(kw) => {
-                        // Wrap key+value in a single-item dict, then merge into kwargs dict.
-                        let key_const = self.code.add_const(Value::InternString(kw.key.name_id))?;
-                        self.code.emit_u16(Opcode::LoadConst, key_const)?;
-                        self.compile_expr(&kw.value)?;
-                        self.code.emit_u16(Opcode::BuildDict, 1)?;
-                        self.code.emit_u16(Opcode::DictMerge, func_name_id)?;
-                    }
-                    CallKwarg::Unpack(e) => {
-                        self.compile_expr(e)?;
-                        self.code.emit_u16(Opcode::DictMerge, func_name_id)?;
-                    }
-                }
-            }
+            self.compile_generalized_kwargs(kwargs, Opcode::DictMerge, func_name_id, call_pos)?;
         }
 
         // 3. Emit the extended call
         self.code.set_location(call_pos, None);
         let flags = u8::from(has_kwargs);
         self.code.emit_u8(Opcode::CallFunctionExtended, flags)?;
+        Ok(())
+    }
+
+    /// Builds the kwargs dict for a generalized call, in source order.
+    ///
+    /// Each run of consecutive named keywords becomes one `BuildDict(n)`, and each run and
+    /// each `**unpack` is merged with `merge_op` (`DictMerge` or `MethodDictMerge`), which
+    /// raises `TypeError` on duplicate keys. Named keywords never repeat each other (the
+    /// parser rejects that), so building a run with `BuildDict` loses nothing. A leading run
+    /// becomes the kwargs dict itself; otherwise the dict starts empty.
+    fn compile_generalized_kwargs(
+        &mut self,
+        kwargs: &[CallKwarg],
+        merge_op: Opcode,
+        func_name_id: u16,
+        call_pos: CodeRange,
+    ) -> Result<(), CompileError> {
+        let mut first = true;
+        let mut rest = kwargs;
+        while let Some((kwarg, tail)) = rest.split_first() {
+            match kwarg {
+                CallKwarg::Named(_) => {
+                    let run = rest.iter().take_while(|k| matches!(k, CallKwarg::Named(_))).count();
+                    for kwarg in &rest[..run] {
+                        if let CallKwarg::Named(kw) = kwarg {
+                            let key_const = self.code.add_const(Value::InternString(kw.key.name_id))?;
+                            self.code.emit_u16(Opcode::LoadConst, key_const)?;
+                            self.compile_expr(&kw.value)?;
+                        }
+                    }
+                    let run_size = check_collection_size_u16(run, call_pos)?;
+                    self.code.emit_u16(Opcode::BuildDict, run_size)?;
+                    if !first {
+                        self.code.emit_u16(merge_op, func_name_id)?;
+                    }
+                    rest = &rest[run..];
+                }
+                CallKwarg::Unpack(e) => {
+                    if first {
+                        self.code.emit_u16(Opcode::BuildDict, 0)?;
+                    }
+                    self.compile_expr(e)?;
+                    self.code.emit_u16(merge_op, func_name_id)?;
+                    rest = tail;
+                }
+            }
+            first = false;
+        }
         Ok(())
     }
 

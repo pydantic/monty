@@ -2305,7 +2305,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 // Detect whether we need the generalized path (PEP 448):
                 // - multiple *args unpacks, OR
                 // - positional argument after *args, OR
-                // - multiple **kwargs unpacks
+                // - any keyword after **kwargs
                 let needs_generalized = Self::needs_generalized_call(&args, &keywords_vec);
 
                 let args = if needs_generalized {
@@ -2494,7 +2494,7 @@ impl<'a, 'i> Parser<'a, 'i> {
     /// Returns `true` when the call has:
     /// - More than one `*unpack` among positional args, OR
     /// - A plain positional arg following a `*unpack`, OR
-    /// - More than one `**unpack` among keyword args.
+    /// - Any keyword (named or `**unpack`) following a `**unpack`.
     ///
     /// In all these cases the simple `ArgsKargs` representation is insufficient
     /// and `parse_generalized_call_args` must be used instead.
@@ -2515,11 +2515,14 @@ impl<'a, 'i> Parser<'a, 'i> {
                 }
             }
         }
-        // Multiple **kwargs unpacks?
-        keywords.iter().filter(|k| k.arg.is_none()).count() > 1
+        // A `**unpack` before the last keyword: the simple path evaluates and stores the named
+        // keywords first and merges `**` last, which would reorder them.
+        keywords
+            .split_last()
+            .is_some_and(|(_, init)| init.iter().any(|k| k.arg.is_none()))
     }
 
-    /// Parses function call args for the simple case (at most one * and one **).
+    /// Parses function call args for the simple case (at most one * and one **, with ** last).
     ///
     /// Returns `ArgExprs::new_with_var_kwargs(...)` as before, preserving the
     /// fast path for the vast majority of function calls.
