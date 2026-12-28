@@ -364,12 +364,17 @@ fn compile_snippet<'h>(
         code,
     );
     let index = overlay.functions_len();
-    let func_id = u16::try_from(index).map(FunctionId::from_index).map_err(|_| {
-        SimpleException::new_msg(
+    if index >= crate::intern::MAX_SESSION_FUNCTIONS {
+        return Err(SimpleException::new_msg(
             ExcType::SyntaxError,
-            format!("session defines too many functions; maximum is {}", u16::MAX),
+            format!(
+                "session defines too many functions; maximum is {}",
+                crate::intern::MAX_SESSION_FUNCTIONS
+            ),
         )
-    })?;
+        .into());
+    }
+    let func_id = FunctionId::from_index(u16::try_from(index).expect("checked session function limit"));
 
     overlay.push_function(function);
     Ok((func_id, overlay))

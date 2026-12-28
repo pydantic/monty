@@ -79,6 +79,8 @@ length can also be customized (an int >= 1, in bytes; 0 means "off", not
 - JavaScript: `pool.checkout({ assertMessageAnnotations: false })` (or `: n`;
     both the native and wasm-worker pools).
 
-Monty's Rust, Python, and JavaScript surfaces default to messages on. The
-CPython compatibility worker ignores this option and always uses CPython's
-plain `AssertionError` behavior.
+Monty's Rust, Python, and JavaScript surfaces default to messages on. Introspected
+assert messages apply to user code and imported `.py` files, not vendored
+CPython stdlib modules, which are compiled with annotations off. The CPython
+compatibility worker ignores this option and always uses CPython's plain
+`AssertionError` behavior.

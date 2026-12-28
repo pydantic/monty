@@ -66,7 +66,7 @@ const MAGIC: &[u8; 6] = b"MONTY\0";
 /// source-body changes do not require one; restored sessions retain their captured code.
 /// Older releases reject dumps with newer versions, and this build rejects dumps
 /// below [`MIN_SUPPORTED_DUMP_VERSION`].
-pub const DUMP_VERSION: u16 = 19;
+pub const DUMP_VERSION: u16 = 20;
 
 /// The oldest dump version this build loads. `Dump::load` runs `dump_upgrade`
 /// over an older dump, rebuilding what the newer versions changed.
@@ -189,6 +189,14 @@ impl Dump {
                 if version < DUMP_VERSION
                     && let Some((heap, interns)) = value.state.heap_and_interns()
                 {
+                    if version <= 19
+                        && (interns.strings_len() > crate::intern::SESSION_BYTECODE_STRING_LIMIT
+                            || interns.functions_len() > crate::intern::MAX_SESSION_FUNCTIONS)
+                    {
+                        return Err(DumpError::Payload(DumpDecodeError::custom(
+                            "legacy dump exceeds the session u16 string/function range reserved for vendored stdlib",
+                        )));
+                    }
                     dump_upgrade::upgrade(version, heap, interns);
                 }
                 Ok(value)

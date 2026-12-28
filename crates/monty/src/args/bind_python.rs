@@ -15,7 +15,7 @@
 //! change both; coverage lives in `test_cases/function__arity_defaults.py`
 //! and `test_cases/args__macro_errors.py`.
 
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 use crate::{
     args::{ArgPosIter, ArgValues},
@@ -113,7 +113,7 @@ pub(crate) struct Signature {
     /// `BindMode` stale with respect to the derivation logic in the binary
     /// that loads it.
     #[serde(skip)]
-    bind_mode: OnceCell<BindMode>,
+    bind_mode: OnceLock<BindMode>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,13 +190,18 @@ impl Signature {
             kwargs,
             kwarg_default_map: if has_kwonly { Some(kwarg_default_map) } else { None },
             var_kwargs,
-            bind_mode: OnceCell::new(),
+            bind_mode: OnceLock::new(),
         }
     }
 
     /// Returns the signature's [`BindMode`], deriving and caching it on first use.
     fn bind_mode(&self) -> BindMode {
         *self.bind_mode.get_or_init(|| self.derive_bind_mode())
+    }
+
+    /// Computes and caches [`Self::bind_mode`] before publishing into shared storage.
+    pub(crate) fn prewarm_bind_mode(&self) {
+        let _ = self.bind_mode();
     }
 
     /// Derives [`BindMode`] from the signature's parameter fields.
@@ -646,10 +651,10 @@ impl Signature {
 
     /// The namespace slot of the positional-or-keyword parameter `name`, which a keyword
     /// argument can bind. Positional-only and keyword-only parameters are never returned.
-    pub(crate) fn keyword_slot(&self, name: StringId) -> Option<usize> {
+    pub(crate) fn keyword_slot(&self, name: StringId, interns: &Interns) -> Option<usize> {
         let args = self.args.as_deref()?;
         args.iter()
-            .position(|&param| param == name)
+            .position(|&param| interns.str_id_eq(param, name))
             .map(|i| self.pos_arg_count() + i)
     }
 

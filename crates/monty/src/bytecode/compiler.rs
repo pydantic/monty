@@ -34,7 +34,10 @@ use crate::{
     frozen::FrozenFunctions,
     fstring::{ConversionFlag, FStringPart, FormatSpec},
     function::{Function, LazyImportSpec},
-    intern::{CompileInterns, FunctionId, StaticStrings, StringId},
+    intern::{
+        CompileInterns, FunctionId, MAX_SESSION_FUNCTIONS, SESSION_BYTECODE_STRING_LIMIT, StaticStrings, StringId,
+        VENDORED_FUNCTION_ID_BASE, VENDORED_STRING_ID_MAX,
+    },
     name_map::NameMap,
     namespace::NamespaceId,
     parse::{CodeRange, ExceptHandler, Try, syntax_error_in_snippet},
@@ -212,9 +215,13 @@ fn collection_too_large(count: usize, position: CodeRange) -> CompileError {
 }
 
 /// Checks that an index in the interner's function table fits the `u16` bytecode operand.
-/// Nested definitions and frozen functions created at runtime share that table.
+/// Nested definitions and frozen functions created at runtime share the `0x0000..=0x7FFF` range.
 pub(super) fn check_function_count_u16(func_id: usize, position: CodeRange) -> Result<u16, CompileError> {
-    u16::try_from(func_id).map_err(|_| too_many_functions(func_id, position))
+    if func_id < MAX_SESSION_FUNCTIONS || (func_id >= VENDORED_FUNCTION_ID_BASE && u16::try_from(func_id).is_ok()) {
+        Ok(u16::try_from(func_id).expect("checked u16 range"))
+    } else {
+        Err(too_many_functions(func_id, position))
+    }
 }
 
 #[cold]
@@ -222,9 +229,8 @@ pub(super) fn check_function_count_u16(func_id: usize, position: CodeRange) -> R
 fn too_many_functions(func_id: usize, position: CodeRange) -> CompileError {
     CompileError::new(
         format!(
-            "module defines too many functions/lambdas ({}); maximum is {}",
+            "module defines too many functions/lambdas ({}); maximum is {MAX_SESSION_FUNCTIONS}",
             func_id + 1,
-            u16::MAX
         ),
         position,
     )
@@ -232,12 +238,16 @@ fn too_many_functions(func_id: usize, position: CodeRange) -> CompileError {
 
 /// Converts a `StringId` (intern pool index) into the `u16` operand used by
 /// every name-bearing opcode (`LoadAttr`, `StoreAttr`, `LoadGlobal`,
-/// `CallFunctionKw` keyword names, etc.). Called inline at every emission
-/// site — overflow only happens when the intern pool exceeded `u16::MAX`
-/// during parse/prepare, so the error construction is `#[cold]` and the
-/// success path inlines to a single `as u16`.
+/// `CallFunctionKw` keyword names, etc.). Session IDs skip `0x8000..=0xFFFF`
+/// onto `0x1_0000..`, so checking `<= VENDORED_STRING_ID_MAX` rejects both
+/// session overflow and the `0xFFFF` sentinel.
 fn check_name_index_u16(name_id: StringId, position: CodeRange) -> Result<u16, CompileError> {
-    u16::try_from(name_id.index()).map_err(|_| name_index_too_large(position))
+    let idx = name_id.index();
+    if idx <= VENDORED_STRING_ID_MAX {
+        Ok(u16::try_from(idx).expect("checked <= VENDORED_STRING_ID_MAX"))
+    } else {
+        Err(name_index_too_large(position))
+    }
 }
 
 #[cold]
@@ -245,8 +255,7 @@ fn check_name_index_u16(name_id: StringId, position: CodeRange) -> Result<u16, C
 fn name_index_too_large(position: CodeRange) -> CompileError {
     CompileError::new(
         format!(
-            "module has too many distinct names; the bytecode format supports up to {} interned strings",
-            usize::from(u16::MAX) + 1,
+            "module has too many distinct names; the bytecode format supports up to {SESSION_BYTECODE_STRING_LIMIT} session-interned strings",
         ),
         position,
     )

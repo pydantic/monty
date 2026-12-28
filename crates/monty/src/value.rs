@@ -302,8 +302,8 @@ impl<'h> PyTrait<'h> for Value {
             Self::Float(f) => Ok(eq_f64(*f, other, vm)),
             Self::InternLongInt(id) => Ok(eq_bigint(vm.interns.get_long_int(*id), other, vm)),
             Self::InternString(id) => Ok(match other {
-                // Interned strings are deduplicated, so equal ids ⇔ equal content.
-                Self::InternString(o) => Some(id == o),
+                // Within session or vendored space, equal ids ⇔ equal content; mixed pairs compare text.
+                Self::InternString(o) => Some(vm.interns.str_id_eq(*id, *o)),
                 _ => eq_str(vm.interns.get_str(*id), other, vm),
             }),
             Self::InlineString(text) => Ok(text.eq_value(other, vm)),

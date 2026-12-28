@@ -9,15 +9,27 @@ use super::{
     BytesId, FILE_SOURCE_ID_BASE, FileSource, InternedString, Interns, LongIntId, SOURCE_ID_BASE, StaticStrings,
     StringId, next_string_id,
 };
-use crate::{function::Function, hash::WithHash};
+use crate::{function::Function, hash::WithHash, modules::vendored::VendoredCompileState};
 
 /// Compilation tables with final IDs assigned before execution.
 /// Existing sessions use a private overlay so rejection retains no products.
 /// Fresh programs may insert directly: the caller discards their tables on failure.
+/// Vendored stdlib modules compile into the shared `VendoredStore`.
 #[derive(Debug)]
-pub(crate) struct CompileInterns<'i> {
-    base: &'i Interns,
-    pending: Option<PendingInterns>,
+pub(crate) struct CompileInterns<'i>(CompileTarget<'i>);
+
+#[derive(Debug)]
+enum CompileTarget<'i> {
+    Overlay {
+        base: &'i Interns,
+        pending: PendingInterns,
+    },
+    Direct {
+        base: &'i mut Interns,
+    },
+    Vendored {
+        state: &'i mut VendoredCompileState,
+    },
 }
 
 /// An unpublished suffix of a session's tables, discarded unless compilation commits.
@@ -37,48 +49,49 @@ impl<'i> CompileInterns<'i> {
     /// Reserves the next IDs without modifying the committed tables.
     pub(crate) fn new(base: &'i Interns) -> Self {
         assert!(!base.compiling.replace(true), "overlapping compilations");
-        Self {
+        Self(CompileTarget::Overlay {
             base,
-            pending: Some(PendingInterns::default()),
-        }
+            pending: PendingInterns::default(),
+        })
     }
 
     /// Compiles directly into exclusively borrowed tables that the caller discards on failure.
     /// Unlike `new`, this does not roll back; it is only for a fresh program, not a REPL feed.
     pub(crate) fn direct(base: &'i mut Interns) -> Self {
         assert!(!base.compiling.replace(true), "overlapping compilations");
-        Self { base, pending: None }
+        Self(CompileTarget::Direct { base })
+    }
+
+    /// Compiles a vendored stdlib module into `VendoredStore`'s partitioned ID ranges.
+    pub(crate) fn vendored(state: &'i mut VendoredCompileState) -> Self {
+        Self(CompileTarget::Vendored { state })
     }
 
     /// Publishes an overlay in provisional-ID order; direct compilation is already published.
     pub(crate) fn commit(mut self) {
-        if let Some(pending) = &mut self.pending {
+        if let CompileTarget::Overlay { base, pending } = &mut self.0 {
             for entry in pending.strings.drain(..) {
-                self.base.strings.push(entry);
+                base.strings.push(entry);
             }
-            self.base
-                .string_id_by_name
-                .borrow_mut()
-                .extend(pending.string_ids.drain());
-            self.base
-                .static_string_ids
+            base.string_id_by_name.borrow_mut().extend(pending.string_ids.drain());
+            base.static_string_ids
                 .borrow_mut()
                 .extend(pending.static_string_ids.drain());
             for entry in pending.bytes.drain(..) {
-                self.base.bytes.push(entry);
+                base.bytes.push(entry);
             }
             for entry in pending.long_ints.drain(..) {
-                self.base.long_ints.push(entry);
+                base.long_ints.push(entry);
             }
             for entry in pending.functions.drain(..) {
                 // drop-lint: ignore call std::boxed::Box<function::Function> — TODO: triage refcount finding.
-                self.base.functions.push(Box::new(entry));
+                base.functions.push(Box::new(entry));
             }
             for source in pending.sources.drain(..) {
-                self.base.eval_sources.push(source);
+                base.eval_sources.push(source);
             }
             for file in pending.file_sources.drain(..) {
-                self.base.file_sources.push(file);
+                base.file_sources.push(file);
             }
         }
         // drop-lint: ignore drop CompileInterns<'_> — Pending code constants are immediate values, not heap refs.
@@ -86,26 +99,50 @@ impl<'i> CompileInterns<'i> {
 
     /// Deduplicates against pending and committed text before assigning an ID.
     pub(crate) fn intern(&mut self, text: &str) -> StringId {
-        if text.is_empty() {
-            StringId::EMPTY
-        } else if text.len() == 1 {
-            StringId::from_ascii(text.as_bytes()[0])
-        } else if let Some(id) = self.pending.as_ref().and_then(|pending| pending.string_ids.get(text)) {
-            *id
-        } else if let Ok(tag) = text.parse::<StaticStrings>() {
-            self.intern_static(tag)
-        } else {
-            let existing = self.base.string_id_by_name.borrow().get(text).copied();
-            if let Some(id) = existing {
-                id
-            } else {
-                self.push_string(InternedString::owned(Arc::from(text)))
+        match &mut self.0 {
+            CompileTarget::Vendored { state } => state.intern(text),
+            CompileTarget::Overlay { base, pending } => {
+                if text.is_empty() {
+                    StringId::EMPTY
+                } else if text.len() == 1 {
+                    StringId::from_ascii(text.as_bytes()[0])
+                } else if let Some(id) = pending.string_ids.get(text) {
+                    *id
+                } else if let Ok(tag) = text.parse::<StaticStrings>() {
+                    self.intern_static(tag)
+                } else {
+                    let existing = base.string_id_by_name.borrow().get(text).copied();
+                    if let Some(id) = existing {
+                        id
+                    } else {
+                        self.push_string(InternedString::owned(Arc::from(text)))
+                    }
+                }
+            }
+            CompileTarget::Direct { base } => {
+                if text.is_empty() {
+                    StringId::EMPTY
+                } else if text.len() == 1 {
+                    StringId::from_ascii(text.as_bytes()[0])
+                } else if let Ok(tag) = text.parse::<StaticStrings>() {
+                    self.intern_static(tag)
+                } else {
+                    let existing = base.string_id_by_name.borrow().get(text).copied();
+                    if let Some(id) = existing {
+                        id
+                    } else {
+                        self.push_string(InternedString::owned(Arc::from(text)))
+                    }
+                }
             }
         }
     }
 
     /// Interns a compiler-generated name without parsing its known static tag again.
     pub(crate) fn intern_static(&mut self, value: StaticStrings) -> StringId {
+        if let CompileTarget::Vendored { state } = &mut self.0 {
+            return state.intern_static(value);
+        }
         let text: &'static str = value.into();
         if text.is_empty() {
             StringId::EMPTY
@@ -123,164 +160,245 @@ impl<'i> CompileInterns<'i> {
 
     /// Appends a bytes literal; these are not deduplicated.
     pub(crate) fn intern_bytes(&mut self, bytes: &[u8]) -> BytesId {
-        let pending_len = self.pending.as_ref().map_or(0, |pending| pending.bytes.len());
-        let id = BytesId(
-            (self.base.bytes.len() + pending_len)
-                .try_into()
-                .expect("BytesId overflow"),
-        );
-        let entry = WithHash::for_bytes(bytes.to_vec());
-        if let Some(pending) = &mut self.pending {
-            pending.bytes.push(entry);
-        } else {
-            self.base.bytes.push(entry);
+        match &mut self.0 {
+            CompileTarget::Vendored { state } => state.intern_bytes(bytes),
+            CompileTarget::Overlay { base, pending } => {
+                let id = BytesId(
+                    (base.bytes.len() + pending.bytes.len())
+                        .try_into()
+                        .expect("BytesId overflow"),
+                );
+                pending.bytes.push(WithHash::for_bytes(bytes.to_vec()));
+                id
+            }
+            CompileTarget::Direct { base } => {
+                let id = BytesId(base.bytes.len().try_into().expect("BytesId overflow"));
+                base.bytes.push(WithHash::for_bytes(bytes.to_vec()));
+                id
+            }
         }
-        id
     }
 
     /// Appends an integer literal too large for an immediate value.
     pub(crate) fn intern_long_int(&mut self, value: BigInt) -> LongIntId {
-        let pending_len = self.pending.as_ref().map_or(0, |pending| pending.long_ints.len());
-        let id = LongIntId(
-            (self.base.long_ints.len() + pending_len)
-                .try_into()
-                .expect("LongIntId overflow"),
-        );
-        let entry = WithHash::for_long_int(value);
-        if let Some(pending) = &mut self.pending {
-            pending.long_ints.push(entry);
-        } else {
-            self.base.long_ints.push(entry);
+        match &mut self.0 {
+            CompileTarget::Vendored { state } => state.intern_long_int(value),
+            CompileTarget::Overlay { base, pending } => {
+                let id = LongIntId(
+                    (base.long_ints.len() + pending.long_ints.len())
+                        .try_into()
+                        .expect("LongIntId overflow"),
+                );
+                pending.long_ints.push(WithHash::for_long_int(value));
+                id
+            }
+            CompileTarget::Direct { base } => {
+                let id = LongIntId(base.long_ints.len().try_into().expect("LongIntId overflow"));
+                base.long_ints.push(WithHash::for_long_int(value));
+                id
+            }
         }
-        id
     }
 
     /// Borrows either committed or pending text for preparation and diagnostics.
     pub(crate) fn get_str(&self, id: StringId) -> &str {
-        let base = next_string_id(self.base.strings.len()).index();
-        if let Some(pending) = &self.pending
-            && id.index() >= base
-        {
-            pending.strings[id.index() - base].as_str()
-        } else {
-            self.base.get_str(id)
+        match &self.0 {
+            CompileTarget::Vendored { state } => state.get_str(id),
+            CompileTarget::Overlay { base, pending } => {
+                let base_id = next_string_id(base.strings.len()).index();
+                if id.index() >= base_id {
+                    let pending_idx = id.index() - base_id;
+                    if let Some(entry) = pending.strings.get(pending_idx) {
+                        return entry.as_str();
+                    }
+                    // Handle IDs that crossed the session overflow gap (0x8000..=0xFFFF).
+                    let slot = super::session_string_slot(id) - base.strings.len();
+                    pending.strings[slot].as_str()
+                } else {
+                    base.get_str(id)
+                }
+            }
+            CompileTarget::Direct { base } => base.get_str(id),
         }
     }
 
     /// Borrows a committed or pending bytes literal for diagnostics.
     pub(crate) fn get_bytes(&self, id: BytesId) -> &[u8] {
-        let base = self.base.bytes.len();
-        match &self.pending {
-            Some(pending) if id.index() >= base => pending.bytes[id.index() - base].value(),
-            _ => self.base.get_bytes(id),
+        match &self.0 {
+            CompileTarget::Vendored { state } => state.get_bytes(id),
+            CompileTarget::Overlay { base, pending } => {
+                let base_len = base.bytes.len();
+                if id.index() >= base_len {
+                    pending.bytes[id.index() - base_len].value()
+                } else {
+                    base.get_bytes(id)
+                }
+            }
+            CompileTarget::Direct { base } => base.get_bytes(id),
         }
     }
 
     /// Borrows a committed or pending big integer literal for diagnostics.
     pub(crate) fn get_long_int(&self, id: LongIntId) -> &BigInt {
-        let base = self.base.long_ints.len();
-        match &self.pending {
-            Some(pending) if id.index() >= base => pending.long_ints[id.index() - base].value(),
-            _ => self.base.get_long_int(id),
+        match &self.0 {
+            CompileTarget::Vendored { state } => state.get_long_int(id),
+            CompileTarget::Overlay { base, pending } => {
+                let base_len = base.long_ints.len();
+                if id.index() >= base_len {
+                    pending.long_ints[id.index() - base_len].value()
+                } else {
+                    base.get_long_int(id)
+                }
+            }
+            CompileTarget::Direct { base } => base.get_long_int(id),
         }
     }
 
     /// Finds a name already present in either table.
     pub(crate) fn get_string_id_by_name(&self, text: &str) -> Option<StringId> {
-        if text.is_empty() {
-            Some(StringId::EMPTY)
-        } else if text.len() == 1 {
-            Some(StringId::from_ascii(text.as_bytes()[0]))
-        } else if let Some(id) = self.pending.as_ref().and_then(|pending| pending.string_ids.get(text)) {
-            Some(*id)
-        } else if let Ok(tag) = text.parse::<StaticStrings>() {
-            self.get_static_id(tag)
-        } else {
-            self.base.string_id_by_name.borrow().get(text).copied()
+        match &self.0 {
+            CompileTarget::Vendored { state } => state.get_string_id_by_name(text),
+            CompileTarget::Overlay { base, pending } => {
+                if text.is_empty() {
+                    Some(StringId::EMPTY)
+                } else if text.len() == 1 {
+                    Some(StringId::from_ascii(text.as_bytes()[0]))
+                } else if let Some(id) = pending.string_ids.get(text) {
+                    Some(*id)
+                } else if let Ok(tag) = text.parse::<StaticStrings>() {
+                    self.get_static_id(tag)
+                } else {
+                    base.string_id_by_name.borrow().get(text).copied()
+                }
+            }
+            CompileTarget::Direct { base } => {
+                if text.is_empty() {
+                    Some(StringId::EMPTY)
+                } else if text.len() == 1 {
+                    Some(StringId::from_ascii(text.as_bytes()[0]))
+                } else if let Ok(tag) = text.parse::<StaticStrings>() {
+                    self.get_static_id(tag)
+                } else {
+                    base.string_id_by_name.borrow().get(text).copied()
+                }
+            }
         }
     }
 
     /// Records source separately from canonical strings, preserving equal-string ID equality.
     pub(crate) fn add_eval_source(&mut self, source: Arc<str>) -> StringId {
-        let pending_len = self.pending.as_ref().map_or(0, |pending| pending.sources.len());
-        let index = SOURCE_ID_BASE + self.base.eval_sources.len() + pending_len;
-        let id = StringId(index.try_into().expect("source ID overflow"));
-        if let Some(pending) = &mut self.pending {
-            pending.sources.push(source);
-        } else {
-            self.base.eval_sources.push(source);
+        match &mut self.0 {
+            CompileTarget::Vendored { .. } => unreachable!("vendored modules do not add eval sources"),
+            CompileTarget::Overlay { base, pending } => {
+                let index = SOURCE_ID_BASE + base.eval_sources.len() + pending.sources.len();
+                let id = StringId(index.try_into().expect("source ID overflow"));
+                pending.sources.push(source);
+                id
+            }
+            CompileTarget::Direct { base } => {
+                let index = SOURCE_ID_BASE + base.eval_sources.len();
+                let id = StringId(index.try_into().expect("source ID overflow"));
+                base.eval_sources.push(source);
+                id
+            }
         }
-        id
     }
 
     /// Records an imported file's source; tracebacks display `path` and its source lines.
     pub(crate) fn add_file_source(&mut self, path: Arc<str>, source: Arc<str>) -> StringId {
-        let pending_len = self.pending.as_ref().map_or(0, |pending| pending.file_sources.len());
-        let index = FILE_SOURCE_ID_BASE + self.base.file_sources.len() + pending_len;
-        let id = StringId(index.try_into().expect("source ID overflow"));
-        let file = FileSource { path, source };
-        if let Some(pending) = &mut self.pending {
-            pending.file_sources.push(file);
-        } else {
-            self.base.file_sources.push(file);
+        match &mut self.0 {
+            CompileTarget::Vendored { .. } => unreachable!("vendored modules do not add file sources"),
+            CompileTarget::Overlay { base, pending } => {
+                let index = FILE_SOURCE_ID_BASE + base.file_sources.len() + pending.file_sources.len();
+                let id = StringId(index.try_into().expect("source ID overflow"));
+                pending.file_sources.push(FileSource { path, source });
+                id
+            }
+            CompileTarget::Direct { base } => {
+                let index = FILE_SOURCE_ID_BASE + base.file_sources.len();
+                let id = StringId(index.try_into().expect("source ID overflow"));
+                base.file_sources.push(FileSource { path, source });
+                id
+            }
         }
-        id
     }
 
-    /// Appends a compiled function under its final session ID.
+    /// Appends a compiled function under its final ID.
     pub(crate) fn push_function(&mut self, function: Function) -> usize {
-        let index = self.functions_len();
-        if let Some(pending) = &mut self.pending {
-            pending.functions.push(function);
-        } else {
-            // drop-lint: ignore call std::boxed::Box<function::Function> — TODO: triage refcount finding.
-            self.base.functions.push(Box::new(function));
+        match &mut self.0 {
+            CompileTarget::Vendored { state } => state.push_function(function),
+            CompileTarget::Overlay { base, pending } => {
+                let index = base.functions.len() + pending.functions.len();
+                pending.functions.push(function);
+                index
+            }
+            CompileTarget::Direct { base } => {
+                let index = base.functions.len();
+                // drop-lint: ignore call std::boxed::Box<function::Function> — TODO: triage refcount finding.
+                base.functions.push(Box::new(function));
+                index
+            }
         }
-        index
     }
 
     /// Returns the next function ID, including unpublished functions.
     pub(crate) fn functions_len(&self) -> usize {
-        self.base.functions.len() + self.pending.as_ref().map_or(0, |pending| pending.functions.len())
+        match &self.0 {
+            CompileTarget::Vendored { state } => state.functions_len(),
+            CompileTarget::Overlay { base, pending } => base.functions.len() + pending.functions.len(),
+            CompileTarget::Direct { base } => base.functions.len(),
+        }
     }
 
     /// Finds a known static tag without converting it back to text.
     fn get_static_id(&self, value: StaticStrings) -> Option<StringId> {
-        self.pending
-            .as_ref()
-            .and_then(|pending| pending.static_string_ids.get(&value).copied())
-            .or_else(|| self.base.static_string_ids.borrow().get(&value).copied())
+        match &self.0 {
+            CompileTarget::Vendored { .. } => unreachable!("handled by VendoredCompileState"),
+            CompileTarget::Overlay { base, pending } => pending
+                .static_string_ids
+                .get(&value)
+                .copied()
+                .or_else(|| base.static_string_ids.borrow().get(&value).copied()),
+            CompileTarget::Direct { base } => base.static_string_ids.borrow().get(&value).copied(),
+        }
     }
 
     /// Assigns an ID to new text and records its reverse lookup in the same compilation mode.
     fn push_string(&mut self, entry: InternedString) -> StringId {
-        if let Some(pending) = &mut self.pending {
-            let id = next_string_id(self.base.strings.len() + pending.strings.len());
-            if let Some(tag) = entry.static_value() {
-                pending.static_string_ids.insert(tag, id);
-            } else {
-                pending.string_ids.insert(Arc::clone(entry.owned_text()), id);
+        match &mut self.0 {
+            CompileTarget::Vendored { .. } => unreachable!("handled by VendoredCompileState"),
+            CompileTarget::Overlay { base, pending } => {
+                let id = next_string_id(base.strings.len() + pending.strings.len());
+                if let Some(tag) = entry.static_value() {
+                    pending.static_string_ids.insert(tag, id);
+                } else {
+                    pending.string_ids.insert(Arc::clone(entry.owned_text()), id);
+                }
+                pending.strings.push(entry);
+                id
             }
-            pending.strings.push(entry);
-            id
-        } else {
-            let id = next_string_id(self.base.strings.len());
-            if let Some(tag) = entry.static_value() {
-                self.base.static_string_ids.borrow_mut().insert(tag, id);
-            } else {
-                self.base
-                    .string_id_by_name
-                    .borrow_mut()
-                    .insert(Arc::clone(entry.owned_text()), id);
+            CompileTarget::Direct { base } => {
+                let id = next_string_id(base.strings.len());
+                if let Some(tag) = entry.static_value() {
+                    base.static_string_ids.borrow_mut().insert(tag, id);
+                } else {
+                    base.string_id_by_name
+                        .borrow_mut()
+                        .insert(Arc::clone(entry.owned_text()), id);
+                }
+                base.strings.push(entry);
+                id
             }
-            self.base.strings.push(entry);
-            id
         }
     }
 }
 
 impl Drop for CompileInterns<'_> {
     fn drop(&mut self) {
-        self.base.compiling.set(false);
+        match &self.0 {
+            CompileTarget::Overlay { base, .. } => base.compiling.set(false),
+            CompileTarget::Direct { base } => base.compiling.set(false),
+            CompileTarget::Vendored { .. } => {}
+        }
     }
 }

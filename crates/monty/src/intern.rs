@@ -44,9 +44,36 @@ use crate::{
     frozen::FrozenFunction,
     function::Function,
     hash::{HashValue, RESERVED_STRING_HASHES, WithHash, hash_python_str},
+    modules::vendored::VendoredStore,
     prepare::SnippetNames,
     types::str::AccessCache,
 };
+
+/// Base of the shared vendored stdlib string ID range (`0x8000..=0xFFFE`).
+/// `0xFFFF` stays reserved as the `DictMerge` / `MethodDictMerge` unknown-caller sentinel.
+pub(crate) const VENDORED_STRING_ID_BASE: usize = 0x8000;
+pub(crate) const VENDORED_STRING_ID_MAX: usize = 0xFFFE;
+/// Session string literals beyond [`SESSION_BYTECODE_STRING_LIMIT`] skip the vendored range.
+pub(crate) const SESSION_STRING_OVERFLOW_BASE: usize = 0x1_0000;
+/// Maximum dense session string index that fits in a `u16` bytecode operand (`129..0x8000`).
+pub(crate) const SESSION_BYTECODE_STRING_LIMIT: usize = VENDORED_STRING_ID_BASE - INTERN_STRING_ID_OFFSET;
+
+/// Base of the shared vendored stdlib function ID range (`0x8000..=0xFFFF`).
+pub(crate) const VENDORED_FUNCTION_ID_BASE: usize = 0x8000;
+/// Maximum number of session-local functions (`0x0000..=0x7FFF`).
+pub(crate) const MAX_SESSION_FUNCTIONS: usize = VENDORED_FUNCTION_ID_BASE;
+
+/// Bit 31 marks vendored `BytesId` and `LongIntId` entries (neither is a `u16` operand).
+pub(crate) const VENDORED_BYTES_BIT: u32 = 1 << 31;
+pub(crate) const VENDORED_LONG_INT_BIT: u32 = 1 << 31;
+
+/// Filename-only IDs are separate from canonical Python strings.
+/// Each snippet has distinct source identity but the same displayed filename.
+pub(crate) const SOURCE_ID_BASE: usize = 1 << 31;
+/// Vendored stdlib module source IDs (`0xA000_0000..0xC000_0000`).
+pub(crate) const VENDORED_SOURCE_ID_BASE: usize = 5 << 29;
+/// Imported host files take IDs above vendored sources (`0xC000_0000..=0xFFFF_FFFF`).
+pub(crate) const FILE_SOURCE_ID_BASE: usize = 3 << 30;
 
 /// Index into the string interner's storage.
 ///
@@ -90,6 +117,18 @@ impl StringId {
     #[must_use]
     pub const fn from_ascii(byte: u8) -> Self {
         Self(byte as u32)
+    }
+
+    /// True for shared vendored stdlib string IDs (`0x8000..=0xFFFE`).
+    #[inline]
+    pub(crate) const fn is_vendored(self) -> bool {
+        (self.0 & !0x7FFF) == 0x8000
+    }
+
+    /// Zero-based offset into the vendored string store.
+    #[inline]
+    pub(crate) const fn vendored_offset(self) -> usize {
+        (self.0 as usize) - VENDORED_STRING_ID_BASE
     }
 }
 
@@ -3555,7 +3594,7 @@ pub enum StaticStrings {
 /// One immutable interned string with directly accessible dispatch metadata.
 /// Snapshots store only text; loading reconstructs the tag, character length and cached hash.
 #[derive(Debug, Clone)]
-struct InternedString {
+pub(crate) struct InternedString {
     /// Runtime classification, independent of the string's executor-local ID.
     static_tag: Option<StaticStrings>,
     /// Cached code-point count; empty strings and counts above `u32::MAX` are recounted.
@@ -3594,7 +3633,7 @@ impl InternedString {
     }
 
     /// Creates an entry for compile-time-known text.
-    fn static_string(value: StaticStrings) -> Self {
+    pub(crate) fn static_string(value: StaticStrings) -> Self {
         Self {
             static_tag: Some(value),
             char_len: Self::count_chars(value.into()),
@@ -3603,7 +3642,7 @@ impl InternedString {
     }
 
     /// Creates an entry owning text not present in the static registry.
-    fn owned(value: Arc<str>) -> Self {
+    pub(crate) fn owned(value: Arc<str>) -> Self {
         Self {
             static_tag: None,
             char_len: Self::count_chars(&value),
@@ -3612,7 +3651,7 @@ impl InternedString {
     }
 
     /// Returns the shared lookup key for a non-static entry.
-    fn owned_text(&self) -> &Arc<str> {
+    pub(crate) fn owned_text(&self) -> &Arc<str> {
         let InternedText::Owned(text) = self.text.value() else {
             unreachable!("static entries are indexed by tag");
         };
@@ -3620,21 +3659,21 @@ impl InternedString {
     }
 
     /// Returns the interned text.
-    fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         self.text.value().as_ref()
     }
 
-    fn known_char_len(&self) -> Option<usize> {
+    pub(crate) fn known_char_len(&self) -> Option<usize> {
         self.char_len.map(|len| len.get() as usize)
     }
 
     /// Returns the cached Python hash.
-    fn hash(&self) -> HashValue {
+    pub(crate) fn hash(&self) -> HashValue {
         self.text.hash()
     }
 
     /// Returns the static tag when this build recognizes the text.
-    fn static_value(&self) -> Option<StaticStrings> {
+    pub(crate) fn static_value(&self) -> Option<StaticStrings> {
         self.static_tag
     }
 }
@@ -3672,6 +3711,24 @@ impl BytesId {
     pub fn index(self) -> usize {
         self.0 as usize
     }
+
+    /// Builds a vendored `BytesId` from a zero-based store offset.
+    #[inline]
+    pub(crate) const fn vendored(offset: u32) -> Self {
+        Self(VENDORED_BYTES_BIT | offset)
+    }
+
+    /// True for shared vendored stdlib bytes literals.
+    #[inline]
+    pub(crate) const fn is_vendored(self) -> bool {
+        (self.0 & VENDORED_BYTES_BIT) != 0
+    }
+
+    /// Zero-based offset into the vendored bytes store.
+    #[inline]
+    pub(crate) const fn vendored_offset(self) -> usize {
+        (self.0 & !VENDORED_BYTES_BIT) as usize
+    }
 }
 
 /// Index into the long integer interner's storage.
@@ -3686,6 +3743,24 @@ impl LongIntId {
     #[inline]
     pub fn index(self) -> usize {
         self.0 as usize
+    }
+
+    /// Builds a vendored `LongIntId` from a zero-based store offset.
+    #[inline]
+    pub(crate) const fn vendored(offset: u32) -> Self {
+        Self(VENDORED_LONG_INT_BIT | offset)
+    }
+
+    /// True for shared vendored stdlib long-int literals.
+    #[inline]
+    pub(crate) const fn is_vendored(self) -> bool {
+        (self.0 & VENDORED_LONG_INT_BIT) != 0
+    }
+
+    /// Zero-based offset into the vendored long-int store.
+    #[inline]
+    pub(crate) const fn vendored_offset(self) -> usize {
+        (self.0 & !VENDORED_LONG_INT_BIT) as usize
     }
 }
 
@@ -3707,6 +3782,18 @@ impl FunctionId {
     #[inline]
     pub fn index(self) -> usize {
         self.0 as usize
+    }
+
+    /// True for shared vendored stdlib functions (`0x8000..=0xFFFF`).
+    #[inline]
+    pub(crate) const fn is_vendored(self) -> bool {
+        self.0 >= 0x8000
+    }
+
+    /// Zero-based offset into the vendored function store.
+    #[inline]
+    pub(crate) const fn vendored_offset(self) -> usize {
+        (self.0 as usize) - VENDORED_FUNCTION_ID_BASE
     }
 }
 
@@ -3743,11 +3830,28 @@ fn intern_static(
     }
 }
 
-/// Returns the next dense executor-local string ID.
+/// Returns the next session-local string ID, skipping `0x8000..=0xFFFF` (vendored range).
 fn next_string_id(strings_len: usize) -> StringId {
-    let index = strings_len + INTERN_STRING_ID_OFFSET;
-    assert!(index < SOURCE_ID_BASE, "StringId overflow");
-    StringId(index.try_into().expect("StringId overflow"))
+    let raw = if strings_len < SESSION_BYTECODE_STRING_LIMIT {
+        strings_len + INTERN_STRING_ID_OFFSET
+    } else {
+        strings_len + INTERN_STRING_ID_OFFSET + VENDORED_STRING_ID_BASE
+    };
+    assert!(raw < SOURCE_ID_BASE, "StringId overflow");
+    StringId(raw.try_into().expect("StringId overflow"))
+}
+
+/// Maps a session-local `StringId` (either `129..0x8000` or `0x1_0000..SOURCE_ID_BASE`)
+/// back to its dense index in `Interns::strings`.
+#[inline]
+fn session_string_slot(id: StringId) -> usize {
+    let idx = id.index();
+    if idx < VENDORED_STRING_ID_BASE {
+        idx - INTERN_STRING_ID_OFFSET
+    } else {
+        debug_assert!((SESSION_STRING_OVERFLOW_BASE..SOURCE_ID_BASE).contains(&idx));
+        idx - INTERN_STRING_ID_OFFSET - VENDORED_STRING_ID_BASE
+    }
 }
 
 /// Reverse of [`get_str`]: the `StringId` for `s`, or `None` if never interned.
@@ -3767,34 +3871,151 @@ fn get_string_id_by_name(
     }
 }
 
-/// Looks up a string by its `StringId`.
+/// Looks up a string by its `StringId`, dispatching vendored IDs to `captured` or `VendoredStore`.
 ///
 /// # Panics
 ///
-/// Panics if the ID is neither reserved nor a slot in this interner.
-fn get_str(strings: &Entries<InternedString>, id: StringId) -> &str {
-    if let Some(text) = RESERVED_STRS.get(id.index()) {
+/// Panics if the ID is neither reserved, vendored, nor a slot in this interner.
+fn get_str<'a>(
+    strings: &'a Entries<InternedString>,
+    captured: Option<&'a CapturedVendored>,
+    id: StringId,
+) -> &'a str {
+    let idx = id.index();
+    if let Some(text) = RESERVED_STRS.get(idx) {
         text
+    } else if id.is_vendored() {
+        match captured {
+            Some(c) => c.get_str(id).as_str(),
+            None => VendoredStore::get_str(id).as_str(),
+        }
     } else {
-        strings[id.index() - INTERN_STRING_ID_OFFSET].as_str()
+        strings[session_string_slot(id)].as_str()
     }
 }
 
 /// Returns the static tag stored at `id`, if any.
 #[inline]
-fn get_static_string(strings: &Entries<InternedString>, id: StringId) -> Option<StaticStrings> {
+fn get_static_string(
+    strings: &Entries<InternedString>,
+    captured: Option<&CapturedVendored>,
+    id: StringId,
+) -> Option<StaticStrings> {
     if id == StringId::EMPTY {
         Some(StaticStrings::EmptyString)
     } else if id.index() < INTERN_STRING_ID_OFFSET {
         StaticStrings::from_repr(u16::try_from(id.index()).expect("ASCII ID fits u16"))
+    } else if id.is_vendored() {
+        match captured {
+            Some(c) => c.get_str(id).static_value(),
+            None => VendoredStore::get_str(id).static_value(),
+        }
     } else {
-        strings[id.index() - INTERN_STRING_ID_OFFSET].static_tag
+        strings[session_string_slot(id)].static_tag
+    }
+}
+
+/// Bitset of `sources::SOURCES` indices loaded in a session via `VendoredStore`.
+/// Supports up to 128 vendored modules with zero heap allocation.
+#[derive(Debug, Default)]
+pub(crate) struct VendoredModuleSet([Cell<u64>; 2]);
+
+impl VendoredModuleSet {
+    pub(crate) const CAPACITY: usize = 128;
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0[0].get() == 0 && self.0[1].get() == 0
+    }
+
+    #[inline]
+    pub(crate) fn insert(&self, module_index: usize) {
+        let word = module_index / 64;
+        let bit = module_index % 64;
+        self.0[word].set(self.0[word].get() | (1u64 << bit));
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = usize> {
+        let w0 = self.0[0].get();
+        let w1 = self.0[1].get();
+        (0..64)
+            .filter(move |&b| (w0 & (1u64 << b)) != 0)
+            .chain((0..64).filter(move |&b| (w1 & (1u64 << b)) != 0).map(|b| b + 64))
+    }
+}
+
+impl Clone for VendoredModuleSet {
+    fn clone(&self) -> Self {
+        Self([Cell::new(self.0[0].get()), Cell::new(self.0[1].get())])
+    }
+}
+
+/// Self-contained snapshot of only the vendored stdlib entries referenced by a dumped session.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CapturedVendored {
+    /// Sorted by raw vendored `StringId` (`0x8000..=0xFFFE`).
+    #[serde(rename = "S", default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) strings: Vec<(u16, InternedString)>,
+    /// Sorted by vendored `BytesId` offset (bit 31 cleared).
+    #[serde(rename = "B", default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) bytes: Vec<(u32, WithHash<Vec<u8>>)>,
+    /// Sorted by vendored `LongIntId` offset (bit 31 cleared).
+    #[serde(rename = "L", default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) long_ints: Vec<(u32, WithHash<BigInt>)>,
+    /// Sorted by raw vendored `FunctionId` (`0x8000..=0xFFFF`).
+    #[serde(rename = "F", default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) functions: Vec<(u16, Box<Function>)>,
+    /// Sorted by vendored source offset (`filename_id - VENDORED_SOURCE_ID_BASE`).
+    #[serde(rename = "R", default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) sources: Vec<(u32, FileSource)>,
+}
+
+impl CapturedVendored {
+    fn get_str(&self, id: StringId) -> &InternedString {
+        let key = u16::try_from(id.raw()).expect("vendored StringId fits u16");
+        let idx = self
+            .strings
+            .binary_search_by_key(&key, |(k, _)| *k)
+            .expect("missing captured vendored string");
+        &self.strings[idx].1
+    }
+
+    fn get_bytes(&self, id: BytesId) -> &WithHash<Vec<u8>> {
+        let key = u32::try_from(id.vendored_offset()).expect("vendored BytesId offset fits u32");
+        let idx = self
+            .bytes
+            .binary_search_by_key(&key, |(k, _)| *k)
+            .expect("missing captured vendored bytes");
+        &self.bytes[idx].1
+    }
+
+    fn get_long_int(&self, id: LongIntId) -> &WithHash<BigInt> {
+        let key = u32::try_from(id.vendored_offset()).expect("vendored LongIntId offset fits u32");
+        let idx = self
+            .long_ints
+            .binary_search_by_key(&key, |(k, _)| *k)
+            .expect("missing captured vendored long int");
+        &self.long_ints[idx].1
+    }
+
+    fn get_function(&self, id: FunctionId) -> &Function {
+        let key = u16::try_from(id.index()).expect("vendored FunctionId fits u16");
+        let idx = self
+            .functions
+            .binary_search_by_key(&key, |(k, _)| *k)
+            .expect("missing captured vendored function");
+        &self.functions[idx].1
+    }
+
+    fn get_source(&self, offset: u32) -> Option<&FileSource> {
+        let idx = self.sources.binary_search_by_key(&offset, |(k, _)| *k).ok()?;
+        Some(&self.sources[idx].1)
     }
 }
 
 /// Committed strings, literals, functions and snippet sources.
 /// Entries never move or disappear; existing sessions publish private compilation overlays on success.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 #[serde(try_from = "InternsWire")]
 pub(crate) struct Interns {
     strings: Entries<InternedString>,
@@ -3810,6 +4031,13 @@ pub(crate) struct Interns {
     /// Sources of imported `.py` files, with the virtual paths tracebacks name.
     #[serde(default)]
     file_sources: Entries<FileSource>,
+    /// Present only on sessions restored from a dump that imported vendored modules.
+    /// Stored in `Arc` so `MontyRun::clone()` is O(1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    captured_vendored: Option<Arc<CapturedVendored>>,
+    /// Bitset of `sources::SOURCES` indices loaded in this session via `VendoredStore`.
+    #[serde(skip)]
+    vendored_modules: VendoredModuleSet,
     #[serde(skip)]
     string_id_by_name: RefCell<AHashMap<Arc<str>, StringId>>,
     #[serde(skip)]
@@ -3820,6 +4048,42 @@ pub(crate) struct Interns {
     /// Committed `typing.get_type_hints()` snippets by mode and annotation text.
     #[serde(skip)]
     hint_snippets: RefCell<AHashMap<(SnippetNames, Arc<str>), FunctionId>>,
+}
+
+impl serde::Serialize for Interns {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(serde::Serialize)]
+        struct InternsRef<'a> {
+            strings: &'a Entries<InternedString>,
+            bytes: &'a Entries<WithHash<Vec<u8>>>,
+            long_ints: &'a Entries<WithHash<BigInt>>,
+            functions: &'a Entries<Box<Function>>,
+            frozen_functions: &'a RefCell<BTreeMap<FrozenFunction, FunctionId>>,
+            eval_sources: &'a Entries<Arc<str>>,
+            file_sources: &'a Entries<FileSource>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            captured_vendored: Option<&'a CapturedVendored>,
+        }
+
+        let owned_capture = if self.captured_vendored.is_none() && !self.vendored_modules.is_empty() {
+            Some(VendoredStore::capture_modules(&self.vendored_modules))
+        } else {
+            None
+        };
+        let captured_vendored = self.captured_vendored.as_deref().or(owned_capture.as_ref());
+
+        InternsRef {
+            strings: &self.strings,
+            bytes: &self.bytes,
+            long_ints: &self.long_ints,
+            functions: &self.functions,
+            frozen_functions: &self.frozen_functions,
+            eval_sources: &self.eval_sources,
+            file_sources: &self.file_sources,
+            captured_vendored,
+        }
+        .serialize(serializer)
+    }
 }
 
 impl Default for Interns {
@@ -3840,6 +4104,8 @@ struct InternsWire {
     eval_sources: Entries<Arc<str>>,
     #[serde(default)]
     file_sources: Entries<FileSource>,
+    #[serde(default)]
+    captured_vendored: Option<Arc<CapturedVendored>>,
 }
 
 impl TryFrom<InternsWire> for Interns {
@@ -3878,6 +4144,8 @@ impl TryFrom<InternsWire> for Interns {
             frozen_functions: wire.frozen_functions,
             eval_sources: wire.eval_sources,
             file_sources: wire.file_sources,
+            captured_vendored: wire.captured_vendored,
+            vendored_modules: VendoredModuleSet::default(),
             string_id_by_name: RefCell::new(string_id_by_name),
             static_string_ids: RefCell::new(static_string_ids),
             compiling: Cell::new(false),
@@ -3886,18 +4154,17 @@ impl TryFrom<InternsWire> for Interns {
     }
 }
 
-/// Filename-only IDs are separate from canonical Python strings.
-/// Each snippet has distinct source identity but the same displayed filename.
-const SOURCE_ID_BASE: usize = 1 << 31;
-
-/// Imported files take the IDs above the snippet range, so each displays its own path.
-const FILE_SOURCE_ID_BASE: usize = 3 << 30;
-
 /// An imported module file: its virtual path and text, for tracebacks.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FileSource {
     path: Arc<str>,
     source: Arc<str>,
+}
+
+impl FileSource {
+    pub(crate) fn new(path: Arc<str>, source: Arc<str>) -> Self {
+        Self { path, source }
+    }
 }
 
 impl Interns {
@@ -3917,6 +4184,8 @@ impl Interns {
             frozen_functions: RefCell::default(),
             eval_sources: Entries::default(),
             file_sources: Entries::default(),
+            captured_vendored: None,
+            vendored_modules: VendoredModuleSet::default(),
             string_id_by_name: RefCell::default(),
             static_string_ids: RefCell::default(),
             compiling: Cell::new(false),
@@ -3936,6 +4205,8 @@ impl Interns {
             frozen_functions: RefCell::default(),
             eval_sources: Entries::default(),
             file_sources: Entries::default(),
+            captured_vendored: None,
+            vendored_modules: VendoredModuleSet::default(),
             string_id_by_name: RefCell::new(AHashMap::with_capacity(capacity)),
             static_string_ids: RefCell::new(AHashMap::with_capacity(CORE_STATIC_STRINGS.len())),
             compiling: Cell::new(false),
@@ -3975,54 +4246,117 @@ impl Interns {
         }
     }
 
+    /// Number of session-local interned strings (excluding reserved ASCII/empty).
+    #[inline]
+    pub(crate) fn strings_len(&self) -> usize {
+        self.strings.len()
+    }
+
+    /// Number of session-local functions.
+    #[inline]
+    pub(crate) fn functions_len(&self) -> usize {
+        self.functions.len()
+    }
+
+    /// Whether this session may load vendored stdlib modules from the shared `VendoredStore`.
+    /// False for sessions restored from a dump with captured vendored entries, so new
+    /// vendored imports compile into session-local IDs without colliding with `0x8000..`.
+    #[inline]
+    pub(crate) fn uses_shared_vendored(&self) -> bool {
+        self.captured_vendored.is_none()
+    }
+
+    /// Records that `module_index` was loaded in this session via `VendoredStore`.
+    #[inline]
+    pub(crate) fn record_vendored_module(&self, module_index: usize) {
+        self.vendored_modules.insert(module_index);
+    }
+
+    /// Compares two `StringId`s by value, handling mixed session/vendored pairs.
+    #[inline]
+    pub(crate) fn str_id_eq(&self, a: StringId, b: StringId) -> bool {
+        if a == b {
+            true
+        } else {
+            a.is_vendored() != b.is_vendored()
+                && self.str_hash(a) == self.str_hash(b)
+                && self.get_str(a) == self.get_str(b)
+        }
+    }
+
     /// Looks up a Python string; filename identities use `get_filename` instead.
     #[inline]
     pub fn get_str(&self, id: StringId) -> &str {
-        get_str(&self.strings, id)
+        get_str(&self.strings, self.captured_vendored.as_deref(), id)
     }
 
     /// Resolves a traceback filename: a snippet displays as `<string>`, an imported file as its path.
     pub(crate) fn get_filename(&self, id: StringId) -> &str {
-        if id.index() >= FILE_SOURCE_ID_BASE {
-            &self.file_sources[id.index() - FILE_SOURCE_ID_BASE].path
-        } else if id.index() >= SOURCE_ID_BASE {
-            assert!(
-                id.index() - SOURCE_ID_BASE < self.eval_sources.len(),
-                "invalid snippet source ID"
-            );
+        let idx = id.index();
+        if idx >= FILE_SOURCE_ID_BASE {
+            &self.file_sources[idx - FILE_SOURCE_ID_BASE].path
+        } else if idx >= VENDORED_SOURCE_ID_BASE {
+            let offset = idx - VENDORED_SOURCE_ID_BASE;
+            match self.captured_vendored.as_deref() {
+                Some(c) => &c.get_source(u32::try_from(offset).expect("vendored source offset fits u32")).expect("missing captured vendored source").path,
+                None => VendoredStore::get_filename(offset),
+            }
+        } else if idx >= SOURCE_ID_BASE {
+            assert!(idx - SOURCE_ID_BASE < self.eval_sources.len(), "invalid snippet source ID");
             "<string>"
         } else {
-            get_str(&self.strings, id)
+            get_str(&self.strings, self.captured_vendored.as_deref(), id)
         }
     }
 
     /// Returns dispatch metadata independent of the executor-local ID.
     pub(crate) fn static_string(&self, id: StringId) -> Option<StaticStrings> {
-        get_static_string(&self.strings, id)
+        get_static_string(&self.strings, self.captured_vendored.as_deref(), id)
     }
 
     /// Borrows a committed bytes literal.
     #[inline]
     pub fn get_bytes(&self, id: BytesId) -> &[u8] {
-        self.bytes[id.index()].value()
+        if id.is_vendored() {
+            match self.captured_vendored.as_deref() {
+                Some(c) => c.get_bytes(id).value(),
+                None => VendoredStore::get_bytes(id).value(),
+            }
+        } else {
+            self.bytes[id.index()].value()
+        }
     }
 
     /// Borrows a committed integer literal.
     #[inline]
     pub fn get_long_int(&self, id: LongIntId) -> &BigInt {
-        self.long_ints[id.index()].value()
+        if id.is_vendored() {
+            match self.captured_vendored.as_deref() {
+                Some(c) => c.get_long_int(id).value(),
+                None => VendoredStore::get_long_int(id).value(),
+            }
+        } else {
+            self.long_ints[id.index()].value()
+        }
     }
 
     /// Borrows a function; later compilation cannot invalidate this reference.
     #[inline]
     pub fn get_function(&self, id: FunctionId) -> &Function {
-        &self.functions[id.index()]
+        if id.is_vendored() {
+            match self.captured_vendored.as_deref() {
+                Some(c) => c.get_function(id),
+                None => VendoredStore::get_function(id),
+            }
+        } else {
+            &self.functions[id.index()]
+        }
     }
 
     /// Looks up snippet source by its filename-only ID, never by the displayed text.
     pub(crate) fn eval_source(&self, filename: StringId) -> Option<&str> {
         let index = filename.index();
-        (index < FILE_SOURCE_ID_BASE)
+        (index < VENDORED_SOURCE_ID_BASE)
             .then(|| index.checked_sub(SOURCE_ID_BASE))
             .flatten()
             .and_then(|index| self.eval_sources.get(index))
@@ -4045,11 +4379,20 @@ impl Interns {
 
     /// Looks up an imported file's source by its filename-only ID.
     pub(crate) fn file_source(&self, filename: StringId) -> Option<&str> {
-        filename
-            .index()
-            .checked_sub(FILE_SOURCE_ID_BASE)
-            .and_then(|index| self.file_sources.get(index))
-            .map(|file| &*file.source)
+        let index = filename.index();
+        if index >= FILE_SOURCE_ID_BASE {
+            self.file_sources.get(index - FILE_SOURCE_ID_BASE).map(|file| &*file.source)
+        } else if index >= VENDORED_SOURCE_ID_BASE {
+            let offset = index - VENDORED_SOURCE_ID_BASE;
+            match self.captured_vendored.as_deref() {
+                Some(c) => c
+                    .get_source(u32::try_from(offset).ok()?)
+                    .map(|file| &*file.source),
+                None => VendoredStore::file_source(offset),
+            }
+        } else {
+            None
+        }
     }
 
     /// Compares character and byte lengths, using the cached count when available.
@@ -4065,8 +4408,13 @@ impl Interns {
     pub fn known_str_char_len(&self, id: StringId) -> Option<usize> {
         if id.index() < RESERVED_STRS.len() {
             Some(RESERVED_STRS[id.index()].len())
+        } else if id.is_vendored() {
+            match self.captured_vendored.as_deref() {
+                Some(c) => c.get_str(id).known_char_len(),
+                None => VendoredStore::get_str(id).known_char_len(),
+            }
         } else {
-            self.strings[id.index() - INTERN_STRING_ID_OFFSET].known_char_len()
+            self.strings[session_string_slot(id)].known_char_len()
         }
     }
 
@@ -4084,21 +4432,40 @@ impl Interns {
     pub fn str_hash(&self, id: StringId) -> HashValue {
         if id.index() < RESERVED_STRS.len() {
             RESERVED_STRING_HASHES.get_or_compute(id.index(), || hash_python_str(RESERVED_STRS[id.index()]))
+        } else if id.is_vendored() {
+            match self.captured_vendored.as_deref() {
+                Some(c) => c.get_str(id).hash(),
+                None => VendoredStore::get_str(id).hash(),
+            }
         } else {
-            self.strings[id.index() - INTERN_STRING_ID_OFFSET].hash()
+            self.strings[session_string_slot(id)].hash()
         }
     }
 
     /// Returns the cached Python hash of a bytes literal.
     #[inline]
     pub fn bytes_hash(&self, id: BytesId) -> HashValue {
-        self.bytes[id.index()].hash()
+        if id.is_vendored() {
+            match self.captured_vendored.as_deref() {
+                Some(c) => c.get_bytes(id).hash(),
+                None => VendoredStore::get_bytes(id).hash(),
+            }
+        } else {
+            self.bytes[id.index()].hash()
+        }
     }
 
     /// Returns the cached Python hash of an integer literal.
     #[inline]
     pub fn long_int_hash(&self, id: LongIntId) -> HashValue {
-        self.long_ints[id.index()].hash()
+        if id.is_vendored() {
+            match self.captured_vendored.as_deref() {
+                Some(c) => c.get_long_int(id).hash(),
+                None => VendoredStore::get_long_int(id).hash(),
+            }
+        } else {
+            self.long_ints[id.index()].hash()
+        }
     }
 
     /// Returns the captured implementation if this session has already compiled it.
@@ -4123,7 +4490,7 @@ impl Interns {
 
     /// Identifies implementation frames hidden from tracebacks and namespace introspection.
     pub(crate) fn is_internal_function(&self, id: FunctionId) -> bool {
-        self.frozen_functions.borrow().values().any(|&function| function == id)
+        !id.is_vendored() && self.frozen_functions.borrow().values().any(|&function| function == id)
     }
 
     /// Finds canonical text already interned, excluding snippet filename IDs.
