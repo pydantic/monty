@@ -42,9 +42,9 @@ impl<'i> CompileInterns<'i> {
     /// Reserves the next IDs without modifying the committed tables.
     pub(crate) fn new(base: &'i Interns) -> Self {
         assert!(!base.compiling.replace(true), "overlapping compilations");
+        // drop-lint: ignore transfer intern::compile::PendingInterns -- Pending code constants are immediate values, not heap refs.
         Self(CompileTarget::Overlay {
             base,
-            // drop-lint: ignore transfer intern::compile::PendingInterns -- Pending code constants are immediate values, not heap refs.
             pending: PendingInterns::default(),
         })
     }

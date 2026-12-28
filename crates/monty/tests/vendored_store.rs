@@ -168,7 +168,7 @@ fn idle_dump_restore_and_post_restore_vendored_import() {
 fn suspended_dump_restore_mid_vendored_frame() {
     let code = r#"
 import difflib
-sm = difflib.SequenceMatcher(isjunk=ext_isjunk, a="abc", b="abd")
+sm = difflib.SequenceMatcher(isjunk=ext_isjunk, a="abc", b="abx")
 round(sm.ratio(), 2)
 "#;
     let mut progress = new_repl().feed_start(code, Vec::<(String, MontyObject)>::new(), PrintWriter::Stdout);

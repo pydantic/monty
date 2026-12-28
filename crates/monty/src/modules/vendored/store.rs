@@ -575,8 +575,8 @@ fn publish_chunks<T>(store: &[OnceLock<Box<[T]>>], start_chunk: usize, chunk_siz
         // drop-lint: ignore call std::boxed::Box<[T]> -- Published into process-wide OnceLock storage.
         let result = store[start_chunk + written].set(chunk);
         assert!(result.is_ok(), "vendored chunk already initialized");
-        // drop-lint: ignore 2 drop std::result::Result<(), std::boxed::Box<[T]>> -- Only Err on double-init, impossible under COMPILE_LOCK.
         written += 1;
+        // drop-lint: ignore drop std::result::Result<(), std::boxed::Box<[T]>> -- Only Err on double-init, impossible under COMPILE_LOCK.
     }
     written
     // drop-lint: ignore 2 drop std::vec::Vec<T> -- Emptied into chunks; vendored items contain no heap refs.
