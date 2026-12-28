@@ -298,7 +298,18 @@ try:
 except OverflowError as e:
     assert str(e) == 'Python int too large to convert to C ssize_t'
 
-# === findall and finditer take string by keyword ===
+# === Pattern.findall and finditer with pos and endpos ===
+p = re.compile(r'(?<=é)(a)|(b)$')
+assert p.findall(string='éabx', pos=1, endpos=3) == [('a', ''), ('', 'b')]
+assert [(m.span(), m.string) for m in p.finditer('éabx', 1, 3)] == [((1, 2), 'éabx'), ((2, 3), 'éabx')]
+assert re.compile('^a').findall('ba', 1) == []
+assert re.compile(rb'.').findall(b'\xffab', 1, 2) == [b'a']
+p = re.compile(rb'|a')
+assert [m.span() for m in p.finditer(b'xa!', pos=1, endpos=2)] == [(1, 1), (1, 2), (2, 2)]
+assert p.findall(b'xa!', 1, 1) == [b'']
+assert p.findall(b'xa!', 2, 1) == []
+assert list(p.finditer(b'xa!', 2, 1)) == []
+
 p = re.compile('x')
 assert p.findall(string='xax') == ['x', 'x']
 assert [m.span() for m in p.finditer(string='xax')] == [(0, 1), (2, 3)]
