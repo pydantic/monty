@@ -18,6 +18,7 @@ use crate::{
         date::format_date_strftime,
         datetime::format_datetime_strftime,
         decimal,
+        instance::instance_format,
         time::{attached_timezone, format_time_strftime},
     },
     value::Value,
@@ -85,7 +86,7 @@ impl VM<'_> {
                         unreachable!("FORMAT_VALUE_STATIC_SPEC flag without Value::Int on stack");
                     };
                     let spec = decode_format_spec(*encoded);
-                    this.format_parsed_value(value, conversion, &spec)?
+                    this.format_static_value(value, conversion, &spec)?
                 } else {
                     // The compiler builds dynamic specs from f-string parts, which are strings.
                     let spec = spec_value.as_str(this).expect("format spec is a string").to_owned();
@@ -116,6 +117,15 @@ impl VM<'_> {
             }
         } else {
             self.reject_stringifier(value)?;
+
+            // A class can accept arbitrary text, including specs outside the builtin grammar.
+            if let Value::Ref(id) = value
+                && value.is_instance(self.heap)
+                && let Some(result) = instance_format(*id, format_spec.unwrap_or_default(), self)?
+            {
+                return Ok(str_value_into_string(result, self));
+            }
+
             if let Some(format_spec) = format_spec {
                 if let Some(formatted) = self.try_format_temporal(value, format_spec)? {
                     Ok(formatted)
@@ -124,7 +134,7 @@ impl VM<'_> {
                 } else {
                     let value_type = value.py_type_name(self);
                     let spec = self.parse_runtime_spec(format_spec, &value_type)?;
-                    self.format_parsed_value(value, 0, &spec)
+                    format_with_spec(value, &spec, self)
                 }
             } else {
                 self.convert_value(value, 0)
@@ -138,26 +148,22 @@ impl VM<'_> {
         self.format_parsed_string(value, &spec)
     }
 
-    /// Formats a value from a parsed format spec.
-    fn format_parsed_value(
+    /// Formats an f-string field with a compact, losslessly encoded spec.
+    fn format_static_value(
         &mut self,
         value: &Value,
         conversion: u8,
         spec: &ParsedFormatSpec,
     ) -> Result<String, RunError> {
-        if conversion == 0 {
-            self.reject_stringifier(value)?;
-            // Only a `Decimal` needs the spec back as text; checking first keeps the
-            // render off every other value's path.
-            if value.get_as::<decimal::Decimal>(self.heap).is_some()
-                && let Some(formatted) = self.try_format_decimal(value, &spec.to_spec_string())?
-            {
-                return Ok(formatted);
-            }
-            format_with_spec(value, spec, self)
-        } else {
+        if conversion != 0 {
             let s = self.convert_value(value, conversion)?;
             self.format_parsed_string(&s, spec)
+        } else if value.is_instance(self.heap) || value.get_as::<decimal::Decimal>(self.heap).is_some() {
+            // Only these types need the original text to interpret the spec themselves.
+            self.format_runtime_value(value, 0, Some(&spec.to_spec_string()))
+        } else {
+            self.reject_stringifier(value)?;
+            format_with_spec(value, spec, self)
         }
     }
 
@@ -255,7 +261,7 @@ impl VM<'_> {
 
     /// Parses a runtime spec without copying it onto an error path.
     fn parse_runtime_spec(&self, spec: &str, value_type: &str) -> Result<ParsedFormatSpec, RunError> {
-        let reason = match ParsedFormatSpec::parse_runtime(spec) {
+        let reason = match spec.parse::<ParsedFormatSpec>() {
             Ok(parsed) => return Ok(parsed),
             Err(reason) => reason,
         };
@@ -267,9 +273,7 @@ impl VM<'_> {
                 message.push('\'')?;
             }
             ParseFormatSpecReason::NumberOverflow => {
-                message.push_str("Invalid format specifier '")?;
-                message.push_str(spec)?;
-                message.push_str("': width or precision overflows usize")?;
+                message.push_str("Too many decimal digits in format string")?;
             }
             ParseFormatSpecReason::MissingPrecision => {
                 message.push_str("Format specifier missing precision")?;
@@ -291,11 +295,8 @@ impl VM<'_> {
     }
 }
 
-/// Resolves a `str` `Value` (as returned by `py_str`/`py_repr`) to an owned
-/// `String`, dropping the value's heap reference on every path. Used by the
-/// f-string conversion arms, which need the text in an owned buffer to feed
-/// the mini-language formatter.
+/// Copies a validated string result for the formatter and releases its heap reference.
 fn str_value_into_string(value: Value, vm: &mut VM<'_>) -> String {
     defer_drop!(value, vm);
-    value.as_str(vm).expect("py_str and py_repr return str").to_owned()
+    value.as_str(vm).expect("validated string result").to_owned()
 }

@@ -412,49 +412,15 @@ fn error_display_format() {
     "#);
 }
 
-/// Tests that syntax errors return `SyntaxError` exceptions.
-
-#[test]
-fn invalid_fstring_format_spec_returns_syntax_error() {
-    let err = get_parse_err("f'{1:10xyz}'");
-    assert_eq!(err.exc_type(), ExcType::SyntaxError);
-    assert_snapshot!(err.message().unwrap(), @"Invalid format specifier '10xyz'");
-}
-
-#[test]
-fn invalid_fstring_format_spec_str_returns_syntax_error() {
-    let err = get_parse_err("f'{\"hello\":abc}'");
-    assert_eq!(err.exc_type(), ExcType::SyntaxError);
-    assert_snapshot!(err.message().unwrap(), @"Invalid format specifier 'abc'");
-}
-
-#[test]
-fn format_spec_width_overflow_returns_syntax_error() {
-    // 22 nines overflows usize; verify the parser surfaces this rather than
-    // silently clamping to 0.
-    let result = MontyRun::new(
-        "f'{42:9999999999999999999999d}'".to_owned(),
-        "test.py",
-        vec![],
-        CompileOptions::default(),
-    );
-    let exc = result.expect_err("expected parse error");
-    assert_eq!(exc.exc_type(), ExcType::SyntaxError);
-    assert!(
-        exc.message().is_some_and(|m| m.contains("overflows usize")),
-        "message should mention overflow, got: {exc}"
-    );
-}
-
 #[test]
 fn syntax_error_display_format() {
-    let err = get_parse_err("f'{1:10xyz}'");
+    let err = get_parse_err("yield 1");
     assert_snapshot!(err, @r#"
     Traceback (most recent call last):
       File "test.py", line 1
-        f'{1:10xyz}'
-             ~~~~~
-    SyntaxError: Invalid format specifier '10xyz'
+        yield 1
+        ~~~~~~~
+    SyntaxError: 'yield' outside function
     "#);
 }
 

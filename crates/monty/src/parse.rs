@@ -2910,21 +2910,18 @@ impl<'a, 'i> Parser<'a, 'i> {
                     Some(spec) => self.parse_format_spec(spec)?,
                     None => None,
                 };
-                let mut conversion = convert_conversion_flag(interp.conversion);
-                // An explicit empty spec (`f"{x=:}"`) collapses to `None` in
-                // `parse_format_spec`, but — unlike the bare debug form
-                // (`f"{x=}"`), which defaults to `repr` — it must format with
-                // `str`. Mark the conversion `Str` so the compiler's repr
-                // default for debug forms is suppressed; this is exact because
-                // `format(x, "")` equals `str(x)` for builtins (the same
-                // equivalence the empty-spec collapse already relies on).
-                if interp.debug_text.is_some()
-                    && matches!(conversion, ConversionFlag::None)
-                    && interp.format_spec.is_some()
-                    && format_spec.is_none()
+
+                // Only a bare debug field defaults to repr. An explicit empty spec
+                // (`{x=:}`) still calls `__format__('')`, even though we elide that spec.
+                let conversion = if interp.debug_text.is_some()
+                    && interp.format_spec.is_none()
+                    && matches!(interp.conversion, RuffConversionFlag::None)
                 {
-                    conversion = ConversionFlag::Str;
-                }
+                    ConversionFlag::Repr
+                } else {
+                    convert_conversion_flag(interp.conversion)
+                };
+
                 // Extract debug prefix for `=` specifier (e.g., f'{a=}' -> "a=")
                 let debug_prefix = interp.debug_text.as_ref().map(|dt| {
                     let expr_text = &self.code[interp.expression.range()];
@@ -2941,21 +2938,8 @@ impl<'a, 'i> Parser<'a, 'i> {
         }
     }
 
-    /// Parses a format specification, which may contain nested interpolations.
-    ///
-    /// Specs with no interpolations take the fast path: their literal text is
-    /// concatenated, parsed, and bit-packed into a single `u64` carried inside
-    /// `FormatSpec::Static`. The compiler then drops this straight into the
-    /// constant pool with no further work, and no per-segment interning is
-    /// performed (the parsed spec is the only thing the bytecode needs).
-    ///
-    /// Two cases force a `FormatSpec::Dynamic`:
-    /// 1. Any nested interpolation (e.g. `f"{x:{width}}"`) — the spec must be
-    ///    materialized at runtime.
-    /// 2. Valid but extreme specs whose width or precision exceed the compact
-    ///    encoding (e.g. `f"{x:>1048576}"`). The concatenated literal text is
-    ///    interned and emitted as a single-literal dynamic spec so the VM
-    ///    re-parses it at runtime.
+    /// Packs literal specs that round-trip exactly. Nested fields and all other
+    /// specs reach the formatter as text because `__format__` can accept any string.
     fn parse_format_spec(
         &mut self,
         spec: &ast::InterpolatedStringFormatSpec,
@@ -2966,27 +2950,15 @@ impl<'a, 'i> Parser<'a, 'i> {
             .any(|e| matches!(e, InterpolatedStringElement::Interpolation(_)));
 
         if has_interpolation {
+            // A nested field can itself have a spec, as in `{x:{y:unit}}`.
+            // Count this recursion even when each field's expression is a simple name.
+            self.decr_depth_remaining(|| spec.range)?;
             let mut parts = Vec::with_capacity(spec.elements.len());
             for element in &spec.elements {
-                match element {
-                    InterpolatedStringElement::Literal(lit) => {
-                        let string_id = self.interner.intern(&lit.value);
-                        parts.push(FStringPart::Literal(string_id));
-                    }
-                    InterpolatedStringElement::Interpolation(interp) => {
-                        let expr = Box::new(self.parse_expression((*interp.expression).clone())?);
-                        let conversion = convert_conversion_flag(interp.conversion);
-                        // Format specs within format specs are not allowed in Python,
-                        // and debug_prefix doesn't apply to nested interpolations
-                        parts.push(FStringPart::Interpolation {
-                            expr,
-                            conversion,
-                            format_spec: None,
-                            debug_prefix: None,
-                        });
-                    }
-                }
+                parts.push(self.parse_fstring_element(element)?);
             }
+            self.depth_remaining += 1;
+
             Ok(Some(FormatSpec::Dynamic(parts)))
         } else {
             let static_spec: String = spec
@@ -2997,46 +2969,21 @@ impl<'a, 'i> Parser<'a, 'i> {
                     InterpolatedStringElement::Interpolation(_) => None,
                 })
                 .collect();
-            // An empty spec (`f"{x:}"`) is identical to no spec (`f"{x}"`) for
-            // every builtin type — `format(x, "")` is `str(x)`. Emit no spec so
-            // the value takes the plain `str()` path rather than the default
-            // formatter, which diverges for some types (e.g. a bare float would
-            // otherwise go through `g`: `f"{1234567.0:}"` must be `"1234567.0"`,
-            // not `"1.23457e+06"`; a bool must be `"True"`, not `"1"`).
+
+            // Both `{x:}` and `{x}` pass an empty spec to `__format__`.
             if static_spec.is_empty() {
                 return Ok(None);
             }
-            match static_spec.parse::<ParsedFormatSpec>() {
-                Ok(parsed) => {
-                    // A spec that does not round-trip stays text: `Decimal` parses its
-                    // own grammar from `to_spec_string`, which would see `0<5` for `<05`.
-                    if let Some(encoded) = encode_format_spec(&parsed)
-                        && parsed.to_spec_string() == static_spec
-                    {
-                        Ok(Some(FormatSpec::Static(encoded)))
-                    } else {
-                        // Valid but too large for the compact encoding, or not in
-                        // canonical form — re-parse the literal at runtime.
-                        let string_id = self.interner.intern(&static_spec);
-                        Ok(Some(FormatSpec::Dynamic(vec![FStringPart::Literal(string_id)])))
-                    }
-                }
-                // Two kinds of failing spec are deferred to the dynamic
-                // (runtime) path rather than rejected here:
-                //  - one containing `%`, which may be a `strftime` string for a
-                //    date/datetime value (only resolvable once the type is known);
-                //  - one whose error CPython raises as a *runtime* `ValueError`
-                //    with type-dependent or format-time wording (`Unknown format
-                //    code`, grouping conflicts, missing precision) — see
-                //    [`ParseFormatSpecError::defer_to_runtime`]. The VM re-parses
-                //    the literal and raises the matching error.
-                // Genuinely-malformed specs and `usize` overflow still fail at
-                // compile time.
-                Err(err) if static_spec.contains('%') || err.defer_to_runtime() => {
-                    let string_id = self.interner.intern(&static_spec);
-                    Ok(Some(FormatSpec::Dynamic(vec![FStringPart::Literal(string_id)])))
-                }
-                Err(err) => Err(ParseError::syntax(err.to_string(), self.convert_range(spec.range))),
+
+            // The mini-language parser normalises some spellings, e.g. `<05` to `0<5`.
+            if let Ok(parsed) = static_spec.parse::<ParsedFormatSpec>()
+                && let Some(encoded) = encode_format_spec(&parsed)
+                && parsed.to_spec_string() == static_spec
+            {
+                Ok(Some(FormatSpec::Static(encoded)))
+            } else {
+                let string_id = self.interner.intern(&static_spec);
+                Ok(Some(FormatSpec::Dynamic(vec![FStringPart::Literal(string_id)])))
             }
         }
     }

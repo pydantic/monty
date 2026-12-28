@@ -162,3 +162,16 @@ try:
     assert False, 'expected mixed separators to fail'
 except ValueError as exc:
     assert str(exc) == "Cannot specify both ',' and '_'.", str(exc)
+
+# === Literal specs are checked only when the field is formatted ===
+try:
+    f'{42:9999999999999999999999d}'
+    assert False, 'expected width overflow'
+except ValueError as exc:
+    assert str(exc) == 'Too many decimal digits in format string'
+
+try:
+    f'{1:hello}'
+    assert False, 'expected invalid format specifier'
+except ValueError as exc:
+    assert str(exc) == "Invalid format specifier 'hello' for object of type 'int'"
