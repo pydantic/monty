@@ -38,6 +38,8 @@ fn phantom_object() -> Value {
 /// identity used by `type()`/`isinstance`) and an `attrs` [`Dict`] — the instance
 /// `__dict__`. Attribute reads fall through to the class namespace for methods and
 /// class variables; attribute writes only ever touch `attrs`.
+// drop-lint: ignore 3 drop types::dict::Dict -- serde::Deserialize error path drops partially decoded fields on trusted snapshots.
+// drop-lint: ignore drop std::option::Option<value::Value> -- serde::Deserialize error path drops partially decoded fields on trusted snapshots.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Instance {
     /// The class this is an instance of (a `HeapData::Class`).
@@ -63,7 +65,12 @@ impl Instance {
     /// Creates a new instance of `class` with the given initial attributes.
     #[must_use]
     pub fn new(class: HeapId, attrs: Dict) -> Self {
-        Self::with_native_value(class, Value::PhantomObject).with_attrs(attrs)
+        Self {
+            class,
+            attrs,
+            uuid: None,
+            native: Value::PhantomObject,
+        }
     }
 
     /// Creates a new instance of `class` backed by a native value.
@@ -75,11 +82,6 @@ impl Instance {
             uuid: None,
             native,
         }
-    }
-
-    fn with_attrs(mut self, attrs: Dict) -> Self {
-        self.attrs = attrs;
-        self
     }
 
     /// Returns the native backing value (or `Value::PhantomObject` for plain instances).
@@ -1456,11 +1458,11 @@ mod tests {
         let plain = Instance::new(class, Dict::new());
         let mut plain_children = Vec::new();
         plain.visit_native_children(|id| plain_children.push(id));
-        assert!(plain_children.is_empty());
+        assert_eq!(plain_children, []);
 
         let immediate = Instance::with_native_value(class, Value::Int(42));
         let mut imm_children = Vec::new();
         immediate.visit_native_children(|id| imm_children.push(id));
-        assert!(imm_children.is_empty());
+        assert_eq!(imm_children, []);
     }
 }

@@ -222,7 +222,12 @@ impl Class {
                 TypeRef::Native(ty) => {
                     if let Some(key) = static_key
                         && let Some(attrs) = ty.def().attrs
-                        && (attrs.lookup)(key).is_some()
+                        && (attrs.lookup)(key).is_some_and(|definition| {
+                            !matches!(
+                                definition,
+                                py_attrs::AttrDef::Accessor(py_attrs::Accessor { descriptor: None, .. })
+                            )
+                        })
                     {
                         return Ok(None);
                     }

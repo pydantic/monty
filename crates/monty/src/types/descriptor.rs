@@ -145,6 +145,7 @@ pub(crate) enum AttributeResolution<'a> {
     /// A native function that binds the instance when read or called.
     Method(&'a Value, HeapId),
     /// A value already constructed or bound for the caller.
+    // drop-lint: ignore 2 transfer value::Value -- caller consumes via into_value().
     Resolved(Value),
     /// A descriptor whose getter may suspend.
     Getter(&'a Value),
@@ -192,6 +193,7 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
         unreachable!("instance owns its class")
     };
     if (class.descriptor_free() || class.data_descriptor_free())
+        && native_base == Type::Object
         && let Some(value) = stored
     {
         return AttributeResolution::Value(value);
@@ -211,6 +213,12 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
     {
         return AttributeResolution::Getter(member);
     }
+    if native_base != Type::Object
+        && member.is_none()
+        && let Some(accessor) = native_accessor(native_base, name)
+    {
+        return AttributeResolution::NativeAccessor(accessor);
+    }
     if let Some(value) = stored {
         AttributeResolution::Value(value)
     } else {
@@ -223,6 +231,7 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
             Some(member) => AttributeResolution::Value(member),
             None if name == "__class__" => {
                 vm.heap.inc_ref(class_id);
+                // drop-lint: ignore transfer value::Value -- caller consumes via into_value().
                 AttributeResolution::Resolved(Value::Ref(class_id))
             }
             None if name == "__module__" => {
@@ -230,6 +239,15 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
             }
             None => inherited_member(native_base, id, class_id, name, vm),
         }
+    }
+}
+
+fn native_accessor(native_base: TypeRef, name: &str) -> Option<Accessor> {
+    let native = native_base.native()?;
+    let key = name.parse::<StaticStrings>().ok()?;
+    match native.lookup_static_attr(key) {
+        Some((_, AttrDef::Accessor(accessor))) if accessor.descriptor.is_some() => Some(accessor),
+        _ => None,
     }
 }
 
@@ -260,13 +278,16 @@ fn inherited_member<'a>(
         return AttributeResolution::Missing;
     };
     match definition {
+        // drop-lint: ignore transfer value::Value -- caller consumes via into_value().
         AttrDef::StaticMethod(_) => AttributeResolution::Resolved(NativeMethod::static_method(owner, key, vm)),
         AttrDef::Method(_) => {
             vm.heap.inc_ref(id);
+            // drop-lint: ignore transfer value::Value -- caller consumes via into_value().
             AttributeResolution::Resolved(NativeMethod::descriptor(owner, key, Some(Value::Ref(id)), vm))
         }
         AttrDef::ClassMethod(_) => {
             vm.heap.inc_ref(class_id);
+            // drop-lint: ignore transfer value::Value -- caller consumes via into_value().
             AttributeResolution::Resolved(NativeMethod::descriptor(owner, key, Some(Value::Ref(class_id)), vm))
         }
         AttrDef::Value(_) => {
@@ -278,8 +299,9 @@ fn inherited_member<'a>(
                 Some(receiver) => bind_method(&method, receiver, vm),
                 None => method,
             };
-            // drop-lint: ignore drop value::Value -- method is a builtin function, even when bound to a receiver.
+            // drop-lint: ignore transfer value::Value -- caller consumes via into_value().
             AttributeResolution::Resolved(value)
+            // drop-lint: ignore drop value::Value -- method is a builtin function, even when bound to a receiver.
         }
         AttrDef::Accessor(accessor) => AttributeResolution::NativeAccessor(accessor),
     }
