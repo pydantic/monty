@@ -113,12 +113,14 @@ export class MontySyntaxError extends MontyError {
 export class MontyRuntimeError extends MontyError {
   private readonly frames: NativeFrame[]
   private readonly tracebackText: string
+  private readonly summaryText: string | undefined
 
-  constructor(typeName: string, message: string, frames: NativeFrame[] = [], tracebackText = '') {
+  constructor(typeName: string, message: string, frames: NativeFrame[] = [], tracebackText = '', summary?: string) {
     super(typeName, message)
     this.name = 'MontyRuntimeError'
     this.frames = frames
     this.tracebackText = tracebackText
+    this.summaryText = summary
   }
 
   /** The Monty traceback, outermost frame first. */
@@ -141,7 +143,10 @@ export class MontyRuntimeError extends MontyError {
    */
   override display(format: 'traceback' | 'type-msg' | 'msg' = 'traceback'): string {
     if (format === 'traceback') {
-      return this.tracebackText || renderTraceback(this.frames, super.display('type-msg'))
+      return this.tracebackText || renderTraceback(this.frames, this.summaryText || super.display('type-msg'))
+    }
+    if (format === 'type-msg' && this.summaryText) {
+      return this.summaryText
     }
     return super.display(format)
   }
@@ -467,7 +472,7 @@ export function montyErrorFromNative(exc: NativeException): MontySyntaxError | M
   if (exc.excType === 'SyntaxError') {
     return new MontySyntaxError(exc.message, exc.traceback)
   }
-  return new MontyRuntimeError(exc.excType, exc.message, exc.frames, exc.traceback)
+  return new MontyRuntimeError(exc.excType, exc.message, exc.frames, exc.traceback, exc.summary)
 }
 
 /**

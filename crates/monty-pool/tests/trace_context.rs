@@ -266,6 +266,7 @@ async fn a_rejected_answer_keeps_the_suspensions_span() {
                     message: Some("bad answer".to_owned()),
                     traceback: vec![].into(),
                     data: None,
+                    custom_type_name: None,
                 }),
             })),
             feed_suspended: Some(true),

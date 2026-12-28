@@ -51,6 +51,10 @@ pub(crate) enum Value {
     // Immediate values (stored inline, no heap allocation)
     #[serde(rename = "U")]
     Undefined,
+    /// Sentinel in `Instance.native` for plain Python instances with no native base.
+    /// Never appears as a Python value on the stack or in dumps.
+    #[serde(skip)]
+    PhantomObject,
     #[serde(rename = "E")]
     Ellipsis,
     #[serde(rename = "N")]
@@ -263,6 +267,7 @@ impl<'h> PyTrait<'h> for Value {
     fn py_type(&self, vm: &VM<'_>) -> TypeRef {
         match self {
             Self::Undefined | Self::PreparedMethod(..) => panic!("Cannot get type of internal stack value"),
+            Self::PhantomObject => Type::Object.into(),
             Self::Ellipsis => Type::Ellipsis.into(),
             Self::NotImplemented => Type::NotImplementedType.into(),
             Self::None => Type::NoneType.into(),
@@ -293,6 +298,7 @@ impl<'h> PyTrait<'h> for Value {
         match self {
             // Neither internal stack value participates in Python equality.
             Self::Undefined | Self::PreparedMethod(..) => Ok(Some(false)),
+            Self::PhantomObject => unreachable!("phantom object cannot be compared directly"),
 
             Self::None => Ok(matches!(other, Self::None).then_some(true)),
             Self::Ellipsis => Ok(matches!(other, Self::Ellipsis).then_some(true)),
@@ -789,6 +795,7 @@ impl Value {
             Self::InternLongInt(id) => PyValue::Int(PyInt::Interned(*id)),
             Self::Ref(id) => PyValue::from_heap(*id, vm.heap),
             Self::Undefined | Self::PreparedMethod(..) => PyValue::Undefined,
+            Self::PhantomObject => unreachable!("phantom object must be read through its enclosing instance"),
             Self::Ellipsis => PyValue::Ellipsis,
             Self::NotImplemented => PyValue::NotImplemented,
             Self::None => PyValue::None,
@@ -804,6 +811,18 @@ impl Value {
             #[cfg(feature = "memory-model-checks")]
             Self::Dereferenced => panic!("Cannot access Dereferenced object"),
         }
+    }
+
+    /// Returns `true` if this is the `PhantomObject` sentinel in `Instance.native`.
+    #[inline]
+    pub(crate) fn is_phantom_object(&self) -> bool {
+        matches!(self, Self::PhantomObject)
+    }
+
+    /// Reads this value as a [`PyValue`] and unwraps any Python `Instance` to its native backing.
+    #[inline]
+    pub(crate) fn native_value<'h>(&self, vm: &VM<'h>) -> PyValue<'h> {
+        self.py_value(vm).into_native(vm)
     }
 
     #[cfg(test)]
@@ -919,6 +938,7 @@ impl Value {
     pub(crate) fn py_type_shallow(&self) -> Type {
         match self {
             Self::Undefined | Self::PreparedMethod(..) | Self::None => Type::NoneType,
+            Self::PhantomObject => Type::Object,
             Self::Ellipsis => Type::Ellipsis,
             Self::NotImplemented => Type::NotImplementedType,
             Self::Bool(_) => Type::Bool,
@@ -1065,6 +1085,7 @@ impl Value {
             // dict and set entries persist their hash, so a hash tied to an
             // enum's declaration order would break lookups in older dumps.
             Self::Undefined | Self::PreparedMethod(..) => Ok(Some(hash_named("singleton", "Undefined"))),
+            Self::PhantomObject => unreachable!("phantom object cannot be hashed directly"),
             Self::Ellipsis => Ok(Some(hash_named("singleton", "Ellipsis"))),
             Self::NotImplemented => Ok(Some(hash_named("singleton", "NotImplemented"))),
             Self::None => Ok(Some(hash_named("singleton", "None"))),
@@ -1174,6 +1195,12 @@ impl Value {
                     return Ok(CallResult::Value(Self::from(Type::Object)));
                 }
                 "__module__" if *func == BuiltinsFunctions::ObjectNew => return Ok(CallResult::Value(Self::None)),
+                "__objclass__" if *func == BuiltinsFunctions::BaseExceptionInit => {
+                    return Ok(CallResult::Value(Self::from(Type::BaseException)));
+                }
+                "__objclass__" if *func == BuiltinsFunctions::ObjectInit => {
+                    return Ok(CallResult::Value(Self::from(Type::Object)));
+                }
                 "__name__" => {
                     let full_name: &'static str = (*func).into();
                     let name = full_name.rsplit_once('.').map_or(full_name, |(_, n)| n);
@@ -1734,6 +1761,7 @@ impl Value {
     fn copy_with_ref(&self, copy_ref: impl FnOnce(HeapId) -> Self) -> Self {
         match self {
             Self::PreparedMethod(method) => Self::PreparedMethod(*method),
+            Self::PhantomObject => Self::PhantomObject,
             Self::Undefined => Self::Undefined,
             Self::Ellipsis => Self::Ellipsis,
             Self::NotImplemented => Self::NotImplemented,

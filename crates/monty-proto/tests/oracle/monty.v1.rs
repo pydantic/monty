@@ -393,6 +393,10 @@ pub struct RaisedException {
     /// absent for most exceptions. Mirrors monty's `ExcData`.
     #[prost(message, optional, tag = "4")]
     pub data: ::core::option::Option<ExcData>,
+    /// Custom subclass name for user-defined exception subclasses when different
+    /// from `exc_type` (e.g., "MyValError" when `exc_type` is "ValueError").
+    #[prost(string, optional, tag = "5")]
+    pub custom_type_name: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// Structured exception payload, mirroring monty's `ExcData` enum. Future
 /// exception types that carry more than a message (e.g. OSError's errno)

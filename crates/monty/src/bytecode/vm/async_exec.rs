@@ -329,7 +329,14 @@ impl<'h> VM<'h> {
                 }
                 HeapReadOutput::Task(task) => match &task.get(self.heap).state {
                     TaskFutureState::Completed(value) => Poll::Ready(value.clone_with_heap(self)),
-                    TaskFutureState::Failed(error) => return Err(error.clone()),
+                    TaskFutureState::Failed(error) => {
+                        let exc = task
+                            .get(self.heap)
+                            .exception
+                            .as_ref()
+                            .map(|v| v.clone_with_heap(self.heap));
+                        return Err(error.clone_without_instance().with_instance(exc));
+                    }
                     TaskFutureState::Pending => {
                         self.heap.inc_ref(gather_id);
                         let sub_awaiter = Awaiter::GatherSlot {
@@ -411,11 +418,15 @@ impl<'h> VM<'h> {
     /// arrives after the commit pass (see [`HeapReadMut::fail`]).
     fn unwind_gather_commits(&mut self, stack: Vec<GatherCommit>, err: &RunError) {
         for frame in stack.into_iter().rev() {
+            let exc = err.instance().map(|v| v.clone_with_heap(self.heap));
             let HeapReadOutput::GatherFuture(gather) = self.heap.read(frame.gather) else {
                 panic!("gather commit frame id is not a GatherFuture")
             };
-            // drop-lint: ignore drop asyncio::GatherState — TODO: triage refcount finding.
-            gather.get_mut(self.heap).state = GatherState::Failed(err.clone());
+            let g = gather.get_mut(self.heap);
+            // drop-lint: ignore drop std::option::Option<value::Value> -- GatherFuture::exception is None before unwind
+            g.exception = exc;
+            // drop-lint: ignore drop asyncio::GatherState -- TODO: triage refcount finding.
+            g.state = GatherState::Failed(err.clone_without_instance());
             drop(gather);
 
             frame.drop_with(self.heap);
@@ -491,12 +502,19 @@ impl<'h> VM<'h> {
 
     /// Gives a `create_task` handle its final state without running anything,
     /// for an awaitable that had already settled or could not start.
-    pub(crate) fn settle_task_handle(&mut self, handle: HeapId, state: TaskFutureState) {
+    pub(crate) fn settle_task_handle(&mut self, handle: HeapId, mut state: TaskFutureState) {
+        let exc = match &mut state {
+            TaskFutureState::Failed(error) => error.take_instance(),
+            _ => None,
+        };
         let HeapReadOutput::Task(task) = self.heap.read(handle) else {
             unreachable!("create_task allocated a non-task handle")
         };
+        let t = task.get_mut(self.heap);
+        // drop-lint: ignore drop std::option::Option<value::Value> -- TaskFuture::exception is None before settle
+        t.exception = exc;
         // drop-lint: ignore drop asyncio::TaskFutureState — TODO: triage refcount finding.
-        task.get_mut(self.heap).state = state;
+        t.state = state;
     }
 
     /// Awaits an `asyncio.wait()` future.
@@ -888,7 +906,14 @@ impl<'h> VM<'h> {
 
         match &task.get(this.heap).state {
             TaskFutureState::Completed(value) => Ok(Poll::Ready(value.clone_with_heap(this))),
-            TaskFutureState::Failed(error) => Err(error.clone()),
+            TaskFutureState::Failed(error) => {
+                let exc = task
+                    .get(this.heap)
+                    .exception
+                    .as_ref()
+                    .map(|v| v.clone_with_heap(this.heap));
+                Err(error.clone_without_instance().with_instance(exc))
+            }
             TaskFutureState::Pending => {
                 if task.get(this.heap).task_id == Some(current) {
                     let name = &task.get(this.heap).name;
@@ -1459,14 +1484,19 @@ impl<'h> VM<'h> {
     /// Stores `error` on the heap task `handle` and returns its waiters, or an
     /// empty list when the task already settled.
     fn record_task_failure(&mut self, handle: HeapId, error: &RunError) -> Vec<Awaiter> {
+        let exc = error.instance().map(|v| v.clone_with_heap(self.heap));
         let HeapReadOutput::Task(task) = self.heap.read(handle) else {
             panic!("record_task_failure: handle is not a Task")
         };
         if !matches!(task.get(self.heap).state, TaskFutureState::Pending) {
+            exc.drop_with(self.heap);
             return Vec::new();
         }
         let task = task.get_mut(self.heap);
-        task.state = TaskFutureState::Failed(error.clone());
+        // drop-lint: ignore drop std::option::Option<value::Value> -- TaskFuture::exception is None while Pending
+        task.exception = exc;
+        // drop-lint: ignore drop asyncio::TaskFutureState -- TaskFuture::state is Pending
+        task.state = TaskFutureState::Failed(error.clone_without_instance());
         mem::take(&mut task.awaiters)
     }
 
@@ -1533,15 +1563,17 @@ impl<'h> VM<'h> {
     /// settled.
     fn deliver_awaiter_failure(&mut self, awaiter: Awaiter, error: RunError) -> RunResult<Option<TaskId>> {
         let this = self;
-        let mut stack = vec![(awaiter, error)];
+        let stack = vec![(awaiter, error)];
+        defer_drop_mut!(stack, this);
         let mut first = None;
-        while let Some((mut awaiter, error)) = stack.pop() {
+        while let Some((mut awaiter, mut error)) = stack.pop() {
             loop {
                 let current = awaiter;
                 defer_drop!(current, this);
                 match *current {
                     Awaiter::Task(target) => {
                         if !this.scheduler.is_blocked(target) {
+                            error.drop_with(this);
                             break;
                         }
                         this.scheduler.make_ready(target, Err(error), this.heap);
@@ -1554,12 +1586,16 @@ impl<'h> VM<'h> {
                         };
                         let next = outer.fail(this.heap, &error);
                         let Some(next) = next else {
+                            error.drop_with(this);
                             break;
                         };
                         awaiter = next;
                     }
                     Awaiter::WaitSlot { wait, source } => {
-                        let Some((next, result)) = this.resolve_wait_child_failure(wait, source, &error)? else {
+                        let stripped = error.clone_without_instance();
+                        error.drop_with(this);
+                        defer_drop!(stripped, this);
+                        let Some((next, result)) = this.resolve_wait_child_failure(wait, source, stripped)? else {
                             break;
                         };
                         if let Some(awakened) = this.deliver_awaiter_success(next, result)? {
@@ -1570,8 +1606,11 @@ impl<'h> VM<'h> {
                     Awaiter::UserTask { task } => {
                         let mut waiters = this.record_task_failure(task, &error);
                         if waiters.is_empty() {
+                            error.drop_with(this);
                             break;
                         }
+                        let custom_exc = error.take_instance();
+                        defer_drop!(custom_exc, this);
                         let additional = waiters.len();
                         let required = error
                             .clone_allocation_size()
@@ -1584,22 +1623,25 @@ impl<'h> VM<'h> {
                             );
                         // Refcounts are undefined after a resource error, so the
                         // awaiters left unreleased here need no cleanup.
-                        this.heap.tracker().check_allocation(required)?;
+                        if let Err(err) = this.heap.tracker().check_allocation(required) {
+                            error.drop_with(this);
+                            return Err(err.into());
+                        }
                         stack.reserve_exact(additional);
                         let last = waiters.pop().expect("waiters is not empty");
                         for waiter in waiters {
-                            stack.push((waiter, error.clone()));
+                            let cloned_exc = custom_exc.as_ref().map(|v| v.clone_with_heap(this.heap));
+                            stack.push((waiter, error.clone_without_instance().with_instance(cloned_exc)));
                         }
-                        stack.push((last, error));
+                        let last_exc = custom_exc.as_ref().map(|v| v.clone_with_heap(this.heap));
+                        stack.push((last, error.with_instance(last_exc)));
                         break;
                         // drop-lint: ignore 2 drop std::vec::Vec<asyncio::Awaiter> — TODO: triage refcount finding.
                     }
                 }
             }
-            // drop-lint: ignore 2 drop exception_private::RunError -- TODO: triage
         }
         Ok(first)
-        // drop-lint: ignore drop std::vec::Vec<(asyncio::Awaiter, exception_private::RunError)> — TODO: triage refcount finding.
     }
 
     /// Records a host rejection and queues the task that must raise it.
@@ -1905,7 +1947,10 @@ fn poll_settled_gather<'h>(
     match &gather.get(heap).state {
         GatherState::Pending => Ok(None),
         GatherState::Completed(value) => Ok(Some(value.clone_with_heap(heap))),
-        GatherState::Failed(err) => Err(err.clone()),
+        GatherState::Failed(err) => {
+            let exc = gather.get(heap).exception.as_ref().map(|v| v.clone_with_heap(heap));
+            Err(err.clone_without_instance().with_instance(exc))
+        }
         // TODO: support concurrent re-await (CPython does).
         GatherState::Awaited(_) => Err(SimpleException::new_msg(
             ExcType::RuntimeError,
@@ -1995,7 +2040,10 @@ impl<'h> HeapReadMut<'h, GatherFuture> {
         let state @ GatherState::Awaited(_) = &mut self.get_mut(heap).state else {
             return None;
         };
-        let previous = mem::replace(state, GatherState::Failed(error.clone()));
+        let previous = mem::replace(state, GatherState::Failed(error.clone_without_instance()));
+        let exc = error.instance().map(|v| v.clone_with_heap(heap));
+        // drop-lint: ignore drop std::option::Option<value::Value> -- GatherFuture::exception is None while Awaited
+        self.get_mut(heap).exception = exc;
         let GatherState::Awaited(AwaitedGather {
             results,
             awaiter,

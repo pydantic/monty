@@ -290,6 +290,9 @@ pub(crate) struct TaskFuture {
     pub name: String,
     /// Completion record. `Pending` until the scheduler or host resolves it.
     pub state: TaskFutureState,
+    /// Keeps a live custom exception instance alive across awaits, `result()`, and `exception()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exception: Option<Value>,
     /// Downstreams awaiting this task. Owned; each heap-owning awaiter
     /// (`GatherSlot` or `WaitSlot`) holds an inc_ref on its target. A task
     /// may have several awaiters.
@@ -316,6 +319,7 @@ impl TaskFuture {
             coroutine_id,
             name,
             state: TaskFutureState::Pending,
+            exception: None,
             awaiters: Vec::new(),
         }
     }
@@ -468,6 +472,9 @@ pub(crate) struct GatherFuture {
     pub items: Vec<HeapId>,
     /// Phase of the gather lifecycle. See [`GatherState`].
     pub state: GatherState,
+    /// Keeps a live custom exception instance alive across awaits and re-awaits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exception: Option<Value>,
 }
 
 impl<C: ContainsHeap> DropWithContext<C> for GatherFuture {
@@ -475,6 +482,7 @@ impl<C: ContainsHeap> DropWithContext<C> for GatherFuture {
         for id in self.items {
             heap.dec_ref(id);
         }
+        self.exception.drop_with(heap);
         self.state.drop_with(heap);
     }
 }
@@ -560,6 +568,7 @@ impl GatherFuture {
         Self {
             items,
             state: GatherState::Pending,
+            exception: None,
         }
     }
 

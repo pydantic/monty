@@ -6,7 +6,7 @@
 
 use std::{borrow::Cow, convert::Infallible, iter::FusedIterator, slice};
 
-use monty_types::ResourceTracker;
+use monty_types::{ExcType, ResourceTracker};
 
 use crate::{
     builtins::Builtins,
@@ -146,6 +146,26 @@ impl TypeRef {
         self.native().is_some_and(Type::is_sync_iterable)
     }
 
+    /// The nearest native exception type in this type's MRO, if any.
+    #[must_use]
+    pub(crate) fn nearest_exc_type(self, heap: &Heap) -> Option<ExcType> {
+        match self {
+            Self::Native(ty) => ty.exc_type(),
+            Self::Class(id) => match heap.get(id) {
+                HeapData::Class(class) => class.nearest_exc_type(),
+                _ => None,
+            },
+        }
+    }
+
+    /// The first native type in the MRO owns the instance layout.
+    #[must_use]
+    pub(crate) fn native_base(self, heap: &Heap) -> Type {
+        self.mro(heap)
+            .find_map(Self::native)
+            .expect("every MRO includes object")
+    }
+
     /// This type then its ancestors, in method resolution order, ending at `object`.
     pub(crate) fn mro(self, heap: &Heap) -> TypeMro<'_> {
         match self {
@@ -182,7 +202,6 @@ impl TypeRef {
     ) -> Result<bool, E> {
         Ok(match (self, other) {
             _ if self == other => true,
-            (_, Self::Native(Type::Object)) => true,
             (Self::Native(ty), Self::Native(base)) => ty.is_subclass_of(base),
             // A native type never inherits from a class.
             (Self::Native(_), Self::Class(_)) => false,

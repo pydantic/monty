@@ -362,6 +362,9 @@ message RaisedException {
   // Structured payload for exception types that carry more than a message;
   // absent for most exceptions. Mirrors monty's `ExcData`.
   ExcData data = 4;
+  // Custom subclass name for user-defined exception subclasses when different
+  // from `exc_type` (e.g., "MyValError" when `exc_type` is "ValueError").
+  optional string custom_type_name = 5;
 }
 
 // Structured exception payload, mirroring monty's `ExcData` enum. Future

@@ -409,3 +409,17 @@ s = Stub()
 assert type(s) is Stub
 s.x = 1
 assert s.x == 1
+
+
+# === Subclassing object with __bool__ ===
+class FalseObject(object):
+    def __bool__(self):
+        return False
+
+
+class InheritsFalse(FalseObject):
+    pass
+
+
+assert bool(FalseObject()) is False
+assert bool(InheritsFalse()) is False

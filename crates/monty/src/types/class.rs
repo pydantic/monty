@@ -22,7 +22,7 @@ use crate::{
         HeapReader, heap_read_ref_as_field_mut,
     },
     intern::{Interns, StaticStrings, StringId},
-    py_attrs::NativeMethod,
+    py_attrs::{self, NativeMethod},
     types::{Tuple, Union, str::PyStr, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
@@ -57,6 +57,9 @@ pub(crate) struct Class {
     /// Recomputed on first use after restoring a dump.
     #[serde(skip)]
     is_metaclass: OnceCell<bool>,
+    /// Nearest native exception type in `mro`, if any. Recomputed on first use after restoring a dump.
+    #[serde(skip)]
+    nearest_exc_type: OnceCell<Option<ExcType>>,
     /// Boundary identity, generated lazily the first time the class (or one of
     /// its instances) crosses to the host; dumped with the heap so it stays
     /// stable across restores.
@@ -105,6 +108,7 @@ impl Class {
             metaclass,
             bases,
             is_metaclass: OnceCell::from(mro.contains(&TypeRef::Native(Type::Type))),
+            nearest_exc_type: OnceCell::from(mro.iter().find_map(|t| t.native().and_then(Type::exc_type))),
             mro,
             uuid: None,
             descriptor_free,
@@ -158,6 +162,13 @@ impl Class {
             .get_or_init(|| self.mro.contains(&TypeRef::Native(Type::Type)))
     }
 
+    /// Nearest native exception type in this class's immutable `mro`, if any.
+    pub(crate) fn nearest_exc_type(&self) -> Option<ExcType> {
+        *self
+            .nearest_exc_type
+            .get_or_init(|| self.mro.iter().find_map(|t| t.native().and_then(Type::exc_type)))
+    }
+
     /// The direct bases (`__bases__`); empty means `(object,)`.
     #[must_use]
     pub(crate) fn bases(&self) -> &[OwnedTypeRef] {
@@ -197,13 +208,30 @@ impl Class {
         if let Some(value) = self.namespace.get_by_str(name, heap, interns) {
             return Ok(Some(value));
         }
+        let static_key = name.parse::<StaticStrings>().ok();
         for (index, ancestor) in self.mro.iter().enumerate() {
             poll(index)?;
-            if let TypeRef::Class(id) = ancestor
-                && let HeapData::Class(class) = heap.get(*id)
-                && let Some(value) = class.namespace.get_by_str(name, heap, interns)
-            {
-                return Ok(Some(value));
+            match ancestor {
+                TypeRef::Class(id) => {
+                    if let HeapData::Class(class) = heap.get(*id)
+                        && let Some(value) = class.namespace.get_by_str(name, heap, interns)
+                    {
+                        return Ok(Some(value));
+                    }
+                }
+                TypeRef::Native(ty) => {
+                    if let Some(key) = static_key
+                        && let Some(attrs) = ty.def().attrs
+                        && (attrs.lookup)(key).is_some_and(|definition| {
+                            !matches!(
+                                definition,
+                                py_attrs::AttrDef::Accessor(py_attrs::Accessor { descriptor: None, .. })
+                            )
+                        })
+                    {
+                        return Ok(None);
+                    }
+                }
             }
         }
         Ok(None)
@@ -528,9 +556,12 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
                 } else {
                     member
                 }
-            } else if let Some(native) = class.ancestors().iter().find_map(|ancestor| ancestor.native())
-                && let Some(member) = native.class_constant(attr, vm)
-            {
+            } else if let Some(member) = py_attrs::read_class_member_for(
+                TypeRef::Class(class_id).native_base(vm.heap),
+                TypeRef::Class(class_id),
+                attr,
+                vm,
+            ) {
                 if is_init_subclass {
                     vm.heap.inc_ref(class_id);
                     bind_init_subclass(Value::Ref(class_id), member, vm.heap)
