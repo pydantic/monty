@@ -2,15 +2,16 @@
 
 use super::VM;
 use crate::{
+    args::ArgValues,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     function,
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
-    intern::{FunctionId, StringId},
+    intern::{FunctionId, StaticStrings, StringId},
     resource_checks::check_estimated_size,
     types::{
         Dict, List, PyTrait, Set, Slice, Tuple, TupleVec, collect_iterable, collect_iterable_bounded,
-        instance::instance_defines_iter, sequence::SequenceItems, slice::value_to_option_i64,
+        instance::instance_defines_iter, sequence::SequenceItems, slice::value_to_option_i64, str::PyStr,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -237,45 +238,32 @@ impl VM<'_> {
         let mut dict_ref_guard = DropGuard::new(this.pop(), this);
         let (dict_ref, this) = dict_ref_guard.as_parts();
 
-        // Check that mapping is a dict (Ref pointing to Dict) and clone key-value pairs
-        let copied_items: Vec<(Value, Value)> = if let Some(dict) = mapping.get_as::<Dict>(this.heap) {
-            dict.iter()
-                .map(|(k, v)| (k.clone_with_heap(this), v.clone_with_heap(this)))
-                .collect()
-        } else {
-            let type_name = mapping.py_type_name(this).to_string();
-            return Err(ExcType::type_error_kwargs_not_mapping(&type_name));
-        };
-
-        // Merge into the dict, validating string keys
         let dict_id = if let Value::Ref(id) = dict_ref {
             *id
         } else {
             return Err(RunError::internal("DictMerge: expected dict ref"));
         };
 
-        {
+        let mut func_name = Some(func_name);
+        if let Some(dict) = mapping.get_as::<Dict>(this.heap) {
+            let copied_items: Vec<(Value, Value)> = dict
+                .iter()
+                .map(|(k, v)| (k.clone_with_heap(this), v.clone_with_heap(this)))
+                .collect();
             let copied_items = copied_items.into_iter();
             defer_drop_mut!(copied_items, this);
             for (key, value) in copied_items {
-                let mut pair_guard = DropGuard::new((key, value), this);
-                let (pair, this) = pair_guard.as_parts();
-                // Borrow string keys uniformly across their storage forms.
-                let key_str = pair
-                    .0
-                    .as_str(this)
-                    .ok_or_else(ExcType::type_error_kwargs_nonstring_key)?
-                    .to_owned();
-                let ((key, value), this) = pair_guard.into_parts();
-
-                let HeapReadOutput::Dict(dict) = this.heap.read(dict_id) else {
-                    unreachable!("DictMerge: entry is not a Dict")
-                };
-
-                if let Some(old_value) = dict.set(key, value, this)? {
-                    old_value.drop_with(this);
-                    return Err(ExcType::type_error_multiple_values(&func_name(this), &key_str));
-                }
+                insert_kwarg_entry(dict_id, key, value, &mut func_name, this)?;
+            }
+        } else {
+            let result = merge_custom_mapping(dict_id, mapping, &mut func_name, this);
+            if let Err(err) = result {
+                return Err(map_attr_error_to_not_mapping(
+                    err,
+                    mapping,
+                    ExcType::type_error_kwargs_not_mapping,
+                    this,
+                ));
             }
         }
 
@@ -283,7 +271,6 @@ impl VM<'_> {
         let (dict_ref, this) = dict_ref_guard.into_parts();
         this.push(dict_ref);
         Ok(())
-        // drop-lint: ignore drop std::vec::Vec<(value::Value, value::Value)> — TODO: triage refcount finding.
     }
 
     // ========================================================================
@@ -300,22 +287,12 @@ impl VM<'_> {
     ///
     /// # Errors
     ///
-    /// Returns `TypeError: '{type}' object is not a mapping` if the TOS is not a dict.
+    /// Returns `TypeError: '{type}' object is not a mapping` if TOS has no `keys` attribute.
     pub(super) fn dict_update(&mut self, depth: usize) -> Result<(), RunError> {
         let this = self;
 
         let mapping = this.pop();
         defer_drop!(mapping, this);
-
-        // Clone all key/value pairs out of the mapping before mutating the target dict
-        let copied_items: Vec<(Value, Value)> = if let Some(dict) = mapping.get_as::<Dict>(this.heap) {
-            dict.iter()
-                .map(|(k, v)| (k.clone_with_heap(this), v.clone_with_heap(this)))
-                .collect()
-        } else {
-            let type_ = mapping.py_type_name(this);
-            return Err(ExcType::type_error_not_mapping(&type_));
-        };
 
         // The target dict sits at `depth` positions below TOS (which is now gone after pop)
         let stack_len = this.stack.len();
@@ -327,17 +304,27 @@ impl VM<'_> {
             unreachable!("DictUpdate: target is always a Ref — compiler invariant")
         };
 
-        let copied_items = copied_items.into_iter();
-        defer_drop_mut!(copied_items, this);
-        for (key, value) in copied_items {
-            let HeapReadOutput::Dict(dict) = this.heap.read(dict_id) else {
-                unreachable!("DictUpdate: heap entry is always a Dict — compiler invariant")
-            };
-            let old = dict.set(key, value, this)?;
-            // Silently drop any old value — PEP 448 dict literals allow duplicate keys
-            if let Some(old_val) = old {
-                old_val.drop_with(this);
+        // Fast path for dicts and dict subclasses: copy pairs directly without calling keys()/__getitem__().
+        if let Some(dict) = mapping.get_as::<Dict>(this.heap) {
+            let copied_items: Vec<(Value, Value)> = dict
+                .iter()
+                .map(|(k, v)| (k.clone_with_heap(this), v.clone_with_heap(this)))
+                .collect();
+            let copied_items = copied_items.into_iter();
+            defer_drop_mut!(copied_items, this);
+            for (key, value) in copied_items {
+                set_dict_entry_overwrite(dict_id, key, value, this)?;
             }
+            return Ok(());
+        }
+
+        if let Err(err) = update_custom_mapping(dict_id, mapping, this) {
+            return Err(map_attr_error_to_not_mapping(
+                err,
+                mapping,
+                ExcType::type_error_not_mapping,
+                this,
+            ));
         }
 
         Ok(())
@@ -542,6 +529,138 @@ impl VM<'_> {
             this.push(item);
         }
     }
+}
+
+/// Calls `mapping.keys()` and returns a synchronous iterator over its keys.
+fn mapping_keys_iter(mapping: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
+    let keys_attr = PyStr::Interned(vm.interns.intern_static(StaticStrings::Keys));
+    let keys_method = vm.evaluate_call(|vm| mapping.py_getattr(&keys_attr, vm))?;
+    defer_drop!(keys_method, vm);
+
+    let keys_obj = vm.evaluate_function(keys_method, ArgValues::Empty)?;
+    defer_drop!(keys_obj, vm);
+
+    if !keys_obj.py_is_iterable(vm) {
+        let type_name = mapping.py_type_name(vm);
+        let keys_type = keys_obj.py_type_name(vm);
+        return Err(ExcType::type_error(format!(
+            "{type_name}.keys() returned a non-iterable (type {keys_type})"
+        )));
+    }
+    keys_obj
+        .clone_with_heap(vm.heap)
+        .into_py_iter(vm)?
+        .require_synchronous(vm)
+}
+
+/// Merges a non-dict mapping into `dict_id` for `f(**m)` via `m.keys()` + `m[k]`.
+fn merge_custom_mapping<'h, F: FnOnce(&VM<'h>) -> String>(
+    dict_id: HeapId,
+    mapping: &Value,
+    func_name: &mut Option<F>,
+    vm: &mut VM<'h>,
+) -> RunResult<()> {
+    let keys_iter = mapping_keys_iter(mapping, vm)?;
+    defer_drop!(keys_iter, vm);
+    let mut keys_iter = keys_iter.read(vm);
+    while let Some(key) = keys_iter.py_next(vm)? {
+        let mut key_guard = DropGuard::new(key, vm);
+        let (key, vm) = key_guard.as_parts();
+        // Check for duplicates before calling `mapping[key]`, matching CPython.
+        let is_dup = {
+            let HeapReadOutput::Dict(dict) = vm.heap.read(dict_id) else {
+                unreachable!("DictMerge: entry is not a Dict")
+            };
+            dict.contains_key(key, vm)?
+        };
+        if is_dup {
+            let key_str = key
+                .as_str(vm)
+                .ok_or_else(ExcType::type_error_kwargs_nonstring_key)?
+                .to_owned();
+            let name = func_name.take().expect("func_name only consumed on error")(vm);
+            return Err(ExcType::type_error_multiple_values(&name, &key_str));
+        }
+        let value = mapping.py_getitem(key, vm)?;
+        let (key, vm) = key_guard.into_parts();
+        insert_kwarg_entry(dict_id, key, value, func_name, vm)?;
+    }
+    Ok(())
+}
+
+/// Merges a non-dict mapping into `dict_id` for `{**m}` via `m.keys()` + `m[k]`.
+fn update_custom_mapping(dict_id: HeapId, mapping: &Value, vm: &mut VM<'_>) -> RunResult<()> {
+    let keys_iter = mapping_keys_iter(mapping, vm)?;
+    defer_drop!(keys_iter, vm);
+    let mut keys_iter = keys_iter.read(vm);
+    while let Some(key) = keys_iter.py_next(vm)? {
+        let mut key_guard = DropGuard::new(key, vm);
+        let (key, vm) = key_guard.as_parts();
+        let value = mapping.py_getitem(key, vm)?;
+        let (key, vm) = key_guard.into_parts();
+        set_dict_entry_overwrite(dict_id, key, value, vm)?;
+    }
+    Ok(())
+}
+
+/// Converts `AttributeError` raised while unpacking a custom mapping into the
+/// site-specific `not a mapping` `TypeError`, matching CPython.
+fn map_attr_error_to_not_mapping(
+    err: RunError,
+    mapping: &Value,
+    not_mapping: impl FnOnce(&str) -> RunError,
+    vm: &mut VM<'_>,
+) -> RunError {
+    match err {
+        RunError::Exc(exc) if exc.exc.exc_type() == ExcType::AttributeError => {
+            exc.drop_with(vm);
+            let type_name = mapping.py_type_name(vm);
+            not_mapping(&type_name)
+        }
+        other => other,
+    }
+}
+
+/// Inserts a validated `(str, value)` kwarg pair into `dict_id`, rejecting
+/// non-string keys and duplicates.
+fn insert_kwarg_entry<'h, F: FnOnce(&VM<'h>) -> String>(
+    dict_id: HeapId,
+    key: Value,
+    value: Value,
+    func_name: &mut Option<F>,
+    vm: &mut VM<'h>,
+) -> Result<(), RunError> {
+    let mut pair_guard = DropGuard::new((key, value), vm);
+    let (pair, vm) = pair_guard.as_parts();
+    // Borrow string keys uniformly across their storage forms.
+    let key_str = pair
+        .0
+        .as_str(vm)
+        .ok_or_else(ExcType::type_error_kwargs_nonstring_key)?
+        .to_owned();
+    let ((key, value), vm) = pair_guard.into_parts();
+
+    let HeapReadOutput::Dict(dict) = vm.heap.read(dict_id) else {
+        unreachable!("DictMerge: entry is not a Dict")
+    };
+
+    if let Some(old_value) = dict.set(key, value, vm)? {
+        old_value.drop_with(vm);
+        let name = func_name.take().expect("func_name only consumed on error")(vm);
+        return Err(ExcType::type_error_multiple_values(&name, &key_str));
+    }
+    Ok(())
+}
+
+/// Inserts `(key, value)` into `dict_id`, silently overwriting any existing value.
+fn set_dict_entry_overwrite(dict_id: HeapId, key: Value, value: Value, vm: &mut VM<'_>) -> Result<(), RunError> {
+    let HeapReadOutput::Dict(dict) = vm.heap.read(dict_id) else {
+        unreachable!("DictUpdate: heap entry is always a Dict — compiler invariant")
+    };
+    if let Some(old_val) = dict.set(key, value, vm)? {
+        old_val.drop_with(vm);
+    }
+    Ok(())
 }
 
 /// Resolves the function-name string used by `DictMerge` error wording.
