@@ -1,4 +1,5 @@
 from dataclasses import FrozenInstanceError, dataclass, field
+from typing import ClassVar
 
 
 # === Basic single inheritance ===
@@ -88,12 +89,12 @@ class Root:
 
 @dataclass
 class Left(Root):
-    l: int
+    left: int
 
 
 @dataclass
 class Right(Root):
-    ri: int
+    right: int
 
 
 @dataclass
@@ -101,8 +102,64 @@ class Diamond(Left, Right):
     d: int
 
 
-assert list(Diamond.__dataclass_fields__.keys()) == ['r', 'ri', 'l', 'd']
-assert Diamond(1, 2, 3, 4) == Diamond(1, 2, 3, 4)
+assert list(Diamond.__dataclass_fields__.keys()) == ['r', 'right', 'left', 'd']
+dm = Diamond(1, 2, 3, 4)
+assert (dm.r, dm.right, dm.left, dm.d) == (1, 2, 3, 4)
+assert dm == Diamond(1, 2, 3, 4)
+
+
+# === Redeclaring an inherited field as ClassVar removes it ===
+@dataclass
+class ClassVarBase:
+    x: int = 1
+    y: int = 2
+
+
+@dataclass
+class ClassVarSub(ClassVarBase):
+    x: ClassVar[int] = 99
+
+
+cvs = ClassVarSub()
+assert cvs.x == 99
+assert cvs.y == 2
+assert ClassVarSub.__match_args__ == ('y',)
+assert repr(cvs) == 'ClassVarSub(y=2)'
+assert ClassVarSub(5).y == 5
+
+
+@dataclass
+class ClassVarRemovesDefault(ClassVarBase):
+    x: ClassVar[int] = 99
+    y: ClassVar[int] = 100
+    z: int = 0
+
+
+assert ClassVarRemovesDefault(7).z == 7
+
+
+# === Reused field() object inherits under its current Field.name ===
+shared_field = field(default=10)
+
+
+@dataclass
+class SharedFirst:
+    a: int = shared_field
+
+
+@dataclass
+class SharedSecond:
+    b: int = shared_field
+
+
+@dataclass
+class SubSharedFirst(SharedFirst):
+    c: int = 2
+
+
+ssf = SubSharedFirst()
+assert list(SubSharedFirst.__dataclass_fields__.keys()) == ['b', 'c']
+assert repr(ssf) == 'SubSharedFirst(b=10, c=2)'
 
 
 # === Redeclaring a field keeps its inherited position ===

@@ -388,12 +388,18 @@ fn build_dataclass_fields<'h>(
     // reports CPython's own message before frozen or order checks.
     validate_fields(vm, own_fields)?;
     let (own_fields, vm) = guard.into_parts();
-    Ok(merge_fields(class, own_fields, vm))
+    Ok(merge_fields(class, annotations, own_fields, vm))
 }
 
-/// Collects dataclass fields from ancestors in reverse MRO order, then applies
-/// `own_fields`, keeping an inherited field's position when redeclared.
-fn merge_fields<'h>(class: &HeapRead<'h, Class>, own_fields: Vec<Value>, vm: &mut VM<'h>) -> Vec<(StringId, Value)> {
+/// Collects dataclass fields from ancestors in reverse MRO order, removes any
+/// redeclared as `ClassVar` on this class, then applies `own_fields` while
+/// keeping an inherited field's position when redeclared.
+fn merge_fields<'h>(
+    class: &HeapRead<'h, Class>,
+    annotations: &Value,
+    own_fields: Vec<Value>,
+    vm: &mut VM<'h>,
+) -> Vec<(StringId, Value)> {
     let mut merged: Vec<(StringId, Value)> = Vec::new();
     let ancestors: Vec<HeapId> = class
         .get(vm.heap)
@@ -416,18 +422,32 @@ fn merge_fields<'h>(class: &HeapRead<'h, Class>, own_fields: Vec<Value>, vm: &mu
         let HeapData::Dict(base_fields) = vm.heap.get(*fields_id) else {
             continue;
         };
+        // Key by `field.name()` (matching CPython's `fields[f.name] = f`) so a
+        // reused `field()` object inherits under its current name.
         let entries: Vec<(StringId, HeapId)> = base_fields
             .iter()
-            .filter_map(|(key, value)| match (key, value) {
-                (Value::InternString(name), Value::Ref(field_id)) if field_at_id(vm.heap, *field_id).is_some() => {
-                    Some((*name, *field_id))
-                }
+            .filter_map(|(_, value)| match value {
+                Value::Ref(field_id) => field_at_id(vm.heap, *field_id)
+                    .and_then(DataclassField::name)
+                    .map(|name| (name, *field_id)),
                 _ => None,
             })
             .collect();
         for (name, field_id) in entries {
             vm.heap.inc_ref(field_id);
             insert_or_replace_field(&mut merged, name, Value::Ref(field_id), vm);
+        }
+    }
+    let classvars = classvar_field_names(annotations, vm);
+    if !classvars.is_empty() {
+        let mut i = 0;
+        while i < merged.len() {
+            if classvars.contains(&merged[i].0) {
+                let (_, removed) = merged.remove(i);
+                removed.drop_with(vm);
+            } else {
+                i += 1;
+            }
         }
     }
     for field_value in own_fields {
@@ -789,6 +809,18 @@ fn annotated_field_names(annotations: &Value, vm: &VM<'_>) -> Vec<StringId> {
         .iter()
         .filter_map(|(key, annotation)| match key {
             Value::InternString(name_id) if !is_classvar(annotation, vm) => Some(*name_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Names in `annotations` declared as `ClassVar`, which remove any inherited
+/// field of the same name when redeclared on a subclass.
+fn classvar_field_names(annotations: &Value, vm: &VM<'_>) -> Vec<StringId> {
+    annotations_dict(annotations, vm)
+        .iter()
+        .filter_map(|(key, annotation)| match key {
+            Value::InternString(name_id) if is_classvar(annotation, vm) => Some(*name_id),
             _ => None,
         })
         .collect()
