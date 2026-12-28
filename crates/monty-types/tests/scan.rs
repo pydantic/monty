@@ -436,6 +436,16 @@ fn host_work_is_linear_in_the_entries_read() {
     }
 }
 
+/// A pattern too long for the reader to track falls back to the walk its
+/// `max_depth` and `follow_symlinks` describe, not to an unbounded one.
+#[test]
+fn overlong_patterns_walk_no_deeper_than_they_can_match() {
+    let mut source = chains(1, 200);
+    let pattern: Vec<String> = repeat_n("*".to_owned(), 130).collect();
+    let reply = host_reply(&mut source, &pattern, None, false);
+    assert_eq!(reply.len(), 131);
+}
+
 /// A source that finds a path whatever its case, as a case-insensitive
 /// filesystem does, while listing names as they are stored (all lower case).
 struct Folding(ScanTree);

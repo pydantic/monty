@@ -187,16 +187,14 @@ const MATCHES_KEY: &str = "matches";
 #[must_use]
 pub fn scan_reply(entries: impl IntoIterator<Item = ScanEntry>) -> MontyObject {
     MontyObject::list(entries.into_iter().map(|entry| {
-        let mut items = vec![
+        let items = [
             MontyObject::string(entry.path),
             MontyObject::bool(entry.info.is_dir),
             MontyObject::bool(entry.info.is_file),
             MontyObject::bool(entry.info.is_symlink),
         ];
-        if !entry.listed {
-            items.push(MontyObject::bool(false));
-        }
-        MontyObject::tuple(items)
+        let unlisted = (!entry.listed).then(|| MontyObject::bool(false));
+        MontyObject::tuple(items.into_iter().chain(unlisted))
     }))
 }
 
@@ -404,9 +402,9 @@ pub fn collect_scan<E>(args: &ScanArgs, source: &mut impl ScanSource<Error = E>)
             let selector = GlobSelector::new(parts, args.case_sensitive, args.recurse_symlinks);
             read_glob(&selector, root, source)?
         }
-        // A pattern too long to track gets everything it could reach.
-        Some(_) => walk_to_depth(root, source, None, true)?,
-        None => walk_to_depth(root, source, args.max_depth, args.follow_symlinks)?,
+        // A pattern too long to track gets the walk its `max_depth` and
+        // `follow_symlinks` describe, which reaches all it could match.
+        _ => walk_to_depth(root, source, args.max_depth, args.follow_symlinks)?,
     };
     Ok(Some(ScanReply::Tree(entries)))
 }

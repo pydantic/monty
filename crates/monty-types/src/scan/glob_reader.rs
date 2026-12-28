@@ -14,7 +14,7 @@
 
 use std::{collections::HashMap, mem};
 
-use super::{EntryInfo, GlobSelector, Listing, MultiPart, ScanEntry, ScanSource, Step};
+use super::{EntryInfo, GlobSelector, Listing, MultiPart, ScanEntry, ScanSource, Step, join};
 
 /// Most pattern parts [`read_glob`] takes: one bit of [`Node::reached`] per
 /// part, and one for the end of the pattern.
@@ -33,7 +33,7 @@ pub(super) fn read_glob<E>(
         selector,
         roles: roles(selector),
         source,
-        nodes: vec![Node::new(None, "", Once::Read(Some(root)))],
+        nodes: vec![Node::new(None, String::new(), Once::Read(Some(root)))],
         queue: Vec::new(),
     };
     reader.reach(ROOT, 0);
@@ -52,8 +52,7 @@ pub(super) fn read_glob<E>(
 /// The root's index in [`Reader::nodes`].
 const ROOT: usize = 0;
 
-/// Bytes a [`Node`] holds beside its name, which it stores twice: once itself
-/// and once as its parent's key to it. Covers its slot in its parent's map
+/// Bytes a [`Node`] holds beside its path and its name, its parent's key to it. Covers its slot in its parent's map
 /// and the one slot it can hold in [`Reader::queue`].
 const NODE_BYTES: usize = size_of::<Node>() + 3 * size_of::<usize>();
 
@@ -95,8 +94,8 @@ fn roles<'s>(selector: &'s GlobSelector<'_>) -> Vec<Role<'s>> {
 struct Node {
     /// The directory holding it; `None` for the root.
     parent: Option<usize>,
-    /// Its name there.
-    name: Box<str>,
+    /// Its path relative to the root, which the reply takes as it is.
+    path: String,
     /// Its children that are nodes, by name.
     children: HashMap<Box<str>, usize>,
     /// What it is, once a listing or a lookup says; `None` if it does not
@@ -113,10 +112,10 @@ struct Node {
 }
 
 impl Node {
-    fn new(parent: Option<usize>, name: &str, info: Once<Option<EntryInfo>>) -> Self {
+    fn new(parent: Option<usize>, path: String, info: Once<Option<EntryInfo>>) -> Self {
         Self {
             parent,
-            name: name.into(),
+            path,
             children: HashMap::new(),
             info,
             listing: Once::Unread,
@@ -274,9 +273,10 @@ impl<E, S: ScanSource<Error = E>> Reader<'_, S> {
         let child = if let Some(child) = self.nodes[parent].children.get(name) {
             *child
         } else {
-            self.source.charge(NODE_BYTES + 2 * name.len())?;
+            let path = join(&self.nodes[parent].path, name);
+            self.source.charge(NODE_BYTES + path.len() + name.len())?;
             let child = self.nodes.len();
-            self.nodes.push(Node::new(Some(parent), name, Once::Unread));
+            self.nodes.push(Node::new(Some(parent), path, Once::Unread));
             self.nodes[parent].children.insert(name.into(), child);
             child
         };
@@ -293,7 +293,7 @@ impl<E, S: ScanSource<Error = E>> Reader<'_, S> {
         if let Once::Read(info) = self.nodes[node].info {
             Ok(info)
         } else {
-            let info = self.source.lookup(&self.path(node))?;
+            let info = self.source.lookup(&self.nodes[node].path)?;
             self.nodes[node].info = Once::Read(info);
             Ok(info)
         }
@@ -306,7 +306,7 @@ impl<E, S: ScanSource<Error = E>> Reader<'_, S> {
             Ok(listing.clone())
         } else {
             let listing = if self.resolve(node)?.is_some_and(|info| info.is_dir) {
-                self.source.list(&self.path(node))?
+                self.source.list(&self.nodes[node].path)?
             } else {
                 None
             };
@@ -315,30 +315,21 @@ impl<E, S: ScanSource<Error = E>> Reader<'_, S> {
         }
     }
 
-    /// `node`'s path relative to the root.
-    fn path(&self, node: usize) -> String {
-        let mut names = Vec::new();
-        let mut current = &self.nodes[node];
-        while let Some(parent) = current.parent {
-            names.push(&*current.name);
-            current = &self.nodes[parent];
-        }
-        names.reverse();
-        names.join("/")
-    }
-
     /// Every node that exists, as the reply's entries.
     fn into_entries(self) -> Vec<ScanEntry> {
-        let mut entries: Vec<ScanEntry> = (0..self.nodes.len())
-            .filter_map(|node| {
-                let Once::Read(Some(info)) = self.nodes[node].info else {
+        let mut entries: Vec<ScanEntry> = self
+            .nodes
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, node)| {
+                let Once::Read(Some(info)) = node.info else {
                     return None;
                 };
                 Some(ScanEntry {
-                    path: self.path(node),
+                    path: node.path,
                     info,
                     // the root has no parent to list it
-                    listed: self.nodes[node].listed || node == ROOT,
+                    listed: node.listed || index == ROOT,
                 })
             })
             .collect();
