@@ -666,6 +666,16 @@ for compute, exc_type, message in [
     (lambda: _us * -(2**127), OverflowError, 'Python int too large to convert to C int'),
     (lambda: -(2**200) * _us, OverflowError, 'Python int too large to convert to C int'),
     (
+        lambda: datetime.timedelta(days=1) * None,
+        TypeError,
+        "unsupported operand type(s) for *: 'datetime.timedelta' and 'NoneType'",
+    ),
+    (
+        lambda: datetime.timedelta(days=1) / None,
+        TypeError,
+        "unsupported operand type(s) for /: 'datetime.timedelta' and 'NoneType'",
+    ),
+    (
         lambda: datetime.timedelta(days=1) % 2**64,
         TypeError,
         "unsupported operand type(s) for %: 'datetime.timedelta' and 'int'",
