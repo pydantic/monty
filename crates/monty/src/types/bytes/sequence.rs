@@ -89,6 +89,8 @@ pub(in crate::types) trait ByteSequence<'h> {
             let count = slice_len(start, stop, step);
             vm.heap.tracker().check_allocation(count)?;
             let mut result = try_vec_with_capacity(count)?;
+            // Both unit steps select a contiguous range. Copy it in bulk to avoid
+            // computing and checking an index for each byte, even for [::-1].
             if step == 1 || step == -1 {
                 // For a backwards slice the lowest included index is just past the exclusive stop.
                 let first = if step == 1 { start } else { stop + 1 };
@@ -1127,6 +1129,7 @@ pub(in crate::types) fn fill_repeated(data: &mut Vec<u8>, total: usize) {
 
 /// Applies `__index__` and rejects values outside `0..=255`, including oversized integers.
 pub(in crate::types) fn byte_value(value: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
+    // Append and indexed assignment loops usually pass plain integers that need only a range check.
     let n = match value {
         Value::Int(n) => *n,
         _ => value.saturating_index(vm)?,

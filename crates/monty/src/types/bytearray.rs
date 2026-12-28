@@ -135,12 +135,14 @@ fn collect_bytes(value: &Value, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
     if let Some(bytes) = value.as_buffer(vm) {
         return copy_buffer(bytes, vm.heap);
     }
-    // Only consume integers and booleans while borrowing the sequence. If an item needs
-    // __index__, restart with a live iterator so callbacks can mutate the source.
+    // Borrow lists and tuples of integers or booleans to skip Python iteration and
+    // per-item copies. Restart with a live iterator if __index__ could mutate the source.
     if let Some(items) = SequenceItems::from_value(value, vm.heap) {
         let tracker = vm.heap.tracker();
         let hint = checked_preallocation_hint(items.len(), 1, tracker)?;
         let mut bytes = BytesBuilder::with_capacity(hint, tracker)?;
+        // The builder checks each allocation. This linear scan of existing values
+        // runs no Python code, so we leave deadline checks to the VM.
         for i in 0..items.len() {
             let Some(byte) = items.map_item(i, |item| match item {
                 Value::Int(n) => u8::try_from(*n).ok(),
@@ -150,7 +152,6 @@ fn collect_bytes(value: &Value, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
                 break;
             };
             bytes.push_slice(&[byte])?;
-            tracker.check_memory_time_every(bytes.len())?;
         }
         if bytes.len() == items.len() {
             return Ok(bytes.finish());
