@@ -150,9 +150,10 @@ export interface CheckoutOptions {
  * The pool counts `maxSuspensions` per checkout and aborts an over-budget
  * feed with an uncatchable `RuntimeError`.
  *
- * Duration limits use the pool's clock (default wall time), paused on the host.
+ * The feed and turn duration limits use the pool's clock (default wall time), paused on the host.
  * The feed budget resets at each feed; the turn budget resets at each host answer.
  * Exceeding either raises `TimeoutError` in the sandbox.
+ * The two OS duration limits instead time the host's own work on mount calls, in wall time.
  */
 export interface ResourceLimits {
   /**

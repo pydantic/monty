@@ -158,7 +158,7 @@ Filesystem calls that a [mount](filesystem.md) answers run on the host, while th
 Two limits bound that work, and neither is sent to the worker.
 
 `max_os_duration_secs` bounds one call.
-A directory listing, a scan (`os.walk`, `os.scandir`, `Path.glob`) and an overlay directory rename check it as they work, and raise a catchable `TimeoutError: OS call exceeded its time limit` in the sandbox.
+A directory listing, a scan (`os.walk`, `os.scandir`, `Path.glob`) and an overlay directory rename check it as they work, and raise a catchable `TimeoutError: OS call exceeded its time limit` in the sandbox, unless the call also ran out the total below.
 A glob raises it instead of returning the matches found so far.
 
 `max_total_os_duration_secs` bounds the time all such calls take over a checkout.
