@@ -9,6 +9,10 @@ use crate::{
 };
 
 impl MemoryView {
+    pub(crate) fn scalar_allocation_cost_hint(&self) -> usize {
+        self.format.allocation_cost_hint()
+    }
+
     pub(crate) fn format_name(&self) -> String {
         if self.native_prefix {
             format!("@{}", self.format)

@@ -5042,3 +5042,21 @@ fn memoryview_slice_assignment_preflights_temporary_copy() {
         child.shutdown();
     }
 }
+
+#[test]
+fn memoryview_sample_preflights_scalar_allocations() {
+    for (format, itemsize) in [("Q", 8), ("c", 1)] {
+        for expression in ["rng.sample(view, 100_000)", "rng.choices(view, k=100_000)"] {
+            let mut child = ChildProc::spawn();
+            child.create_repl_with(configure_with_max_memory(8 * 1024 * 1024));
+            child.feed_complete(&format!(
+                "import random\nview = memoryview(b'\\xff' * {}).cast('{format}')\nrng = random.Random(3)",
+                100_000 * itemsize
+            ));
+            let (_, event) = child.feed(expression);
+            assert_eq!(expect_error(event).exc_type, "MemoryError", "{format}");
+            assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2));
+            child.shutdown();
+        }
+    }
+}

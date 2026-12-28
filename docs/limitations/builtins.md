@@ -191,7 +191,7 @@ Native formats use a fixed little-endian LP64 layout on every host.
 Native byte order differs from CPython on big-endian hosts.
 Indirect buffers are not implemented.
 The type checker cannot distinguish writable and readonly views.
-Some standard library functions accept only `bytes` and `bytearray` as buffers.
+`random.shuffle` accepts either statically, but a swap on a readonly view raises `TypeError`.
 A view cannot cross the host boundary as shared storage; see [host-values.md](host-values.md#mutable-byte-buffers).
 
 ## `bytearray`

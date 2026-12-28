@@ -705,7 +705,7 @@ requiring unsupported APIs or CPython-only fixtures.
      @mark_hypothesis
      def test_base64_roundtrip(self, binary, newline):
          converted = binascii.b2a_base64(self.type2test(binary), newline=newline)
-@@ -1627,17 +1639,21 @@
+@@ -1627,9 +1639,12 @@
              binascii.b2a_hex(noncontig_writable)
  
  
@@ -718,21 +718,9 @@ requiring unsupported APIs or CPython-only fixtures.
 +    class ArrayBinASCIITest(BinASCIITest):
 +        def type2test(self, s):
 +            return array.array('B', list(s))
-+
-+
-+    class MemoryviewBinASCIITest(BinASCIITest):
-+        type2test = memoryview
  
  
  class BytearrayBinASCIITest(BinASCIITest):
-     type2test = bytearray
- 
--
--class MemoryviewBinASCIITest(BinASCIITest):
--    type2test = memoryview
- 
- class ChecksumBigBufferTestCase(unittest.TestCase):
-     """bpo-38256 - check that inputs >=4 GiB are handled correctly."""
 --- a/test/test_bool.py
 +++ b/test/test_bool.py
 @@ -1,7 +1,6 @@

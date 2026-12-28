@@ -519,7 +519,7 @@ fn xof_length(length: u64, bytes_per_output: usize, vm: &VM<'_>) -> RunResult<us
 /// Borrows the bytes a hash accepts, with the two messages `_hashlib` uses:
 /// `str` is told to encode first, anything else is not a buffer.
 pub(crate) fn hash_input<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
-    value.as_buffer(vm).ok_or_else(|| {
+    value.contiguous_buffer(vm)?.ok_or_else(|| {
         if value.is_str(vm.heap) {
             ExcType::type_error("Strings must be encoded before hashing")
         } else {

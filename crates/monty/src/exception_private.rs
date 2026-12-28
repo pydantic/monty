@@ -2124,6 +2124,8 @@ pub(crate) trait ExcTypeExt: Sized {
                 | Type::NamedTuple
                 | Type::Str
                 | Type::Bytes
+                | Type::ByteArray
+                | Type::MemoryView
                 | Type::Range
                 | Type::Deque
                 | Type::Counter,

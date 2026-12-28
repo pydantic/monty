@@ -1,3 +1,9 @@
+import base64
+import binascii
+import bisect
+import random
+
+
 def expect_error(function, kind, message):
     try:
         function()
@@ -23,6 +29,61 @@ for invalid in [released, strided]:
         TypeError,
         "int() argument must be a string, a bytes-like object or a real number, not 'memoryview'",
     )
+
+zero = memoryview(b'ab').cast('H', [])
+for consumer in [
+    lambda value: base64.b64encode(b'abc', altchars=value),
+    lambda value: binascii.hexlify(b'a', sep=value),
+    lambda value: random.Random(3).choice(value),
+    lambda value: bisect.bisect_left(value, 0),
+]:
+    expect_error(lambda: consumer(zero), TypeError, '0-dim memory has no length')
+    for raw in [b'a', b'ab', b'abcdefgh']:
+        released = memoryview(raw)
+        released.release()
+        expect_error(lambda: consumer(released), ValueError, 'operation forbidden on released memoryview object')
+
+for value in [memoryview(b'abcd').cast('H'), memoryview(b'abcd').cast('B', [2, 2])]:
+    expect_error(lambda: base64.b64encode(b'abc', altchars=value), ValueError, 'alphabet must have length 64')
+
+expect_error(
+    lambda: base64.b64decode(b'YWJj', altchars=bytearray(b'abc')), ValueError, "invalid altchars: bytearray(b'abc')"
+)
+for view in [memoryview(b'4142')[::2], memoryview(b'4142')]:
+    if view.contiguous:
+        view.release()
+    for decode in [binascii.unhexlify, binascii.a2b_base64]:
+        expect_error(
+            lambda: decode(view),
+            TypeError,
+            "argument should be bytes, buffer or ASCII string, not 'memoryview'",
+        )
+
+expect_error(
+    lambda: base64.b32decode(b'MY======', map01=bytearray(b'IL')),
+    ValueError,
+    'maketrans arguments must have same length',
+)
+assert base64.b32decode(b'MY======', map01=bytearray(b'I')) == b'f'
+
+for function in [base64.encodebytes, base64.decodebytes]:
+    for code in ['H', '@B', '@c']:
+        view = memoryview(b'abcd').cast(code)
+        expect_error(
+            lambda: function(view), TypeError, "expected single byte elements, not '" + code + "' from memoryview"
+        )
+    for view in [memoryview(b'a').cast('B', []), memoryview(b'abcd').cast('B', [2, 2])]:
+        expect_error(lambda: function(view), TypeError, f'expected 1-D data, not {view.ndim}-D data from memoryview')
+strided = memoryview(b'4142')[::2]
+expect_error(lambda: base64.encodebytes(strided), BufferError, 'memoryview: underlying buffer is not C-contiguous')
+expect_error(
+    lambda: base64.decodebytes(strided),
+    TypeError,
+    "argument should be bytes, buffer or ASCII string, not 'memoryview'",
+)
+empty = memoryview(b'ab')[0:0:2]
+assert not empty.contiguous
+expect_error(lambda: base64.encodebytes(empty), BufferError, 'memoryview: underlying buffer is not C-contiguous')
 
 # Search bounds are converted before dimensional lookup is checked.
 for shape in [[], [1], [1, 1]]:

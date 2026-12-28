@@ -763,7 +763,7 @@ fn extract_bytes_data(
 ) -> RunResult<PathBytesDataArgs> {
     let data = arg_or_missing_data(method, args, vm.heap)?;
     defer_drop!(data, vm);
-    let bytes = data.as_buffer(vm).ok_or_else(|| {
+    let bytes = data.contiguous_buffer(vm)?.ok_or_else(|| {
         ExcType::type_error(format!(
             "memoryview: a bytes-like object is required, not '{}'",
             data.py_type_name(vm)

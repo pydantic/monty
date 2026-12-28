@@ -23,8 +23,10 @@ The base64, base32, base16, base85 and ascii85 codecs plus the MIME helpers
 
 ## Input types
 
-For binary input, encoders and decoders accept only `bytes` and `bytearray`.
-CPython also accepts other buffer objects, including `memoryview` and `array.array`.
+For binary input, encoders and decoders accept only `bytes`, `bytearray` and `memoryview`.
+Encoders require C-contiguous buffers.
+Some decoders, including `decodebytes` and `a85decode`, also require C-contiguous buffers.
+CPython also accepts other buffer objects, including `array.array`.
 
 ## Module attributes
 

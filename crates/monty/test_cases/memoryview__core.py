@@ -1,3 +1,6 @@
+import base64
+import hashlib
+
 data = bytearray(b'abcdef')
 v = memoryview(data)
 assert v.obj is data
@@ -104,10 +107,30 @@ signed.release()
 assert b':'.join([memoryview(b'a'), bytearray(b'b')]) == b'a:b'
 assert b'abc'.startswith(memoryview(b'ab'))
 assert b'abc'.find(memoryview(b'bc')) == 1
+assert hashlib.sha256(memoryview(b'abc')).digest() == hashlib.sha256(b'abc').digest()
+assert base64.b64encode(memoryview(b'abc')) == b'YWJj'
 assert b'%b' % memoryview(b'abcd')[::2] == b'ac'
 assert bytearray(memoryview(b'abcd')[::2]) == b'ac'
 assert bytearray.fromhex(memoryview(b'41 42')) == b'AB'
 assert memoryview(b'a').cast('@B').format == '@B'
+for consume in ['join', 'hash', 'fromhex', 'base32', 'base64']:
+    try:
+        strided = memoryview(b'1234')[::2]
+        if consume == 'join':
+            b''.join([strided])
+        elif consume == 'hash':
+            hashlib.sha256(strided)
+        elif consume == 'fromhex':
+            bytearray.fromhex(strided)
+        elif consume == 'base32':
+            base64.b32encode(strided)
+        else:
+            base64.b64encode(strided)
+    except (BufferError, TypeError) as exc:
+        assert isinstance(exc, TypeError if consume == 'join' else BufferError)
+    else:
+        assert False, consume
+
 assert memoryview(b'ababa').count(97) == 3
 assert memoryview(b'ababa').index(97, 1) == 2
 assert memoryview(b'ababa')[::-1].index(98) == 1

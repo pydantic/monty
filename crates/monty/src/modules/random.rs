@@ -35,7 +35,7 @@ use crate::{
     os_dispatch::{PostConversionEffect, urandom_reply_error},
     resource_checks::try_vec_with_capacity,
     types::{
-        Bytes, List, LongInt, Module, PyTrait, Tuple, Type,
+        Bytes, List, LongInt, MemoryView, Module, PyTrait, Tuple, Type,
         iter::collect_owned_iterable,
         long_int::{bigint_to_f64_checked, integer_value},
         random::{Mt19937, RandomTarget, SEED_BYTES, seed_key_from_value},
@@ -806,7 +806,7 @@ fn sample(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<V
     let k = k.as_int(vm)?;
 
     let picks = if matches!(counts, Value::None) {
-        let indices = sample_indices(target, n, k, vm)?;
+        let indices = sample_indices(target, n, k, multidimensional_view(population, vm), vm)?;
         collect_items(population, indices.into_iter(), vm)?
     } else {
         let cum_counts = cumulative_counts(counts, vm)?;
@@ -820,7 +820,7 @@ fn sample(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<V
             return Err(ExcType::value_error("Counts must be non-negative"));
         }
         let total = i64::try_from(total).map_err(|_| ExcType::overflow_c_ssize_t())?;
-        let selections = sample_indices(target, total, k, vm)?;
+        let selections = sample_indices(target, total, k, false, vm)?;
         let indices = selections
             .into_iter()
             .map(|s| i64::try_from(bisect_right(&cum_counts, i128::from(s))).expect("counts length fits i64"));
@@ -831,7 +831,13 @@ fn sample(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<V
 
 /// The positions `sample` picks from a population of `n` — the whole
 /// algorithm from `random.py`, so the draws match CPython's.
-fn sample_indices(target: RandomTarget, n: i64, k: i64, vm: &mut VM<'_>) -> RunResult<Vec<i64>> {
+fn sample_indices(
+    target: RandomTarget,
+    n: i64,
+    k: i64,
+    multidimensional: bool,
+    vm: &mut VM<'_>,
+) -> RunResult<Vec<i64>> {
     if !(0..=n).contains(&k) {
         return Err(ExcType::value_error("Sample larger than population or is negative"));
     }
@@ -854,6 +860,18 @@ fn sample_indices(target: RandomTarget, n: i64, k: i64, vm: &mut VM<'_>) -> RunR
     };
     // The index buffer, the result list built from it, and the pool if used.
     let pool_size = usize::try_from(n).ok().filter(|&n| n <= setsize);
+    // A multidimensional view fails while building the pool, or on the first indexed draw.
+    if multidimensional && (pool_size.is_some() || k > 0) {
+        if pool_size.is_none() {
+            let bound = u128::try_from(n).expect("length is nonnegative");
+            target.with_generator(vm, |random, vm| random.rng().randbelow(bound, vm.heap.tracker()))?;
+        }
+        return Err(SimpleException::new_msg(
+            ExcType::NotImplementedError,
+            "multi-dimensional sub-views are not implemented",
+        )
+        .into());
+    }
     let pool_bytes = pool_size.unwrap_or(0).saturating_mul(mem::size_of::<i64>());
     vm.heap.tracker().check_allocation(
         k.saturating_mul(VALUE_SIZE + mem::size_of::<i64>())
@@ -974,14 +992,20 @@ fn choices(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
         .tracker()
         .check_allocation(k.saturating_mul(VALUE_SIZE + mem::size_of::<i64>()))?;
 
+    // If the first draw cannot be indexed, later draws must not advance the generator.
+    let draws = if n == 0 || multidimensional_view(population, vm) {
+        k.min(1)
+    } else {
+        k
+    };
     let indices = match cumulative {
         None => {
             // `floor(random() * n)` with `n` as a float, as CPython computes it.
             let n_f = n as f64;
             target.with_generator(vm, |random, vm| {
                 let rng = random.rng();
-                let mut indices = try_vec_with_capacity(k)?;
-                for i in 0..k {
+                let mut indices = try_vec_with_capacity(draws)?;
+                for i in 0..draws {
                     vm.heap.tracker().check_time_every(i)?;
                     #[expect(clippy::cast_possible_truncation, reason = "0 <= floor < n for nonempty populations")]
                     let index = (rng.random() * n_f).floor() as i64;
@@ -1009,8 +1033,8 @@ fn choices(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
             let hi = cumulative.len() - 1;
             target.with_generator(vm, |random, vm| {
                 let rng = random.rng();
-                let mut indices = try_vec_with_capacity(k)?;
-                for i in 0..k {
+                let mut indices = try_vec_with_capacity(draws)?;
+                for i in 0..draws {
                     vm.heap.tracker().check_time_every(i)?;
                     let index = bisect_right_f64(&cumulative, rng.random() * total, hi);
                     indices.push(i64::try_from(index).expect("weights length fits i64"));
@@ -1036,8 +1060,19 @@ fn cumulative_weights(weights: &Value, vm: &mut VM<'_>) -> RunResult<Vec<f64>> {
     Ok(cumulative)
 }
 
+fn multidimensional_view(population: &Value, vm: &VM<'_>) -> bool {
+    population
+        .get_as::<MemoryView>(vm.heap)
+        .is_some_and(|view| view.ndim() > 1)
+}
+
 /// `population[i]` for each index, as owned values for a new list.
 fn collect_items(population: &Value, indices: impl Iterator<Item = i64>, vm: &mut VM<'_>) -> RunResult<Vec<Value>> {
+    if let Some(view) = population.get_as::<MemoryView>(vm.heap) {
+        vm.heap
+            .tracker()
+            .check_allocation(indices.size_hint().0.saturating_mul(view.scalar_allocation_cost_hint()))?;
+    }
     let mut items: Vec<Value> = Vec::new();
     for index in indices {
         match population.py_getitem(&Value::Int(index), vm) {
@@ -1075,7 +1110,14 @@ fn bisect_right_f64(a: &[f64], x: f64, hi: usize) -> usize {
 fn is_sequence(ty: Type) -> bool {
     matches!(
         ty,
-        Type::List | Type::Tuple | Type::Str | Type::Bytes | Type::ByteArray | Type::Range | Type::Deque
+        Type::List
+            | Type::Tuple
+            | Type::Str
+            | Type::Bytes
+            | Type::ByteArray
+            | Type::MemoryView
+            | Type::Range
+            | Type::Deque
     )
 }
 

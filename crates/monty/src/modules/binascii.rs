@@ -190,7 +190,7 @@ fn call_a2b_base64(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let export = input.export(vm);
     defer_drop!(export, vm);
     let strict = strict_mode.py_bool_sync(vm)?;
-    let decoded = b64_decode(input.as_slice(vm), strict, None)?;
+    let decoded = b64_decode(input.as_slice(vm)?, strict, None)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
 
@@ -291,7 +291,7 @@ fn call_a2b_qp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let export = input.export(vm);
     defer_drop!(export, vm);
     let header = header.py_bool_sync(vm)?;
-    let decoded = qp_decode(input.as_slice(vm), header);
+    let decoded = qp_decode(input.as_slice(vm)?, header);
     Ok(Bytes::allocate(decoded, vm.heap))
 }
 

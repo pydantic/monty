@@ -1,5 +1,61 @@
-Run the memoryview assertions without array.array or bytearray deletion.
+Keep the memoryview assertions enabled while Monty lacks array.array and bytearray deletion.
 
+--- a/test/test_base64.py
++++ b/test/test_base64.py
+@@ -74,7 +74,8 @@
+         eq = self.assertEqual
+         eq(base64.encodebytes(bytearray(b'abc')), b'YWJj\n')
+         eq(base64.encodebytes(memoryview(b'abc')), b'YWJj\n')
+-        eq(base64.encodebytes(array('B', b'abc')), b'YWJj\n')
++        if sys.platform != 'monty':
++            eq(base64.encodebytes(array('B', b'abc')), b'YWJj\n')
+         self.check_buffer_type_errors(base64.encodebytes)
+ 
+     def test_decodebytes(self):
+@@ -98,7 +99,8 @@
+         eq = self.assertEqual
+         eq(base64.decodebytes(bytearray(b'YWJj\n')), b'abc')
+         eq(base64.decodebytes(memoryview(b'YWJj\n')), b'abc')
+-        eq(base64.decodebytes(array('B', b'YWJj\n')), b'abc')
++        if sys.platform != 'monty':
++            eq(base64.decodebytes(array('B', b'YWJj\n')), b'abc')
+         self.check_buffer_type_errors(base64.decodebytes)
+ 
+     @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
+@@ -170,7 +172,8 @@
+         # The bytearray wasn't mutated
+         eq(b, bytes_data)
+         eq(f(memoryview(bytes_data)), expected)
+-        eq(f(array('B', bytes_data)), expected)
++        if sys.platform != 'monty':
++            eq(f(array('B', bytes_data)), expected)
+         # XXX why is b64encode hardcoded here?
+         self.check_nonbyte_element_format(base64.b64encode, bytes_data)
+         self.check_multidimensional(base64.b64encode, bytes_data)
+@@ -232,8 +235,9 @@
+            b'01a*b$cd')
+         eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=memoryview(b'*$')),
+            b'01a*b$cd')
+-        eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=array('B', b'*$')),
+-           b'01a*b$cd')
++        if sys.platform != 'monty':
++            eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=array('B', b'*$')),
++               b'01a*b$cd')
+         self.check_other_types(base64.b64encode, b'abcd', b'YWJjZA==')
+         self.check_other_types(base64.standard_b64encode,
+                                b'abcd', b'YWJjZA==')
+@@ -912,8 +916,9 @@
+            b'\x01\x02\xab\xcd\xef')
+         eq(base64.b16decode(memoryview(b"0102abcdef"), True),
+            b'\x01\x02\xab\xcd\xef')
+-        eq(base64.b16decode(array('B', b"0102abcdef"), True),
+-           b'\x01\x02\xab\xcd\xef')
++        if sys.platform != 'monty':
++            eq(base64.b16decode(array('B', b"0102abcdef"), True),
++               b'\x01\x02\xab\xcd\xef')
+ 
+     def test_b16decode_ignorechars(self):
+         self._common_test_ignorechars(base64.b16decode)
 --- a/test/test_bytes.py
 +++ b/test/test_bytes.py
 @@ -489,6 +489,8 @@
