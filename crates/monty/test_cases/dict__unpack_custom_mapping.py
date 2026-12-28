@@ -380,7 +380,7 @@ assert {**StaticKeysMapping()} == {'s': 'from_static'}
 assert {**ClassKeysMapping()} == {'c': 'from_class'}
 
 
-# === AttributeError raised inside `keys()` or `__getitem__()` becomes not-a-mapping ===
+# === AttributeError raised inside `keys()` or `__getitem__()` propagates (CPython 3.15) ===
 class KeysCallRaisesAttrError:
     def keys(self):
         raise AttributeError('inside keys')
@@ -405,21 +405,21 @@ class GetItemRaisesStopIter:
         raise StopIteration('not end of loop')
 
 
-for cls, name in [
-    (KeysCallRaisesAttrError, 'KeysCallRaisesAttrError'),
-    (GetItemRaisesAttrError, 'GetItemRaisesAttrError'),
+for cls, msg in [
+    (KeysCallRaisesAttrError, 'inside keys'),
+    (GetItemRaisesAttrError, 'inside getitem'),
 ]:
     try:
         {**cls()}
-        assert False, f'expected TypeError for {{**{name}()}}'
-    except TypeError as e:
-        assert str(e) == f"'{name}' object is not a mapping", f'wrong error: {e}'
+        assert False, 'expected AttributeError'
+    except AttributeError as e:
+        assert str(e) == msg, f'wrong error: {e}'
 
     try:
         collect(**cls())
-        assert False, f'expected TypeError for collect(**{name}())'
-    except TypeError as e:
-        assert str(e) == f'Value after ** must be a mapping, not {name}', f'wrong error: {e}'
+        assert False, 'expected AttributeError'
+    except AttributeError as e:
+        assert str(e) == msg, f'wrong error: {e}'
 
 try:
     {**GetItemRaisesStopIter()}

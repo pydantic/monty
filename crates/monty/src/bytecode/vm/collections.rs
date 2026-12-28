@@ -517,9 +517,14 @@ impl VM<'_> {
 }
 
 /// Calls `mapping.keys()` and returns a synchronous iterator over its keys.
-fn mapping_keys_iter(mapping: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
+///
+/// Only `AttributeError` from looking up `keys` is converted into `not_mapping`
+/// (matching CPython 3.15); errors raised by `keys()` itself propagate.
+fn mapping_keys_iter(mapping: &Value, not_mapping: impl FnOnce(&str) -> RunError, vm: &mut VM<'_>) -> RunResult<Value> {
     let keys_attr = PyStr::Interned(vm.interns.intern_static(StaticStrings::Keys));
-    let keys_method = vm.evaluate_call(|vm| mapping.py_getattr(&keys_attr, vm))?;
+    let keys_method = vm
+        .evaluate_call(|vm| mapping.py_getattr(&keys_attr, vm))
+        .map_err(|err| map_attr_error_to_not_mapping(err, mapping, not_mapping, vm))?;
     defer_drop!(keys_method, vm);
 
     let keys_obj = vm.evaluate_function(keys_method, ArgValues::Empty)?;
@@ -545,8 +550,7 @@ fn merge_custom_mapping<'h, F: FnOnce(&VM<'h>) -> String>(
     func_name: &mut Option<F>,
     vm: &mut VM<'h>,
 ) -> RunResult<()> {
-    let keys_iter = mapping_keys_iter(mapping, vm)
-        .map_err(|err| map_attr_error_to_not_mapping(err, mapping, ExcType::type_error_kwargs_not_mapping, vm))?;
+    let keys_iter = mapping_keys_iter(mapping, ExcType::type_error_kwargs_not_mapping, vm)?;
     defer_drop!(keys_iter, vm);
     let mut keys_iter = keys_iter.read(vm);
     while let Some(key) = keys_iter.py_next(vm)? {
@@ -567,9 +571,7 @@ fn merge_custom_mapping<'h, F: FnOnce(&VM<'h>) -> String>(
             let name = func_name.take().expect("func_name only consumed on error")(vm);
             return Err(ExcType::type_error_multiple_values(&name, &key_str));
         }
-        let value = mapping
-            .py_getitem(key, vm)
-            .map_err(|err| map_attr_error_to_not_mapping(err, mapping, ExcType::type_error_kwargs_not_mapping, vm))?;
+        let value = mapping.py_getitem(key, vm)?;
         let (key, vm) = key_guard.into_parts();
         insert_kwarg_entry(dict_id, key, value, func_name, vm)?;
     }
@@ -578,16 +580,13 @@ fn merge_custom_mapping<'h, F: FnOnce(&VM<'h>) -> String>(
 
 /// Merges a non-dict mapping into `dict_id` for `{**m}` via `m.keys()` + `m[k]`.
 fn update_custom_mapping(dict_id: HeapId, mapping: &Value, vm: &mut VM<'_>) -> RunResult<()> {
-    let keys_iter = mapping_keys_iter(mapping, vm)
-        .map_err(|err| map_attr_error_to_not_mapping(err, mapping, ExcType::type_error_not_mapping, vm))?;
+    let keys_iter = mapping_keys_iter(mapping, ExcType::type_error_not_mapping, vm)?;
     defer_drop!(keys_iter, vm);
     let mut keys_iter = keys_iter.read(vm);
     while let Some(key) = keys_iter.py_next(vm)? {
         let mut key_guard = DropGuard::new(key, vm);
         let (key, vm) = key_guard.as_parts();
-        let value = mapping
-            .py_getitem(key, vm)
-            .map_err(|err| map_attr_error_to_not_mapping(err, mapping, ExcType::type_error_not_mapping, vm))?;
+        let value = mapping.py_getitem(key, vm)?;
         let (key, vm) = key_guard.into_parts();
         set_dict_entry_overwrite(dict_id, key, value, vm)?;
     }
