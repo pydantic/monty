@@ -67,6 +67,7 @@ assert sys.pycache_prefix is None
 # === sys.builtin_module_names lists native modules ===
 # `gc` is only registered in test builds, so compare against the production set.
 assert tuple(name for name in sys.builtin_module_names if name != 'gc') == (
+    '_collections',
     '_io',
     'annotationlib',
     'ast',
@@ -75,7 +76,6 @@ assert tuple(name for name in sys.builtin_module_names if name != 'gc') == (
     'binascii',
     'bisect',
     'builtins',
-    'collections',
     'copy',
     'csv',
     'dataclasses',

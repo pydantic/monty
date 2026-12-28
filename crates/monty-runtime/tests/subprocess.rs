@@ -1872,7 +1872,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // The mapping copy reserves 4,000 entries instead of retaining the
         // 4,096-entry buffer from incremental insertion, lowering repr's baseline.
         (
-            "from collections import Counter\ns = 'x' * 200\nc = Counter({(i, s): 1 for i in range(4_000)})\nlen(repr(c))",
+            "from _collections import Counter\ns = 'x' * 200\nc = Counter({(i, s): 1 for i in range(4_000)})\nlen(repr(c))",
             1_059_369,
         ),
         (
@@ -1940,7 +1940,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         // `deque.extend` preflights exact-hint iterators up front.
         (
-            "from collections import deque\nd = deque()\nd.extend(range(1_000_000))",
+            "from _collections import deque\nd = deque()\nd.extend(range(1_000_000))",
             16_046_344,
         ),
         // `re.finditer` preflights the matches it builds from its scanned spans as a whole.
@@ -2159,7 +2159,7 @@ x.sort()",
         ("a = [None] * 1_000_000\na *= 2", 24 * 1024 * 1024),
         ("a = [None] * 1_000_000\na += range(1_000_000)", 24 * 1024 * 1024),
         (
-            "from collections import deque\nd = deque([None] * 500_000)\nd *= 4",
+            "from _collections import deque\nd = deque([None] * 500_000)\nd *= 4",
             24 * 1024 * 1024,
         ),
         // A few large repr writes can hit the ceiling before the container polls.

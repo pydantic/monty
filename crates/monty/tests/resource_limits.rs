@@ -2072,9 +2072,9 @@ fn empty_container_copies_do_not_charge_entry_storage() {
     for code in [
         "len({}.copy())",
         "len(dict({}))",
-        "from collections import Counter\nlen(Counter({}))",
-        "from collections import defaultdict\nlen(defaultdict(None, {}))",
-        "from collections import Counter\nc = Counter()\nc.update({})\nlen(c)",
+        "from _collections import Counter\nlen(Counter({}))",
+        "from _collections import defaultdict\nlen(defaultdict(None, {}))",
+        "from _collections import Counter\nc = Counter()\nc.update({})\nlen(c)",
         "s = set()\nlen(s.copy())",
         "s = set()\nlen(set(s))",
         "s = set()\nlen(frozenset(s))",

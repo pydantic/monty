@@ -86,9 +86,10 @@ pub(crate) enum StandardLib {
     Itertools,
     /// The `dataclasses` module providing `@dataclass` and helpers.
     Dataclasses,
-    /// The `collections` module providing container datatypes: `deque`,
-    /// `namedtuple`, `defaultdict`, and `Counter`.
-    Collections,
+    /// The `_collections` module, the native half of `collections`: `deque`,
+    /// `namedtuple`, `defaultdict`, and `Counter`. `collections` itself is CPython's
+    /// vendored `collections/__init__.py`.
+    UnderCollections,
     /// The `functools` module providing reduction, partial application, and caching.
     Functools,
     /// The `base64` module providing the base64/base32/base16 codecs.
@@ -152,7 +153,7 @@ impl StandardLib {
             StaticStrings::Unicodedata => Some(Self::Unicodedata),
             StaticStrings::Itertools => Some(Self::Itertools),
             StaticStrings::Dataclasses => Some(Self::Dataclasses),
-            StaticStrings::Collections => Some(Self::Collections),
+            StaticStrings::UnderCollections => Some(Self::UnderCollections),
             StaticStrings::Functools => Some(Self::Functools),
             StaticStrings::Base64 => Some(Self::Base64),
             StaticStrings::Binascii => Some(Self::Binascii),
@@ -202,7 +203,7 @@ impl StandardLib {
             Self::Unicodedata => unicodedata::create_module(vm),
             Self::Itertools => itertools::create_module(vm),
             Self::Dataclasses => dataclasses::create_module(vm),
-            Self::Collections => collections::create_module(vm),
+            Self::UnderCollections => collections::create_module(vm),
             Self::Functools => functools::create_module(vm),
             Self::Base64 => base64::create_module(vm),
             Self::Binascii => binascii::create_module(vm),
@@ -244,6 +245,7 @@ impl StandardLib {
             | Self::Bisect
             | Self::Decimal
             | Self::Errno
+            | Self::UnderCollections
             | Self::UnderIo => None,
             #[cfg(feature = "test-hooks")]
             Self::Gc => None,
@@ -257,7 +259,6 @@ impl StandardLib {
             | Self::Re
             | Self::Datetime
             | Self::Dataclasses
-            | Self::Collections
             | Self::Functools
             | Self::Random
             | Self::Copy

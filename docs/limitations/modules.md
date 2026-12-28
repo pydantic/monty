@@ -49,6 +49,7 @@ A worker older than the option ignores it, so its sessions raise `NameError`.
 
 | Module          | See                                   |
 | --------------- | ------------------------------------- |
+| `_collections`  | [collections.md](collections.md)      |
 | `_io`           | [io.md](io.md)                        |
 | `annotationlib` | [annotationlib.md](annotationlib.md)  |
 | `ast`           | [ast.md](ast.md)                      |
@@ -134,7 +135,7 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `difflib`, `fnmatch`, `heapq`, `html` (with `html.entities`, `html.parser` and their helper `_markupbase`), `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run Python source
+`collections`, `colorsys`, `difflib`, `fnmatch`, `heapq`, `html` (with `html.entities`, `html.parser` and their helper `_markupbase`), `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run Python source
 copied from the CPython 3.15 release pinned in `crates/monty/stdlib/vendor.toml`.
 See [string.md](string.md) and [types.md](types.md) for their omitted APIs.
 They differ from CPython's modules in how they are loaded:

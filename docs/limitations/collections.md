@@ -7,11 +7,15 @@ exact supported surface is pinned by the narrowed typeshed stub and
 the type objects themselves (like `deque`), so `type(d) is defaultdict` and
 `isinstance(c, Counter)` hold.
 
+`_collections` is the native half of `collections`, exposing those four names;
+`collections` itself is CPython's vendored `collections/__init__.py`
+(re-exporting them from `_collections`).
+
 ## Not implemented
 
 `OrderedDict`, `ChainMap`, `UserDict`, `UserList`, `UserString`, and the
 `collections.abc` submodule. Importing one raises
-`ImportError: cannot import name 'OrderedDict' from 'collections' (unknown location)` (or `AttributeError`
+`ImportError: cannot import name 'OrderedDict' from 'collections' (<stdlib>/collections/__init__.py)` (or `AttributeError`
 as an attribute); `import collections.abc` raises `ModuleNotFoundError`. The
 narrowed typeshed stub makes `from collections import OrderedDict` a type error
 too, rather than something that type-checks and then fails at runtime.

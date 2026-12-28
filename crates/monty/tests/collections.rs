@@ -22,11 +22,17 @@ fn import_err(name: &str) -> monty_types::MontyException {
     run.run_no_limits(vec![]).expect_err("expected ImportError")
 }
 
-/// The four members Monty implements import cleanly.
+/// The four members Monty implements import cleanly from `_collections`.
 #[test]
 fn implemented_names_import() {
     let mut run = MontyRun::new(
-        "from collections import deque, Counter, defaultdict, namedtuple".to_owned(),
+        "import _collections, collections\n\
+         from collections import deque, Counter, defaultdict, namedtuple\n\
+         assert collections.deque is _collections.deque\n\
+         assert collections.defaultdict is _collections.defaultdict\n\
+         assert collections.Counter is _collections.Counter\n\
+         assert collections.namedtuple is _collections.namedtuple"
+            .to_owned(),
         "test.py",
         vec![],
         CompileOptions::default(),
@@ -46,7 +52,7 @@ fn ordereddict_import_raises() {
     assert_eq!(err.exc_type(), ExcType::ImportError);
     assert_snapshot!(
         err.message().unwrap(),
-        @"cannot import name 'OrderedDict' from 'collections' (unknown location)"
+        @"cannot import name 'OrderedDict' from 'collections' (<stdlib>/collections/__init__.py)"
     );
 }
 
@@ -57,7 +63,7 @@ fn chainmap_import_raises() {
     assert_eq!(err.exc_type(), ExcType::ImportError);
     assert_snapshot!(
         err.message().unwrap(),
-        @"cannot import name 'ChainMap' from 'collections' (unknown location)"
+        @"cannot import name 'ChainMap' from 'collections' (<stdlib>/collections/__init__.py)"
     );
 }
 
@@ -70,7 +76,7 @@ fn user_wrappers_import_raises() {
         assert_eq!(err.exc_type(), ExcType::ImportError, "{name} should raise ImportError");
         assert_eq!(
             err.message().unwrap(),
-            format!("cannot import name '{name}' from 'collections' (unknown location)"),
+            format!("cannot import name '{name}' from 'collections' (<stdlib>/collections/__init__.py)"),
         );
     }
 }
