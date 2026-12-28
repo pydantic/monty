@@ -361,6 +361,10 @@ check-publish: ## Package and verify-build every publishable crate as `cargo pub
 bench: ## Run benchmarks
 	cargo bench -p monty-bench --bench main
 
+.PHONY: bench-bytearray
+bench-bytearray: ## Run all bytearray benchmarks, including the optional workloads
+	MONTY_BENCH_EXTRA=1 cargo bench -p monty-bench --bench main -- '^bytearray_'
+
 .PHONY: bench-pool
 bench-pool: ## Run subprocess pool benchmarks (spawn, checkout, wire round-trips)
 	cargo build -p monty-runtime --release

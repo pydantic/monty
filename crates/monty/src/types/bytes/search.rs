@@ -126,6 +126,16 @@ pub(super) fn count_non_overlapping(
     needle: &[u8],
     tracker: &ResourceTracker,
 ) -> Result<usize, ResourceError> {
+    // A single byte can't straddle chunks. Counting each chunk in one pass avoids
+    // restarting the search at every match, especially when the byte is frequent.
+    if let [byte] = needle {
+        let mut count = 0;
+        for chunk in haystack.chunks(SCAN_CHUNK) {
+            tracker.check_time()?;
+            count += bytecount::count(chunk, *byte);
+        }
+        return Ok(count);
+    }
     let Some(finder) = finder_for(needle, haystack) else {
         return Ok(0);
     };

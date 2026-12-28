@@ -2,7 +2,10 @@
 //!
 //! Every top-level `python/*.py` script, and every `bench__*.py` test case, is read at run time
 //! and registered as `<name>__monty`, plus `<name>__cpython` locally, so adding a file adds a
-//! benchmark. Scripts are plain Python that check their own results with `assert`. The
+//! benchmark. Set `MONTY_BENCH_EXTRA=1` to include `python/extra/*.py` as well.
+//! `make bench-bytearray` runs the full bytearray suite with this option.
+//!
+//! Scripts are plain Python that check their own results with `assert`. The
 //! `[bench]` table of a script's `# /// monty` header (`monty_fixture::Bench`) takes:
 //!
 //! - `data = '<path>'`: bind `DATA` to the contents of `<path>`, relative to the script
@@ -43,7 +46,7 @@ use tempfile::TempDir;
 #[global_allocator]
 static ALLOC: monty_alloc::LimitedAllocator = monty_alloc::LimitedAllocator;
 
-/// The benchmark scripts. Subdirectories (`pool/`) hold scripts other benches drive.
+/// The interpreter benchmarks. The pool benchmark loads `pool/` separately.
 const SCRIPTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/benches/python");
 
 /// The interpreter test cases, whose `bench__*.py` files are also benchmarks.
@@ -237,6 +240,9 @@ impl Script {
     /// Reads every script, sorted by path so benchmarks register in a stable order.
     fn load_all() -> Vec<Self> {
         let mut paths: Vec<PathBuf> = python_files(SCRIPTS_DIR).collect();
+        if env::var("MONTY_BENCH_EXTRA").as_deref() == Ok("1") {
+            paths.extend(python_files(&format!("{SCRIPTS_DIR}/extra")));
+        }
         paths.extend(python_files(TEST_CASES_DIR).filter(|path| file_stem(path).starts_with("bench__")));
         paths.sort();
         paths.iter().map(|path| Self::parse(path)).collect()
