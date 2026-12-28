@@ -9,7 +9,7 @@ use monty_types::{
     MontyObject, ScanArgs,
     scan::{
         EntryInfo, GlobSelector, Listing, ScanEntry, ScanReply, ScanSource, ScanTree, SegmentPattern, collect_scan,
-        parse_scan_reply, split_literal_prefix,
+        parse_scan_reply, scan_reply, split_literal_prefix,
     },
 };
 
@@ -157,13 +157,13 @@ fn tree(items: &[(&str, char)]) -> ScanTree {
     ScanTree::new(
         items
             .iter()
-            .map(|(path, kind)| ScanEntry {
-                path: (*path).to_owned(),
-                info: EntryInfo {
+            .map(|(path, kind)| {
+                let info = EntryInfo {
                     is_dir: *kind != 'f',
                     is_file: *kind == 'f',
                     is_symlink: *kind == 'l',
-                },
+                };
+                ScanEntry::listed((*path).to_owned(), info)
             })
             .collect(),
     )
@@ -436,9 +436,88 @@ fn host_work_is_linear_in_the_entries_read() {
     }
 }
 
+/// A source that finds a path whatever its case, as a case-insensitive
+/// filesystem does, while listing names as they are stored (all lower case).
+struct Folding(ScanTree);
+
+impl ScanSource for Folding {
+    type Error = Infallible;
+
+    fn list(&mut self, dir: &str) -> Result<Option<Listing>, Infallible> {
+        self.0.list(&dir.to_lowercase())
+    }
+
+    fn lookup(&mut self, path: &str) -> Result<Option<EntryInfo>, Infallible> {
+        self.0.lookup(&path.to_lowercase())
+    }
+
+    fn visit(&mut self) -> Result<(), Infallible> {
+        Ok(())
+    }
+
+    fn charge(&mut self, _bytes: usize) -> Result<(), Infallible> {
+        Ok(())
+    }
+}
+
+/// An entry a host only looked up answers a literal part but is not among its
+/// parent's children, so a wildcard over the parent does not find it.
+#[test]
+fn unlisted_entries_are_looked_up_but_not_listed() {
+    let dir = EntryInfo {
+        is_dir: true,
+        is_file: false,
+        is_symlink: false,
+    };
+    let entries = vec![
+        ScanEntry::listed(String::new(), dir),
+        ScanEntry::listed("a".to_owned(), dir),
+        ScanEntry {
+            path: "A".to_owned(),
+            info: dir,
+            listed: false,
+        },
+        ScanEntry::listed("A/x".to_owned(), dir),
+    ];
+    let select = |pattern: &str| {
+        let parts = parts(pattern);
+        // only the default case sensitivity looks literal parts up
+        all_matches(
+            &GlobSelector::new(&parts, None, false),
+            &mut ScanTree::new(entries.clone()),
+        )
+    };
+    assert_eq!(select("*"), ["a"]);
+    assert_eq!(select("A/*"), ["A/x"]);
+    assert_eq!(select("A/../*"), ["a"]);
+    // the flag is a fifth tuple item, present only when false
+    let reply = scan_reply(entries.clone());
+    assert_eq!(parse_scan_reply(&reply), Ok(ScanReply::Tree(entries)));
+    let tuple = |listed: Option<bool>| {
+        let flags = [true, false, false].into_iter().chain(listed).map(MontyObject::bool);
+        MontyObject::list([MontyObject::tuple(
+            [MontyObject::string("A".to_owned())].into_iter().chain(flags),
+        )])
+    };
+    let listed = |reply: MontyObject| match parse_scan_reply(&reply) {
+        Ok(ScanReply::Tree(entries)) => entries[0].listed,
+        other => panic!("expected a tree, got {other:?}"),
+    };
+    assert!(listed(tuple(None)), "four items are a listed entry");
+    assert!(listed(tuple(Some(true))), "a true fifth item is a listed entry");
+    assert!(!listed(tuple(Some(false))), "a false fifth item is an unlisted entry");
+
+    // a host whose lookups fold case marks what only a lookup found
+    let mut source = Folding(tree(&[("", 'd'), ("a", 'd'), ("a/x", 'f')]));
+    let reply = host_reply(&mut source, &parts("A/*"), None, false);
+    let unlisted: Vec<&str> = reply.iter().filter(|e| !e.listed).map(|e| e.path.as_str()).collect();
+    assert_eq!(unlisted, ["A"]);
+}
+
 /// Selecting from a host's reply gives exactly what selecting from the whole
 /// tree gives, in the same order and with the same repeats, for every pattern
-/// of up to four parts over a tree with symlinked directories.
+/// of up to four parts over a tree with symlinked directories, read through
+/// lookups that find names their directory does not list.
 #[test]
 fn selecting_from_a_host_reply_matches_selecting_from_the_tree() {
     let items = [
@@ -460,7 +539,7 @@ fn selecting_from_a_host_reply_matches_selecting_from_the_tree() {
         ("link/b", 'd'),
         ("link/b/x.py", 'f'),
     ];
-    let alphabet = ["**", "*", "..", ".", "", "a", "b", "c", "a*", "*.py"];
+    let alphabet = ["**", "*", "..", ".", "", "a", "A", "b", "c", "a*", "*.py"];
     let mut patterns: Vec<Vec<String>> = vec![Vec::new()];
     let mut checked = 0;
     for _ in 0..4 {
@@ -478,8 +557,8 @@ fn selecting_from_a_host_reply_matches_selecting_from_the_tree() {
             for case_sensitive in [None, Some(true), Some(false)] {
                 for recurse_symlinks in [false, true] {
                     let selector = GlobSelector::new(pattern, case_sensitive, recurse_symlinks);
-                    let expected = all_matches(&selector, &mut tree(&items));
-                    let reply = host_reply(&mut tree(&items), pattern, case_sensitive, recurse_symlinks);
+                    let expected = all_matches(&selector, &mut Folding(tree(&items)));
+                    let reply = host_reply(&mut Folding(tree(&items)), pattern, case_sensitive, recurse_symlinks);
                     let selected = all_matches(&selector, &mut ScanTree::new(reply));
                     assert_eq!(
                         selected, expected,
@@ -490,7 +569,7 @@ fn selecting_from_a_host_reply_matches_selecting_from_the_tree() {
             }
         }
     }
-    assert_eq!(checked, 6 * (10 + 100 + 1000 + 10_000));
+    assert_eq!(checked, 6 * (11 + 121 + 1331 + 14_641));
 }
 
 /// Matches round-trip through their encoding, normalized but keeping a

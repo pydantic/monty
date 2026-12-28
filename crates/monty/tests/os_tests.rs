@@ -4,6 +4,8 @@
 //! `RunProgress::OsCall` with the correct `OsFunction` variant and arguments,
 //! and that return values are correctly used by Python code.
 
+use std::time::Duration;
+
 use monty::{Dump, MontyRepl, MontyRun, ReplProgress, RunProgress, Session, SessionRef, dump};
 use monty_types::{
     CallArgs, CompileOptions, DateTimeSource, ExcType, ExtFunctionResult, FileMode, MontyDate, MontyDateTime,
@@ -1905,6 +1907,7 @@ fn entry(path: &str, kind: char) -> ScanEntry {
             is_file: kind == 'f',
             is_symlink: kind == 'l',
         },
+        listed: true,
     }
 }
 
@@ -1939,6 +1942,24 @@ fn glob_filters_a_reply_that_ignores_the_pattern() {
     let code = "from pathlib import Path\nsorted(str(p) for p in Path('r').glob('**/', recurse_symlinks=True))";
     let expected = ["r", "r/link", "r/pkg", "r/pkg/sub"].map(|p| MontyObject::string(p.to_owned()));
     assert_eq!(run_with_scan_reply(code, tree()), MontyObject::list(expected));
+}
+
+/// Selecting a glob's matches from the reply counts against the execution
+/// time limit: `**/*/**/*/**` yields each entry once per pair of ancestors.
+#[test]
+fn glob_selection_stops_at_the_execution_time_limit() {
+    let chain: Vec<ScanEntry> = (0..=300).map(|depth| entry(&vec!["d"; depth].join("/"), 'd')).collect();
+    let code = "from pathlib import Path\nlen(list(Path('r').glob('**/*/**/*/**')))";
+    let runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let limits = ResourceLimits::default().max_feed_duration(Duration::from_millis(20));
+    let progress = runner
+        .start(vec![], ResourceTracker::new(limits), PrintWriter::Stdout)
+        .unwrap();
+    let RunProgress::OsCall(call) = progress else {
+        panic!("expected the scan call, got {progress:?}");
+    };
+    let err = call.resume(scan_reply(chain), PrintWriter::Stdout).unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::TimeoutError);
 }
 
 #[test]

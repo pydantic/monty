@@ -2244,8 +2244,13 @@ impl<'h> VM<'h> {
                 Err(err) => return self.resume_with_exception(err),
             },
             // Builds its result straight from the raw reply, never converting it.
+            // Selecting a glob's matches from the reply runs outside `run_external`,
+            // so it needs its own execution-clock window for its time polls to fire.
             Some(PendingEffect::Scan(effect)) => {
-                return match effect.apply(Ok(obj), self) {
+                self.heap.tracker().on_execution_start();
+                let applied = effect.apply(Ok(obj), self);
+                self.heap.tracker().on_execution_stop();
+                return match applied {
                     Ok(value) => {
                         self.push(value);
                         self.run_external()

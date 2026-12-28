@@ -350,6 +350,8 @@ Its keyword arguments are `max_depth` (`None` for the whole tree), `follow_symli
 `case_sensitive` and `recurse_symlinks`.
 The reply is a list of `(path, is_dir, is_file, is_symlink)` tuples, one for the scanned directory itself (`''`) and
 one per entry below it, with paths relative to the scanned directory.
+A tuple may carry a fifth item, `False`, for an entry that exists without being among its parent's children: the sandbox finds it by name but a wildcard over its parent does not match it.
+Mounts send it for a nested mount point its parent directory does not hold, and for a name spelled in another case on a case-insensitive filesystem.
 The pattern is only a hint: a handler may return entries it cannot match, because the sandbox filters the reply itself.
 A glob's handler may instead reply `{'matches': [path, ...]}`: the matches already selected, relative to the scanned directory, which the sandbox uses as they are.
 A directory matched before the pattern's last part keeps a trailing `/` there.

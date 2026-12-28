@@ -2677,6 +2677,7 @@ fn scan_results_are_charged_before_the_hard_limit() {
             is_file: !is_dir,
             is_symlink: false,
         },
+        listed: true,
     };
     let mut child = ChildProc::spawn();
     child.create_repl_with(configure_with_max_memory(1024 * 1024));

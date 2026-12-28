@@ -133,6 +133,23 @@ pub struct ScanEntry {
     pub path: String,
     /// Kind of entry.
     pub info: EntryInfo,
+    /// Whether listing its parent returns it. `false` for an entry a host
+    /// found only by looking its path up, which exists without being listed:
+    /// a name spelled in another case on a case-insensitive filesystem, or a
+    /// mount point its parent's directory does not hold.
+    pub listed: bool,
+}
+
+impl ScanEntry {
+    /// An entry its parent's listing returns, as every entry of a walk is.
+    #[must_use]
+    pub fn listed(path: String, info: EntryInfo) -> Self {
+        Self {
+            path,
+            info,
+            listed: true,
+        }
+    }
 }
 
 /// What a host answers a scan with.
@@ -166,15 +183,20 @@ const MATCHES_KEY: &str = "matches";
 
 /// Encodes a tree scan reply as the host returns it: a list of
 /// `(path, is_dir, is_file, is_symlink)` tuples, including the root as `""`.
+/// An entry that is not [`ScanEntry::listed`] takes a fifth item, `False`.
 #[must_use]
 pub fn scan_reply(entries: impl IntoIterator<Item = ScanEntry>) -> MontyObject {
     MontyObject::list(entries.into_iter().map(|entry| {
-        MontyObject::tuple([
+        let mut items = vec![
             MontyObject::string(entry.path),
             MontyObject::bool(entry.info.is_dir),
             MontyObject::bool(entry.info.is_file),
             MontyObject::bool(entry.info.is_symlink),
-        ])
+        ];
+        if !entry.listed {
+            items.push(MontyObject::bool(false));
+        }
+        MontyObject::tuple(items)
     }))
 }
 
@@ -273,7 +295,8 @@ pub fn indexed_size(reply: &MontyObject) -> usize {
         .fold(0, usize::saturating_add)
 }
 
-/// Decodes one `(path, is_dir, is_file, is_symlink)` tuple.
+/// Decodes one `(path, is_dir, is_file, is_symlink)` tuple, or one with a
+/// fifth item saying whether the entry is [`ScanEntry::listed`].
 fn parse_entry(graph: &MontyGraph, id: NodeId) -> Result<ScanEntry, String> {
     let invalid = || {
         format!(
@@ -286,8 +309,10 @@ fn parse_entry(graph: &MontyGraph, id: NodeId) -> Result<ScanEntry, String> {
     else {
         return Err(invalid());
     };
-    let [path, is_dir, is_file, is_symlink] = items.as_slice() else {
-        return Err(invalid());
+    let (path, is_dir, is_file, is_symlink, listed) = match items.as_slice() {
+        [path, is_dir, is_file, is_symlink] => (path, is_dir, is_file, is_symlink, None),
+        [path, is_dir, is_file, is_symlink, listed] => (path, is_dir, is_file, is_symlink, Some(listed)),
+        _ => return Err(invalid()),
     };
     let flag = |id: &NodeId| match graph.node(*id) {
         MontyNode::Bool(value) => Ok(*value),
@@ -309,6 +334,7 @@ fn parse_entry(graph: &MontyGraph, id: NodeId) -> Result<ScanEntry, String> {
             is_file: flag(is_file)?,
             is_symlink: flag(is_symlink)?,
         },
+        listed: listed.map(flag).transpose()?.unwrap_or(true),
     })
 }
 
@@ -373,10 +399,7 @@ pub fn collect_scan<E>(args: &ScanArgs, source: &mut impl ScanSource<Error = E>)
         return Ok(None);
     };
     let entries = match &args.pattern {
-        _ if !root.is_dir => vec![ScanEntry {
-            path: String::new(),
-            info: root,
-        }],
+        _ if !root.is_dir => vec![ScanEntry::listed(String::new(), root)],
         Some(parts) if parts.len() <= MAX_PARTS => {
             let selector = GlobSelector::new(parts, args.case_sensitive, args.recurse_symlinks);
             read_glob(&selector, root, source)?
@@ -414,7 +437,7 @@ fn walk_to_depth<E>(
     }
     Ok(entries
         .into_iter()
-        .map(|(path, info)| ScanEntry { path, info })
+        .map(|(path, info)| ScanEntry::listed(path, info))
         .collect())
 }
 
@@ -429,13 +452,18 @@ pub struct ScanTree {
 }
 
 impl ScanTree {
-    /// Indexes reply entries; a later duplicate of a path replaces the earlier one.
+    /// Indexes reply entries; a later duplicate of a path replaces the earlier
+    /// one. An entry that is not [`ScanEntry::listed`] can be looked up but is
+    /// left out of its parent's children.
     #[must_use]
     pub fn new(entries: Vec<ScanEntry>) -> Self {
-        let entries: HashMap<String, EntryInfo> = entries.into_iter().map(|entry| (entry.path, entry.info)).collect();
+        let entries: HashMap<String, (EntryInfo, bool)> = entries
+            .into_iter()
+            .map(|entry| (entry.path, (entry.info, entry.listed)))
+            .collect();
         let mut children: HashMap<String, Vec<(String, EntryInfo)>> = HashMap::new();
-        for (path, info) in &entries {
-            if !path.is_empty() {
+        for (path, (info, listed)) in &entries {
+            if *listed && !path.is_empty() {
                 let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
                 let child = (name.to_owned(), *info);
                 match children.get_mut(parent) {
@@ -453,6 +481,7 @@ impl ScanTree {
                 (dir, Listing::from(siblings))
             })
             .collect();
+        let entries = entries.into_iter().map(|(path, (info, _))| (path, info)).collect();
         Self { entries, children }
     }
 

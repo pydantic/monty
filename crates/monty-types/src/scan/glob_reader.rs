@@ -8,9 +8,11 @@
 //!
 //! The reply is every entry some part consumed. The sandbox runs the selector
 //! over that tree, under its own limits, and gets what it would get from the
-//! whole tree: an entry left out is one no selector state would have kept.
+//! whole tree: an entry left out is one no selector state would have kept, and
+//! one a part only looked up is marked as not [`listed`](ScanEntry::listed),
+//! so that a wildcard over its parent does not find it.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, mem};
 
 use super::{EntryInfo, GlobSelector, Listing, MultiPart, ScanEntry, ScanSource, Step};
 
@@ -35,8 +37,14 @@ pub(super) fn read_glob<E>(
         queue: Vec::new(),
     };
     reader.reach(ROOT, 0);
-    while let Some((node, part)) = reader.queue.pop() {
-        reader.step(node, part)?;
+    while let Some(node) = reader.queue.pop() {
+        // Parts that reach the node while these run queue it again.
+        let mut pending = mem::take(&mut reader.nodes[node].pending);
+        while pending != 0 {
+            let part = pending.trailing_zeros() as usize;
+            pending &= pending - 1;
+            reader.step(node, part)?;
+        }
     }
     Ok(reader.into_entries())
 }
@@ -45,8 +53,9 @@ pub(super) fn read_glob<E>(
 const ROOT: usize = 0;
 
 /// Bytes a [`Node`] holds beside its name, which it stores twice: once itself
-/// and once as its parent's key to it.
-const NODE_BYTES: usize = size_of::<Node>() + 2 * size_of::<usize>();
+/// and once as its parent's key to it. Covers its slot in its parent's map
+/// and the one slot it can hold in [`Reader::queue`].
+const NODE_BYTES: usize = size_of::<Node>() + 3 * size_of::<usize>();
 
 /// What reaching a directory at one pattern part does.
 enum Role<'s> {
@@ -95,8 +104,12 @@ struct Node {
     info: Once<Option<EntryInfo>>,
     /// Its listing; `None` if it cannot be listed.
     listing: Once<Option<Listing>>,
+    /// Whether a listing of its parent returned it, rather than only a lookup.
+    listed: bool,
     /// Bit `i` is set once part `i` has reached it (bit `parts`: the pattern's end).
     reached: u128,
+    /// The reached parts still to run here; the node is queued while any are.
+    pending: u128,
 }
 
 impl Node {
@@ -107,7 +120,9 @@ impl Node {
             children: HashMap::new(),
             info,
             listing: Once::Unread,
+            listed: false,
             reached: 0,
+            pending: 0,
         }
     }
 }
@@ -126,8 +141,9 @@ struct Reader<'s, S> {
     source: &'s mut S,
     /// Every path reached, the root first.
     nodes: Vec<Node>,
-    /// (node, part) pairs still to process; each pair is queued once.
-    queue: Vec<(usize, usize)>,
+    /// Nodes with parts still to run: one slot a node at most, so the queue
+    /// is no larger than the nodes it indexes however many parts reach each.
+    queue: Vec<usize>,
 }
 
 impl<E, S: ScanSource<Error = E>> Reader<'_, S> {
@@ -229,13 +245,16 @@ impl<E, S: ScanSource<Error = E>> Reader<'_, S> {
         Ok(())
     }
 
-    /// Queues `part` at `node` unless it was queued there before.
+    /// Has `part` run at `node` unless it reached it before.
     fn reach(&mut self, node: usize, part: usize) {
         let bit = 1_u128 << part;
-        let reached = &mut self.nodes[node].reached;
-        if *reached & bit == 0 {
-            *reached |= bit;
-            self.queue.push((node, part));
+        let node_state = &mut self.nodes[node];
+        if node_state.reached & bit == 0 {
+            node_state.reached |= bit;
+            if node_state.pending == 0 {
+                self.queue.push(node);
+            }
+            node_state.pending |= bit;
         }
     }
 
@@ -262,7 +281,9 @@ impl<E, S: ScanSource<Error = E>> Reader<'_, S> {
             child
         };
         if info.is_some() {
-            self.nodes[child].info = Once::Read(info);
+            let child = &mut self.nodes[child];
+            child.info = Once::Read(info);
+            child.listed = true;
         }
         Ok(child)
     }
@@ -316,6 +337,8 @@ impl<E, S: ScanSource<Error = E>> Reader<'_, S> {
                 Some(ScanEntry {
                     path: self.path(node),
                     info,
+                    // the root has no parent to list it
+                    listed: self.nodes[node].listed || node == ROOT,
                 })
             })
             .collect();

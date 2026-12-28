@@ -689,3 +689,30 @@ fn links_leaving_their_directory_are_followed_within_the_mount() {
         assert_eq!(globbed, entries(&[("sub/deep/d.py", 'm'), ("sub/up/d.py", 'm')]));
     }
 }
+
+/// A nested mount point is found by a literal part without being among its
+/// parent's children, so the reply marks it and a wildcard that returns to the
+/// parent does not match it.
+#[test]
+fn a_mount_point_its_parent_does_not_list_is_not_matched_by_a_wildcard() {
+    let dir = create_tree();
+    let inner = TempDir::new().unwrap();
+    fs::create_dir(inner.path().join("d")).unwrap();
+    let mut table = mount(&dir, MountMode::ReadWrite);
+    table
+        .mount("/mnt/sub/inner", inner.path(), MountMode::ReadOnly, None)
+        .unwrap();
+    let pattern = ["*", "inner", "*", "..", "..", "*"];
+    let reply = scan_entries(&mut table, glob("/mnt", &pattern)).unwrap();
+    let unlisted: Vec<&str> = reply
+        .iter()
+        .filter(|entry| !entry.listed)
+        .map(|entry| entry.path.as_str())
+        .collect();
+    assert_eq!(unlisted, ["sub/inner"]);
+    let matches = scan(&mut table, glob("/mnt", &pattern)).unwrap();
+    assert_eq!(matches, entries(&[("sub/c.txt", 'm'), ("sub/deep", 'm')]));
+    // the literal part itself still finds it
+    let found = scan(&mut table, glob("/mnt", &["*", "inner"])).unwrap();
+    assert_eq!(found, entries(&[("sub/inner", 'm')]));
+}
