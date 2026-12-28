@@ -10,6 +10,11 @@ pub(super) const SOURCES: &[VendoredSource] = &[
         source: include_str!("../../../stdlib/Lib/_markupbase.py"),
     },
     VendoredSource {
+        name: "collections",
+        file: "collections/__init__.py",
+        source: include_str!("../../../stdlib/Lib/collections/__init__.py"),
+    },
+    VendoredSource {
         name: "colorsys",
         file: "colorsys.py",
         source: include_str!("../../../stdlib/Lib/colorsys.py"),

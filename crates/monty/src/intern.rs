@@ -3379,6 +3379,9 @@ pub enum StaticStrings {
     /// `NamedTuple._asdict()` method.
     #[strum(serialize = "_asdict")]
     UnderAsdict,
+    /// Module name for `import _collections`, the native half of `collections`.
+    #[strum(serialize = "_collections")]
+    UnderCollections,
     /// `NamedTuple._field_defaults` — dict of defaulted field names to values.
     #[strum(serialize = "_field_defaults")]
     UnderFieldDefaults,

@@ -43,10 +43,10 @@ use crate::{
     value::{EitherStr, Value},
 };
 
-/// Creates the `collections` module.
+/// Creates the `_collections` module. The vendored `collections/__init__.py` re-exports every name it defines.
 ///
 pub fn create_module(vm: &mut VM<'_>) -> Module {
-    let mut module = Module::new(StaticStrings::Collections, vm.interns);
+    let mut module = Module::new(StaticStrings::UnderCollections, vm.interns);
 
     module.set_attr(StaticStrings::Deque, Value::from(Type::Deque), vm);
     module.set_attr(
