@@ -133,7 +133,7 @@ except TypeError as e:
 
 
 # 6. Native BaseException methods shadow later mixins in MRO
-class Mixin:
+class InitStrMixin:
     def __init__(self, *args):
         self.mixin_init = True
 
@@ -141,7 +141,7 @@ class Mixin:
         return 'from mixin'
 
 
-class ExcBeforeMixin(Exception, Mixin):
+class ExcBeforeMixin(Exception, InitStrMixin):
     pass
 
 
