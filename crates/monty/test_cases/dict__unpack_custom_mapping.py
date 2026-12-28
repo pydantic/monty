@@ -91,6 +91,7 @@ assert {**IterKeysMapping({'x': 10, 'y': 20})} == {'x': 10, 'y': 20}
 assert {**InstanceKeysMapping({'k': 'v'})} == {'k': 'v'}
 assert {**PropertyKeysMapping({'p': 7})} == {'p': 7}
 
+
 # === Duplicate keys yielded by keys() overwrite in `{**m}` ===
 class DupKeysMapping:
     def __init__(self):
@@ -196,13 +197,13 @@ try:
     {**NonIterKeys()}
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'NonIterKeys.keys() returned a non-iterable (type int)', f'wrong error: {e}'
+    assert str(e) == 'NonIterKeys.keys() must return an iterable, not int', f'wrong error: {e}'
 
 try:
     collect(**NonIterKeys())
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'NonIterKeys.keys() returned a non-iterable (type int)', f'wrong error: {e}'
+    assert str(e) == 'NonIterKeys.keys() must return an iterable, not int', f'wrong error: {e}'
 
 # === Missing `__getitem__` ===
 try:
@@ -220,6 +221,7 @@ except TypeError as e:
 # === Unhashable key ===
 try:
     {**Mapping({'ok': 1})}
+
     class UnhashableKeyMapping:
         def keys(self):
             return [[]]
@@ -237,6 +239,7 @@ try:
     assert False, 'expected TypeError'
 except TypeError as e:
     assert 'unhashable' in str(e), f'wrong error: {e}'
+
 
 # === Exceptions in `keys()` and `__getitem__()` propagate ===
 class KeysError:
@@ -302,6 +305,7 @@ try:
 except TypeError as e:
     assert 'got multiple values for keyword argument' in str(e), f'wrong error: {e}'
     assert dup.count == 1, f'expected second duplicate key not to call __getitem__, got {dup.count}'
+
 
 # === `keys()` returning various iterable types ===
 class StrKeysMapping:
@@ -375,6 +379,7 @@ class ClassKeysMapping:
 assert {**StaticKeysMapping()} == {'s': 'from_static'}
 assert {**ClassKeysMapping()} == {'c': 'from_class'}
 
+
 # === AttributeError raised inside `keys()` or `__getitem__()` becomes not-a-mapping ===
 class KeysCallRaisesAttrError:
     def keys(self):
@@ -433,6 +438,7 @@ marker = [1, 2, 3]
 assert {**Mapping({'m': marker})}['m'] is marker
 assert collect(**Mapping({'m': marker}))['m'] is marker
 
+
 # === Non-callable `keys = None` ===
 class NoneKeys:
     keys = None
@@ -463,3 +469,30 @@ for bad, name in [(1, 'int'), ('abc', 'str'), ([1, 2], 'list'), (None, 'NoneType
         assert False, f'expected TypeError for collect(**{name})'
     except TypeError as e:
         assert str(e) == f'Value after ** must be a mapping, not {name}', f'wrong error: {e}'
+
+
+# === Key __hash__ AttributeError propagates rather than becoming not-a-mapping ===
+class HashAttrErrorKey:
+    def __hash__(self):
+        raise AttributeError('hash attr error')
+
+
+class HashAttrErrorMapping:
+    def keys(self):
+        return [HashAttrErrorKey()]
+
+    def __getitem__(self, key):
+        return 1
+
+
+try:
+    {**HashAttrErrorMapping()}
+    assert False, 'expected AttributeError'
+except AttributeError as e:
+    assert str(e) == 'hash attr error', f'wrong error: {e}'
+
+try:
+    collect(**HashAttrErrorMapping())
+    assert False, 'expected AttributeError'
+except AttributeError as e:
+    assert str(e) == 'hash attr error', f'wrong error: {e}'
