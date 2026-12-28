@@ -336,6 +336,8 @@ reportUntypedNamedTuple = false
 reportOptionalMemberAccess = false
 # inheritance tests deliberately derive from dynamic bases (`class Wrapped(cls)`, `*bases`)
 reportUntypedBaseClass = false
+# dataclass inheritance tests deliberately override fields with ClassVar or a different type
+reportIncompatibleVariableOverride = false
 
 [[tool.pyright.executionEnvironments]]
 root = "crates/monty-type-checking"
