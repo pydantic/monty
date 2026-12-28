@@ -145,13 +145,15 @@ export interface CheckoutOptions {
 
 /**
  * Sandbox resource limits. Omitted fields are unlimited except
- * `maxRecursionDepth` and `maxSuspensions`, which keep their 1000 defaults.
+ * `maxRecursionDepth` and `maxSuspensions`, which keep their 1000 defaults,
+ * and `maxOsDurationSecs` and `maxTotalOsDurationSecs`, which keep theirs (5 and 60).
  * The pool counts `maxSuspensions` per checkout and aborts an over-budget
  * feed with an uncatchable `RuntimeError`.
  *
- * Duration limits use the pool's clock (default wall time), paused on the host.
+ * The feed and turn duration limits use the pool's clock (default wall time), paused on the host.
  * The feed budget resets at each feed; the turn budget resets at each host answer.
  * Exceeding either raises `TimeoutError` in the sandbox.
+ * The two OS duration limits instead time the host's own work on mount calls, in wall time.
  */
 export interface ResourceLimits {
   /**
@@ -174,6 +176,16 @@ export interface ResourceLimits {
    * The pool charges each sleep before waiting; exceeding the limit raises an uncatchable `TimeoutError`.
    */
   maxTotalSleepSecs?: number
+  /**
+   * Maximum seconds the pool spends servicing one OS call from a mount (default: 5).
+   * A longer call raises `TimeoutError` in the sandbox. Ignored by wasm pools, which have no mounts.
+   */
+  maxOsDurationSecs?: number
+  /**
+   * Maximum cumulative seconds the pool spends servicing a session's OS calls from mounts (default: 60).
+   * Once spent, the next such call aborts its feed with an uncatchable `TimeoutError`.
+   */
+  maxTotalOsDurationSecs?: number
 }
 
 /**

@@ -15,7 +15,7 @@ pub fn extract_limits(dict: &Bound<'_, PyDict>) -> PyResult<monty_types::Resourc
     for (key, value) in dict.iter() {
         let key: LimitKey = key.extract()?;
         if value.is_none() {
-            // An explicit `None` disables the limit, like an absent key.
+            // An explicit `None` leaves the limit at its default, like an absent key.
             continue;
         }
         limits = match key {
@@ -30,6 +30,8 @@ pub fn extract_limits(dict: &Bound<'_, PyDict>) -> PyResult<monty_types::Resourc
                     .map_err(|err| PyValueError::new_err(err.to_string()))?;
                 limits.max_total_sleep(d)
             }
+            LimitKey::MaxOsDurationSecs => limits.max_os_duration(Some(extract_duration(&value)?)),
+            LimitKey::MaxTotalOsDurationSecs => limits.max_total_os_duration(Some(extract_duration(&value)?)),
         };
     }
     Ok(limits)
@@ -52,6 +54,8 @@ enum LimitKey {
     MaxRecursionDepth,
     MaxSuspensions,
     MaxTotalSleepSecs,
+    MaxOsDurationSecs,
+    MaxTotalOsDurationSecs,
 }
 
 impl<'a, 'py> FromPyObject<'a, 'py> for LimitKey {
@@ -66,6 +70,8 @@ impl<'a, 'py> FromPyObject<'a, 'py> for LimitKey {
             "max_recursion_depth" => Ok(Self::MaxRecursionDepth),
             "max_suspensions" => Ok(Self::MaxSuspensions),
             "max_total_sleep_secs" => Ok(Self::MaxTotalSleepSecs),
+            "max_os_duration_secs" => Ok(Self::MaxOsDurationSecs),
+            "max_total_os_duration_secs" => Ok(Self::MaxTotalOsDurationSecs),
             _ => {
                 // `repr()` runs user `__repr__`, which may itself raise — fall
                 // back so the promised `ValueError` is raised for every unknown key.
@@ -75,7 +81,8 @@ impl<'a, 'py> FromPyObject<'a, 'py> for LimitKey {
                 Err(PyValueError::new_err(format!(
                     "unknown limits key {key_repr}; accepted keys are \
                      'max_feed_duration_secs', 'max_turn_duration_secs', 'max_memory', \
-                     'gc_interval', 'max_recursion_depth', 'max_suspensions', 'max_total_sleep_secs'"
+                     'gc_interval', 'max_recursion_depth', 'max_suspensions', 'max_total_sleep_secs', \
+                     'max_os_duration_secs', 'max_total_os_duration_secs'"
                 )))
             }
         }

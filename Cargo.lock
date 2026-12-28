@@ -2544,6 +2544,7 @@ dependencies = [
  "insta",
  "logfire",
  "monty-fs",
+ "monty-pool",
  "monty-proto",
  "monty-types",
  "nix 0.32.0",

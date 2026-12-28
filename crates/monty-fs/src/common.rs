@@ -6,7 +6,7 @@
 
 use std::{
     io::{Error as IoError, ErrorKind, Read, Seek, SeekFrom, Write},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 #[cfg(unix)]
@@ -82,6 +82,43 @@ impl MemoryBudget {
     }
 }
 
+/// When the OS call being serviced must give up, if its host set a time limit.
+///
+/// Work whose length sandbox code controls (a scan, a directory rename) polls
+/// it, since that work runs outside every execution limit. A stalled syscall
+/// cannot poll, so hosts that can abandon a call keep a timer of their own.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Deadline(Option<Instant>);
+
+impl Deadline {
+    /// Steps between clock reads in [`Self::check_every`]: a step is a few
+    /// microseconds at most, so the overrun stays well under a millisecond.
+    const POLL_INTERVAL: usize = 64;
+
+    /// The deadline `limit` from now; `None` never expires.
+    pub fn after(limit: Option<Duration>) -> Self {
+        Self(limit.and_then(|limit| Instant::now().checked_add(limit)))
+    }
+
+    /// Errors once the deadline has passed.
+    pub fn check(self) -> Result<(), MountError> {
+        match self.0 {
+            Some(deadline) if Instant::now() >= deadline => Err(MountError::TimeLimitExceeded),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Self::check`] on the first of every [`Self::POLL_INTERVAL`] steps of a
+    /// loop, where `step` counts from zero.
+    pub fn check_every(self, step: usize) -> Result<(), MountError> {
+        if step.is_multiple_of(Self::POLL_INTERVAL) {
+            self.check()
+        } else {
+            Ok(())
+        }
+    }
+}
+
 /// Per-call mount context shared by the filesystem backends.
 ///
 /// The context carries mount identity and resource limits so the backends do
@@ -99,6 +136,8 @@ pub(super) struct MountContext<'a> {
     pub write_bytes_limit: Option<u64>,
     /// Aggregate budget for retained overlay data and transient results.
     pub memory_usage_limit: u64,
+    /// When the call being serviced must give up.
+    pub deadline: Deadline,
 }
 
 /// Reads a file as UTF-8 text, preserving `UnicodeDecodeError` semantics.
@@ -403,8 +442,14 @@ pub(super) fn host_stat(dir: &Dir, rel: &str, vpath: &str) -> Result<MontyObject
 }
 
 /// Lists visible directory entries within the mount memory budget.
-pub(super) fn host_iterdir(dir: &Dir, rel: &str, vpath: &str, budget: MemoryBudget) -> Result<MontyObject, MountError> {
-    let entries = host_list_visible_dir_entries(dir, rel, vpath, budget.halved())?;
+pub(super) fn host_iterdir(
+    dir: &Dir,
+    rel: &str,
+    vpath: &str,
+    budget: MemoryBudget,
+    deadline: Deadline,
+) -> Result<MontyObject, MountError> {
+    let entries = host_list_visible_dir_entries(dir, rel, vpath, budget.halved(), deadline)?;
     let mut memory_usage = entries.iter().fold(0_u64, |usage, (name, _)| {
         usage
             .saturating_add(as_u64(name.len()))
@@ -457,29 +502,35 @@ pub(super) fn host_list_visible_dir_entries(
     rel: &str,
     vpath: &str,
     budget: MemoryBudget,
+    deadline: Deadline,
 ) -> Result<Vec<(String, EntryInfo)>, MountError> {
     // `read_dir` on a missing path reports ENOTDIR, but CPython raises
     // `FileNotFoundError`, so a failure reports the lookup's error if it fails too.
     let read_dir = dir
         .read_dir(rel)
         .map_err(|err| map_io(dir.metadata(rel).err().unwrap_or(err), vpath))?;
-    visible_entries(read_dir, dir, rel, vpath, budget)
+    visible_entries(read_dir, dir, rel, vpath, budget, deadline)
 }
 
 /// The visible entries of `read_dir`, a listing of mount-relative `rel`, as
 /// [`host_list_visible_dir_entries`] returns them; symlinks are resolved from
 /// `mount_dir`, the mount's own descriptor, whatever handle produced the listing.
+///
+/// Polls `deadline` as it reads, since one directory can hold as many entries
+/// as the host allows.
 pub(super) fn visible_entries(
     read_dir: ReadDir,
     mount_dir: &Dir,
     rel: &str,
     vpath: &str,
     budget: MemoryBudget,
+    deadline: Deadline,
 ) -> Result<Vec<(String, EntryInfo)>, MountError> {
     let mut entries = Vec::new();
     let mut memory_usage = 0_u64;
 
-    for entry in read_dir {
+    for (step, entry) in read_dir.enumerate() {
+        deadline.check_every(step)?;
         let entry = entry.map_err(|err| map_io(err, vpath))?;
         let file_type = entry.file_type().map_err(|err| map_io(err, vpath))?;
         let raw_name = entry.file_name();
@@ -675,7 +726,7 @@ mod tests {
     use cap_std::{ambient_authority, fs::Dir};
     use tempfile::TempDir;
 
-    use super::{MountContext, MountError, check_write_limit, write_with_charge};
+    use super::{Deadline, MountContext, MountError, check_write_limit, write_with_charge};
 
     struct PartialWriter {
         data: Cursor<Vec<u8>>,
@@ -708,6 +759,7 @@ mod tests {
             write_bytes_used: &mut used,
             write_bytes_limit: Some(3),
             memory_usage_limit: 1024,
+            deadline: Deadline::after(None),
         };
         let mut file = PartialWriter {
             data: Cursor::new(Vec::new()),

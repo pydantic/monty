@@ -79,8 +79,8 @@ Report these privately, as described in [SECURITY.md](https://github.com/pydanti
         ([snapshots](architecture.md#deserializing-snapshots)).
 - **Host-side crash or exhaustion** ([resource exhaustion](architecture.md#resource-exhaustion)):
     - a value the sandboxed code shaped that crashes the client or bypasses its decode budget;
-    - `request_timeout`, the CPU supervisor limit, `max_total_sleep_secs`, `max_suspensions`, a mount's memory limit or
-        the pool's capacity not holding;
+    - `request_timeout`, the CPU supervisor limit, `max_total_sleep_secs`, `max_suspensions`, the OS call time limits,
+        a mount's memory limit or the pool's capacity not holding;
     - host-side conversion or mount work out of proportion to its input;
     - an unmodified snapshot that, once restored, runs under a looser host-side limit than the stricter of its saved
         limit and the restoring checkout's ([snapshots](architecture.md#deserializing-snapshots)).

@@ -1062,6 +1062,160 @@ msg";
     session.finish().await.unwrap();
 }
 
+/// A session with OS call time limits, for the mount tests below.
+async fn checkout_with_os_limits(pool: &Pool, per_call: Option<Duration>, total: Option<Duration>) -> Checkout {
+    let limits = ResourceLimits::default()
+        .max_os_duration(per_call)
+        .max_total_os_duration(total);
+    pool.checkout(&ReplConfig {
+        limits: Some(limits),
+        ..ReplConfig::default()
+    })
+    .await
+    .unwrap()
+}
+
+/// A mount-serviced call over `max_os_duration` raises `TimeoutError` in
+/// the sandbox, which a glob does not swallow as it does other `OSError`s.
+#[tokio::test]
+async fn os_call_time_limit_raises_a_catchable_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("data.txt"), "x").unwrap();
+    let mount = || vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
+    let pool = Pool::new(config()).await.unwrap();
+    let mut session = checkout_with_os_limits(&pool, Some(Duration::ZERO), None).await;
+    let code = "\
+from pathlib import Path
+seen = []
+for attempt in (lambda: Path('/mnt/data.txt').read_text(), lambda: list(Path('/mnt').glob('*'))):
+    try:
+        attempt()
+    except TimeoutError as exc:
+        seen.append(str(exc))
+seen";
+    let result = session.feed(code, vec![], mount(), false, &mut no_print).await;
+    let event = feed_with_mounts(&mut session, result).await.unwrap();
+    let message = || MontyObject::string("OS call exceeded its time limit".to_owned());
+    assert_eq!(expect_complete(event), MontyObject::list(vec![message(), message()]));
+    // a call no mount covers is the caller's to answer, whatever the limit
+    let result = session
+        .feed("open('/elsewhere/x')", vec![], mount(), false, &mut no_print)
+        .await;
+    let event = feed_with_mounts(&mut session, result).await.unwrap();
+    assert!(matches!(event, TurnEvent::OsCall { .. }), "got {event:?}");
+    session.finish().await.unwrap();
+}
+
+/// Once `max_total_os_duration` is spent, the next mount-serviced call aborts
+/// its feed uncatchably. The session survives, with its budget still spent.
+#[tokio::test]
+async fn total_os_call_time_limit_aborts_the_feed() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("data.txt"), "x").unwrap();
+    let mount = || vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
+    let pool = Pool::new(config()).await.unwrap();
+    let mut session = checkout_with_os_limits(&pool, None, Some(Duration::ZERO)).await;
+    let code = "\
+from pathlib import Path
+try:
+    Path('/mnt/data.txt').read_text()
+except BaseException:
+    pass";
+    for _ in 0..2 {
+        let result = session.feed(code, vec![], mount(), false, &mut no_print).await;
+        let err = feed_with_mounts(&mut session, result).await.unwrap_err();
+        let PoolError::Runtime(exc) = err else {
+            panic!("expected Runtime, got {err:?}");
+        };
+        assert_eq!(exc.exc_type().to_string(), "TimeoutError");
+        assert_eq!(exc.message(), Some("OS call total time limit of 0ns exceeded"));
+    }
+    let event = session
+        .feed("1 + 1", vec![], vec![], false, &mut no_print)
+        .await
+        .unwrap();
+    assert_eq!(expect_complete(event), MontyObject::int(2));
+    session.finish().await.unwrap();
+}
+
+/// An import's candidate reads are mount work too: a read that runs out the
+/// total aborts the feed when the import is answered.
+#[tokio::test]
+async fn total_os_call_time_limit_aborts_a_mounted_import() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("helpers.py"), "x = 1").unwrap();
+    let mount = vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
+    let pool = Pool::new(config()).await.unwrap();
+    let mut session = checkout_with_os_limits(&pool, None, Some(Duration::ZERO)).await;
+    let code = "try:\n    import helpers\nexcept BaseException:\n    pass";
+    let first = session.feed(code, vec![], mount, false, &mut no_print).await;
+    let err = answer_mounted_type_check(&mut session, first, true).await.unwrap_err();
+    let PoolError::Runtime(exc) = err else {
+        panic!("expected Runtime, got {err:?}");
+    };
+    assert_eq!(exc.exc_type(), ExcType::TimeoutError);
+    assert_eq!(exc.message(), Some("OS call total time limit of 0ns exceeded"));
+    session.finish().await.unwrap();
+}
+
+/// A later candidate that no mount covers does not undo the abort an earlier
+/// candidate's read earned.
+#[tokio::test]
+async fn total_os_call_time_limit_outlasts_an_uncovered_import_candidate() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("helpers.py"), "x = 1").unwrap();
+    let mount = vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
+    let pool = Pool::new(config()).await.unwrap();
+    let mut session = checkout_with_os_limits(&pool, None, Some(Duration::ZERO)).await;
+    let code = "try:\n    import helpers\nexcept BaseException:\n    pass";
+    let event = session.feed(code, vec![], mount, false, &mut no_print).await.unwrap();
+    assert!(
+        matches!(&event, TurnEvent::OsCall { function_name, .. } if function_name == IMPORT_CALL),
+        "got {event:?}"
+    );
+    let covered = session.read_from_mounts("/mnt/helpers.py").await.unwrap();
+    assert!(matches!(covered, ModuleRead::Error(_)), "got {covered:?}");
+    let uncovered = session.read_from_mounts("/elsewhere/helpers.py").await.unwrap();
+    assert!(matches!(uncovered, ModuleRead::NotHandled), "got {uncovered:?}");
+    let err = session.resume(ResumeValue::NotFound, &mut no_print).await.unwrap_err();
+    let PoolError::Runtime(exc) = err else {
+        panic!("expected Runtime, got {err:?}");
+    };
+    assert_eq!(exc.exc_type(), ExcType::TimeoutError);
+    session.finish().await.unwrap();
+}
+
+/// Mount work that polls no deadline, as a stalled filesystem call does not,
+/// is abandoned once it outlasts its limit by `os_call_limit_grace`, and the
+/// worker is killed.
+#[tokio::test]
+async fn os_call_outliving_its_grace_kills_the_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("data.txt"), "x").unwrap();
+    let pool = Pool::new(PoolConfig {
+        os_call_limit_grace: Some(Duration::from_millis(20)),
+        mount_stall: Some(Duration::from_millis(500)),
+        ..config()
+    })
+    .await
+    .unwrap();
+    let limit = Duration::from_millis(10);
+    let mut session = checkout_with_os_limits(&pool, Some(limit), None).await;
+    let code = "from pathlib import Path\nPath('/mnt/data.txt').read_text()";
+    let mount = vec![MountSpec::new("/mnt", dir.path(), MountSpecMode::ReadOnly).unwrap()];
+    let result = session.feed(code, vec![], mount, false, &mut no_print).await;
+    let err = feed_with_mounts(&mut session, result).await.unwrap_err();
+    let PoolError::Timeout { timeout } = err else {
+        panic!("expected Timeout, got {err:?}");
+    };
+    assert_eq!(timeout, Duration::from_millis(30));
+    let err = session
+        .feed("1", vec![], vec![], false, &mut no_print)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PoolError::Finished), "got {err:?}");
+}
+
 /// Every OS call surfaces; offering each to the mounts answers the covered
 /// one and leaves the uncovered one for the caller.
 #[tokio::test]

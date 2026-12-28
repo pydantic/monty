@@ -59,9 +59,9 @@ impl MontyTransport {
     }
 }
 
-/// Default grace on each of the two duration backstops: how long the client
-/// waits past a sandbox time limit for the worker to raise `TimeoutError`
-/// itself before killing it.
+/// Default grace on each duration backstop: how long the client waits past a
+/// sandbox time limit for the worker to raise `TimeoutError` itself, or past
+/// an OS call time limit for mount work to stop, before killing the worker.
 pub const DEFAULT_DURATION_LIMIT_GRACE: Duration = Duration::from_secs(1);
 
 /// Default [`PoolConfig::keep_alive`]: the fastest cadence a gRPC server's
@@ -127,6 +127,15 @@ pub struct PoolConfig {
     /// Extra allowance for `ResourceLimits::max_turn_duration`, in the pool's clock.
     /// Each feed or resume starts a new turn allowance. `None` disables this backstop.
     pub turn_duration_limit_grace: Option<Duration>,
+    /// Extra time mount work gets past its OS call time limit before the pool
+    /// gives up on it: the limit stops work that polls it, this kills the worker
+    /// with [`PoolError::Timeout`] when a stalled filesystem does not.
+    /// `None` disables this backstop, leaving a stalled call to block its feed.
+    pub os_call_limit_grace: Option<Duration>,
+    /// Test hook: how long mount work stalls before it starts, standing in
+    /// for a filesystem call that never polls its limit.
+    #[cfg(feature = "test-util")]
+    pub mount_stall: Option<Duration>,
     /// Recycle (kill and respawn) a worker after this many checkouts, bounding
     /// how long a slow leak or a compromised worker survives. Defaults to
     /// [`DEFAULT_MAX_CHECKOUTS_PER_WORKER`]; `None` never recycles. With the
@@ -178,7 +187,7 @@ pub struct PoolConfig {
 impl PoolConfig {
     /// Creates a subprocess-transport config with defaults: `min_processes = 1`,
     /// `max_processes =` available parallelism, no timeouts, a 1s grace on
-    /// each of the two duration backstops, recycling after
+    /// each of the two duration backstops and the OS call one, recycling after
     /// [`DEFAULT_MAX_CHECKOUTS_PER_WORKER`] checkouts.
     pub fn subprocess(binary_path: impl Into<PathBuf>) -> Self {
         Self::with_transport(MontyTransport::Subprocess(binary_path.into()))
@@ -206,6 +215,9 @@ impl PoolConfig {
             request_timeout: None,
             feed_duration_limit_grace: Some(DEFAULT_DURATION_LIMIT_GRACE),
             turn_duration_limit_grace: Some(DEFAULT_DURATION_LIMIT_GRACE),
+            os_call_limit_grace: Some(DEFAULT_DURATION_LIMIT_GRACE),
+            #[cfg(feature = "test-util")]
+            mount_stall: None,
             max_checkouts_per_worker: Some(DEFAULT_MAX_CHECKOUTS_PER_WORKER),
             auto_resume: true,
             stream_async_calls: false,

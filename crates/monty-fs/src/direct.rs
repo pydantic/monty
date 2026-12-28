@@ -79,6 +79,7 @@ pub(super) fn execute(request: FsRequest, ctx: &mut MountContext<'_>) -> Result<
                 target.for_dir_op(),
                 &path,
                 MemoryBudget::full(ctx.memory_usage_limit),
+                ctx.deadline,
             )
         }
         FsRequest::Stat { path } => {
@@ -119,7 +120,7 @@ pub(super) fn scan_list(
     budget: MemoryBudget,
 ) -> Result<Vec<(String, EntryInfo)>, MountError> {
     let target = resolve_virtual_path(path, ctx.mount_virtual)?;
-    host_list_visible_dir_entries(ctx.mount_dir, target.for_dir_op(), path, budget)
+    host_list_visible_dir_entries(ctx.mount_dir, target.for_dir_op(), path, budget, ctx.deadline)
 }
 
 /// Performs the open-time effect for `open()` and returns the file handle.

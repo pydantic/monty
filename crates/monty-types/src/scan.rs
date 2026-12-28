@@ -331,8 +331,9 @@ pub trait ScanSource {
     /// `None` when it does not exist.
     fn lookup(&mut self, path: &str) -> Result<Option<EntryInfo>, Self::Error>;
 
-    /// Called once per entry a scan examines, so a host can cap the work a
-    /// pathological pattern (`*/**/*/**/...`) or a symlink cycle costs.
+    /// Called once per entry a scan examines, so a host can stop the work a
+    /// pathological pattern (`*/**/*/**/...`) or a symlink cycle costs, as
+    /// by polling a deadline.
     ///
     /// No default: a host-side source, or a wrapper that fails to forward
     /// this, would leave that work unbounded without anything failing.

@@ -45,21 +45,24 @@ Set resource limits at checkout to bound how much memory or execution time sandb
 
 ## Settings
 
-| Python setting           | What it controls                                       | Default  |
-| ------------------------ | ------------------------------------------------------ | -------- |
-| `max_memory`             | Session allocations in the worker, in bytes            | No limit |
-| `max_feed_duration_secs` | Execution time per feed, in seconds                    | No limit |
-| `max_turn_duration_secs` | Execution time between host round trips, in seconds    | No limit |
-| `max_recursion_depth`    | Nested Python calls                                    | 1000     |
-| `max_suspensions`        | Calls and other events that need the host, per session | 1000     |
-| `max_total_sleep_secs`   | Cumulative system sleep time, in seconds               | No limit |
-| `gc_interval`            | Allocations between garbage collections                | 100,000  |
+| Python setting               | What it controls                                                 | Default  |
+| ---------------------------- | ---------------------------------------------------------------- | -------- |
+| `max_memory`                 | Session allocations in the worker, in bytes                      | No limit |
+| `max_feed_duration_secs`     | Execution time per feed, in seconds                              | No limit |
+| `max_turn_duration_secs`     | Execution time between host round trips, in seconds              | No limit |
+| `max_recursion_depth`        | Nested Python calls                                              | 1000     |
+| `max_suspensions`            | Calls and other events that need the host, per session           | 1000     |
+| `max_total_sleep_secs`       | Cumulative system sleep time, in seconds                         | No limit |
+| `max_os_duration_secs`       | Host time servicing one OS call from a mount, in seconds         | 5        |
+| `max_total_os_duration_secs` | Host time servicing a session's OS calls from mounts, in seconds | 60       |
+| `gc_interval`                | Allocations between garbage collections                          | 100,000  |
 
 Every setting is optional; passing `None` is the same as omitting it.
-Recursion and suspension limits and garbage collection cannot be disabled.
+Recursion and suspension limits, the two OS call time limits and garbage collection cannot be disabled from Python or JavaScript.
 
-JavaScript uses `maxMemory`, `maxFeedDurationSecs`, `maxTurnDurationSecs`, `maxRecursionDepth`, `maxSuspensions`, `maxTotalSleepSecs` and `gcInterval`.
-Rust uses [`monty_types::ResourceLimits`](api/rust/monty-types.md#resourcelimits), with `Duration` fields `max_feed_duration`, `max_turn_duration` and `max_total_sleep`.
+JavaScript uses `maxMemory`, `maxFeedDurationSecs`, `maxTurnDurationSecs`, `maxRecursionDepth`, `maxSuspensions`, `maxTotalSleepSecs`, `maxOsDurationSecs`, `maxTotalOsDurationSecs` and `gcInterval`.
+Rust uses [`monty_types::ResourceLimits`](api/rust/monty-types.md#resourcelimits), with `Duration` fields `max_feed_duration`, `max_turn_duration`, `max_total_sleep`, `max_os_duration` and `max_total_os_duration`.
+In Rust the two OS call limits are `Option`s, and `None` removes the limit.
 
 ## Cooperative checks
 
@@ -149,6 +152,25 @@ Snapshots preserve the amount already spent.
 Sleeps in `'call_host'` mode and sleeps during a non-suspending Rust `MontyRun::run` do not count.
 See [sleep modes](limitations/time.md) for behavior visible to sandbox code.
 
+## OS call time
+
+Filesystem calls that a [mount](filesystem.md) answers run on the host, while the execution clock is paused.
+Two limits bound that work, and neither is sent to the worker.
+
+`max_os_duration_secs` bounds one call.
+A directory listing, a scan (`os.walk`, `os.scandir`, `Path.glob`) and an overlay directory rename check it as they work, and raise a catchable `TimeoutError: OS call exceeded its time limit` in the sandbox, unless the call also ran out the total below.
+A glob raises it instead of returning the matches found so far.
+
+`max_total_os_duration_secs` bounds the time all such calls take over a checkout.
+A call may take no longer than what is left of it.
+Once it is spent, the next call a mount would answer ends its feed with an uncatchable `TimeoutError: OS call total time limit of 60s exceeded`.
+The session stays usable, but the budget stays spent and is not restored by loading a snapshot.
+
+A call that checks neither limit, such as one blocked on a stalled network filesystem, is abandoned one second after its limit by default.
+Rust hosts set that grace with `PoolConfig::os_call_limit_grace`, where `None` leaves a stalled call to block its feed.
+The pool then kills the worker and the host sees the same crash as for `request_timeout`.
+Calls your own `os=` handler answers are not timed.
+
 ## Recursion
 
 `max_recursion_depth` bounds nested Python calls.
@@ -203,7 +225,8 @@ Requests for those files count toward `max_suspensions`.
 
 ## After a limit fires
 
-Sandbox code cannot catch memory or time limit errors.
+Sandbox code cannot catch memory or execution time limit errors.
+The per-call [OS call time](#os-call-time) limit is the exception: its `TimeoutError` is catchable and leaves the session usable.
 Discard the session after either error, even if the checkout still accepts another feed: Monty does not guarantee that session state remains valid.
 If the worker was terminated, the session is already lost.
 

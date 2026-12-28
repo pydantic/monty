@@ -25,11 +25,11 @@ use monty::{
     MontyRepl, MontyRun, ReplContinuationMode, ReplProgress, RunProgress, detect_repl_continuation_mode,
     type_check_nesting_exception,
 };
-use monty_fs::{MountCallOutcome, MountMode, MountTable, OverlayState};
+use monty_fs::{MountCallOutcome, MountError, MountMode, MountTable, OverlayState};
 use monty_type_checking::{SourceFile, TypeCheckContext, TypeChecker, resolve_import_files};
 use monty_types::{
-    CallArgs, CompileOptions, DEFAULT_MAX_SUSPENSIONS, ExcType, ExtFunctionResult, ImportArgs, ModuleFile,
-    MontyException, MontyObject, NameLookupResult, OsFunctionCall, OsPolicy, PrintWriter, ResourceLimits,
+    CallArgs, CompileOptions, DEFAULT_MAX_SUSPENSIONS, ExcType, ExtFunctionResult, ImportArgs, ModuleFile, ModuleRead,
+    MontyException, MontyObject, NameLookupResult, OsFunctionCall, OsPolicy, OsTimeBudget, PrintWriter, ResourceLimits,
     ResourceTracker, SOURCE_SCAN_THRESHOLD, SleepMode, TypeCheckingConfig, find_module_file, find_module_type_file,
     memory_limit_with_headroom, validate_cwd,
 };
@@ -134,6 +134,7 @@ fn run_cli(cli: Cli) -> ExitCode {
         checked_files: BTreeMap::new(),
         max_sleep,
         sleep_budget: limits.max_total_sleep.map(SleepBudget::new),
+        os_time: OsTimeBudget::new(Some(&limits)),
     };
     let cwd = match sandbox_cwd(cli.cwd.as_deref(), first_mount) {
         Ok(cwd) => cwd,
@@ -513,7 +514,7 @@ fn execute_repl_with_mounts(
             ReplProgress::OsCall(call) => {
                 let outcome = match host.refuse_sleep(&call.function_call) {
                     Some(exc) => call.abort(exc, PrintWriter::Stdout),
-                    None => call.resume_with(PrintWriter::Stdout, |fc| host.handle_os_call(fc)),
+                    None => call.try_resume_with(PrintWriter::Stdout, |fc| host.handle_os_call(fc)),
                 };
                 match outcome {
                     Ok(p) => progress = p,
@@ -593,7 +594,7 @@ fn run_until_complete(
             RunProgress::OsCall(call) => {
                 let outcome = match host.refuse_sleep(&call.function_call) {
                     Some(exc) => call.abort(exc, PrintWriter::Stdout),
-                    None => call.resume_with(PrintWriter::Stdout, |fc| host.handle_os_call(fc)),
+                    None => call.try_resume_with(PrintWriter::Stdout, |fc| host.handle_os_call(fc)),
                 };
                 progress = outcome.map_err(|err| format!("{err}"))?;
             }
@@ -680,6 +681,8 @@ struct HostOs {
     /// Longest wait a sleep performs; longer ones are cut short.
     max_sleep: Duration,
     sleep_budget: Option<SleepBudget>,
+    /// Time spent in the mounts, against the two OS call time limits.
+    os_time: OsTimeBudget,
 }
 
 impl HostOs {
@@ -697,8 +700,8 @@ impl HostOs {
         }
     }
 
-    /// Charges system sleeps after capping them at `--max-sleep`, or returns an error to abort the feed.
-    /// Other calls are free.
+    /// Returns the error to abort the feed with when a system sleep would go
+    /// over `--max-total-sleep`, charging it here, capped at `--max-sleep`.
     fn refuse_sleep(&mut self, call: &OsFunctionCall) -> Option<MontyException> {
         match (call, self.sleep_budget.as_mut()) {
             (OsFunctionCall::SystemSleep(delay) | OsFunctionCall::AsyncSystemSleep(delay), Some(budget)) => {
@@ -711,41 +714,61 @@ impl HostOs {
     /// Waits for system sleeps, enforcing `--max-sleep` again in case the sandbox did not.
     /// Imports search the mounts for the module's file; other calls go to the
     /// mounts, transferring write payloads without copying.
-    fn handle_os_call(&mut self, call: OsFunctionCall) -> ExtFunctionResult {
+    ///
+    /// `Err` aborts the feed: a call the mounts would answer, or an import
+    /// read, found `--max-total-os-duration` spent.
+    fn handle_os_call(&mut self, call: OsFunctionCall) -> Result<ExtFunctionResult, MontyException> {
         if let OsFunctionCall::SystemSleep(delay) | OsFunctionCall::AsyncSystemSleep(delay) = call {
             thread::sleep(delay.min(self.max_sleep));
-            return MontyObject::none().into();
+            return Ok(MontyObject::none().into());
         }
         // The CLI has no host modules: an import is a file on the mounts or nothing.
         if let OsFunctionCall::Import(args) = &call {
-            let result = self.find_import_file(args).unwrap_or_else(|| call.no_handler_result());
-            return if let Some(expected) = self.checked_files.get(&args.module).filter(|file| !file.is_stub())
-                && let ExtFunctionResult::ModuleFile(actual) = &result
-                && actual != expected
-            {
-                MontyException::new(
-                    ExcType::RuntimeError,
-                    Some(format!("module '{}' changed after type checking", args.module)),
-                )
-                .into()
-            } else {
-                result
-            };
+            let found = self.find_import_file(args);
+            if matches!(&found, Some(ExtFunctionResult::Error(_))) && self.os_time.exhausted() {
+                return Err(self.os_time.exhausted_exception());
+            }
+            let result = found.unwrap_or_else(|| call.no_handler_result());
+            return Ok(
+                if let Some(expected) = self.checked_files.get(&args.module).filter(|file| !file.is_stub())
+                    && let ExtFunctionResult::ModuleFile(actual) = &result
+                    && actual != expected
+                {
+                    MontyException::new(
+                        ExcType::RuntimeError,
+                        Some(format!("module '{}' changed after type checking", args.module)),
+                    )
+                    .into()
+                } else {
+                    result
+                },
+            );
         }
         match self.mounts.as_mut() {
-            Some(mounts) => match mounts.handle_os_call(call) {
-                MountCallOutcome::Handled(Ok(obj)) => obj.into(),
-                MountCallOutcome::Handled(Err(err)) => err.into_exception().into(),
-                MountCallOutcome::NotHandled(call) => call.no_handler_result(),
-            },
-            None => call.no_handler_result(),
+            Some(mounts) => {
+                let started = Instant::now();
+                let outcome = mounts.handle_os_call_within(call, self.os_time.allowance());
+                self.os_time.charge(started.elapsed());
+                match outcome {
+                    MountCallOutcome::Handled(Ok(obj)) => Ok(obj.into()),
+                    // The call that finds the total spent ends the feed; one the
+                    // per-call limit stopped with time to spare is the sandbox's to catch.
+                    MountCallOutcome::Handled(Err(MountError::TimeLimitExceeded)) if self.os_time.exhausted() => {
+                        Err(self.os_time.exhausted_exception())
+                    }
+                    MountCallOutcome::Handled(Err(err)) => Ok(err.into_exception().into()),
+                    MountCallOutcome::NotHandled(call) => Ok(call.no_handler_result()),
+                }
+            }
+            None => Ok(call.no_handler_result()),
         }
     }
 
     /// Reads the same file candidates for preflight and runtime imports.
     fn find_import_file(&mut self, args: &ImportArgs) -> Option<ExtFunctionResult> {
         let mounts = self.mounts.as_mut()?;
-        find_module_file(args, |path| mounts.read_module(path))
+        let os_time = &mut self.os_time;
+        find_module_file(args, |path| read_module(mounts, os_time, path))
     }
 
     /// Resolves static dependencies of a one-shot script without running them.
@@ -755,13 +778,21 @@ impl HostOs {
                 code,
                 None,
                 cwd,
-                |args| find_module_type_file(args, |path| mounts.read_module(path)),
+                |args| find_module_type_file(args, |path| read_module(mounts, &mut self.os_time, path)),
                 |file| type_check_nesting_exception(&file.source, &file.path, SOURCE_SCAN_THRESHOLD),
             )
         } else {
             Ok(BTreeMap::new())
         }
     }
+}
+
+/// Reads one import candidate from the mounts within the OS call time limits.
+fn read_module(mounts: &mut MountTable, os_time: &mut OsTimeBudget, path: &str) -> ModuleRead {
+    let started = Instant::now();
+    let read = mounts.read_module_within(path, os_time.allowance());
+    os_time.charge(started.elapsed());
+    read
 }
 
 /// Resolves supported CLI external function calls.

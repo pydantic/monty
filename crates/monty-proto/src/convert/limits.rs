@@ -39,6 +39,8 @@ impl From<pb::ResourceLimits> for ResourceLimits {
             max_recursion_depth: usize_field(limits.max_recursion_depth).unwrap_or(DEFAULT_MAX_RECURSION_DEPTH),
             max_suspensions: usize_field(limits.max_suspensions).unwrap_or(DEFAULT_MAX_SUSPENSIONS),
             max_total_sleep: limits.max_total_sleep_micros.map(Duration::from_micros),
+            // Enforced by the host servicing OS calls, so they never cross the wire.
+            ..Self::default()
         }
     }
 }

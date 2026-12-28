@@ -2174,6 +2174,24 @@ fn run_with_os_reply(code: &str, reply: impl Into<ExtFunctionResult>) -> Result<
         .ok_or_else(|| MontyException::new(ExcType::RuntimeError, Some("expected completion".to_owned())))
 }
 
+/// A glob and a walk absorb a host's `OSError`, as CPython absorbs a failed
+/// `scandir`, but raise its `TimeoutError`: the host gave up part way through.
+#[test]
+fn scans_raise_a_host_timeout_they_would_otherwise_absorb() {
+    for code in [
+        "from pathlib import Path\nlist(Path('/mnt').glob('*'))",
+        "import os\nlist(os.walk('/mnt'))",
+    ] {
+        let denied = MontyException::new(ExcType::PermissionError, Some("denied".to_owned()));
+        assert_eq!(run_with_os_reply(code, denied).unwrap(), MontyObject::list(vec![]));
+        let message = "OS call exceeded its time limit";
+        let timeout = MontyException::new(ExcType::TimeoutError, Some(message.to_owned()));
+        let err = run_with_os_reply(code, timeout).unwrap_err();
+        assert_eq!(err.exc_type(), ExcType::TimeoutError);
+        assert_eq!(err.message(), Some(message));
+    }
+}
+
 #[test]
 fn path_unlink_suppresses_only_missing_files_when_requested() {
     for option in ["True", "1", "'yes'", "[1]"] {

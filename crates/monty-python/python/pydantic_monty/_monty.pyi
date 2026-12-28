@@ -843,8 +843,8 @@ class Monty:
                 is not asked for a name while its prelude binding stands.
                 Set to `False` to require explicit imports. A restored session
                 keeps the bindings of its dump.
-            limits: Resource limits enforced inside the worker, plus `max_suspensions`,
-                which the pool enforces itself.
+            limits: Resource limits enforced inside the worker, plus `max_suspensions`
+                and the two OS call time limits, which the pool enforces itself.
             type_check: Type-check each fed snippet before executing it; each
                 successfully executed snippet is appended to the accumulated
                 context used for type-checking subsequent snippets. Feeds with

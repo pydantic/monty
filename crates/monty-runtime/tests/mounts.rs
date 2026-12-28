@@ -152,6 +152,75 @@ fn max_total_sleep_refuses_a_sleep_over_budget() {
     assert!(start.elapsed().as_secs() < 5, "the sleep was not refused");
 }
 
+/// A mount call over `--max-os-duration` raises a catchable `TimeoutError`.
+#[test]
+fn max_os_duration_raises_a_catchable_timeout() {
+    let host_dir = TempDir::new().expect("tempdir should be created");
+    fs::write(host_dir.path().join("data.txt"), "x").expect("file should be written");
+    let script_dir = script_dir(
+        "from pathlib import Path\ntry:\n    Path('/mnt/data.txt').read_text()\n    raise AssertionError('not limited')\nexcept TimeoutError as exc:\n    assert str(exc) == 'OS call exceeded its time limit'\n",
+    );
+    let mount = format!("{}::/mnt", host_dir.path().display());
+    let script = script_dir.path().join("script.py");
+
+    let (success, stderr) = run_monty(&[
+        "-m",
+        &mount,
+        "--max-os-duration",
+        "0",
+        script.to_str().expect("utf-8 path"),
+    ]);
+
+    assert!(success, "unexpected stderr: {stderr}");
+}
+
+/// Once `--max-total-os-duration` is spent, the next mount call aborts the run uncatchably.
+#[test]
+fn max_total_os_duration_aborts_the_run() {
+    let host_dir = TempDir::new().expect("tempdir should be created");
+    fs::write(host_dir.path().join("data.txt"), "x").expect("file should be written");
+    let script_dir = script_dir(
+        "from pathlib import Path\ntry:\n    Path('/mnt/data.txt').read_text()\nexcept BaseException:\n    pass\n",
+    );
+    let mount = format!("{}::/mnt", host_dir.path().display());
+    let script = script_dir.path().join("script.py");
+
+    let (success, stderr) = run_monty(&[
+        "-m",
+        &mount,
+        "--max-total-os-duration",
+        "0",
+        script.to_str().expect("utf-8 path"),
+    ]);
+
+    assert!(!success, "the call over budget should fail the run: {stderr}");
+    assert!(
+        stderr.contains("TimeoutError: OS call total time limit of 0ns exceeded"),
+        "unexpected stderr: {stderr}"
+    );
+}
+
+/// A spent `--max-total-os-duration` leaves calls no mount answers alone.
+#[test]
+fn max_total_os_duration_ignores_calls_no_mount_covers() {
+    let host_dir = TempDir::new().expect("tempdir should be created");
+    let script_dir = script_dir(
+        "try:\n    open('/elsewhere/x')\n    raise AssertionError('not refused')\nexcept PermissionError:\n    pass\n",
+    );
+    let mount = format!("{}::/mnt", host_dir.path().display());
+    let script = script_dir.path().join("script.py");
+
+    let (success, stderr) = run_monty(&[
+        "-m",
+        &mount,
+        "--max-total-os-duration",
+        "0",
+        script.to_str().expect("utf-8 path"),
+    ]);
+
+    assert!(success, "unexpected stderr: {stderr}");
+}
+
 #[test]
 fn max_sleep_applies_without_a_mount() {
     let script_dir = script_dir("import time\ntime.sleep(3600)\nprint('woke')\n");

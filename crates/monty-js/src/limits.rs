@@ -12,7 +12,8 @@ use napi_derive::napi;
 /// Resource limits configuration from JavaScript.
 ///
 /// All limits are optional. Omit a key to disable that limit, except
-/// `maxRecursionDepth` and `maxSuspensions`, which keep their 1000 defaults.
+/// `maxRecursionDepth` and `maxSuspensions`, which keep their 1000 defaults, and
+/// the two OS call durations, which keep their 5 and 60 second defaults.
 /// Numeric limits are received as JS `number`s, so the boundary uses `f64`
 /// and validates them before converting into Rust `usize` values.
 #[napi(object, js_name = "ResourceLimits")]
@@ -32,6 +33,10 @@ pub struct JsResourceLimits {
     pub max_suspensions: Option<f64>,
     /// Maximum cumulative seconds of pool-managed system sleeps.
     pub max_total_sleep_secs: Option<f64>,
+    /// Maximum seconds servicing one OS call from a mount (default: 5).
+    pub max_os_duration_secs: Option<f64>,
+    /// Maximum cumulative seconds servicing OS calls from mounts (default: 60).
+    pub max_total_os_duration_secs: Option<f64>,
 }
 
 /// Extracts a Rust resource-limit configuration from a JS resource-limit object.
@@ -72,6 +77,12 @@ pub fn extract_limits(js_limits: JsResourceLimits) -> Result<ResourceLimits> {
         limits = limits.max_total_sleep(
             Duration::try_from_secs_f64(secs).map_err(|err| Error::new(Status::InvalidArg, err.to_string()))?,
         );
+    }
+    if let Some(secs) = js_limits.max_os_duration_secs {
+        limits = limits.max_os_duration(Some(js_number_to_duration(secs)?));
+    }
+    if let Some(secs) = js_limits.max_total_os_duration_secs {
+        limits = limits.max_total_os_duration(Some(js_number_to_duration(secs)?));
     }
 
     Ok(limits)

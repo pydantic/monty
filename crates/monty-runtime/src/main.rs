@@ -104,6 +104,16 @@ pub(crate) struct Cli {
     #[arg(long)]
     max_total_sleep: Option<f64>,
 
+    /// Maximum time servicing one filesystem call from the mounts, in seconds
+    /// (default 5, `inf` for no limit). Longer calls raise `TimeoutError`.
+    #[arg(long)]
+    max_os_duration: Option<f64>,
+
+    /// Maximum cumulative time servicing filesystem calls from the mounts, in
+    /// seconds (default 60, `inf` for no limit). Past it the run is aborted.
+    #[arg(long)]
+    max_total_os_duration: Option<f64>,
+
     /// Maximum duration of each `time.sleep()` or `asyncio.sleep()`, in seconds.
     /// Longer sleeps are cut short (default 10, `inf` for no limit).
     #[arg(long)]
@@ -167,6 +177,8 @@ impl Cli {
             || self.max_recursion_depth.is_some()
             || self.max_suspensions.is_some()
             || self.max_total_sleep.is_some()
+            || self.max_os_duration.is_some()
+            || self.max_total_os_duration.is_some()
     }
 
     /// Builds `ResourceLimits` from the parsed CLI arguments.
@@ -204,6 +216,12 @@ impl Cli {
                 std::time::Duration::try_from_secs_f64(secs)
                     .map_err(|err| format!("invalid --max-total-sleep: {err}"))?,
             );
+        }
+        if let Some(secs) = self.max_os_duration {
+            limits = limits.max_os_duration(optional_duration_flag(secs, "--max-os-duration")?);
+        }
+        if let Some(secs) = self.max_total_os_duration {
+            limits = limits.max_total_os_duration(optional_duration_flag(secs, "--max-total-os-duration")?);
         }
         Ok(limits)
     }
@@ -257,6 +275,16 @@ fn run_standalone(_cli: Cli) -> ExitCode {
 #[cfg(feature = "standalone")]
 fn duration_flag(secs: f64, flag: &str) -> Result<Duration, String> {
     Duration::try_from_secs_f64(secs).map_err(|err| format!("invalid {flag}: {err}"))
+}
+
+/// Parses a limit that `inf` switches off, as [`duration_flag`] otherwise.
+#[cfg(feature = "standalone")]
+fn optional_duration_flag(secs: f64, flag: &str) -> Result<Option<Duration>, String> {
+    if secs.is_infinite() && secs > 0.0 {
+        Ok(None)
+    } else {
+        duration_flag(secs, flag).map(Some)
+    }
 }
 
 /// Parses a memory size string with optional unit suffix.

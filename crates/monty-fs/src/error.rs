@@ -107,9 +107,8 @@ pub enum MountError {
     /// The configured byte limit that was exceeded.
     MemoryUsageLimitExceeded(u64),
 
-    /// A directory scan examined more entries than its cap (the payload),
-    /// which a glob pattern can multiply far beyond the size of the tree.
-    ScanLimitExceeded(u64),
+    /// Servicing the call took longer than the time limit its host gave it.
+    TimeLimitExceeded,
 }
 
 impl MountError {
@@ -188,11 +187,9 @@ impl MountError {
                     format_bytes_pretty(limit)
                 )),
             ),
-            // Not an `OSError`: glob swallows those, and the caller must learn
-            // that the result was cut short rather than see an empty match.
-            Self::ScanLimitExceeded(limit) => MontyException::new(
-                ExcType::RuntimeError,
-                Some(format!("directory scan examined more than {limit} entries")),
+            Self::TimeLimitExceeded => MontyException::new(
+                ExcType::TimeoutError,
+                Some("OS call exceeded its time limit".to_owned()),
             ),
         }
     }
@@ -258,7 +255,7 @@ impl fmt::Display for MountError {
                     format_bytes_pretty(*limit)
                 )
             }
-            Self::ScanLimitExceeded(limit) => write!(f, "directory scan examined more than {limit} entries"),
+            Self::TimeLimitExceeded => write!(f, "OS call exceeded its time limit"),
         }
     }
 }
