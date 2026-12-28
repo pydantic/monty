@@ -353,7 +353,7 @@ one per entry below it, with paths relative to the scanned directory.
 The pattern is only a hint: a handler may return entries it cannot match, because the sandbox filters the reply itself.
 A glob's handler may instead reply `{'matches': [path, ...]}`: the matches already selected, relative to the scanned directory, which the sandbox uses as they are.
 A directory matched before the pattern's last part keeps a trailing `/` there.
-Mounts reply that way unless the matches outnumber the entries they read.
+Mounts always reply with entries: those the pattern can reach, read in time proportional to their number.
 [`AbstractOS.path_scan()`][pydantic_monty.AbstractOS.path_scan] does this by default from `path_iterdir()` and the
 predicates, returning [`ScanEntry`][pydantic_monty.ScanEntry] tuples.
 When the root is neither an existing path nor a symlink, it calls `path_stat()` to distinguish a missing path

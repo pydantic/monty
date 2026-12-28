@@ -28,12 +28,12 @@ use super::{
     path_security::{reject_drive_or_unc_segments, reject_overlong_path, resolve_virtual_path},
 };
 
-/// Runs a scan rooted in `mounts[root]`, replying with a glob's matches or the
-/// entries it read (see [`collect_scan`]).
+/// Runs a scan rooted in `mounts[root]`, replying with the entries it read: for
+/// a glob, those its pattern can reach (see [`collect_scan`]).
 ///
-/// The entries read and a glob's pending and seen states are charged to the root mount's memory limit as they grow; matches,
-/// which never outnumber the entries, are not charged again. A missing or
-/// unreadable root raises; unreadable directories below it read as empty.
+/// The entries read, and the paths a glob reaches, are charged to the root
+/// mount's memory limit as they grow. A missing or unreadable root raises;
+/// unreadable directories below it read as empty.
 pub(super) fn execute(
     args: &ScanArgs,
     mounts: &mut [Mount],
@@ -263,8 +263,8 @@ impl ScanSource for MountSource<'_> {
         Ok(exists.then_some(info))
     }
 
-    /// Glob states share the entries' budget, so no pattern can hold more
-    /// than the mount's limit.
+    /// The paths a glob reaches share the entries' budget, so a pattern full
+    /// of literal parts that name nothing cannot hold more than the mount's limit.
     fn charge(&mut self, bytes: usize) -> Result<(), MountError> {
         self.charge_bytes(as_u64(bytes))
     }

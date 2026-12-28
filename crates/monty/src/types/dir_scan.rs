@@ -835,8 +835,7 @@ impl GlobSetup {
                     tracker,
                     visits: 0,
                 };
-                // A tree never caps its matches.
-                selector.select(&mut tree)?.unwrap_or_default()
+                selector.select(&mut tree)?
             }
         };
         let base = Path::new(self.base.clone());
