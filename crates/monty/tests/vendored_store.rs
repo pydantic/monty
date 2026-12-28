@@ -3,7 +3,10 @@
 use std::thread;
 
 use monty::{Dump, MontyRepl, MontyRun, ReplProgress, Session, SessionRef, dump};
-use monty_types::{CompileOptions, ExtFunctionResult, MontyObject, NameLookupResult, PrintWriter, ResourceTracker};
+use monty_types::{
+    CompileOptions, ExcType, ExtFunctionResult, MontyException, MontyObject, NameLookupResult, PrintWriter,
+    ResourceTracker,
+};
 
 fn run(code: &str) -> MontyObject {
     let mut runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
@@ -189,6 +192,13 @@ round(sm.ratio(), 2)
     // Dump while suspended inside difflib.SequenceMatcher!
     let suspended = ReplProgress::FunctionCall(call);
     let bytes = dump("main.py", None, &[], SessionRef::Suspended(&suspended)).unwrap();
+    // Cleanly abort the original suspended progress so ref-count-panic sees no leaked HeapId.
+    if let ReplProgress::FunctionCall(orig) = suspended {
+        let _ = orig.abort(
+            MontyException::new(ExcType::RuntimeError, Some("discarded after dump".to_owned())),
+            PrintWriter::Stdout,
+        );
+    }
     let Session::Suspended(loaded) = Dump::load(&bytes).unwrap().state else {
         panic!("expected suspended FunctionCall after load");
     };

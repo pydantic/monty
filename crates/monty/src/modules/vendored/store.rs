@@ -203,7 +203,8 @@ impl VendoredCompileState {
             self.new_string_ids.insert(Arc::clone(entry.owned_text()), id);
         }
         self.new_strings.push(entry);
-        self.referenced_strings.push(raw as u16);
+        self.referenced_strings
+            .push(u16::try_from(raw).expect("vendored StringId fits u16"));
         id
     }
 
@@ -248,7 +249,7 @@ impl VendoredCompileState {
 
     pub(crate) fn push_function(&mut self, function: Function) -> usize {
         let id = self.functions_len();
-        assert!(id <= usize::from(u16::MAX), "vendored FunctionId overflow");
+        assert!(u16::try_from(id).is_ok(), "vendored FunctionId overflow");
         self.new_functions.push(function);
         id
     }

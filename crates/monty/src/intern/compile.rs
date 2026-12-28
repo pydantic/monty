@@ -19,6 +19,7 @@ use crate::{function::Function, hash::WithHash, modules::vendored::VendoredCompi
 pub(crate) struct CompileInterns<'i>(CompileTarget<'i>);
 
 #[derive(Debug)]
+#[expect(clippy::large_enum_variant, reason = "Overlay is the common case and avoids boxing PendingInterns")]
 enum CompileTarget<'i> {
     Overlay { base: &'i Interns, pending: PendingInterns },
     Direct { base: &'i mut Interns },

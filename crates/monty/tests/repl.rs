@@ -824,9 +824,12 @@ fn repl_rejected_snippet_admission_keeps_no_products() {
 fn repl_rejected_snippets_do_not_consume_slots_or_function_ids() {
     const HEADROOM: usize = 8;
     let mut prefill = String::new();
-    // Prefill just below MAX_SESSION_FUNCTIONS (0x8000) so leaked IDs overflow immediately.
+    // Prefill just below MAX_SESSION_FUNCTIONS (0x8000) and fill the remaining global slots.
     for i in 0..0x8000 - HEADROOM {
         write!(prefill, "def g_{i}():\n    pass\n").unwrap();
+    }
+    for i in 0..usize::from(u16::MAX) + 1 - 0x8000 {
+        writeln!(prefill, "slot_{i} = 1").unwrap();
     }
     let (mut repl, _) = init_repl(&prefill);
 

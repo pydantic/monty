@@ -32,7 +32,7 @@ use crate::{
     intern::{StaticStrings, StringId},
     modules::{
         StandardLib,
-        vendored::{VENDORED_PREFIX, VendoredSource},
+        vendored::{CompiledVendoredModule, VENDORED_PREFIX, VendoredSource, VendoredStore},
     },
     os_dispatch::PendingEffect,
     prepare::SnippetNames,
@@ -488,7 +488,7 @@ impl VM<'_> {
         vendored: &'static VendoredSource,
         lazy_child: bool,
     ) -> RunResult<()> {
-        let compiled = crate::modules::vendored::VendoredStore::get_or_compile(module_index);
+        let compiled = VendoredStore::get_or_compile(module_index);
         let namespace = self.vendored_module_namespace(compiled);
         let module = Module::vendored(compiled.name_id, namespace, compiled.path_id);
         let module_id = self.heap.allocate(HeapData::Module(Box::new(module)));
@@ -523,10 +523,7 @@ impl VM<'_> {
     }
 
     /// Builds a vendored module's globals dict using pre-interned `StringId`s and exact capacity.
-    fn vendored_module_namespace(
-        &mut self,
-        compiled: &'static crate::modules::vendored::CompiledVendoredModule,
-    ) -> HeapId {
+    fn vendored_module_namespace(&mut self, compiled: &'static CompiledVendoredModule) -> HeapId {
         let mut dict = Dict::with_capacity(if compiled.package_dir_id.is_some() { 4 } else { 3 });
         let keys = compiled.dunder_keys;
         for (key, value) in [

@@ -16,7 +16,7 @@ use crate::{
     expressions::{Identifier, Node},
     function::Function,
     heap::{DropGuard, HeapData, HeapId},
-    intern::{CompileInterns, FunctionId, StaticStrings},
+    intern::{CompileInterns, FunctionId, MAX_SESSION_FUNCTIONS, StaticStrings},
     name_map::NameMap,
     parse::{
         CodeRange, ParseError, ParsedModule, parse_expression_with_interner, parse_module_with_filename_id,
@@ -364,13 +364,10 @@ fn compile_snippet<'h>(
         code,
     );
     let index = overlay.functions_len();
-    if index >= crate::intern::MAX_SESSION_FUNCTIONS {
+    if index >= MAX_SESSION_FUNCTIONS {
         return Err(SimpleException::new_msg(
             ExcType::SyntaxError,
-            format!(
-                "session defines too many functions; maximum is {}",
-                crate::intern::MAX_SESSION_FUNCTIONS
-            ),
+            format!("session defines too many functions; maximum is {MAX_SESSION_FUNCTIONS}"),
         )
         .into());
     }

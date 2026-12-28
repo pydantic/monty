@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize, de::Error as _};
 use crate::{
     dump_upgrade,
     heap::Heap,
-    intern::Interns,
+    intern::{Interns, MAX_SESSION_FUNCTIONS, SESSION_BYTECODE_STRING_LIMIT},
     repl::{MontyRepl, ReplProgress},
     run_progress::RunProgress,
 };
@@ -192,8 +192,8 @@ impl Dump {
                     && let Some((heap, interns)) = value.state.heap_and_interns()
                 {
                     if version <= 19
-                        && (interns.strings_len() > crate::intern::SESSION_BYTECODE_STRING_LIMIT
-                            || interns.functions_len() > crate::intern::MAX_SESSION_FUNCTIONS)
+                        && (interns.strings_len() > SESSION_BYTECODE_STRING_LIMIT
+                            || interns.functions_len() > MAX_SESSION_FUNCTIONS)
                     {
                         return Err(DumpError::Payload(DumpDecodeError::custom(
                             "legacy dump exceeds the session u16 string/function range reserved for vendored stdlib",
