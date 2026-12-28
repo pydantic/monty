@@ -430,7 +430,7 @@ pub(crate) trait ExcTypeExt: Sized {
     /// * `expected` - Number of expected arguments
     /// * `actual` - Number of arguments actually provided
     #[must_use]
-    fn type_error_arg_count(name: &str, expected: usize, actual: usize) -> RunError {
+    fn type_error_arg_count(name: impl Display, expected: usize, actual: usize) -> RunError {
         if expected == 1 {
             // CPython: "len() takes exactly one argument (2 given)"
             SimpleException::new_msg(
@@ -1697,7 +1697,7 @@ pub(crate) trait ExcTypeExt: Sized {
     /// count, so a no-argument method given only a kwarg reports this rather
     /// than `(0 given)`.
     #[must_use]
-    fn type_error_no_kwargs(name: &str) -> RunError {
+    fn type_error_no_kwargs(name: impl Display) -> RunError {
         SimpleException::new_msg(ExcType::TypeError, format!("{name}() takes no keyword arguments")).into()
     }
 
@@ -2124,6 +2124,8 @@ pub(crate) trait ExcTypeExt: Sized {
                 | Type::NamedTuple
                 | Type::Str
                 | Type::Bytes
+                | Type::ByteArray
+                | Type::MemoryView
                 | Type::Range
                 | Type::Deque
                 | Type::Counter,

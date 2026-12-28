@@ -1,6 +1,6 @@
 //! Sequence operations borrow the receiver's bytes and construct results in its Python type.
 
-use std::str;
+use std::{fmt, str};
 
 use monty_types::ResourceTracker;
 
@@ -21,7 +21,7 @@ use crate::{
     resource_checks::{check_ascii, check_estimated_size, check_repeat_size, repeated_len, try_vec_with_capacity},
     string_builder::{BytesBuilder, StringBuilder},
     types::{
-        ByteArray, PyTrait, Slice, Tuple, Type,
+        ByteArray, MemoryView, PyTrait, Slice, Tuple, Type,
         bytearray::BufferExport,
         list::ListBuilder,
         sequence::SequenceItems,
@@ -33,6 +33,11 @@ use crate::{
 /// Python operations shared by byte sequences, independent of how their buffers are stored.
 pub(in crate::types) trait ByteSequence<'h> {
     const TYPE: Type;
+
+    /// Qualify the name with the receiver type only when formatting an error.
+    fn qualify(name: &'static str) -> impl fmt::Display {
+        fmt::from_fn(move |f| write!(f, "{}.{name}", Self::TYPE.name()))
+    }
 
     /// A mutable receiver must stay the same size while callbacks use its buffer.
     fn export(&self, _vm: &mut VM<'h>) -> Option<BufferExport<'h>> {
@@ -49,7 +54,7 @@ pub(in crate::types) trait ByteSequence<'h> {
 
     /// Concatenation preserves the left operand's type and reserves exactly one result buffer.
     fn add(&self, other: &Value, vm: &VM<'h>) -> RunResult<Option<Value>> {
-        let Some(rhs) = other.as_buffer(vm) else {
+        let Some(rhs) = other.contiguous_buffer(vm)? else {
             return Ok(None);
         };
         let lhs = self.as_bytes(vm);
@@ -397,7 +402,7 @@ pub(in crate::types) trait ByteSequence<'h> {
             single = [byte_value(index, vm)?];
             &single[..]
         } else {
-            sub.as_buffer(vm).ok_or_else(|| {
+            sub.contiguous_buffer(vm)?.ok_or_else(|| {
                 ExcType::type_error(format_args!(
                     "argument should be integer or bytes-like object, not '{}'",
                     sub.py_type_name(vm)
@@ -435,16 +440,9 @@ pub(in crate::types) trait ByteSequence<'h> {
     }
 
     /// Convert bounds in argument order before normalizing them.
-    fn search_args(&self, method: &'static str, args: ArgValues, vm: &mut VM<'h>) -> RunResult<(Value, SearchRange)> {
-        // CPython qualifies the method name only for keyword errors.
-        if args.has_kwargs() {
-            defer_drop!(args, vm);
-            return Err(ExcType::type_error_no_kwargs(&format!(
-                "{}.{method}",
-                Self::TYPE.name()
-            )));
-        }
-        let BytesSearchArgs { sub, start, end } = BytesSearchArgs::from_args(args, vm, method)?;
+    fn search_args(&self, name: &'static str, args: ArgValues, vm: &mut VM<'h>) -> RunResult<(Value, SearchRange)> {
+        let args = args.reject_kwargs(Self::qualify(name), vm.heap)?;
+        let BytesSearchArgs { sub, start, end } = BytesSearchArgs::from_args(args, vm, name)?;
         defer_drop!(start, vm);
         defer_drop!(end, vm);
         let mut sub = DropGuard::new(sub, vm);
@@ -488,7 +486,7 @@ pub(in crate::types) trait ByteSequence<'h> {
                 }
             }
             Ok(Value::Bool(false))
-        } else if let Some(candidate) = value.as_buffer(vm) {
+        } else if let Some(candidate) = value.contiguous_buffer(vm)? {
             Ok(Value::Bool(matches(candidate)))
         } else {
             Err(ExcType::type_error_affix_arg(name, "bytes", &value.py_type_name(vm)))
@@ -502,7 +500,9 @@ pub(in crate::types) trait ByteSequence<'h> {
     /// Returns a copy of the bytes with leading and trailing bytes removed.
     /// If chars is not specified, ASCII whitespace bytes are removed.
     fn strip(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let value = args.get_zero_one_arg("bytes.strip", vm.heap)?;
+        let value = args
+            .reject_kwargs(Self::qualify("strip"), vm.heap)?
+            .get_zero_one_arg("strip", vm.heap)?;
         defer_drop!(value, vm);
         let result = match value {
             None | Some(Value::None) => bytes_strip_whitespace_both(self.as_bytes(vm)),
@@ -515,7 +515,9 @@ pub(in crate::types) trait ByteSequence<'h> {
     ///
     /// Returns a copy of the bytes with leading bytes removed.
     fn lstrip(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let value = args.get_zero_one_arg("bytes.lstrip", vm.heap)?;
+        let value = args
+            .reject_kwargs(Self::qualify("lstrip"), vm.heap)?
+            .get_zero_one_arg("lstrip", vm.heap)?;
         defer_drop!(value, vm);
         let result = match value {
             None | Some(Value::None) => bytes_strip_whitespace_start(self.as_bytes(vm)),
@@ -528,7 +530,9 @@ pub(in crate::types) trait ByteSequence<'h> {
     ///
     /// Returns a copy of the bytes with trailing bytes removed.
     fn rstrip(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let value = args.get_zero_one_arg("bytes.rstrip", vm.heap)?;
+        let value = args
+            .reject_kwargs(Self::qualify("rstrip"), vm.heap)?
+            .get_zero_one_arg("rstrip", vm.heap)?;
         defer_drop!(value, vm);
         let result = match value {
             None | Some(Value::None) => bytes_strip_whitespace_end(self.as_bytes(vm)),
@@ -542,7 +546,7 @@ pub(in crate::types) trait ByteSequence<'h> {
     /// If the bytes start with the prefix, return bytes[len(prefix):].
     /// Otherwise, return a copy of the original bytes.
     fn removeprefix(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let prefix_value = args.get_one_arg("bytes.removeprefix", vm.heap)?;
+        let prefix_value = args.get_one_arg(Self::qualify("removeprefix"), vm.heap)?;
         defer_drop!(prefix_value, vm);
         let prefix = prefix_value.try_as_buffer(vm)?;
 
@@ -560,7 +564,7 @@ pub(in crate::types) trait ByteSequence<'h> {
     /// If the bytes end with the suffix, return bytes[:-len(suffix)].
     /// Otherwise, return a copy of the original bytes.
     fn removesuffix(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let suffix_value = args.get_one_arg("bytes.removesuffix", vm.heap)?;
+        let suffix_value = args.get_one_arg(Self::qualify("removesuffix"), vm.heap)?;
         defer_drop!(suffix_value, vm);
         let suffix = suffix_value.try_as_buffer(vm)?;
 
@@ -694,8 +698,8 @@ pub(in crate::types) trait ByteSequence<'h> {
     }
 
     fn partition_impl(&self, args: ArgValues, reverse: bool, vm: &mut VM<'h>) -> RunResult<Value> {
-        let name = if reverse { "bytes.rpartition" } else { "bytes.partition" };
-        let sep_value = args.get_one_arg(name, vm.heap)?;
+        let name = if reverse { "rpartition" } else { "partition" };
+        let sep_value = args.get_one_arg(Self::qualify(name), vm.heap)?;
         defer_drop!(sep_value, vm);
         let sep = sep_value.try_as_buffer(vm)?;
         if sep.is_empty() {
@@ -769,84 +773,50 @@ pub(in crate::types) trait ByteSequence<'h> {
 
     // Padding and tab expansion
 
-    /// Implements Python's `bytes.center(width[, fillbyte])` method.
-    ///
-    /// Returns centered in a bytes of length width.
     fn center(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (width, fillbyte) = parse_bytes_justify_args("bytes.center", args, vm)?;
-
-        let bytes = self.as_bytes(vm);
-        let len = bytes.len();
-
-        let result = if width <= len {
-            copy_buffer(bytes, vm.heap)?
-        } else {
-            check_repeat_size(width, 1, vm.heap.tracker())?;
-            let total_pad = width - len;
-            // CPython puts the odd fill unit on the left only when `width` is also odd.
-            let left_pad = total_pad / 2 + (total_pad & width & 1);
-            let right_pad = total_pad - left_pad;
-            let mut result = try_vec_with_capacity(width)?;
-            for _ in 0..left_pad {
-                result.push(fillbyte);
-            }
-            result.extend_from_slice(bytes);
-            for _ in 0..right_pad {
-                result.push(fillbyte);
-            }
-            result
-        };
-
-        Ok(Self::allocate_result(result, vm.heap))
+        // CPython puts the odd fill byte on the left only when the width is also odd.
+        self.justify("center", args, vm, |pad, width| pad / 2 + (pad & width & 1))
     }
 
-    /// Implements Python's `bytes.ljust(width[, fillbyte])` method.
-    ///
-    /// Returns left-justified in a bytes of length width.
     fn ljust(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (width, fillbyte) = parse_bytes_justify_args("bytes.ljust", args, vm)?;
-
-        let bytes = self.as_bytes(vm);
-        let len = bytes.len();
-
-        let result = if width <= len {
-            copy_buffer(bytes, vm.heap)?
-        } else {
-            check_repeat_size(width, 1, vm.heap.tracker())?;
-            let pad = width - len;
-            let mut result = try_vec_with_capacity(width)?;
-            result.extend_from_slice(bytes);
-            for _ in 0..pad {
-                result.push(fillbyte);
-            }
-            result
-        };
-
-        Ok(Self::allocate_result(result, vm.heap))
+        self.justify("ljust", args, vm, |_, _| 0)
     }
 
-    /// Implements Python's `bytes.rjust(width[, fillbyte])` method.
-    ///
-    /// Returns right-justified in a bytes of length width.
     fn rjust(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (width, fillbyte) = parse_bytes_justify_args("bytes.rjust", args, vm)?;
+        self.justify("rjust", args, vm, |pad, _| pad)
+    }
 
+    /// The three alignment methods differ only in how much padding goes on the left.
+    fn justify(
+        &self,
+        name: &'static str,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+        left_pad: impl FnOnce(usize, usize) -> usize,
+    ) -> RunResult<Value> {
+        let (width, fill) = args
+            .reject_kwargs(Self::qualify(name), vm.heap)?
+            .get_one_two_args(name, vm.heap)?;
+        defer_drop!(width, vm);
+        defer_drop!(fill, vm);
+
+        // Convert width before checking the fill byte, even when no padding is needed.
+        let width = padding_width(width, vm)?;
+        let fill = match fill {
+            Some(value) => fill_byte(name, value, vm)?,
+            None => b' ',
+        };
         let bytes = self.as_bytes(vm);
-        let len = bytes.len();
-
-        let result = if width <= len {
+        let result = if width <= bytes.len() {
             copy_buffer(bytes, vm.heap)?
         } else {
             check_repeat_size(width, 1, vm.heap.tracker())?;
-            let pad = width - len;
             let mut result = try_vec_with_capacity(width)?;
-            for _ in 0..pad {
-                result.push(fillbyte);
-            }
+            result.resize(left_pad(width - bytes.len(), width), fill);
             result.extend_from_slice(bytes);
+            result.resize(width, fill);
             result
         };
-
         Ok(Self::allocate_result(result, vm.heap))
     }
 
@@ -854,7 +824,7 @@ pub(in crate::types) trait ByteSequence<'h> {
     ///
     /// Returns a copy of the bytes left filled with ASCII '0' digits.
     fn zfill(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let width_value = args.get_one_arg("bytes.zfill", vm.heap)?;
+        let width_value = args.get_one_arg(Self::qualify("zfill"), vm.heap)?;
         defer_drop!(width_value, vm);
         let width = padding_width(width_value, vm)?;
         let bytes = self.as_bytes(vm);
@@ -939,7 +909,7 @@ pub(in crate::types) trait ByteSequence<'h> {
 
     /// Borrow built-in sequences directly and stream other iterables into the result.
     fn join(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let iterable = args.get_one_arg("bytes.join", vm.heap)?;
+        let iterable = args.get_one_arg(Self::qualify("join"), vm.heap)?;
         let export = self.export(vm);
         defer_drop!(export, vm);
         let mut input = DropGuard::new(iterable, vm);
@@ -966,7 +936,11 @@ pub(in crate::types) trait ByteSequence<'h> {
         let (tail, vm) = pending.as_parts_mut();
         let mut index = 0;
         while let Some(item) = iterator.py_next(vm)? {
-            if matches!(Self::TYPE, Type::ByteArray) || tail.len() > 0 || item.get_as::<ByteArray>(vm.heap).is_some() {
+            if matches!(Self::TYPE, Type::ByteArray)
+                || tail.len() > 0
+                || item.get_as::<ByteArray>(vm.heap).is_some()
+                || item.get_as::<MemoryView>(vm.heap).is_some()
+            {
                 tail.push(item, vm.heap)?;
                 continue;
             }
@@ -992,7 +966,9 @@ pub(in crate::types) trait ByteSequence<'h> {
         for item in items {
             vm.heap.tracker().check_time_every(index)?;
             let bytes = item
-                .as_buffer(vm)
+                .contiguous_buffer(vm)
+                .ok()
+                .flatten()
                 .ok_or_else(|| ExcType::type_error_bytes_join_item(index, &item.py_type_name(vm)))?;
             if index > 0 {
                 output.push_slice(self.as_bytes(vm))?;
@@ -1010,7 +986,9 @@ pub(in crate::types) trait ByteSequence<'h> {
         let buffer = |index| {
             tracker.check_time_every(index)?;
             items.map_item(index, |item| {
-                item.as_buffer(vm)
+                item.contiguous_buffer(vm)
+                    .ok()
+                    .flatten()
                     .ok_or_else(|| ExcType::type_error_bytes_join_item(index, &item.py_type_name(vm)))
             })
         };
@@ -1355,45 +1333,22 @@ fn insert_between_bytes(bytes: &[u8], new: &[u8], limit: usize, tracker: &Resour
     Ok(result.finish())
 }
 
-/// Positional arguments shared by center, ljust and rjust.
-#[derive(FromArgs)]
-#[from_args(name = dynamic, style = unpack)]
-struct BytesJustifyArgs {
-    #[from_args(pos_only)]
-    width: Value,
-    #[from_args(pos_only, default)]
-    fill: Option<Value>,
-}
-
-fn parse_bytes_justify_args(name: &'static str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<(usize, u8)> {
-    let args = args.reject_kwargs(name, vm.heap)?;
-    let method = name.strip_prefix("bytes.").unwrap_or(name);
-    let BytesJustifyArgs { width, fill } = BytesJustifyArgs::from_args(args, vm, method)?;
-    defer_drop!(width, vm);
-    defer_drop!(fill, vm);
-
-    // CPython converts the width before checking the fill byte.
-    let width = padding_width(width, vm)?;
-    let byte = match fill {
-        None => b' ',
-        Some(value) => match value.as_buffer(vm) {
-            Some([byte]) => *byte,
-            Some(bytes) => {
-                return Err(ExcType::type_error(format_args!(
-                    "{method}(): argument 2 must be a byte string of length 1, not a {} object of length {}",
-                    value.py_type_name(vm),
-                    bytes.len()
-                )));
-            }
-            None => {
-                return Err(ExcType::type_error(format_args!(
-                    "{method}() argument 2 must be a byte string of length 1, not {}",
-                    value.py_type_name(vm)
-                )));
-            }
-        },
-    };
-    Ok((width, byte))
+/// Extract the single byte accepted as a padding character.
+fn fill_byte(name: &str, value: &Value, vm: &VM<'_>) -> RunResult<u8> {
+    match value.as_buffer(vm) {
+        Some([byte]) => Ok(*byte),
+        Some(bytes) => Err(ExcType::type_error(format_args!(
+            "{name}(): argument 2 must be a byte string of length 1, not a {} object of length {}",
+            value.py_type_name(vm),
+            bytes.len()
+        ))),
+        None => Err(ExcType::type_error_bad_arg_pos(
+            name,
+            2,
+            "a byte string of length 1",
+            value.py_type(vm).cpython_arg_name(vm.heap, vm.interns),
+        )),
+    }
 }
 
 /// Negative widths leave the input unpadded.
@@ -1415,7 +1370,7 @@ fn extract_c_int_arg(value: &Value, vm: &mut VM<'_>) -> RunResult<i32> {
     i32::try_from(as_i64).map_err(|_| ExcType::overflow_c_int())
 }
 
-fn hex_data(bytes: &[u8], sep: Option<char>, bytes_per_sep: i64, vm: &VM<'_>) -> RunResult<Value> {
+pub(in crate::types) fn hex_data(bytes: &[u8], sep: Option<char>, bytes_per_sep: i64, vm: &VM<'_>) -> RunResult<Value> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let group = usize::try_from(bytes_per_sep.unsigned_abs()).unwrap_or(usize::MAX);
     let separators = if sep.is_some() && group != 0 && !bytes.is_empty() {
@@ -1451,7 +1406,7 @@ fn hex_data(bytes: &[u8], sep: Option<char>, bytes_per_sep: i64, vm: &VM<'_>) ->
 }
 
 /// Parses arguments for bytes.hex method.
-fn parse_bytes_hex_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Option<char>, i64)> {
+pub(in crate::types) fn parse_bytes_hex_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Option<char>, i64)> {
     let BytesHexArgs { sep, bytes_per_sep } = BytesHexArgs::from_args(args, vm)?;
     defer_drop!(sep, vm);
     defer_drop!(bytes_per_sep, vm);

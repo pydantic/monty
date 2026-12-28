@@ -69,7 +69,7 @@ The session's `random_start` is not restored: a restored session takes the resto
     hash is randomized per process.
 - **The distributions convert their arguments to float**, so a non-number raises `TypeError: must be real number, not str` where CPython reports the arithmetic that failed (`unsupported operand type(s) for -`).
     `binomialvariate(n, p)` requires an int `n`.
-- **`sample`** accepts `list`, `tuple`, `str`, `bytes`, `bytearray`, `range` and `deque` populations only (CPython accepts any
+- **`sample`** accepts `list`, `tuple`, `str`, `bytes`, `bytearray`, `memoryview`, `range` and `deque` populations only (CPython accepts any
     `collections.abc.Sequence`).
     `k` and each `counts` entry must be ints, so `sample(x, 1.5)` raises
     `'float' object cannot be interpreted as an integer` instead of CPython's sequence-multiplication error.

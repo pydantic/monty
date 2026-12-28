@@ -176,7 +176,8 @@ impl RePattern {
 
     /// Borrows a subject of the same kind as the pattern.
     pub(crate) fn subject_input<'a>(&self, value: &'a Value, vm: &'a VM<'_>) -> RunResult<ReInput<'a>> {
-        let input = ReInput::from_subject(value, vm).ok_or_else(|| ExcType::re_subject_type(value.py_type_name(vm)))?;
+        let input =
+            ReInput::from_subject(value, vm)?.ok_or_else(|| ExcType::re_subject_type(value.py_type_name(vm)))?;
         if input.is_bytes() == self.pattern.is_bytes() {
             Ok(input)
         } else {
@@ -289,7 +290,7 @@ impl RePattern {
 
     /// Validates the template before the subject, even for a negative count.
     fn sub(&self, template: &Value, subject: &Value, count: Option<usize>, vm: &VM<'_>) -> RunResult<Value> {
-        let repl = ReInput::from_subject(template, vm)
+        let repl = ReInput::from_subject(template, vm)?
             .ok_or_else(|| ExcType::type_error_decoding_need_bytes(template.py_type_name(vm)))?;
         let heap = &*vm.heap;
         let tracker = heap.tracker();

@@ -34,7 +34,7 @@ with `re.compile(p) is p` and the `cannot process flags argument with a compiled
 signature/type error messages
 match CPython's, with these divergences:
 
-- A `repl` for `re.sub` that is neither a `str`, `bytes`, `bytearray` nor callable raises
+- A `repl` for `re.sub` that is neither a `str`, `bytes`, `bytearray`, `memoryview` nor callable raises
     `decoding to str: need a bytes-like object, <type> found`, as CPython does for most types; CPython raises
     `unhashable type` for a list.
 - A callable `repl` is called after every match has been found, not as each one is found.

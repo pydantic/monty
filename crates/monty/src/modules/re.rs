@@ -714,7 +714,7 @@ fn call_finditer(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn call_escape(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ReEscapeArgs { pattern } = ReEscapeArgs::from_args(args, vm)?;
     defer_drop!(pattern, vm);
-    let input = ReInput::from_subject(pattern, vm)
+    let input = ReInput::from_subject(pattern, vm)?
         .ok_or_else(|| ExcType::type_error_decoding_need_bytes(pattern.py_type_name(vm)))?;
     let bytes = input.as_bytes();
     let escapes = bytes.iter().filter(|&&b| should_escape(b)).count();

@@ -54,8 +54,8 @@ C `long`, which is 32 bits on Windows:
 
 ## Input types
 
-Hash constructors and `update()` accept only `bytes` and `bytearray` as binary input.
-CPython also accepts other buffer objects, including `memoryview` and `array.array`.
+Hash constructors and `update()` accept only `bytes`, `bytearray` and C-contiguous memoryviews as binary input.
+CPython also accepts other buffer objects, including `array.array`.
 
 The `int` parameters take `int` and `bool`; a class defining `__index__` raises
 `TypeError: 'X' object cannot be interpreted as an integer` (see [classes.md](classes.md)).

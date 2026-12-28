@@ -10,7 +10,7 @@
 //! bad values in. Decode failures raise [`ExcType::BinasciiError`]
 //! (`binascii.Error`, a `ValueError` subclass) with `binascii`'s wording.
 //!
-//! Encoders take `bytes` and `bytearray`. Decoders also take ASCII `str` (CPython's
+//! Encoders take contiguous buffers. Decoders also take ASCII `str` (CPython's
 //! `_bytes_from_decode_data`).
 
 use std::ops::Range;
@@ -29,7 +29,7 @@ use crate::{
     py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{
-        ByteArray, Bytes, Module, PyTrait,
+        ByteArray, Bytes, MemoryView, Module, PyTrait,
         bytearray::{BufferExport, export_buffer},
         bytes::{PyBytes, bytes_repr, copy_buffer},
         str::PyStr,
@@ -194,11 +194,13 @@ fn call_b64encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         None
     } else {
         check_altchars_len(altchars, vm)?;
-        Some(
-            altchars
-                .as_buffer(vm)
-                .ok_or_else(|| ExcType::type_error(format!("can't concat {} to bytes", altchars.py_type_name(vm))))?,
-        )
+        let bytes = altchars
+            .contiguous_buffer(vm)?
+            .ok_or_else(|| ExcType::type_error(format!("can't concat {} to bytes", altchars.py_type_name(vm))))?;
+        if bytes.len() != 2 {
+            return Err(ExcType::value_error("alphabet must have length 64"));
+        }
+        Some(bytes)
     };
     let mut encoded = b64_encode(s.try_as_buffer(vm)?, vm.heap.tracker())?;
     if let Some(alt) = alt {
@@ -238,7 +240,7 @@ fn call_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let export = input.export(vm);
     defer_drop!(export, vm);
     let strict = validate.py_bool_sync(vm)?;
-    let decoded = b64_decode(input.as_slice(vm), strict, alt)?;
+    let decoded = b64_decode(input.as_slice(vm)?, strict, alt)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
 
@@ -254,7 +256,8 @@ fn call_standard_b64encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
 fn call_standard_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let StandardB64DecodeArgs { s } = StandardB64DecodeArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
-    let decoded = b64_decode(decode_input(s, vm)?, false, None)?;
+    let input = DecoderInput::new(s, vm)?;
+    let decoded = b64_decode(input.as_slice(vm)?, false, None)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
 
@@ -283,7 +286,7 @@ fn call_urlsafe_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     defer_drop!(padded, vm);
     let input = DecoderInput::new(s, vm)?.snapshot_if_translated(true, padded, vm)?;
     let padded = padded.py_bool_sync(vm)?;
-    let decoded = b64_decode_with_padding(input.as_slice(vm), false, Some(*b"-_"), padded)?;
+    let decoded = b64_decode_with_padding(input.as_slice(vm)?, false, Some(*b"-_"), padded)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
 
@@ -316,7 +319,7 @@ fn call_b32decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     };
     let input = input.snapshot_if_translated(map01.is_some(), casefold, vm)?;
     let fold = casefold.py_bool_sync(vm)?;
-    let decoded = b32_decode(input.as_slice(vm), B32_ALPHABET, fold, map01)?;
+    let decoded = b32_decode(input.as_slice(vm)?, B32_ALPHABET, fold, map01)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
 
@@ -337,7 +340,7 @@ fn call_b32hexdecode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let input = DecoderInput::new(s, vm)?;
     let fold = casefold.py_bool_sync(vm)?;
-    let decoded = b32_decode(input.as_slice(vm), B32HEX_ALPHABET, fold, None)?;
+    let decoded = b32_decode(input.as_slice(vm)?, B32HEX_ALPHABET, fold, None)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
 
@@ -362,7 +365,7 @@ fn call_b16decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     } else {
         DecoderInput::new(s, vm)?
     };
-    let decoded = b16_decode(input.as_slice(vm), fold)?;
+    let decoded = b16_decode(input.as_slice(vm)?, fold)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
 
@@ -372,7 +375,7 @@ fn call_encodebytes(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let EncodebytesArgs { s } = EncodebytesArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
 
-    let data = input_type_check(s, vm)?;
+    let data = input_type_check(s, vm, false)?;
     // Each `MAX_BIN_SIZE` chunk becomes `MAX_LINE_SIZE` characters plus a
     // newline. The per-chunk encode only ever sees 57 bytes, so the whole
     // output has to be preflighted here.
@@ -394,7 +397,7 @@ fn call_encodebytes(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn call_decodebytes(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let DecodebytesArgs { s } = DecodebytesArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
-    let decoded = b64_decode(input_type_check(s, vm)?, false, None)?;
+    let decoded = b64_decode(input_type_check(s, vm, true)?, false, None)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
 
@@ -517,7 +520,7 @@ fn call_a85decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ignorechars = ignorechars
         .as_ref()
         .map_or(Ok(&b" \t\n\r\x0b"[..]), |value| value.try_as_buffer(vm))?;
-    let data = input.as_slice(vm);
+    let data = input.as_slice(vm)?;
     let data = &data[a85_body_range(data, adobe)?];
     let capacity = a85_decoded_size(data, fold);
     check_estimated_size(capacity, vm.heap.tracker())?;
@@ -1223,12 +1226,17 @@ fn translate(data: &mut [u8], from: &[u8], to: &[u8]) {
 pub(super) enum DecoderInput<'h> {
     Bytes(PyBytes<'h>),
     Mutable(HeapObjectRead<'h, ByteArray>),
+    View(HeapObjectRead<'h, MemoryView>),
     Copied(Vec<u8>),
     Ascii(PyStr<'h>),
 }
 
 impl<'h> DecoderInput<'h> {
     fn new(value: &Value, vm: &VM<'h>) -> RunResult<Self> {
+        // base64._bytes_from_decode_data copies a view before any flag callbacks.
+        if let Some(view) = value.get_as::<MemoryView>(vm.heap) {
+            return Ok(Self::Copied(view.to_vec(vm)?));
+        }
         Self::new_described(value, vm, DECODE_INPUT_TYPES)
     }
 
@@ -1236,6 +1244,12 @@ impl<'h> DecoderInput<'h> {
         match value.py_value(vm) {
             PyValue::Bytes(bytes) => Ok(Self::Bytes(bytes)),
             PyValue::ByteArray(bytes) => Ok(Self::Mutable(bytes)),
+            PyValue::MemoryView(view) => {
+                view.get(vm.heap)
+                    .contiguous(vm)
+                    .map_err(|_| decode_type_error(value, vm, expected))?;
+                Ok(Self::View(view))
+            }
             PyValue::Str(text) => {
                 ascii_bytes(text.as_str(vm))?;
                 Ok(Self::Ascii(text))
@@ -1244,10 +1258,11 @@ impl<'h> DecoderInput<'h> {
         }
     }
 
-    /// Only a live bytearray needs to stay exported while binascii converts flags.
+    /// Direct binascii calls keep the input exported while converting flags.
     pub(super) fn export(&self, vm: &mut VM<'h>) -> Option<BufferExport<'h>> {
         match self {
             Self::Mutable(bytes) => export_buffer(bytes.id(), vm),
+            Self::View(view) => export_buffer(view.id(), vm),
             _ => None,
         }
     }
@@ -1264,13 +1279,14 @@ impl<'h> DecoderInput<'h> {
         }
     }
 
-    pub(super) fn as_slice<'a>(&'a self, vm: &'a VM<'h>) -> &'a [u8] {
-        match self {
+    pub(super) fn as_slice<'a>(&'a self, vm: &'a VM<'h>) -> RunResult<&'a [u8]> {
+        Ok(match self {
             Self::Bytes(bytes) => bytes.as_slice(vm),
             Self::Mutable(bytes) => bytes.get(vm.heap).as_slice(),
+            Self::View(view) => view.get(vm.heap).contiguous(vm)?,
             Self::Copied(bytes) => bytes,
             Self::Ascii(text) => text.as_str(vm).as_bytes(),
-        }
+        })
     }
 }
 
@@ -1290,7 +1306,9 @@ pub(super) fn decode_input_described<'a>(value: &'a Value, vm: &'a VM<'_>, expec
         ascii_bytes(text)
     } else {
         value
-            .as_buffer(vm)
+            .contiguous_buffer(vm)
+            .ok()
+            .flatten()
             .ok_or_else(|| decode_type_error(value, vm, expected))
     }
 }
@@ -1318,7 +1336,28 @@ fn decode_type_error(value: &Value, vm: &VM<'_>, expected: &str) -> RunError {
 ///
 /// These two go through `base64._input_type_check`, whose message differs from
 /// both other paths.
-fn input_type_check<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
+fn input_type_check<'a>(value: &Value, vm: &'a VM<'_>, decode: bool) -> RunResult<&'a [u8]> {
+    if let Some(view) = value.get_as::<MemoryView>(vm.heap) {
+        view.check_live()?;
+        let format = view.format_name();
+        if !matches!(format.as_str(), "B" | "b" | "c") {
+            return Err(ExcType::type_error(format!(
+                "expected single byte elements, not '{format}' from memoryview"
+            )));
+        }
+        if view.ndim() != 1 {
+            return Err(ExcType::type_error(format!(
+                "expected 1-D data, not {}-D data from memoryview",
+                view.ndim()
+            )));
+        }
+        return if decode {
+            view.contiguous(vm)
+                .map_err(|_| decode_type_error(value, vm, "bytes, buffer or ASCII string"))
+        } else {
+            Ok(view.contiguous(vm)?)
+        };
+    }
     value
         .as_buffer(vm)
         .ok_or_else(|| ExcType::type_error(format!("expected bytes-like object, not {}", value.py_type_name(vm))))

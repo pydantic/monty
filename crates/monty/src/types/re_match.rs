@@ -116,8 +116,8 @@ impl ReMatch {
         &self.subject
     }
 
-    fn subject_input<'a>(&'a self, vm: &'a VM<'_>) -> ReInput<'a> {
-        ReInput::from_subject(&self.subject, vm).expect("match subject is str or bytes-like")
+    fn subject_input<'a>(&'a self, vm: &'a VM<'_>) -> RunResult<ReInput<'a>> {
+        Ok(ReInput::from_subject(&self.subject, vm)?.expect("match subject is str or bytes-like"))
     }
 
     /// The `(start, end)` char offsets of the full match — what `.start()`,
@@ -186,7 +186,7 @@ impl ReMatch {
                 .ok_or_else(ExcType::re_match_group_index_error)?,
         };
         match span {
-            Some(span) => self.capture_value(self.subject_input(vm), span, vm.heap),
+            Some(span) => self.capture_value(self.subject_input(vm)?, span, vm.heap),
             None => Ok(Value::None),
         }
     }
@@ -217,7 +217,7 @@ impl<'h> HeapRead<'h, ReMatch> {
         let mut pairs_guard = DropGuard::new(Vec::with_capacity(self.get(vm.heap).named_groups.len()), vm);
         let (pairs, vm) = pairs_guard.as_parts_mut();
         let this = self.get(vm.heap);
-        let subject = this.subject_input(vm);
+        let subject = this.subject_input(vm)?;
         for (name, idx) in &this.named_groups {
             let group = idx.checked_sub(1).and_then(|index| this.group_spans.get(index));
             let value = match group {
@@ -236,7 +236,7 @@ impl<'h> HeapRead<'h, ReMatch> {
         let mut elements_guard = DropGuard::new(smallvec![], vm);
         let (elements, vm) = elements_guard.as_parts_mut();
         let this = self.get(vm.heap);
-        let subject = this.subject_input(vm);
+        let subject = this.subject_input(vm)?;
         for &span in &this.group_spans {
             elements.push(match span {
                 Some(span) => this.capture_value(subject, span, vm.heap)?,
@@ -323,7 +323,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ReMatch> {
         let m = self.get(vm.heap);
         let (start, end) = m.char_span(vm);
         write!(f, "<re.Match object; span=({start}, {end}), match=")?;
-        ReMatch::capture_slice(m.subject_input(vm), m.start, m.end).repr_fmt(f)?;
+        ReMatch::capture_slice(m.subject_input(vm)?, m.start, m.end).repr_fmt(f)?;
         Ok(f.write_char('>')?)
     }
 

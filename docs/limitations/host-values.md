@@ -17,6 +17,8 @@ have their own identity rules.
 
 A sandbox `bytearray` crosses the host boundary as a copy of its contents in the `bytes` representation.
 Sending it back creates immutable bytes; mutable identity and type are not preserved across the boundary.
+A sandbox `memoryview` crosses as its representation (`<memory at 0x0>` or `<released memory at 0x0>`).
+The type objects `bytearray` and `memoryview` also cross as representation strings.
 
 ## Lossy outputs
 
@@ -32,7 +34,7 @@ Passing a [`MontyClassTypeProxy`][pydantic_monty.MontyClassTypeProxy] back after
 JavaScript receives a `Type` marker for the class and rejects it as an input.
 
 Builtin functions and type objects outside the data-type allowlist never resolve to the host's own objects.
-Python receives a read-only [`MontyStdTypeProxy`][pydantic_monty.MontyStdTypeProxy] with `kind` and `name`,
+For builtins with a type marker, Python receives a read-only [`MontyStdTypeProxy`][pydantic_monty.MontyStdTypeProxy] with `kind` and `name`,
 JavaScript a `{ __monty_type__, value }` marker.
 The Python proxy and both JavaScript markers re-enter the sandbox as the builtin they name.
 The allowlist is `type`, `object`, `bool`, `int`, `float`, `complex`, `str`, `bytes`, `list`, `tuple`, `dict`, `set`,

@@ -519,7 +519,7 @@ fn xof_length(length: u64, bytes_per_output: usize, vm: &VM<'_>) -> RunResult<us
 /// Borrows the bytes a hash accepts, with the two messages `_hashlib` uses:
 /// `str` is told to encode first, anything else is not a buffer.
 pub(crate) fn hash_input<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
-    value.as_buffer(vm).ok_or_else(|| {
+    value.contiguous_buffer(vm)?.ok_or_else(|| {
         if value.is_str(vm.heap) {
             ExcType::type_error("Strings must be encoded before hashing")
         } else {
@@ -545,9 +545,9 @@ impl<'heap> PyAttrs<'heap> for PyHashImpl {
         {
             if matches!(args, ArgValues::Kwargs(_) | ArgValues::ArgsKargs { .. }) {
                 args.drop_with(vm);
-                return Err(ExcType::type_error_no_kwargs(&method("update")));
+                return Err(ExcType::type_error_no_kwargs(method("update")));
             }
-            let data = args.get_one_arg(&method("update"), vm.heap)?;
+            let data = args.get_one_arg(method("update"), vm.heap)?;
             defer_drop!(data, vm);
             // The input borrows the heap, so the state is lifted out while
             // it is absorbed and put back on every path.

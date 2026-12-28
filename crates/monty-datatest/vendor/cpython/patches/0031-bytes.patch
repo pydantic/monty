@@ -114,28 +114,6 @@ Keep test_bytes importable without CPython extensions or built-in subclasses. Ru
 +            b = self.type2test(S())
 +            self.assertEqual(b, b"\x01\x02\x03")
  
-@@ -534,3 +541,4 @@
-         self.assertEqual(self.type2test(b"\x1a\x2b\x30").hex(), '1a2b30')
--        self.assertEqual(memoryview(b"\x1a\x2b\x30").hex(), '1a2b30')
-+        if sys.platform != 'monty':
-+            self.assertEqual(memoryview(b"\x1a\x2b\x30").hex(), '1a2b30')
- 
-@@ -645,4 +653,5 @@
-         self.assertEqual(dot_join([b"ab", b"cd"]), b"ab.:cd")
--        self.assertEqual(dot_join([memoryview(b"ab"), b"cd"]), b"ab.:cd")
--        self.assertEqual(dot_join([b"ab", memoryview(b"cd")]), b"ab.:cd")
-+        if sys.platform != 'monty':
-+            self.assertEqual(dot_join([memoryview(b"ab"), b"cd"]), b"ab.:cd")
-+            self.assertEqual(dot_join([b"ab", memoryview(b"cd")]), b"ab.:cd")
-         self.assertEqual(dot_join([bytearray(b"ab"), b"cd"]), b"ab.:cd")
-@@ -662,4 +671,5 @@
-             dot_join([bytearray(b"ab"), "cd", b"ef"])
--        with self.assertRaises(TypeError):
--            dot_join([memoryview(b"ab"), "cd", b"ef"])
-+        if sys.platform != 'monty':
-+            with self.assertRaises(TypeError):
-+                dot_join([memoryview(b"ab"), "cd", b"ef"])
- 
 @@ -1436,4 +1446,2 @@
  
 -    _testlimitedcapi = import_helper.import_module('_testlimitedcapi')
@@ -217,11 +195,6 @@ Keep test_bytes importable without CPython extensions or built-in subclasses. Ru
 +        else:
 +            del b[0:-5]
          self.assertEqual(b, bytearray([5, 6, 7, 8, 9]))
-@@ -1907,3 +1922,3 @@
- 
--        b[:3] = memoryview(b'foo')
-+        b[:3] = bytearray(b'foo') if sys.platform == 'monty' else memoryview(b'foo')
-         self.assertEqual(b, bytearray([102, 111, 111, 102, 111, 111]))
 @@ -1926,3 +1941,6 @@
          self.assertEqual(list(b), list(range(100)))
 -        del b[:10]
