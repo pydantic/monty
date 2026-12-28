@@ -7,6 +7,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 #[cfg(unix)]
@@ -15,7 +16,7 @@ use cap_std::{ambient_authority, fs::Dir};
 use monty_types::{ModuleRead, MontyObject, MontyPath, OsFunctionCall, normalize_virtual_path};
 
 use super::{
-    common::MountContext,
+    common::{Deadline, MountContext},
     dispatch,
     error::MountError,
     mount_mode::MountMode,
@@ -136,6 +137,17 @@ impl MountTable {
     /// path, so both apply whether or not a mount covers it — as in CPython,
     /// where neither reaches a syscall.
     pub fn handle_os_call(&mut self, call: OsFunctionCall) -> MountCallOutcome {
+        self.handle_os_call_within(call, None)
+    }
+
+    /// [`Self::handle_os_call`] under a time limit: a covered call that outlasts
+    /// `limit` fails with [`MountError::TimeLimitExceeded`], which the sandbox
+    /// sees as `TimeoutError`. `None` is unlimited.
+    ///
+    /// The limit is cooperative: work whose length sandbox code controls polls
+    /// it, a stalled syscall does not. A zero limit refuses every covered call.
+    pub fn handle_os_call_within(&mut self, call: OsFunctionCall, limit: Option<Duration>) -> MountCallOutcome {
+        let deadline = Deadline::after(limit);
         if let Some(primary_path) = call.fs_primary_path() {
             // Length first: it is the only check that stays O(1) on a hostile
             // path, so a null scan must not run ahead of it. A path that is
@@ -154,7 +166,9 @@ impl MountTable {
                 })
             } else {
                 match self.route_call(primary_path, &call) {
-                    Some(Ok(index)) => MountCallOutcome::Handled(self.execute_on(index, call)),
+                    Some(Ok(index)) => MountCallOutcome::Handled(
+                        deadline.check().and_then(|()| self.execute_on(index, call, deadline)),
+                    ),
                     Some(Err(err)) => MountCallOutcome::Handled(Err(err)),
                     None => MountCallOutcome::NotHandled(call),
                 }
@@ -168,7 +182,13 @@ impl MountTable {
     /// `Path.read_text` would: [`ModuleRead::NotHandled`] when no mount covers
     /// `path`. Hosts pass it to [`find_module_file`](monty_types::find_module_file).
     pub fn read_module(&mut self, path: &str) -> ModuleRead {
-        match self.handle_os_call(OsFunctionCall::ReadText(MontyPath::new(path.to_owned()))) {
+        self.read_module_within(path, None)
+    }
+
+    /// [`Self::read_module`] under a time limit, as [`Self::handle_os_call_within`].
+    pub fn read_module_within(&mut self, path: &str, limit: Option<Duration>) -> ModuleRead {
+        let call = OsFunctionCall::ReadText(MontyPath::new(path.to_owned()));
+        match self.handle_os_call_within(call, limit) {
             MountCallOutcome::Handled(Ok(text)) => ModuleRead::from_result(text.into()),
             MountCallOutcome::Handled(Err(err)) => ModuleRead::from_exception(err.into_exception()),
             MountCallOutcome::NotHandled(_) => ModuleRead::NotHandled,
@@ -224,10 +244,15 @@ impl MountTable {
 
     /// Runs `call` on the mount at `index`. A scan reads through the whole
     /// table, since a descendant of its root may lie in a mount nested below it.
-    fn execute_on(&mut self, index: usize, call: OsFunctionCall) -> Result<MontyObject, MountError> {
+    fn execute_on(
+        &mut self,
+        index: usize,
+        call: OsFunctionCall,
+        deadline: Deadline,
+    ) -> Result<MontyObject, MountError> {
         match call {
-            OsFunctionCall::Scan(args) => scan::execute(&args, &mut self.mounts, index),
-            call => self.mounts[index].execute(call),
+            OsFunctionCall::Scan(args) => scan::execute(&args, &mut self.mounts, index, deadline),
+            call => self.mounts[index].execute(call, deadline),
         }
     }
 
@@ -364,7 +389,7 @@ impl Mount {
 
     /// Executes a filesystem call against this mount, consuming it so write
     /// payloads move into the backend.
-    fn execute(&mut self, call: OsFunctionCall) -> Result<MontyObject, MountError> {
+    fn execute(&mut self, call: OsFunctionCall, deadline: Deadline) -> Result<MontyObject, MountError> {
         if let OsFunctionCall::CreateExclusive(args) = &call {
             args.validate()
                 .map_err(|message| MountError::InvalidArgument(message.to_owned()))?;
@@ -373,18 +398,19 @@ impl Mount {
             args.validate()
                 .map_err(|message| MountError::InvalidArgument(message.to_owned()))?;
         }
-        let (mut ctx, mode) = self.backend();
+        let (mut ctx, mode) = self.backend(deadline);
         dispatch::execute(dispatch::fs_request_from_call(call), &mut ctx, mode)
     }
 
     /// The context and mode a request on this mount runs against.
-    pub(super) fn backend(&mut self) -> (MountContext<'_>, &mut MountMode) {
+    pub(super) fn backend(&mut self, deadline: Deadline) -> (MountContext<'_>, &mut MountMode) {
         let ctx = MountContext {
             mount_virtual: &self.root.virtual_path,
             mount_dir: &self.root.dir,
             write_bytes_used: &mut self.write_bytes_used,
             write_bytes_limit: self.write_bytes_limit,
             memory_usage_limit: self.memory_usage_limit,
+            deadline,
         };
         (ctx, &mut self.mode)
     }

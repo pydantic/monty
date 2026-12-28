@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Literal
 
 import pytest
@@ -18,6 +19,7 @@ from pydantic_monty import (
     MontyComplete,
     MontyConfigurationError,
     MontyRuntimeError,
+    MountDir,
     ResourceLimits,
 )
 
@@ -100,6 +102,46 @@ def test_total_sleep_limit(monty_run: RunMonty):
     assert exc_info.value.display(format='type-msg') == snapshot('TimeoutError: sleep limit exceeded: 625ms > 250ms')
 
 
+def test_os_call_duration_limit(pool: Monty, tmp_path: Path):
+    (tmp_path / 'data.txt').write_text('x')
+    code = """
+from pathlib import Path
+try:
+    Path('/mnt/data.txt').read_text()
+except TimeoutError as exc:
+    result = str(exc)
+result
+"""
+    with (
+        MountDir(virtual_path='/mnt', host_path=tmp_path) as mount,
+        pool.checkout(limits={'max_os_call_duration_secs': 0}) as session,
+    ):
+        assert session.feed_run(code, mount=mount) == snapshot('OS call exceeded its time limit')
+
+
+def test_total_os_duration_limit(pool: Monty, tmp_path: Path):
+    (tmp_path / 'data.txt').write_text('x')
+    code = """
+from pathlib import Path
+try:
+    Path('/mnt/data.txt').read_text()
+except BaseException:
+    pass
+"""
+    with (
+        MountDir(virtual_path='/mnt', host_path=tmp_path) as mount,
+        pool.checkout(limits={'max_total_os_duration_secs': 0}) as session,
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            session.feed_run(code, mount=mount)
+        assert isinstance(exc_info.value.exception(), TimeoutError)
+        assert exc_info.value.display(format='type-msg') == snapshot(
+            'TimeoutError: OS call total time limit of 0ns exceeded'
+        )
+        # the session survives the aborted feed
+        assert session.feed_run('1 + 1') == snapshot(2)
+
+
 def test_worker_reusable_after_resource_error(pool: Monty):
     """A sandbox resource error ends the feed, not the worker: the next checkout
     gets the same process back.
@@ -176,7 +218,8 @@ def test_limits_unknown_key_raises_error(pool: Monty):
     assert exc_info.value.args[0] == snapshot(
         "unknown limits key 'max_memroy'; accepted keys are "
         "'max_feed_duration_secs', 'max_turn_duration_secs', 'max_memory', "
-        "'gc_interval', 'max_recursion_depth', 'max_suspensions', 'max_total_sleep_secs'"
+        "'gc_interval', 'max_recursion_depth', 'max_suspensions', 'max_total_sleep_secs', "
+        "'max_os_call_duration_secs', 'max_total_os_duration_secs'"
     )
 
 
@@ -187,7 +230,8 @@ def test_limits_non_string_key_raises_error(pool: Monty):
     assert exc_info.value.args[0] == snapshot(
         'unknown limits key 1; accepted keys are '
         "'max_feed_duration_secs', 'max_turn_duration_secs', 'max_memory', "
-        "'gc_interval', 'max_recursion_depth', 'max_suspensions', 'max_total_sleep_secs'"
+        "'gc_interval', 'max_recursion_depth', 'max_suspensions', 'max_total_sleep_secs', "
+        "'max_os_call_duration_secs', 'max_total_os_duration_secs'"
     )
 
 
@@ -202,7 +246,8 @@ def test_limits_unprintable_key_still_raises_value_error(pool: Monty):
     assert exc_info.value.args[0] == snapshot(
         'unknown limits key <unprintable key>; accepted keys are '
         "'max_feed_duration_secs', 'max_turn_duration_secs', 'max_memory', "
-        "'gc_interval', 'max_recursion_depth', 'max_suspensions', 'max_total_sleep_secs'"
+        "'gc_interval', 'max_recursion_depth', 'max_suspensions', 'max_total_sleep_secs', "
+        "'max_os_call_duration_secs', 'max_total_os_duration_secs'"
     )
 
 

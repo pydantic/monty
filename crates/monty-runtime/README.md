@@ -51,6 +51,10 @@ monty --help
   in seconds; longer sleeps are cut short (`inf` for no limit)
 - `--max-total-sleep 30` — maximum cumulative time the host waits for those
   sleeps, in seconds; a sleep that would go over is refused (off unless given)
+- `--max-os-call-duration 5` — longest the CLI spends on one filesystem call
+  from a mount, in seconds; a longer one raises `TimeoutError` (`inf` for no limit)
+- `--max-total-os-duration 60` — maximum cumulative time on those calls, in
+  seconds; past it the next one aborts the run (`inf` for no limit)
 
 `date.today()`, `datetime.now()` and `time.localtime()` use the system clock in UTC; `astimezone()` and `time.tzname` also report that zone; `time.time()`, `time.monotonic()` and `time.perf_counter()` all return Unix epoch seconds.
 `time.process_time()` is always `0.0`.

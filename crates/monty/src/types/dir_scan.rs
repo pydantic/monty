@@ -685,10 +685,14 @@ impl ScanEffect {
 
     /// Whether the effect consumes `error` from the host instead of raising
     /// it: walks report an `OSError` to `onerror` and globs swallow it, as
-    /// CPython does for its `scandir` failures. `os.scandir` raises.
+    /// CPython does for its `scandir` failures. `os.scandir` raises, and so
+    /// does a `TimeoutError`: the host gave up, so the result would be cut short.
     pub(crate) fn absorbs(&self, error: &RunError) -> bool {
         !matches!(self, Self::Scandir { .. })
-            && matches!(error, RunError::Exc(raise) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::OSError))
+            && matches!(error, RunError::Exc(raise) if {
+                let exc_type = raise.exc.exc_type();
+                exc_type != ExcType::TimeoutError && Type::from(exc_type).is_subclass_of(Type::OSError)
+            })
     }
 
     /// Builds the result from the host's reply, or from an error [`Self::absorbs`] accepted.

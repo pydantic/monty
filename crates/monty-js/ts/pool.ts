@@ -174,6 +174,16 @@ export interface ResourceLimits {
    * The pool charges each sleep before waiting; exceeding the limit raises an uncatchable `TimeoutError`.
    */
   maxTotalSleepSecs?: number
+  /**
+   * Maximum seconds the pool spends servicing one OS call from a mount (default: 5).
+   * A longer call raises `TimeoutError` in the sandbox. Ignored by wasm pools, which have no mounts.
+   */
+  maxOsCallDurationSecs?: number
+  /**
+   * Maximum cumulative seconds the pool spends servicing a session's OS calls from mounts (default: 60).
+   * Once spent, the next such call aborts its feed with an uncatchable `TimeoutError`.
+   */
+  maxTotalOsDurationSecs?: number
 }
 
 /**

@@ -276,12 +276,15 @@ and [`limitations/open.md`](limitations/open.md).
 
 ## I/O timeouts and cancellation
 
-Mount I/O has no timeout: it runs on the host between protocol turns, outside `request_timeout` and the sandbox
-duration limits, whose clock is paused while the host works.
-A stalled NFS or FUSE volume can block a feed indefinitely.
+Mount I/O runs on the host between protocol turns, outside `request_timeout` and the sandbox duration limits, whose
+clock is paused while the host works.
+The [OS call time limits](resource-limits.md#os-call-time) bound it instead: five seconds per call and sixty per
+session by default.
+A stalled NFS or FUSE volume blocks a feed until the pool abandons the call, one second after its limit, and kills
+the worker.
 The pool uses blocking threads for filesystem operations, so a stalled call does not block other sessions' timers.
 
-Cancelling the feed does not cancel an in-flight filesystem operation.
+Neither cancelling the feed nor abandoning a call cancels an in-flight filesystem operation.
 It keeps its blocking thread until it returns, and a read-write mount's write, rename or delete can finish after
 cancellation was observed.
 Use host storage whose availability and side effects are acceptable for the workload.

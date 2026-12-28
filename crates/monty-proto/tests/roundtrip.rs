@@ -648,6 +648,8 @@ fn resource_limits_round_trip() {
         max_recursion_depth: 50,
         max_suspensions: 7,
         max_total_sleep: Some(Duration::from_secs(30)),
+        max_os_call_duration: Some(Duration::from_secs(2)),
+        max_total_os_duration: None,
     };
     let back = ResourceLimits::from(pb::ResourceLimits::from(&limits));
     assert_eq!(back.max_feed_duration, limits.max_feed_duration);
@@ -657,6 +659,15 @@ fn resource_limits_round_trip() {
     assert_eq!(back.gc_interval, limits.gc_interval);
     assert_eq!(back.max_recursion_depth, limits.max_recursion_depth);
     assert_eq!(back.max_suspensions, limits.max_suspensions);
+    // enforced by the host servicing the calls, so the wire carries neither
+    assert_eq!(
+        back.max_os_call_duration,
+        ResourceLimits::default().max_os_call_duration
+    );
+    assert_eq!(
+        back.max_total_os_duration,
+        ResourceLimits::default().max_total_os_duration
+    );
 }
 
 #[test]

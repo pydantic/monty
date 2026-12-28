@@ -1005,6 +1005,40 @@ test('absolute symlink target is refused inside a mount', async (ctx) => {
 })
 
 // =============================================================================
+// OS call time limits
+// =============================================================================
+
+test('a mount call over maxOsCallDurationSecs raises a catchable TimeoutError', async (ctx) => {
+  skipIfWasm(ctx)
+  const { mount, cleanup } = createTestDir()
+  try {
+    const code =
+      "from pathlib import Path\ntry:\n    Path('/mnt/hello.txt').read_text()\nexcept TimeoutError as exc:\n    result = str(exc)\nresult"
+    const md = mount({ virtualPath: '/mnt', mode: 'read-only' })
+    t.is(await run(code, { limits: { maxOsCallDurationSecs: 0 }, mount: md }), 'OS call exceeded its time limit')
+  } finally {
+    cleanup()
+  }
+})
+
+test('spending maxTotalOsDurationSecs aborts the feed uncatchably', async (ctx) => {
+  skipIfWasm(ctx)
+  const { mount, cleanup } = createTestDir()
+  try {
+    const code =
+      "from pathlib import Path\ntry:\n    Path('/mnt/hello.txt').read_text()\nexcept BaseException:\n    pass"
+    const md = mount({ virtualPath: '/mnt', mode: 'read-only' })
+    const error = await t.throwsAsync(() => run(code, { limits: { maxTotalOsDurationSecs: 0 }, mount: md }), {
+      instanceOf: MontyRuntimeError,
+    })
+    t.is(error.exception.typeName, 'TimeoutError')
+    t.is(error.display('msg'), 'OS call total time limit of 0ns exceeded')
+  } finally {
+    cleanup()
+  }
+})
+
+// =============================================================================
 // Entropy: os.urandom and unseeded random draws
 // =============================================================================
 

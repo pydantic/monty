@@ -127,6 +127,11 @@ pub struct PoolConfig {
     /// Extra allowance for `ResourceLimits::max_turn_duration`, in the pool's clock.
     /// Each feed or resume starts a new turn allowance. `None` disables this backstop.
     pub turn_duration_limit_grace: Option<Duration>,
+    /// Extra time mount work gets past its OS call time limit before the pool
+    /// gives up on it: the limit stops work that polls it, this kills the worker
+    /// with [`PoolError::Timeout`] when a stalled filesystem does not.
+    /// `None` disables this backstop, leaving a stalled call to block its feed.
+    pub os_call_limit_grace: Option<Duration>,
     /// Recycle (kill and respawn) a worker after this many checkouts, bounding
     /// how long a slow leak or a compromised worker survives. Defaults to
     /// [`DEFAULT_MAX_CHECKOUTS_PER_WORKER`]; `None` never recycles. With the
@@ -206,6 +211,7 @@ impl PoolConfig {
             request_timeout: None,
             feed_duration_limit_grace: Some(DEFAULT_DURATION_LIMIT_GRACE),
             turn_duration_limit_grace: Some(DEFAULT_DURATION_LIMIT_GRACE),
+            os_call_limit_grace: Some(DEFAULT_DURATION_LIMIT_GRACE),
             max_checkouts_per_worker: Some(DEFAULT_MAX_CHECKOUTS_PER_WORKER),
             auto_resume: true,
             stream_async_calls: false,

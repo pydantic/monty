@@ -18,6 +18,8 @@ use std::{
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 use web_time::Instant;
 
+use crate::{ExcType, MontyException};
+
 mod execution_clock;
 use execution_clock::ExecutionInstant;
 
@@ -219,6 +221,17 @@ pub struct ResourceLimits {
     /// Sleeps do not count toward execution duration; without this limit, sleeping
     /// loops need `max_suspensions` or a host deadline.
     pub max_total_sleep: Option<Duration>,
+    /// Maximum time the host spends servicing one OS call (default
+    /// [`DEFAULT_MAX_OS_CALL_DURATION`]), which the sandbox sees as a catchable
+    /// `TimeoutError`. Host work is outside the execution clock; hosts enforce
+    /// this and it never reaches the worker.
+    #[serde(default = "default_max_os_call_duration")]
+    pub max_os_call_duration: Option<Duration>,
+    /// Maximum cumulative time the host spends servicing OS calls in a session
+    /// (default [`DEFAULT_MAX_TOTAL_OS_DURATION`]); past it the feed is aborted.
+    /// Enforced by hosts, like [`Self::max_os_call_duration`].
+    #[serde(default = "default_max_total_os_duration")]
+    pub max_total_os_duration: Option<Duration>,
 }
 
 /// Recommended maximum recursion depth if not otherwise specified.
@@ -233,6 +246,26 @@ pub const DEFAULT_GC_INTERVAL: usize = 100_000;
 /// execution clock is paused.
 pub const DEFAULT_MAX_SUSPENSIONS: usize = 1000;
 
+/// Longest a host spends servicing one OS call if not otherwise specified.
+pub const DEFAULT_MAX_OS_CALL_DURATION: Duration = Duration::from_secs(5);
+
+/// Most time a host spends servicing a session's OS calls if not otherwise
+/// specified: with [`DEFAULT_MAX_OS_CALL_DURATION`], the bound on host work a
+/// sandbox can cause while the execution clock is paused.
+pub const DEFAULT_MAX_TOTAL_OS_DURATION: Duration = Duration::from_secs(60);
+
+/// Serde default for dumps written before [`ResourceLimits::max_os_call_duration`].
+#[expect(clippy::unnecessary_wraps, reason = "serde default for an Option field")]
+fn default_max_os_call_duration() -> Option<Duration> {
+    Some(DEFAULT_MAX_OS_CALL_DURATION)
+}
+
+/// Serde default for dumps written before [`ResourceLimits::max_total_os_duration`].
+#[expect(clippy::unnecessary_wraps, reason = "serde default for an Option field")]
+fn default_max_total_os_duration() -> Option<Duration> {
+    Some(DEFAULT_MAX_TOTAL_OS_DURATION)
+}
+
 /// Creates a new ResourceLimits with all limits disabled, except max recursion
 /// depth and max suspensions, which are set to 1000.
 impl Default for ResourceLimits {
@@ -245,6 +278,8 @@ impl Default for ResourceLimits {
             max_recursion_depth: DEFAULT_MAX_RECURSION_DEPTH,
             max_suspensions: DEFAULT_MAX_SUSPENSIONS,
             max_total_sleep: None,
+            max_os_call_duration: Some(DEFAULT_MAX_OS_CALL_DURATION),
+            max_total_os_duration: Some(DEFAULT_MAX_TOTAL_OS_DURATION),
         }
     }
 }
@@ -300,6 +335,84 @@ impl ResourceLimits {
     pub fn max_total_sleep(mut self, limit: Duration) -> Self {
         self.max_total_sleep = Some(limit);
         self
+    }
+
+    /// Sets how long the host may spend servicing one OS call; `None` removes the limit.
+    #[must_use]
+    pub fn max_os_call_duration(mut self, limit: Option<Duration>) -> Self {
+        self.max_os_call_duration = limit;
+        self
+    }
+
+    /// Sets how long the host may spend servicing a session's OS calls in total; `None` removes the limit.
+    #[must_use]
+    pub fn max_total_os_duration(mut self, limit: Option<Duration>) -> Self {
+        self.max_total_os_duration = limit;
+        self
+    }
+}
+
+/// Host-side accounting of the time spent servicing a session's OS calls,
+/// against [`ResourceLimits::max_os_call_duration`] and
+/// [`ResourceLimits::max_total_os_duration`].
+///
+/// A host asks for an [`allowance`](Self::allowance) before servicing a call,
+/// bounds the call by it, then [`charge`](Self::charge)s the time it took.
+#[derive(Debug, Clone, Copy)]
+pub struct OsTimeBudget {
+    /// Limit on each call.
+    per_call: Option<Duration>,
+    /// Limit on `used`.
+    total: Option<Duration>,
+    /// Time charged so far.
+    used: Duration,
+}
+
+impl OsTimeBudget {
+    /// A budget with nothing spent; absent limits take the defaults.
+    #[must_use]
+    pub fn new(limits: Option<&ResourceLimits>) -> Self {
+        Self {
+            per_call: limits.map_or(Some(DEFAULT_MAX_OS_CALL_DURATION), |limits| limits.max_os_call_duration),
+            total: limits.map_or(Some(DEFAULT_MAX_TOTAL_OS_DURATION), |limits| {
+                limits.max_total_os_duration
+            }),
+            used: Duration::ZERO,
+        }
+    }
+
+    /// How long the next call may take: the per-call limit, or what is left of
+    /// the total if that is less. `None` is unlimited; zero once [`Self::exhausted`].
+    #[must_use]
+    pub fn allowance(&self) -> Option<Duration> {
+        let remaining = self.total.map(|total| total.saturating_sub(self.used));
+        match (self.per_call, remaining) {
+            (Some(per_call), Some(remaining)) => Some(per_call.min(remaining)),
+            (limit, None) | (None, limit) => limit,
+        }
+    }
+
+    /// Records the time one serviced call took.
+    pub fn charge(&mut self, elapsed: Duration) {
+        self.used = self.used.saturating_add(elapsed);
+    }
+
+    /// Whether the total is spent, so the session's next OS call must abort its feed.
+    #[must_use]
+    pub fn exhausted(&self) -> bool {
+        self.total.is_some_and(|total| self.used >= total)
+    }
+
+    /// The uncatchable exception a feed is aborted with once [`Self::exhausted`].
+    #[must_use]
+    pub fn exhausted_exception(&self) -> MontyException {
+        MontyException::new(
+            ExcType::TimeoutError,
+            Some(format!(
+                "OS call total time limit of {:?} exceeded",
+                self.total.unwrap_or(Duration::MAX)
+            )),
+        )
     }
 }
 
@@ -369,6 +482,10 @@ impl ResourceTracker {
         self.limits.max_feed_duration = tighter_limit(self.limits.max_feed_duration, ceiling.max_feed_duration);
         self.limits.max_turn_duration = tighter_limit(self.limits.max_turn_duration, ceiling.max_turn_duration);
         self.limits.max_total_sleep = tighter_limit(self.limits.max_total_sleep, ceiling.max_total_sleep);
+        self.limits.max_os_call_duration =
+            tighter_limit(self.limits.max_os_call_duration, ceiling.max_os_call_duration);
+        self.limits.max_total_os_duration =
+            tighter_limit(self.limits.max_total_os_duration, ceiling.max_total_os_duration);
         self.limits.gc_interval = tighter_gc_interval(self.limits.gc_interval, ceiling.gc_interval);
         self.limits.max_recursion_depth = self.limits.max_recursion_depth.min(ceiling.max_recursion_depth);
         self.limits.max_suspensions = self.limits.max_suspensions.min(ceiling.max_suspensions);

@@ -5,11 +5,11 @@
 use std::os::unix::fs::PermissionsExt;
 #[cfg(target_os = "linux")]
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
-use std::{fs, iter::repeat_n};
+use std::{fs, iter::repeat_n, time::Duration};
 
 use monty_fs::{Mount, MountCallOutcome, MountError, MountMode, MountTable, OverlayState};
 use monty_types::{
-    ExcType, MontyObject, OsFunctionCall, PathStringDataArgs, ScanArgs,
+    ExcType, MontyException, MontyObject, MontyPath, OsFunctionCall, PathStringDataArgs, RenameCallArgs, ScanArgs,
     scan::{EntryInfo, ScanReply, parse_scan_reply},
 };
 use tempfile::TempDir;
@@ -527,12 +527,86 @@ fn huge_pattern_parts_are_refused_without_copying_them() {
     assert_eq!(err.into_exception().exc_type(), ExcType::OSError);
 }
 
-/// The visit cap is a `RuntimeError`: an `OSError` would be swallowed by glob as an empty match.
+/// Scans `args` under a time limit, returning the exception it raised.
+fn scan_within(table: &mut MountTable, args: ScanArgs, limit: Duration) -> Option<MontyException> {
+    match table.handle_os_call_within(OsFunctionCall::Scan(args), Some(limit)) {
+        MountCallOutcome::Handled(result) => result.err().map(MountError::into_exception),
+        MountCallOutcome::NotHandled(_) => panic!("a scan under /mnt must be handled by the mount"),
+    }
+}
+
+/// A scan polls its time limit as it reads, in every mode: a walk and a glob
+/// of 2,400 directories each stop at a limit far below what reading them takes.
 #[test]
-fn scan_limit_is_a_runtime_error() {
-    let exc = MountError::ScanLimitExceeded(10).into_exception();
-    assert_eq!(exc.exc_type(), ExcType::RuntimeError);
-    assert_eq!(exc.message(), Some("directory scan examined more than 10 entries"));
+fn scans_stop_at_their_time_limit() {
+    let dir = TempDir::new().unwrap();
+    for chain in 0..40 {
+        fs::create_dir_all(dir.path().join(format!("c{chain}")).join(["d"; 60].join("/"))).unwrap();
+    }
+    for mode in all_modes() {
+        let mut table = mount(&dir, mode);
+        for args in [
+            ScanArgs::listing("/mnt".into(), None, false),
+            glob("/mnt", &["**", "*"]),
+        ] {
+            let exc = scan_within(&mut table, args.clone(), Duration::from_micros(200)).unwrap();
+            assert_eq!(exc.exc_type(), ExcType::TimeoutError);
+            assert_eq!(exc.message(), Some("OS call exceeded its time limit"));
+            // the same scan fits a generous limit, and the table is still usable
+            assert!(scan_within(&mut table, args, Duration::from_secs(60)).is_none());
+        }
+    }
+}
+
+/// A spent limit refuses a covered call before it does any work, and leaves an
+/// uncovered one to the caller's fallback.
+#[test]
+fn a_zero_time_limit_refuses_only_covered_calls() {
+    let dir = create_tree();
+    let mut table = mount(&dir, MountMode::ReadOnly);
+    let exc = scan_within(&mut table, glob("/mnt", &["*"]), Duration::ZERO).unwrap();
+    assert_eq!(exc.exc_type(), ExcType::TimeoutError);
+    let read = OsFunctionCall::ReadText(MontyPath::new("/mnt/a.txt".to_owned()));
+    let MountCallOutcome::Handled(Err(err)) = table.handle_os_call_within(read, Some(Duration::ZERO)) else {
+        panic!("a covered read must be refused");
+    };
+    assert!(matches!(err, MountError::TimeLimitExceeded));
+    let elsewhere = OsFunctionCall::ReadText(MontyPath::new("/elsewhere/a.txt".to_owned()));
+    assert!(matches!(
+        table.handle_os_call_within(elsewhere, Some(Duration::ZERO)),
+        MountCallOutcome::NotHandled(_)
+    ));
+}
+
+/// Renaming a real directory in an overlay walks its whole subtree, a `stat`
+/// per file, so the walk polls the limit too.
+#[test]
+fn an_overlay_directory_rename_stops_at_its_time_limit() {
+    let dir = TempDir::new().unwrap();
+    for sub in 0..40 {
+        let path = dir.path().join("big").join(format!("d{sub}"));
+        fs::create_dir_all(&path).unwrap();
+        for file in 0..100 {
+            fs::write(path.join(format!("f{file}")), "").unwrap();
+        }
+    }
+    let mut table = mount(&dir, MountMode::OverlayMemory(OverlayState::new()));
+    let rename = || {
+        OsFunctionCall::Rename(RenameCallArgs {
+            src: MontyPath::new("/mnt/big".to_owned()),
+            dst: MontyPath::new("/mnt/moved".to_owned()),
+        })
+    };
+    let MountCallOutcome::Handled(result) = table.handle_os_call_within(rename(), Some(Duration::from_micros(200)))
+    else {
+        panic!("a rename under /mnt must be handled by the mount");
+    };
+    assert!(matches!(result, Err(MountError::TimeLimitExceeded)));
+    // nothing was committed, so the rename still succeeds given time
+    assert!(matches!(
+        table.handle_os_call_within(rename(), Some(Duration::from_secs(60))),
+        MountCallOutcome::Handled(Ok(_))
+    ));
 }
 
 /// A link leaving its own directory but not the mount is listed through the

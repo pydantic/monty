@@ -186,6 +186,18 @@ class ResourceLimits(TypedDict, total=False):
     """Maximum cumulative seconds of `'system'` sleep, excluded from execution duration limits.
     The pool charges each sleep before waiting; exceeding the limit raises an uncatchable `TimeoutError`."""
 
+    max_os_call_duration_secs: float | None
+    """Maximum seconds the pool spends servicing one OS call from a mount (default: 5).
+
+    A longer call raises `TimeoutError` in the sandbox. Mount work runs on the host, outside the
+    execution duration limits."""
+
+    max_total_os_duration_secs: float | None
+    """Maximum cumulative seconds the pool spends servicing a checkout's OS calls from mounts (default: 60).
+
+    Once spent, the next such call aborts its feed with an uncatchable `TimeoutError`; the session
+    remains usable, but the budget stays spent."""
+
 
 class TimeZone(TypedDict):
     """A fixed UTC offset and optional name, as in `datetime.timezone`.

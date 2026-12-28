@@ -9,7 +9,9 @@ Provides `MountTable`, which maps virtual POSIX paths inside the sandbox
 
 The `monty` interpreter crate never performs filesystem I/O itself — sandboxed
 code suspends with an `OsFunctionCall` describing the requested operation, and
-a host holding a `MountTable` services it via `MountTable::handle_os_call`.
+a host holding a `MountTable` services it via `MountTable::handle_os_call`, or
+`handle_os_call_within` to bound the call by a time limit that scans and overlay
+directory renames poll as they work.
 Keeping that I/O in a separate crate means the interpreter (and worker
 artifacts built from it, such as the wasm worker) contain no host-filesystem
 code at all.

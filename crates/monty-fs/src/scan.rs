@@ -19,7 +19,7 @@ use monty_types::{
 };
 
 use super::{
-    common::{LISTING_ENTRY_MEMORY_USAGE, MemoryBudget, MountContext, PathInfo, as_u64, visible_entries},
+    common::{Deadline, LISTING_ENTRY_MEMORY_USAGE, MemoryBudget, MountContext, PathInfo, as_u64, visible_entries},
     dispatch,
     error::MountError,
     mount_mode::MountMode,
@@ -28,23 +28,24 @@ use super::{
     path_security::{reject_drive_or_unc_segments, reject_overlong_path, resolve_virtual_path},
 };
 
-/// Most entries one scan may examine, counting each time a pattern state
-/// revisits a listing; bounds the work of patterns like `*/**/*/**/*`.
-const MAX_SCAN_VISITS: u64 = 10_000_000;
-
 /// Runs a scan rooted in `mounts[root]`, replying with a glob's matches or the
 /// entries it read (see [`collect_scan`]).
 ///
 /// The entries read and a glob's pending and seen states are charged to the root mount's memory limit as they grow; matches,
 /// which never outnumber the entries, are not charged again. A missing or
 /// unreadable root raises; unreadable directories below it read as empty.
-pub(super) fn execute(args: &ScanArgs, mounts: &mut [Mount], root: usize) -> Result<MontyObject, MountError> {
+pub(super) fn execute(
+    args: &ScanArgs,
+    mounts: &mut [Mount],
+    root: usize,
+    deadline: Deadline,
+) -> Result<MontyObject, MountError> {
     if let Some(parts) = &args.pattern {
         reject_overlong_pattern(parts)?;
     }
     // Overlay data retained against the same limit leaves less for the reply.
     let budget = {
-        let (ctx, mode) = mounts[root].backend();
+        let (ctx, mode) = mounts[root].backend(deadline);
         match &*mode {
             MountMode::OverlayMemory(state) => available_memory(state, &ctx)?,
             MountMode::ReadWrite | MountMode::ReadOnly => MemoryBudget::full(ctx.memory_usage_limit),
@@ -56,6 +57,7 @@ pub(super) fn execute(args: &ScanArgs, mounts: &mut [Mount], root: usize) -> Res
         budget,
         used: 0,
         visits: 0,
+        deadline,
         handles: DirHandles::default(),
     };
     match collect_scan(args, &mut source)? {
@@ -105,8 +107,11 @@ struct MountSource<'a> {
     budget: MemoryBudget,
     /// Bytes charged so far.
     used: u64,
-    /// Entries examined so far (see [`MAX_SCAN_VISITS`]).
-    visits: u64,
+    /// Entries examined so far, which paces the deadline polls.
+    visits: usize,
+    /// When the scan must give up. A pattern can multiply the entries examined
+    /// far beyond the tree (`*/**/*/**/*`), and a walk can loop through symlinks.
+    deadline: Deadline,
     /// Directories of direct mounts kept open to list their descendants through.
     handles: DirHandles,
 }
@@ -149,7 +154,7 @@ impl MountSource<'_> {
         if let Some(listing) = self.list_through_handles(index, path, budget) {
             return Ok((index, listing));
         }
-        let (ctx, mode) = self.mounts[index].backend();
+        let (ctx, mode) = self.mounts[index].backend(self.deadline);
         let listing = match &*mode {
             MountMode::OverlayMemory(state) => {
                 let handles = &mut self.handles;
@@ -168,7 +173,7 @@ impl MountSource<'_> {
     /// [`Self::scan_list`] then lists the path from the mount root, which
     /// raises the error a listing would.
     fn list_through_handles(&mut self, index: usize, path: &str, budget: MemoryBudget) -> Option<Entries> {
-        let (ctx, mode) = self.mounts[index].backend();
+        let (ctx, mode) = self.mounts[index].backend(self.deadline);
         if matches!(*mode, MountMode::OverlayMemory(_)) {
             return None;
         }
@@ -187,7 +192,7 @@ impl MountSource<'_> {
         let Some(index) = find_mount(self.mounts, path) else {
             return Ok(PathInfo::ABSENT);
         };
-        let (ctx, mode) = self.mounts[index].backend();
+        let (ctx, mode) = self.mounts[index].backend(self.deadline);
         let handles = &mut self.handles;
         let info = match &*mode {
             MountMode::OverlayMemory(state) => overlay::path_info(path, &ctx, state, |rel| {
@@ -221,6 +226,8 @@ impl ScanSource for MountSource<'_> {
     type Error = MountError;
 
     fn list(&mut self, dir: &str) -> Result<Option<Listing>, MountError> {
+        // Each listing is at least one syscall, so every one polls.
+        self.deadline.check()?;
         let dir_path = self.virtual_path(dir);
         let Some((index, mut entries)) = self.listing(dir, &dir_path)? else {
             return Ok(None);
@@ -263,12 +270,9 @@ impl ScanSource for MountSource<'_> {
     }
 
     fn visit(&mut self) -> Result<(), MountError> {
-        self.visits += 1;
-        if self.visits > MAX_SCAN_VISITS {
-            Err(MountError::ScanLimitExceeded(MAX_SCAN_VISITS))
-        } else {
-            Ok(())
-        }
+        let step = self.visits;
+        self.visits = step.wrapping_add(1);
+        self.deadline.check_every(step)
     }
 }
 

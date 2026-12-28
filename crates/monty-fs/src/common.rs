@@ -6,7 +6,7 @@
 
 use std::{
     io::{Error as IoError, ErrorKind, Read, Seek, SeekFrom, Write},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 #[cfg(unix)]
@@ -82,6 +82,43 @@ impl MemoryBudget {
     }
 }
 
+/// When the OS call being serviced must give up, if its host set a time limit.
+///
+/// Work whose length sandbox code controls (a scan, a directory rename) polls
+/// it, since that work runs outside every execution limit. A stalled syscall
+/// cannot poll, so hosts that can abandon a call keep a timer of their own.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Deadline(Option<Instant>);
+
+impl Deadline {
+    /// Steps between clock reads in [`Self::check_every`]: a step is a few
+    /// microseconds at most, so the overrun stays well under a millisecond.
+    const POLL_INTERVAL: usize = 64;
+
+    /// The deadline `limit` from now; `None` never expires.
+    pub fn after(limit: Option<Duration>) -> Self {
+        Self(limit.and_then(|limit| Instant::now().checked_add(limit)))
+    }
+
+    /// Errors once the deadline has passed.
+    pub fn check(self) -> Result<(), MountError> {
+        match self.0 {
+            Some(deadline) if Instant::now() >= deadline => Err(MountError::TimeLimitExceeded),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Self::check`] on the first of every [`Self::POLL_INTERVAL`] steps of a
+    /// loop, where `step` counts from zero.
+    pub fn check_every(self, step: usize) -> Result<(), MountError> {
+        if step.is_multiple_of(Self::POLL_INTERVAL) {
+            self.check()
+        } else {
+            Ok(())
+        }
+    }
+}
+
 /// Per-call mount context shared by the filesystem backends.
 ///
 /// The context carries mount identity and resource limits so the backends do
@@ -99,6 +136,8 @@ pub(super) struct MountContext<'a> {
     pub write_bytes_limit: Option<u64>,
     /// Aggregate budget for retained overlay data and transient results.
     pub memory_usage_limit: u64,
+    /// When the call being serviced must give up.
+    pub deadline: Deadline,
 }
 
 /// Reads a file as UTF-8 text, preserving `UnicodeDecodeError` semantics.
@@ -675,7 +714,7 @@ mod tests {
     use cap_std::{ambient_authority, fs::Dir};
     use tempfile::TempDir;
 
-    use super::{MountContext, MountError, check_write_limit, write_with_charge};
+    use super::{Deadline, MountContext, MountError, check_write_limit, write_with_charge};
 
     struct PartialWriter {
         data: Cursor<Vec<u8>>,
@@ -708,6 +747,7 @@ mod tests {
             write_bytes_used: &mut used,
             write_bytes_limit: Some(3),
             memory_usage_limit: 1024,
+            deadline: Deadline::after(None),
         };
         let mut file = PartialWriter {
             data: Cursor::new(Vec::new()),

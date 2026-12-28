@@ -1421,7 +1421,7 @@ fn rename(
             && host_is_dir(ctx.mount_dir, target.for_dir_op())
         {
             let real_children = match collect_real_descendants(
-                ctx.mount_dir,
+                ctx,
                 target.for_dir_op(),
                 &src_prefix,
                 state,
@@ -1435,7 +1435,9 @@ fn rename(
                 // and unrepresentable names must fail the rename rather than
                 // silently shrink it.
                 Err(error) => match &error {
-                    MountError::MemoryUsageLimitExceeded(_) | MountError::PathEscape { .. } => return Err(error),
+                    MountError::MemoryUsageLimitExceeded(_)
+                    | MountError::PathEscape { .. }
+                    | MountError::TimeLimitExceeded => return Err(error),
                     MountError::Io(io_error, _) if io_error.kind() == ErrorKind::InvalidData => {
                         return Err(error);
                     }
@@ -1589,7 +1591,7 @@ fn reject_rename_onto_nonempty_dir(
 /// rename) with `OSError`: overlay keys are `String`s, so such an entry cannot
 /// follow the move and must not be silently dropped.
 fn collect_real_descendants(
-    dir: &Dir,
+    ctx: &MountContext<'_>,
     root_rel: &str,
     prefix: &str,
     state: &OverlayState,
@@ -1597,13 +1599,18 @@ fn collect_real_descendants(
     vpath: &str,
     budget: MemoryBudget,
 ) -> Result<Vec<(String, OverlayEntry)>, MountError> {
+    let dir = ctx.mount_dir;
     let mut result = Vec::new();
     let mut dirs = vec![(root_rel.to_owned(), prefix.to_owned())];
     let mut memory_usage = as_u64(root_rel.len().saturating_add(prefix.len()));
+    let mut steps = 0_usize;
 
     while let Some((current_rel, rel_prefix)) = dirs.pop() {
         let entries = dir.read_dir(&current_rel).map_err(|error| map_io(error, vpath))?;
         for entry in entries {
+            // Each entry costs a `stat`, and the tree is as large as the host's.
+            ctx.deadline.check_every(steps)?;
+            steps += 1;
             let entry = entry.map_err(|error| map_io(error, vpath))?;
             let name = entry.file_name();
             // A non-UTF-8 name has no overlay-key representation, so the entry

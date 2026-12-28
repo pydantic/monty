@@ -1,7 +1,5 @@
 //! A checked-out worker: one REPL session, driven turn by turn.
 
-#[cfg(feature = "telemetry")]
-use std::time::Instant;
 use std::{
     borrow::Cow,
     fmt,
@@ -11,10 +9,10 @@ use std::{
     pin::Pin,
     process::ExitStatus,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use monty_fs::{MountCallOutcome, MountMode, MountRoot, MountTable, OverlayState};
+use monty_fs::{MountCallOutcome, MountError, MountMode, MountRoot, MountTable, OverlayState};
 use monty_proto::{
     FrameError, PROTOCOL_VERSION, Traceparent, ext_result_to_proto, future_results_to_proto, named_values_to_proto,
     os_call_from_proto, pb, validate_import_stubs_answer, validate_requirement,
@@ -22,12 +20,15 @@ use monty_proto::{
 use monty_types::{
     AssertMessageAnnotations, CallArgs, DEFAULT_MAX_SUSPENSIONS, ExcType, ExecutionClock, ExtFunctionResult,
     IMPORT_STUBS_CALL_ID, MONTY_VERSION, ModuleFile, ModuleRead, MontyException, MontyObject, MontyUuid,
-    NameLookupResult, NamedValues, OsFunctionCall, OsPolicy, PrintStream, ResourceLimits, SleepMode, SourceRange,
-    TypeCheckingConfig, validate_cwd,
+    NameLookupResult, NamedValues, OsFunctionCall, OsPolicy, OsTimeBudget, PrintStream, ResourceLimits, SleepMode,
+    SourceRange, TypeCheckingConfig, validate_cwd,
 };
 #[cfg(feature = "telemetry")]
 use opentelemetry::trace::{FutureExt, TraceContextExt};
-use tokio::{task::spawn_blocking, time::Instant as DeadlineInstant};
+use tokio::{
+    task::spawn_blocking,
+    time::{Instant as DeadlineInstant, timeout},
+};
 
 #[cfg(feature = "telemetry")]
 use crate::telemetry::{
@@ -503,6 +504,9 @@ pub struct Checkout {
     /// abort with `Error` (or a crash announcement), never a suspension, so
     /// anything else is a protocol violation rather than a turn to service.
     abort_in_flight: bool,
+    /// Set when [`Checkout::read_from_mounts`] ran out the session's total OS
+    /// call time, so [`Checkout::resume`] aborts the feed the import suspended.
+    os_time_spent_on_import: bool,
     /// Client-enforced limits and the session's consumption of them.
     budget: SessionBudget,
     /// The budget in force before an in-flight `Load`, put back by
@@ -592,6 +596,9 @@ struct SessionBudget {
     system_sleep_max: Duration,
     /// Capped system sleep accepted so far; `charge_sleep` refuses a sleep that would exceed `sleep_limit`.
     sleep_used: Duration,
+    /// Time spent servicing OS calls from mounts, against the session's two OS
+    /// call time limits. Host-side only, so no worker reply or dump alters it.
+    os_time: OsTimeBudget,
 }
 
 impl SessionBudget {
@@ -613,6 +620,7 @@ impl SessionBudget {
                 SleepMode::System(max) => max,
                 SleepMode::CallHost | SleepMode::Zero => SleepMode::DEFAULT_MAX,
             },
+            os_time: OsTimeBudget::new(limits),
         }
     }
 
@@ -631,6 +639,7 @@ impl SessionBudget {
             sleep_limit: self.sleep_limit,
             sleep_used: Duration::ZERO,
             system_sleep_max: self.system_sleep_max,
+            os_time: self.os_time,
         };
     }
 
@@ -942,6 +951,7 @@ impl Checkout {
             suspension_traceparent: None,
             turn_in_flight: false,
             abort_in_flight: false,
+            os_time_spent_on_import: false,
             budget,
             pending_load_budget: None,
             armed_deadline: None,
@@ -1207,6 +1217,10 @@ impl Checkout {
     /// Answers a [`TurnEvent::FunctionCall`] or [`TurnEvent::OsCall`].
     pub async fn resume(&mut self, value: ResumeValue, on_print: OnPrint<'_>) -> Result<TurnEvent, PoolError> {
         self.ensure_ready()?;
+        if mem::take(&mut self.os_time_spent_on_import) && matches!(self.pending, Some(Pending::Call { .. })) {
+            let exception = self.budget.os_time.exhausted_exception();
+            return self.abort_feed(&exception, on_print).await;
+        }
         let Some(Pending::Call {
             call_id,
             function_name,
@@ -1301,21 +1315,9 @@ impl Checkout {
         // reaches overlay storage without a copy; an uncovered call comes back
         // unchanged and is put back for the caller to answer.
         let outcome = match self.feed_mounts.take() {
-            Some(mut mounts) => {
-                // Table and call move into the blocking task and back out.
-                // `turn_in_flight` spans the await: a caller cancelling here
-                // abandons both, condemning the worker via the same mechanism
-                // as a cancellation mid-turn-I/O (see `request_turn`).
-                self.turn_in_flight = true;
-                let (mounts, outcome) = self
-                    .run_blocking(move || {
-                        let outcome = mounts.handle_os_call(*call);
-                        (mounts, outcome)
-                    })
-                    .await?;
-                self.feed_mounts = Some(mounts);
-                self.turn_in_flight = false;
-                outcome
+            Some(mounts) => {
+                self.run_on_mounts(mounts, move |mounts, limit| mounts.handle_os_call_within(*call, limit))
+                    .await?
             }
             None => MountCallOutcome::NotHandled(*call),
         };
@@ -1323,6 +1325,12 @@ impl Checkout {
             MountCallOutcome::Handled(result) => {
                 let value = match result {
                     Ok(obj) => ResumeValue::Return(obj),
+                    // The session's total is spent: an error the sandbox could
+                    // catch would let it go on asking, so the feed ends instead.
+                    Err(MountError::TimeLimitExceeded) if self.budget.os_time.exhausted() => {
+                        let exception = self.budget.os_time.exhausted_exception();
+                        return self.abort_feed(&exception, on_print).await.map(Some);
+                    }
                     Err(err) => ResumeValue::Error(err.into_exception()),
                 };
                 match self.resume(value, &mut *on_print).await {
@@ -1367,19 +1375,15 @@ impl Checkout {
                 "read_from_mounts is only valid answering an import with a search path".into(),
             ));
         }
-        let Some(mut mounts) = self.feed_mounts.take() else {
+        let Some(mounts) = self.feed_mounts.take() else {
             return Ok(ModuleRead::NotHandled);
         };
         let path = path.to_owned();
-        self.turn_in_flight = true;
-        let (mounts, read) = self
-            .run_blocking(move || {
-                let read = mounts.read_module(&path);
-                (mounts, read)
-            })
+        let read = self
+            .run_on_mounts(mounts, move |mounts, limit| mounts.read_module_within(&path, limit))
             .await?;
-        self.feed_mounts = Some(mounts);
-        self.turn_in_flight = false;
+        // This call cannot end the feed, so the answer to the import does.
+        self.os_time_spent_on_import = matches!(read, ModuleRead::Error(_)) && self.budget.os_time.exhausted();
         Ok(read)
     }
 
@@ -2764,20 +2768,61 @@ impl Checkout {
         (!mounts.is_empty()).then(|| build_mount_table(mounts)).transpose()
     }
 
-    /// Runs blocking host mount work on tokio's blocking pool, so a stalled
-    /// filesystem (NFS, FUSE) occupies a blocking thread instead of a runtime
-    /// worker shared with other sessions' turns and timers. A blocking-task
-    /// failure (panic / runtime shutdown) discards the worker — callers'
-    /// error contracts promise that any non-`Runtime`/`Typing` error means
-    /// exactly that.
-    async fn run_blocking<T: Send + 'static>(
+    /// Runs `work` against the feed's `mounts` on tokio's blocking pool, so a
+    /// stalled filesystem (NFS, FUSE) occupies a blocking thread instead of a
+    /// runtime worker shared with other sessions' turns and timers, then puts
+    /// the mounts back and charges the time taken to the OS call time limits.
+    ///
+    /// `work` is given the call's allowance to bound itself by. Work that still
+    /// outlasts it by [`PoolConfig::os_call_limit_grace`] (a stalled syscall
+    /// polls no deadline) is abandoned to its thread with the mounts, and the
+    /// worker is killed: [`PoolError::Timeout`]. A blocking-task failure (panic
+    /// / runtime shutdown) discards the worker too.
+    ///
+    /// `turn_in_flight` spans the await: a caller cancelling here abandons the
+    /// mounts, condemning the worker as a cancellation mid-turn-I/O does (see
+    /// `request_turn`).
+    async fn run_on_mounts<T: Send + 'static>(
         &mut self,
-        work: impl FnOnce() -> T + Send + 'static,
+        mut mounts: MountTable,
+        work: impl FnOnce(&mut MountTable, Option<Duration>) -> T + Send + 'static,
     ) -> Result<T, PoolError> {
-        match spawn_blocking(work).await {
-            Ok(value) => Ok(value),
+        let allowance = self.budget.os_time.allowance();
+        let hard_limit = allowance
+            .zip(self.pool.config.os_call_limit_grace)
+            .map(|(allowance, grace)| allowance.saturating_add(grace));
+        self.turn_in_flight = true;
+        let started = Instant::now();
+        let task = spawn_blocking(move || {
+            let output = work(&mut mounts, allowance);
+            (mounts, output)
+        });
+        let joined = match hard_limit {
+            Some(limit) => match timeout(limit, task).await {
+                Ok(joined) => joined,
+                Err(_) => return Err(self.poison_os_call_timeout(limit).await),
+            },
+            None => task.await,
+        };
+        self.budget.os_time.charge(started.elapsed());
+        match joined {
+            Ok((mounts, output)) => {
+                self.feed_mounts = Some(mounts);
+                self.turn_in_flight = false;
+                Ok(output)
+            }
             Err(err) => Err(self.protocol_violation(format!("blocking mount task failed: {err}"))),
         }
+    }
+
+    /// Ends the suspended feed with `exception`, which sandbox code cannot catch.
+    async fn abort_feed(&mut self, exception: &MontyException, on_print: OnPrint<'_>) -> Result<TurnEvent, PoolError> {
+        let abort = request(pb::client_request::Kind::AbortFeed(pb::AbortFeed {
+            exception: Some(exception.into()),
+        }));
+        // as for an over-budget suspension: the reply must be the abort's error
+        self.abort_in_flight = true;
+        self.expect_turn(&abort, on_print).await
     }
 
     /// Discards the worker after it violated the protocol on an intact stream
@@ -2906,6 +2951,17 @@ impl Checkout {
         self.terminate_for_limit(error, "turn_timeout").await
     }
 
+    /// Discards the worker after mount work outlived its hard limit: the work
+    /// still holds the feed's mounts on its blocking thread, so the session
+    /// could not answer another OS call.
+    async fn poison_os_call_timeout(&mut self, timeout: Duration) -> PoolError {
+        let error = self
+            .terminate_for_limit(PoolError::Timeout { timeout }, "os_call_timeout")
+            .await;
+        self.turn_in_flight = false;
+        error
+    }
+
     async fn poison_supervision(&mut self, failure: cpu::Failure) -> PoolError {
         match failure {
             cpu::Failure::Timeout => self.poison_timeout().await,
@@ -2963,6 +3019,7 @@ impl Checkout {
     /// suspension, mounts, and the streamed-call handlers and held arguments,
     /// so a broken session that is never finished does not keep the host's callbacks.
     fn end_feed_state(&mut self) {
+        self.os_time_spent_on_import = false;
         self.pending = None;
         self.feed_mounts = None;
         self.next_streamed_call_handler = None;
