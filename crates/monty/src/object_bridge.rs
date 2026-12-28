@@ -273,6 +273,7 @@ impl GraphExporter {
         match output {
             HeapReadOutput::Str(heap_string) => MontyNode::String(heap_string.get(vm.heap).as_str().to_owned()),
             HeapReadOutput::Bytes(b) => MontyNode::Bytes(b.get(vm.heap).as_slice().to_owned()),
+            HeapReadOutput::MemoryViewIterator(_) => MontyNode::Repr("<memory_iterator object>".to_owned()),
             HeapReadOutput::ByteArray(b) => {
                 let bytes = b.get(vm.heap).as_slice();
                 // As with bytes(a), budget the immutable snapshot while the mutable source is still live.
@@ -902,6 +903,8 @@ impl MontyTypeExt for MontyType {
             | Type::ForwardRef
             | Type::ByteArray
             | Type::ByteArrayIterator
+            | Type::MemoryView
+            | Type::MemoryViewIterator
             | Type::Task => return None,
             Type::Decimal => Self::Decimal,
             Type::Tuple => Self::Tuple,

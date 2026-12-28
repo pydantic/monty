@@ -35,7 +35,8 @@ has.
 
 `copy.copy` and `copy.deepcopy` raise `TypeError: cannot pickle '<type>' object`
 for modules, open files, coroutines, futures, external functions, iterators of
-every kind, dict views, and host class instances.
+every kind, dict views, memoryviews, and host class instances.
+Memoryviews use the message `cannot pickle memoryview objects`.
 
 CPython raises the same error for most of these, but not all: it copies
 iterators whose type is picklable, so `copy.deepcopy(iter([1, 2]))` returns a

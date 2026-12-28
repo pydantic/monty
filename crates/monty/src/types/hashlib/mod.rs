@@ -545,9 +545,9 @@ impl<'heap> PyAttrs<'heap> for PyHashImpl {
         {
             if matches!(args, ArgValues::Kwargs(_) | ArgValues::ArgsKargs { .. }) {
                 args.drop_with(vm);
-                return Err(ExcType::type_error_no_kwargs(&method("update")));
+                return Err(ExcType::type_error_no_kwargs(method("update")));
             }
-            let data = args.get_one_arg(&method("update"), vm.heap)?;
+            let data = args.get_one_arg(method("update"), vm.heap)?;
             defer_drop!(data, vm);
             // The input borrows the heap, so the state is lifted out while
             // it is absorbed and put back on every path.

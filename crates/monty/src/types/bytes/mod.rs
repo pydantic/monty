@@ -11,7 +11,7 @@ use monty_macros::pyattrs;
 pub use monty_types::{bytes_repr, bytes_repr_fmt};
 use num_traits::ToPrimitive;
 pub(super) use search::contains_subsequence;
-pub(super) use sequence::{ByteSequence, byte_value, fill_repeated};
+pub(super) use sequence::{ByteSequence, byte_value, fill_repeated, hex_data, parse_bytes_hex_args};
 
 use super::{LazyHeapSet, PyTrait, Type, TypeRef};
 use crate::{
@@ -177,6 +177,9 @@ impl Bytes {
             (PyValue::Str(s), Some(encoding), errors) => {
                 let data = encode_text(s.as_str(vm), encoding, errors, vm)?;
                 return Ok(Some(Self::allocate(data, vm.heap)));
+            }
+            (PyValue::MemoryView(view), None, None) => {
+                return Ok(Some(Self::allocate(view.get(vm.heap).to_vec(vm)?, vm.heap)));
             }
             (PyValue::ByteArray(data), None, None) => {
                 let bytes = copy_buffer(data.get(vm.heap).as_slice(), vm.heap)?;
@@ -681,12 +684,12 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
 
     #[pystaticmethod(Maketrans)]
     fn maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        bytes_maketrans(args, vm)
+        bytes_maketrans("bytes.maketrans", args, vm)
     }
 
     #[pyclassmethod(Fromhex)]
     fn fromhex(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        bytes_fromhex(args, vm).map(|bytes| CallResult::Value(Bytes::allocate(bytes, vm.heap)))
+        bytes_fromhex("bytes.fromhex", args, vm).map(|bytes| CallResult::Value(Bytes::allocate(bytes, vm.heap)))
     }
 }
 
@@ -694,14 +697,14 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
 ///
 /// Creates bytes from a hexadecimal string. Whitespace is allowed between byte pairs,
 /// but not between the two digits of a byte.
-pub(super) fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
-    let hex_value = args.get_one_arg("bytes.fromhex", vm.heap)?;
+pub(super) fn bytes_fromhex(name: &'static str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
+    let hex_value = args.get_one_arg(name, vm.heap)?;
     defer_drop!(hex_value, vm);
 
     let input = hex_value
         .as_str(vm)
         .map(str::as_bytes)
-        .or_else(|| hex_value.as_buffer(vm))
+        .or(hex_value.contiguous_buffer(vm)?)
         .ok_or_else(|| {
             ExcType::type_error(format!(
                 "fromhex() argument must be str or bytes-like, not {}",
@@ -756,8 +759,8 @@ fn hex_digit_value(byte: u8) -> Option<u8> {
 }
 
 /// Build an immutable translation table.
-pub(super) fn bytes_maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let args = args.reject_kwargs("bytes.maketrans", vm.heap)?;
+pub(super) fn bytes_maketrans(name: &'static str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    let args = args.reject_kwargs(name, vm.heap)?;
     let (frm_val, to_val) = args.get_two_args("maketrans", vm.heap)?;
     defer_drop!(frm_val, vm);
     defer_drop!(to_val, vm);

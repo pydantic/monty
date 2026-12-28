@@ -212,6 +212,10 @@ impl<'a> HeapReader<'a> {
                 // on the slow path.
                 let mut value = self.heap.entries.entry(current_id).expect("already looked up").free();
 
+                if let HeapData::MemoryView(view) = value.data.0.get_mut() {
+                    view.remove_export(self);
+                }
+
                 // Collect child IDs and push onto work stack for iterative processing
                 py_dec_ref_ids_for_data(value.data.0.get_mut(), &mut work_stack);
                 // drop-lint: ignore drop heap::HeapEntry -- The heap hook disarms the
@@ -1673,12 +1677,14 @@ impl Heap {
         let interval = tracker.gc_interval().unwrap_or(GC_INTERVAL);
         (self.allocations_since_gc.get() as usize) >= interval
     }
+}
 
+impl HeapReader<'_> {
     fn collect_white(&mut self, roots: Vec<HeapId>) -> usize {
         let mut work_stack = roots;
         let mut freed = 0;
         while let Some(id) = work_stack.pop() {
-            let Some(mut entry) = self.entries.entry(id) else {
+            let Some(mut entry) = self.heap.entries.entry(id) else {
                 // Already freed via another seed's traversal — ignore.
                 continue;
             };
@@ -1696,8 +1702,17 @@ impl Heap {
             );
             let mut value = entry.free();
             // Clear weak entries before freeing their slots, just as `dec_ref`.
-            let weak_key = Self::weak_index_key(value.data.0.get_mut());
-            self.remove_weak_index_entry(weak_key, id);
+            let weak_key = Heap::weak_index_key(value.data.0.get_mut());
+            self.heap.remove_weak_index_entry(weak_key, id);
+            // A White owner may already have been swept through another edge.
+            // Only surviving bytearrays need their export counts updated.
+            if let HeapData::MemoryView(view) = value.data.0.get_mut()
+                && let Some(owner) = view.owner_id()
+                && let Some(entry) = self.read_ptr(owner).try_entry(self)
+                && entry.color.get() != CcColor::White
+            {
+                view.remove_export(self);
+            }
             freed += 1;
             // Walk children, marking child `Value::Ref`s as `Dereferenced`
             // under `memory-model-checks` so dropping the freed entry's data
@@ -1719,7 +1734,7 @@ impl Heap {
 /// [`HeapPtr<'a>`] instead of [`HeapId`]: once an entry is reached, every
 /// subsequent access is a pointer deref rather than a paged-storage lookup.
 /// Entered only via [`HeapReader::collect_cycles`] using the reader's existing
-/// brand. [`Heap::collect_white`] is intentionally kept
+/// brand. [`HeapReader::collect_white`] is intentionally kept
 /// in `HeapId` space because freeing a slot requires consulting the free list,
 /// which is keyed by id.
 impl<'a> HeapReader<'a> {
@@ -1770,7 +1785,7 @@ impl<'a> HeapReader<'a> {
         // 3. Collect each root's White children as unreachable garbage. This phase
         //    keeps working in HeapId-space because `entry.free()` pushes to the
         //    free list, which is keyed by id.
-        let freed = self.heap.collect_white(roots);
+        let freed = self.collect_white(roots);
 
         // After this pass no Purple entries remain in the heap; zero the
         // counter so the next `dec_ref` event re-seeds from a clean baseline,
@@ -1953,6 +1968,16 @@ impl Drop for Heap {
 fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
     match data {
         HeapData::List(list) => list.for_each_child_id(on_child),
+        HeapData::MemoryView(view) => {
+            if let Some(id) = view.owner_id() {
+                on_child(id);
+            }
+        }
+        HeapData::MemoryViewIterator(iter) => {
+            if let Some(id) = iter.owner_id() {
+                on_child(id);
+            }
+        }
         // MUST report exactly the same ids as `Deque::py_dec_ref_ids` — reporting
         // fewer leaks, reporting more is a use-after-free.
         HeapData::Deque(deque) => {
@@ -2354,6 +2379,8 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
 
 fn py_dec_ref_ids_for_data(data: &mut HeapData, stack: &mut Vec<HeapId>) {
     match data {
+        HeapData::MemoryView(view) => view.py_dec_ref_ids(stack),
+        HeapData::MemoryViewIterator(iter) => iter.py_dec_ref_ids(stack),
         HeapData::Str(s) => s.py_dec_ref_ids(stack),
         HeapData::Bytes(b) => b.py_dec_ref_ids(stack),
         HeapData::List(l) => l.py_dec_ref_ids(stack),

@@ -14,7 +14,7 @@ Python.
 
 ## Implemented type constructors (also builtins)
 
-`bool`, `bytearray`, `bytes`, `classmethod`, `complex`, `dict`, `float`, `frozenset`, `int`, `list`, `object`, `property`, `range`,
+`bool`, `bytearray`, `bytes`, `classmethod`, `complex`, `dict`, `float`, `frozenset`, `int`, `list`, `memoryview`, `object`, `property`, `range`,
 `set`, `slice`, `staticmethod`, `str`, `super`, `tuple`. Exception classes (`ValueError`,
 `TypeError`, etc.) are also names in the builtin namespace.
 See [classes](classes.md#object) for limitations on `object`.
@@ -26,7 +26,7 @@ These raise `NameError`:
 - **Code objects and imports**: `compile`, `__import__`.
 - **Namespace introspection**: `globals`, `vars`, `dir`.
 - **Interactive**: `input`, `breakpoint`, `help`.
-- **Construction / coercion**: `frozendict`, `memoryview`, `sentinel`.
+- **Construction / coercion**: `frozendict`, `sentinel`.
 - **Other**: `aiter`, `anext`.
 
 ## The `builtins` module
@@ -182,9 +182,20 @@ It differs from CPython's:
         class) is not preserved as a type; it degrades to a callable, appearing inside
         the sandbox as a `function` rather than a `type`.
 
+## `memoryview`
+
+Custom buffer providers (`__buffer__`) are not implemented.
+If a valid index or coordinate's `__index__` releases its view, Monty raises `ValueError` before converting later coordinates or accessing its buffer.
+Native formats use a fixed little-endian LP64 layout on every host.
+`l`, `L`, `n`, `N`, and `P` are always eight bytes, so their widths differ from Windows or 32-bit CPython where applicable.
+Native byte order differs from CPython on big-endian hosts.
+Indirect buffers are not implemented.
+The type checker cannot distinguish writable and readonly views.
+Some standard library functions accept only `bytes` and `bytearray` as buffers.
+A view cannot cross the host boundary as shared storage; see [host-values.md](host-values.md#mutable-byte-buffers).
+
 ## `bytearray`
 
-`memoryview` and persistent exported buffers are not implemented.
 `del buffer[index]` and `del buffer[start:stop]` are not supported; assign an empty buffer to a slice instead,
 including extended slices such as `buffer[::2] = b''`.
 Constructors and mutation methods collect iterables synchronously; suspendable user iteration is not supported.
