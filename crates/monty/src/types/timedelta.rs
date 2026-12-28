@@ -261,6 +261,22 @@ pub(crate) fn rhs_microseconds(other: &Value, vm: &VM<'_>) -> RunResult<Option<i
     Ok(Some(total))
 }
 
+/// The `int` operand of `*`, `/` or `//`, or `None` if `other` is not an int.
+///
+/// An int outside `±i128::MAX` saturates to it without changing the result: a timedelta is under
+/// 2^67 microseconds, so scaling a non-zero one still overflows and dividing still gives 0, or -1
+/// when `//` floors. That includes `i128::MIN`, so the result can always be negated.
+fn int_operand(other: &Value, vm: &VM<'_>) -> Option<i128> {
+    match other {
+        Value::Int(value) => Some(i128::from(*value)),
+        Value::Bool(value) => Some(i128::from(*value)),
+        _ => other.as_long_int(vm).map(|value| {
+            let limit = if value.is_negative() { -i128::MAX } else { i128::MAX };
+            value.to_i128().map_or(limit, |value| value.max(-i128::MAX))
+        }),
+    }
+}
+
 /// Wraps a `td // td` quotient as a Python int.
 ///
 /// Dividing by `timedelta.resolution` counts every microsecond in the range, so
@@ -277,8 +293,8 @@ pub(crate) fn int_from_microseconds(quotient: i128, heap: &Heap) -> Value {
 /// Rust's `/` truncates toward zero and `div_euclid` forces a positive
 /// remainder; Python floors and gives the remainder the *divisor's* sign, so
 /// `3 // -2` is `-2` remainder `-1`. Callers must reject a zero divisor first;
-/// both operands are microsecond counts, far inside `i128`, so neither step
-/// can overflow.
+/// `total` is a microsecond count, far inside `i128`, so neither step can
+/// overflow for any other divisor.
 pub(crate) fn floor_div_rem(total: i128, divisor: i128) -> (i128, i128) {
     let quotient = total / divisor;
     let remainder = total % divisor;
@@ -534,14 +550,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
     }
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let multiplier = match other {
-            Value::Int(value) => i128::from(*value),
-            Value::Bool(value) => i128::from(*value),
-            Value::Float(factor) => {
-                let result = scale_by_float(self.get(vm.heap), *factor, false)?;
-                return Ok(Some(Value::allocate(result, vm.heap)));
-            }
-            _ => return Ok(None),
+        if let Value::Float(factor) = other {
+            let result = scale_by_float(self.get(vm.heap), *factor, false)?;
+            return Ok(Some(Value::allocate(result, vm.heap)));
+        }
+        let Some(multiplier) = int_operand(other, vm) else {
+            return Ok(None);
         };
         let total = total_microseconds(self.get(vm.heap))
             .checked_mul(multiplier)
@@ -560,15 +574,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
             let ratio = microsecond_ratio(total_microseconds(self.get(vm.heap)), rhs, vm.heap.tracker())?;
             return Ok(Some(Value::Float(ratio)));
         }
-        let divisor = match other {
-            Value::Int(0) | Value::Bool(false) => return Err(ExcType::zero_division().into()),
-            Value::Int(value) => i128::from(*value),
-            Value::Bool(true) => 1,
-            Value::Float(divisor) => {
-                let result = scale_by_float(self.get(vm.heap), *divisor, true)?;
-                return Ok(Some(Value::allocate(result, vm.heap)));
-            }
-            _ => return Ok(None),
+        if let Value::Float(divisor) = other {
+            let result = scale_by_float(self.get(vm.heap), *divisor, true)?;
+            return Ok(Some(Value::allocate(result, vm.heap)));
+        }
+        let divisor = match int_operand(other, vm) {
+            Some(0) => return Err(ExcType::zero_division().into()),
+            Some(divisor) => divisor,
+            None => return Ok(None),
         };
         let total = total_microseconds(self.get(vm.heap));
         let result = div_microseconds_round_ties_even(total, divisor);
@@ -582,11 +595,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
             let (quotient, _) = floor_div_rem(total_microseconds(self.get(vm.heap)), rhs);
             return Ok(Some(int_from_microseconds(quotient, vm.heap)));
         }
-        let divisor = match other {
-            Value::Int(0) | Value::Bool(false) => return Err(ExcType::zero_division().into()),
-            Value::Int(value) => i128::from(*value),
-            Value::Bool(true) => 1,
-            _ => return Ok(None),
+        let divisor = match int_operand(other, vm) {
+            Some(0) => return Err(ExcType::zero_division().into()),
+            Some(divisor) => divisor,
+            None => return Ok(None),
         };
         let total = total_microseconds(self.get(vm.heap));
         let (quotient, _) = floor_div_rem(total, divisor);
