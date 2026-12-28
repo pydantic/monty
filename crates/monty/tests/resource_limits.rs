@@ -3313,3 +3313,42 @@ fn timeout_in_bytearray_native_scans() {
         );
     }
 }
+
+/// A bare `raise` keeps the traceback it was caught with, and each re-raise from
+/// a deeper frame appends that frame's callers. Re-raising from a helper inside
+/// nested handlers grew the chain by the helper's depth every time, to about
+/// 200,000 frames here while staying under the recursion limit, and cloning or
+/// dropping that boxed chain overflowed the native stack. The datatest recursion
+/// limit is too low to reach that size, so this runs with the default limit.
+#[test]
+fn reraise_traceback_growth_is_bounded() {
+    let code = "\
+def up(n):
+    if n:
+        up(n - 1)
+    else:
+        raise
+
+def grow(k):
+    try:
+        up(400)
+    except ValueError:
+        if k:
+            grow(k - 1)
+
+try:
+    raise ValueError('x')
+except ValueError:
+    grow(500)
+";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let result = ex.run(
+        vec![],
+        ResourceTracker::new(ResourceLimits::default()),
+        PrintWriter::Stdout,
+    );
+    assert_eq!(
+        result.expect("re-raising in nested handlers should succeed"),
+        MontyObject::none()
+    );
+}

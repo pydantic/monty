@@ -4756,6 +4756,17 @@ pub struct RawStackFrame {
 }
 
 impl RawStackFrame {
+    /// Number of frames in this chain, counting this one.
+    pub(crate) fn depth(&self) -> usize {
+        let mut depth = 1;
+        let mut frame = self;
+        while let Some(parent) = &frame.parent {
+            depth += 1;
+            frame = parent;
+        }
+        depth
+    }
+
     /// Heap bytes a clone allocates for this frame and its boxed parents.
     fn clone_allocation_size(&self) -> usize {
         mem::size_of::<Self>().saturating_add(self.parent.as_ref().map_or(0, |parent| parent.clone_allocation_size()))
