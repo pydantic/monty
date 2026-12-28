@@ -91,10 +91,10 @@ RULES: list[tuple[str, Category]] = [
     ('scripts/run_traceback.py', TEST),
     ('scripts/test_fixtures.py', TEST),
     ('scripts/test_vendor_*.py', TEST),
-    # tooling that is never shipped, including the API docs generator
-    ('crates/monty-apidoc/**', OTHER),
+    # tooling that is never shipped
     ('crates/monty-js/scripts/**', OTHER),
     ('crates/monty-proto/proto/buf.yaml', OTHER),
+    ('crates/monty-refcount-lint/probes.rs', OTHER),
     ('crates/monty-python/example.py', OTHER),
     ('crates/monty-python/exercise.py', OTHER),
     ('crates/monty-typeshed/check.py', OTHER),

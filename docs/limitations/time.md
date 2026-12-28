@@ -2,7 +2,7 @@
 
 Monty implements the `time` module's clocks, `sleep()`, the conversion functions and the four zone constants
 `timezone`, `altzone`, `daylight` and `tzname`.
-The session's [OS policy](../security.md#the-clock) selects the clock, zone, sleep and process-clock
+The session's [OS policy](../security/architecture.md#the-clock) selects the clock, zone, sleep and process-clock
 behavior.
 
 `asyncio.sleep()` is documented in [asyncio.md](asyncio.md); it shares
@@ -63,7 +63,7 @@ eleven attributes.
 It differs from CPython's structseq in two ways:
 
 - **`tm_gmtoff` and `tm_zone` are tuple items**, so `len(t)` is 11 rather than 9, `t == (1970, 1, 1, ...)` against a
-    9-tuple is `False`, and nine-way unpacking raises `ValueError`.
+    9-tuple is `False`, nine-way unpacking raises `ValueError`, and `json.dumps(t)` returns an eleven-item array.
     `t[:9]` and the named attributes behave as in CPython.
 - **`time.struct_time` is not a name in the module**, so `isinstance(t, time.struct_time)` raises `AttributeError`
     and `type(t)` is Monty's named-tuple type.

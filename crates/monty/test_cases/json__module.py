@@ -1,4 +1,5 @@
 import json
+from collections import namedtuple
 from decimal import Decimal
 
 # === loads basics ===
@@ -13,6 +14,8 @@ assert json.loads('{"a": 1, "b": [true, null]}') == {
 }
 
 # === loads bytes and unicode ===
+assert json.loads(bytearray(b'{"x":1}')) == {'x': 1}
+assert json.loads(bytearray(b'\xef\xbb\xbf[1]')) == [1]
 assert json.loads(b'{"a":[1,true,null]}') == {'a': [1, True, None]}
 assert json.loads(b'1.5') == 1.5
 assert json.loads(b'"hello"') == 'hello'
@@ -112,5 +115,14 @@ circular.append(circular)
 try:
     json.dumps(circular)
     assert False, 'circular reference should raise ValueError'
+except ValueError as exc:
+    assert str(exc) == 'Circular reference detected'
+
+Box = namedtuple('Box', 'items')
+boxed = Box([])
+boxed.items.append(boxed)
+try:
+    json.dumps(boxed)
+    assert False, 'circular reference through a named tuple should raise ValueError'
 except ValueError as exc:
     assert str(exc) == 'Circular reference detected'

@@ -488,7 +488,7 @@ struct CommonprefixArgs {
 fn commonprefix(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let CommonprefixArgs { m } = CommonprefixArgs::from_args(args, vm)?;
     defer_drop!(m, vm);
-    if !m.py_bool(vm)? {
+    if !m.py_bool_sync(vm)? {
         return Ok(Value::from_str("", vm.heap));
     }
     let first = m.py_getitem(&Value::Int(0), vm)?;
@@ -642,6 +642,7 @@ fn data_attribute(value: &Value, attr: StaticStrings, vm: &mut VM<'_>) -> RunRes
     let name = Value::InternString(vm.interns.intern_static(attr));
     let getattr = Value::from(BuiltinsFunctions::Getattr);
     vm.evaluate_function(&getattr, ArgValues::Two(value.clone_with_heap(vm), name))
+    // drop-lint: ignore drop value::Value -- getattr is a builtin function, not a heap reference.
 }
 
 // ============================================================================

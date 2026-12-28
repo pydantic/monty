@@ -171,3 +171,185 @@ export function validateFilePosition(position: unknown): asserts position is num
     throw new TypeError('MontyFileHandle position must be a non-negative safe integer')
   }
 }
+
+/**
+ * Input-only marker object representing a Python named tuple crossing into the sandbox.
+ *
+ * `fieldNames` and `values` must have the same length, with non-empty unique field names.
+ * Named tuples returned from the sandbox still decode as `__tuple__`-marked arrays in
+ * JavaScript for backward compatibility. Use {@link StatResult} for the common `Path.stat`
+ * OS callback reply.
+ */
+export interface MontyNamedTupleInput {
+  __monty_type__: 'NamedTuple'
+  typeName: string
+  fieldNames: readonly string[]
+  values: readonly unknown[]
+}
+
+const S_IFMT = 0o170000n
+const S_IFREG = 0o100000n
+const S_IFDIR = 0o040000n
+const S_IFLNK = 0o120000n
+
+/** Integer field type accepted by {@link StatResult} (including `bigint` from `fs.statSync(..., { bigint: true })`). */
+export type StatInt = number | bigint
+
+/** All ten fields of Python's `os.stat_result`. */
+export interface StatResultFields {
+  /** Protection and file type bits (e.g. `0o100644` for a regular file). Must be non-negative. */
+  st_mode: StatInt
+  /** Inode number; defaults to `0`. */
+  st_ino?: StatInt
+  /** Device identifier; defaults to `0`. */
+  st_dev?: StatInt
+  /** Number of hard links; defaults to `1`. Must be non-negative. */
+  st_nlink?: StatInt
+  /** User ID of owner; defaults to `0`. */
+  st_uid?: StatInt
+  /** Group ID of owner; defaults to `0`. */
+  st_gid?: StatInt
+  /** Total size in bytes; defaults to `0`. Must be non-negative. */
+  st_size?: StatInt
+  /** Time of last access as a Unix timestamp in seconds; defaults to `0`. */
+  st_atime?: number
+  /** Time of last modification as a Unix timestamp in seconds; defaults to `0`. */
+  st_mtime?: number
+  /** Time of last metadata change as a Unix timestamp in seconds; defaults to `0`. */
+  st_ctime?: number
+}
+
+/** Options for {@link StatResult.fileStat}, {@link StatResult.dirStat}, and {@link StatResult.symlinkStat}. */
+export interface StatResultOptions {
+  /** Permission bits (e.g. `0o644`) or full mode including file type bits. */
+  mode?: StatInt
+  /** Modification timestamp in Unix seconds; defaults to `Date.now() / 1000`. */
+  mtime?: number
+}
+
+/**
+ * Immutable host-side `os.stat_result` named tuple to return from a `Path.stat` OS callback.
+ *
+ * Mirrors `pydantic_monty.StatResult` in the Python package so `os.stat()`,
+ * `os.path.getsize()`, `os.path.getmtime()`, `os.path.samefile()`, `os.chdir()`,
+ * and `file.seek(..., SEEK_END)` all receive a typed stat result with Python `float`
+ * timestamps (`st_atime`, `st_mtime`, `st_ctime`).
+ *
+ * Instances are frozen and not intended to be subclassed.
+ */
+export class StatResult {
+  readonly st_mode: StatInt
+  readonly st_ino: StatInt
+  readonly st_dev: StatInt
+  readonly st_nlink: StatInt
+  readonly st_uid: StatInt
+  readonly st_gid: StatInt
+  readonly st_size: StatInt
+  readonly st_atime: number
+  readonly st_mtime: number
+  readonly st_ctime: number
+
+  constructor(fields: StatResultFields) {
+    if (typeof fields !== 'object' || fields === null) {
+      throw new TypeError('StatResult fields must be an object')
+    }
+    this.st_mode = validateStatInt(fields.st_mode, 'st_mode', true)
+    this.st_ino = validateStatInt(fields.st_ino === undefined ? 0 : fields.st_ino, 'st_ino', false)
+    this.st_dev = validateStatInt(fields.st_dev === undefined ? 0 : fields.st_dev, 'st_dev', false)
+    this.st_nlink = validateStatInt(fields.st_nlink === undefined ? 1 : fields.st_nlink, 'st_nlink', true)
+    this.st_uid = validateStatInt(fields.st_uid === undefined ? 0 : fields.st_uid, 'st_uid', false)
+    this.st_gid = validateStatInt(fields.st_gid === undefined ? 0 : fields.st_gid, 'st_gid', false)
+    this.st_size = validateStatInt(fields.st_size === undefined ? 0 : fields.st_size, 'st_size', true)
+    this.st_atime = validateStatFloat(fields.st_atime === undefined ? 0 : fields.st_atime, 'st_atime')
+    this.st_mtime = validateStatFloat(fields.st_mtime === undefined ? 0 : fields.st_mtime, 'st_mtime')
+    this.st_ctime = validateStatFloat(fields.st_ctime === undefined ? 0 : fields.st_ctime, 'st_ctime')
+
+    Object.defineProperty(this, '__monty_type__', { value: 'StatResult' })
+    Object.freeze(this)
+  }
+
+  /** Creates a `StatResult` for a regular file, adding `S_IFREG` if no file type bits are set. */
+  static fileStat(size: StatInt, options: StatResultOptions = {}): StatResult {
+    validateStatOptions(options)
+    const rawMode = validateStatInt(options.mode === undefined ? 0o644 : options.mode, 'mode', true)
+    const mode = applyFileType(rawMode, S_IFREG)
+    const mtime = validateStatFloat(options.mtime === undefined ? Date.now() / 1000 : options.mtime, 'mtime')
+    return new StatResult({
+      st_mode: mode,
+      st_nlink: 1,
+      st_size: size,
+      st_atime: mtime,
+      st_mtime: mtime,
+      st_ctime: mtime,
+    })
+  }
+
+  /** Creates a `StatResult` for a directory, adding `S_IFDIR` if no file type bits are set. */
+  static dirStat(options: StatResultOptions = {}): StatResult {
+    validateStatOptions(options)
+    const rawMode = validateStatInt(options.mode === undefined ? 0o755 : options.mode, 'mode', true)
+    const mode = applyFileType(rawMode, S_IFDIR)
+    const mtime = validateStatFloat(options.mtime === undefined ? Date.now() / 1000 : options.mtime, 'mtime')
+    return new StatResult({
+      st_mode: mode,
+      st_nlink: 2,
+      st_size: 4096,
+      st_atime: mtime,
+      st_mtime: mtime,
+      st_ctime: mtime,
+    })
+  }
+
+  /** Creates a `StatResult` for a symbolic link, adding `S_IFLNK` if no file type bits are set. */
+  static symlinkStat(options: StatResultOptions = {}): StatResult {
+    validateStatOptions(options)
+    const rawMode = validateStatInt(options.mode === undefined ? 0o777 : options.mode, 'mode', true)
+    const mode = applyFileType(rawMode, S_IFLNK)
+    const mtime = validateStatFloat(options.mtime === undefined ? Date.now() / 1000 : options.mtime, 'mtime')
+    return new StatResult({
+      st_mode: mode,
+      st_nlink: 1,
+      st_size: 0,
+      st_atime: mtime,
+      st_mtime: mtime,
+      st_ctime: mtime,
+    })
+  }
+}
+
+function validateStatOptions(options: unknown): asserts options is StatResultOptions {
+  if (typeof options !== 'object' || options === null) {
+    throw new TypeError('StatResult options must be an object')
+  }
+}
+
+function applyFileType(rawMode: StatInt, fileType: bigint): StatInt {
+  if (typeof rawMode === 'bigint') {
+    return (rawMode & S_IFMT) === 0n ? rawMode | fileType : rawMode
+  }
+  const bits = BigInt(rawMode)
+  return (bits & S_IFMT) === 0n ? Number(bits | fileType) : rawMode
+}
+
+function validateStatInt(value: unknown, field: string, nonNegative: boolean): StatInt {
+  if (typeof value === 'bigint') {
+    if (nonNegative && value < 0n) {
+      throw new TypeError(`StatResult ${field} must be non-negative`)
+    }
+    return value
+  }
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
+    throw new TypeError(`StatResult ${field} must be a safe integer or bigint`)
+  }
+  if (nonNegative && value < 0) {
+    throw new TypeError(`StatResult ${field} must be non-negative`)
+  }
+  return value
+}
+
+function validateStatFloat(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new TypeError(`StatResult ${field} must be a finite number`)
+  }
+  return value
+}

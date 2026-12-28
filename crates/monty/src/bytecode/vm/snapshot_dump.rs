@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
-use super::{CaughtException, ExecutionState, ModuleCache, Scheduler, SerializedFrame, VMSnapshot};
+use super::{
+    CaughtException, ExecutionState, ModuleCache, Scheduler, SerializedFrame, VMSnapshot, lazy_import::LazyImports,
+};
 use crate::{os_dispatch::PendingEffect, types::SessionRandom, value::Value};
 
 /// Both halves of a suspended one-shot run, serialized as the legacy `vm_state` map.
@@ -37,7 +39,7 @@ impl<'a> SnapshotDumpRef<'a> {
 
 impl Serialize for SnapshotDumpRef<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_struct("VMSnapshot", 11)?;
+        let mut map = serializer.serialize_struct("VMSnapshot", 12)?;
         map.serialize_field("stack", &self.snapshot.stack)?;
         map.serialize_field("globals", &self.state.globals)?;
         map.serialize_field("frames", &self.snapshot.frames)?;
@@ -49,6 +51,7 @@ impl Serialize for SnapshotDumpRef<'_> {
         map.serialize_field("cwd", &self.state.cwd)?;
         map.serialize_field("random", &self.state.random)?;
         map.serialize_field("modules", &self.state.modules)?;
+        map.serialize_field("lazy_imports", &self.state.lazy_imports)?;
         map.end()
     }
 }
@@ -69,6 +72,8 @@ struct DumpedExecution {
     random: SessionRandom,
     #[serde(default)]
     modules: ModuleCache,
+    #[serde(default)]
+    lazy_imports: LazyImports,
 }
 
 impl From<DumpedExecution> for SuspendedExecution {
@@ -79,6 +84,7 @@ impl From<DumpedExecution> for SuspendedExecution {
                 cwd: dump.cwd,
                 random: dump.random,
                 modules: dump.modules,
+                lazy_imports: dump.lazy_imports,
             },
             snapshot: VMSnapshot {
                 stack: dump.stack,

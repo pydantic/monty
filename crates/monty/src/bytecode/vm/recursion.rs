@@ -284,5 +284,6 @@ impl<'h> ContainsVM<'h> for VM<'h> {
 impl<'h, C: ContainsVM<'h>> DropWithContext<C> for RecursionToken {
     fn drop_with(self, ctx: &mut C) {
         ctx.vm().decr_recursion();
+        // drop-lint: ignore drop RecursionToken -- decr_recursion releases the token's reserved level.
     }
 }

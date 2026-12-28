@@ -12,9 +12,17 @@ use crate::{
     defer_drop,
     exception_private::RunResult,
     heap::HeapReader,
+    string_builder::StringBuilder,
     types::{LazyHeapSet, PyTrait},
     value::Value,
 };
+
+/// Formats a repr with shared time checks and tracked buffer growth.
+pub(crate) fn repr_string<'h>(value: &(impl PyTrait<'h> + ?Sized), vm: &mut VM<'h>) -> RunResult<String> {
+    let mut output = StringBuilder::polling_on_growth(vm.heap.tracker());
+    output.push_with(|out| value.py_repr_fmt(out, vm, &mut LazyHeapSet::default()))?;
+    output.finish_raw()
+}
 
 /// Writes a formatted sequence of values to a formatter.
 ///

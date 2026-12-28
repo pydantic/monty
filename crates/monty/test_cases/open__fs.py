@@ -698,6 +698,9 @@ for nl, (lines, first, rest) in newline_reads.items():
 with open(root / 'nl.txt') as f:
     assert f.read(3) == 'a\nb'
     assert f.read() == '\nc\nd'
+# Path.read_text() decodes like open() with newline=None.
+assert (root / 'nl.txt').read_text() == 'a\nb\nc\nd'
+assert (root / 'nl.txt').read_bytes() == b'a\nb\r\nc\rd'
 with (root / 'nl.txt').open(newline='') as f:
     assert f.readline() == 'a\n'
 

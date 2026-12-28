@@ -1,4 +1,4 @@
-Enable the step-1 TypeAdapter cohort: native container/union validation, repr, JSON str/bytes inputs and validation errors. Drop module-level BaseModel, generics, config, schema and other tests outside this cohort before import. Drop the bytearray row (no bytearray), use the native ValidationError import and call validate_python directly (no bound native methods). Preserve the upstream expected values; restore rows and functions as their APIs become available.
+Enable the step-1 TypeAdapter cohort: native container/union validation, repr, JSON str/bytes inputs and validation errors. Drop module-level BaseModel, generics, config, schema and other tests outside this cohort before import. Drop the bytearray row (no bytearray) and use the native ValidationError import. Preserve the upstream expected values; restore rows and functions as their APIs become available.
 
 --- a/tests/test_type_adapter.py
 +++ b/tests/test_type_adapter.py
@@ -56,7 +56,7 @@ Enable the step-1 TypeAdapter cohort: native container/union validation, repr, J
          (list[str], ['1', '2'], ['1', '2']),
          (tuple[str], ('1',), ('1',)),
          (tuple[str, int], ('1', 1), ('1', 1)),
-@@ -53,620 +16,10 @@
+@@ -53,620 +16,11 @@
          (dict[str, int], {'foo': 123}, {'foo': 123}),
          (Union[int, str], 1, 1),  # noqa: UP007
          (Union[int, str], '2', '2'),  # noqa: UP007
@@ -67,8 +67,8 @@ Enable the step-1 TypeAdapter cohort: native container/union validation, repr, J
      ],
  )
  def test_types(tp: Any, val: Any, expected: Any):
--    v = TypeAdapter(tp).validate_python
--    assert expected == v(val)
+     v = TypeAdapter(tp).validate_python
+     assert expected == v(val)
 -
 -
 -IntList = list[int]
@@ -674,11 +674,10 @@ Enable the step-1 TypeAdapter cohort: native container/union validation, repr, J
 -
 -    ta.rebuild(raise_errors=True)
 -    assert not isinstance(ta.core_schema, _mock_val_ser.MockCoreSchema)
-+    assert expected == TypeAdapter(tp).validate_python(val)
  
  
  @dataclass
-@@ -680,49 +33,11 @@
+@@ -680,49 +34,11 @@
      assert repr(ta) == f'TypeAdapter({repr_})'
  
  

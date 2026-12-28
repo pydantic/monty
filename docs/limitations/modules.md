@@ -6,11 +6,44 @@ Other imports ask the host, which answers with a [host module](#host-modules) or
 [`.py` file](#modules-from-files) from the working directory, and raise `ModuleNotFoundError` if it has neither.
 There is no `sys.path` or site-packages.
 
-`os.path` (also importable as `posixpath`) is the only submodule.
+`os.path` (also importable as `posixpath`) is the only native submodule.
 
-Native, vendored and file modules are cached for the session, but Python code cannot access or modify that cache as `sys.modules`.
+Native, vendored and file modules are cached for the session; [`sys.modules`](sys.md#attributes) exposes a copy of the cache.
 Assigning a native module's attributes raises `AttributeError`, as in `sys.x = 1`.
 [Host modules](#host-modules) are not cached.
+
+## Import prelude
+
+Before its first feed, a pool session runs a prelude with one `lazy import` statement for each of these modules:
+
+`asyncio`, `base64`, `bisect`, `collections`, `copy`, `csv`, `dataclasses`, `datetime`, `decimal`, `functools`,
+`hashlib`, `heapq`, `io`, `itertools`, `json`, `math`, `os`, `random`, `re`, `statistics`, `textwrap`, `time`, `typing`.
+
+CPython raises `NameError` for `json.loads(s)` with no `import json`; in such a session the first read of `json` loads
+the module.
+`checkout(import_prelude=False)` (`importPrelude` in JavaScript, `ReplConfig::import_prelude` in Rust) skips the
+prelude.
+
+- **The names are ordinary session globals.**
+    They follow the [lazy import](language.md#lazy-imports) rules: a module is loaded at the first read of its name,
+    and until then it is listed in [`sys.lazy_modules`](sys.md) and absent from `sys.modules`.
+    Assignments and `inputs` rebind a name, and `del json` unbinds it.
+- **The host's name lookup is not asked for these names.**
+    [Name lookup](../host-functions.md#inputs-versus-external_lookup) only runs for undefined names, so a host value
+    or function offered as `time` through `external_lookup` is never read while the prelude's binding stands.
+- **Type-check stubs take a name out of the prelude.**
+    In a session with `type_check`, a prelude module whose name the top level of `type_check_stubs` declares is not
+    bound, so `external_lookup` or `inputs` can supply that name as the stubs describe it.
+    Without type checking the stubs are not read and the prelude binds every name.
+- **Imported file modules get none.**
+    A [module from a file](#modules-from-files) has its own globals, so reading `json` there without importing it
+    raises `NameError`.
+- **`datetime` is the module.**
+    `datetime.now()` raises `AttributeError`; write `datetime.datetime.now()`.
+
+The CLI and the in-process Rust interpreter run no prelude.
+A restored session has the bindings of its dump, whatever the restoring checkout asks for.
+A worker older than the option ignores it, so its sessions raise `NameError`.
 
 ## Modules available
 
@@ -18,6 +51,7 @@ Assigning a native module's attributes raises `AttributeError`, as in `sys.x = 1
 | --------------- | ------------------------------------- |
 | `_io`           | [io.md](io.md)                        |
 | `annotationlib` | [annotationlib.md](annotationlib.md)  |
+| `ast`           | [ast.md](ast.md)                      |
 | `asyncio`       | [asyncio.md](asyncio.md)              |
 | `base64`        | [base64.md](base64.md)                |
 | `binascii`      | [base64.md](base64.md)                |
@@ -174,8 +208,7 @@ raises `ModuleNotFoundError` without consulting the host.
     `ValueError: __length_hint__() should return >= 0` (CPython: `Hint.__length_hint__() must return a non-negative int`).
 - `operator.indexOf()` uses `enumerate`, which is eager (see [builtins.md](builtins.md)), so it consumes the whole
     iterator before returning and runs until a resource limit on an infinite one.
-- Functions that apply an operator dispatch user dunders as the operator does (see [classes.md](classes.md)):
-    `operator.iadd()` never calls `__iadd__`, and `operator.truth()` and `operator.not_()` ignore `__bool__`.
+- `operator.iadd()` does not call a user-defined `__iadd__`, just like `+=` (see [classes.md](classes.md)).
 
 Monty patches `operator` because its native types do not expose dunder methods such as `__index__` and `__getitem__`
 as attributes:
@@ -197,15 +230,16 @@ Monty ignores `re.ASCII`, so inside `<script>`, `<style>`, `<title>` and the oth
 name differs only by a non-ASCII case variant is not kept as text: `<style>a</ſtyle>b</style>` reports the data `a`
 and `b` and drops `</ſtyle>`, where CPython reports `a</ſtyle>b`.
 
-`difflib` is patched because Monty has no `_colorize` module and no lazy imports.
+`difflib` is patched because Monty has no `_colorize` module.
 
-- `SequenceMatcher[str]` raises `TypeError: type 'SequenceMatcher' is not subscriptable`, since Monty does not look up
-    `__class_getitem__` on a class (see [typing.md](typing.md)); the type checker still accepts it.
+- The type checker accepts `SequenceMatcher[str]`, but it raises `TypeError` at runtime.
+    Its `__class_getitem__` calls [`types.GenericAlias`](typing.md#runtime-generic-aliases) directly, which Monty does not
+    support.
 - `unified_diff(..., color=True)` never adds colour codes, even where CPython would (for example with `FORCE_COLOR`
     set).
 - `diff_bytes` raises `NotImplementedError` when an argument holds a non-ASCII byte, because it decodes with the
     `surrogateescape` handler (see [encoding.md](encoding.md)).
-- `HtmlDiff.make_file(charset=...)` raises `LookupError` for a charset Monty has no codec for, such as `iso-8859-1`
+- `HtmlDiff.make_file(charset=...)` raises `LookupError` for a charset Monty has no codec for, such as `cp1252`
     (see [encoding.md](encoding.md)).
 
 ## Star imports
@@ -273,7 +307,7 @@ Differences from CPython:
     [`max_suspensions`](../resource-limits.md#suspensions), however many files the host reads.
 - A worker or binding from a release before file imports leaves the search out, so a mixed pairing raises
     `ModuleNotFoundError` for every module file.
-- A file module is cached for the session by its dotted name, but there is no `sys.modules` or `importlib`, so nothing
+- A file module is cached for the session by its dotted name, but `sys.modules` is a snapshot and there is no `importlib`, so nothing
     clears the cache: a file edited after its first import is not read again, even in later feeds or after `os.chdir`,
     and later imports of the name bind the cached module without asking the host.
     A module whose body raises is dropped from the cache, so the next import runs it again.

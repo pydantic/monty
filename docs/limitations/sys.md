@@ -23,6 +23,12 @@ access raises `AttributeError`.
 - `sys.builtin_module_names` lists the names of Monty's native modules, including aliases such as `posixpath`.
     The tuple includes `json`, `re` and `typing`, which are not built-in modules in CPython.
     Vendored Python modules and modules provided by the host are absent.
+- `sys.modules` returns a fresh dict of the current sandbox's cached native, vendored and file modules.
+    It excludes host-provided module values and the entry script (`__main__`).
+    Mutating the dict does not change the cache, and later imports do not update an earlier copy.
+- `sys.lazy_modules` returns a fresh set of pending explicit import targets; mutating it does not change import behavior.
+    A declaration can remain listed after its binding is overwritten or deleted.
+    Relative targets without a known package are not listed.
 - `sys.maxsize` — `2**63 - 1` on every target, including 32-bit wasm where the
     real container ceiling is lower. Resource limits bind long before either.
 - `sys.maxunicode` — `1114111` (`U+10FFFF`), as in CPython.
@@ -61,7 +67,7 @@ access raises `AttributeError`.
 
 ## Not implemented
 
-`path`, `modules`, `exit`, `exc_info`, `getrecursionlimit`,
+`path`, `exit`, `exc_info`, `getrecursionlimit`,
 `getsizeof`, `getrefcount`, `intern`, `displayhook`, `excepthook`,
 `settrace`, `setprofile`, `__stdout__`, `_getframe`, `audit`.
 

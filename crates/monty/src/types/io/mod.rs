@@ -49,7 +49,7 @@ pub(crate) fn optional_size(arg: Option<Value>, vm: &mut VM<'_>) -> RunResult<Op
     let size = match arg {
         Value::None => return Ok(None),
         Value::Int(n) => *n,
-        _ => match arg.py_index_impl(vm)? {
+        _ => match arg.py_index_impl_sync(vm)? {
             Some(index) => {
                 defer_drop!(index, vm);
                 index.as_int_with_overflow(vm, overflow_index_sized)?

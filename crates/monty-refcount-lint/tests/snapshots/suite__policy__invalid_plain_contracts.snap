@@ -1,0 +1,33 @@
+---
+source: crates/monty-refcount-lint/tests/suite/policy.rs
+expression: report
+---
+error[refcount]: `self` (`Value`) may still own a cleanup obligation here
+  --> src/lib.rs:4:66
+  |
+4 |             impl Value { pub fn drop_with(self) { drop(self.0); } }
+  |                                                                  ^
+if audited, add above the source line and supply a reason:
+// drop-lint: ignore drop Value --
+
+error[refcount]: `value` (`Value`) may be dropped without `drop_with`
+  --> src/lib.rs:6:42
+  |
+6 |         pub fn owner(value: pkg::Value) {}
+  |                                          ^
+if audited, add above the source line and supply a reason:
+// drop-lint: ignore drop Value --
+
+error[refcount]: plain: `Value` must be an exact qualified, non-generic type path
+
+error[refcount]: plain: `pkg::*` must be an exact qualified, non-generic type path
+
+error[refcount]: plain: `pkg::Blank` requires an audit reason
+
+error[refcount]: plain: `pkg::E<T>` must be an exact qualified, non-generic type path
+
+error[refcount]: plain: `pkg::Value` conflicts with a known owner or guard
+
+error[refcount]: unmatched refcount policy entry: plain: pkg::Unused
+
+8 errors; 0 ignored; 0 allowed

@@ -25,7 +25,7 @@ pub fn builtin_map(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let strict = {
         let vm = sources.ctx();
         defer_drop!(strict, vm);
-        strict.py_bool(vm)?
+        strict.py_bool_sync(vm)?
     };
     // CPython validates keywords and truth-tests strict before its bespoke positional arity check.
     if sources.as_parts().0.len() < 2 {

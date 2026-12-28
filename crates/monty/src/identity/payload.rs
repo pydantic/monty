@@ -65,6 +65,7 @@ pub(super) fn module_function(value: ModuleFunctions) -> u128 {
         ModuleFunctions::Annotationlib(function) => function as u32,
         ModuleFunctions::Statistics(function) => function as u32,
         ModuleFunctions::Io(function) => function as u32,
+        ModuleFunctions::Ast(function) => function as u32,
         #[cfg(feature = "test-hooks")]
         ModuleFunctions::Gc(function) => function as u32,
         #[cfg(feature = "test-hooks")]
@@ -86,6 +87,8 @@ pub(super) fn marker(value: Marker) -> u128 {
 pub(super) fn property(value: Property) -> u128 {
     match value {
         Property::Os(operation) => indices_payload(&[0, operation as u32]),
+        Property::SysModules => indices_payload(&[1]),
+        Property::SysLazyModules => indices_payload(&[2]),
     }
 }
 

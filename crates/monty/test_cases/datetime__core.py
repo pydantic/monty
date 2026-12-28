@@ -1,6 +1,7 @@
 # /// monty
 # call-external = true
 # ///
+
 import datetime
 import sys
 
@@ -138,23 +139,19 @@ assert datetime.datetime(2024, 1, 1, 12, 0, tzinfo=datetime.timezone.utc) == dat
     2024, 1, 1, 13, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=1))
 )
 
-# TODO(datetime): restore once compare/subtract error semantics are finalized without VM-specific branching.
-# try:
-#     aware < naive
-#     assert False, 'aware < naive should raise TypeError'
-# except TypeError as e:
-#     assert str(e) == "can't compare offset-naive and offset-aware datetimes", (
-#         'aware/naive ordering message should match CPython'
-#     )
-#
-# try:
-#     1 > 'x'
-#     assert False, 'int > str should raise TypeError'
-# except TypeError as e:
-#     assert str(e) == "'>' not supported between instances of 'int' and 'str'", (
-#         'ordering TypeError should include the actual operator'
-#     )
-#
+try:
+    aware < naive
+    assert False, 'aware < naive should raise TypeError'
+except TypeError as e:
+    assert str(e) == "can't compare offset-naive and offset-aware datetimes"
+
+try:
+    1 > 'x'
+    assert False, 'int > str should raise TypeError'
+except TypeError as e:
+    assert str(e) == "'>' not supported between instances of 'int' and 'str'"
+
+# TODO(datetime): restore once subtraction errors match CPython.
 # try:
 #     aware - naive
 #     assert False, 'aware - naive should raise TypeError'
@@ -579,6 +576,20 @@ assert datetime.datetime(2024, 6, 15, 10, 30).date() == datetime.date(2024, 6, 1
 
 assert datetime.datetime(2024, 6, 15, 10, 30, 0, tzinfo=datetime.timezone.utc).timestamp() == 1718447400.0
 
+# Aware timestamps use the exact difference from the UTC epoch, even across an offset.
+_east = datetime.timezone(datetime.timedelta(hours=1))
+assert datetime.datetime(1969, 12, 31, 23, 59, 59, 999999, tzinfo=datetime.timezone.utc).timestamp() == -0.000001
+assert datetime.datetime(1970, 1, 1, 0, 59, 59, 999999, tzinfo=_east).timestamp() == -0.000001
+
+# Beyond 2**53 microseconds, converting either operand to float before division can lose a microsecond.
+_far = datetime.datetime(2300, 1, 1, microsecond=1, tzinfo=datetime.timezone.utc)
+_elapsed = _far - datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+_second = datetime.timedelta(seconds=1)
+assert _far.timestamp() == 10413792000.000002
+assert _elapsed.total_seconds() == 10413792000.000002
+assert _elapsed / _second == 10413792000.000002
+assert _second / _elapsed == 1_000_000 / 10413792000000001
+
 # === timedelta * int ===
 
 assert datetime.timedelta(days=1) * 7 == datetime.timedelta(days=7)
@@ -658,6 +669,35 @@ try:
 except ValueError as e:
     assert str(e) == "Invalid isoformat string: 'not-a-date'", f'date.fromisoformat error message: {e}'
 
+# ISO week dates: `YYYY-Www-D`, and `YYYY-Www` for day 1
+assert datetime.date.fromisoformat('2024-W01-1') == datetime.date(2024, 1, 1)
+assert datetime.date.fromisoformat('2024-W01') == datetime.date(2024, 1, 1)
+assert datetime.date.fromisoformat('2020-W53-7') == datetime.date(2021, 1, 3)
+assert datetime.date.fromisoformat('0001-W01-1') == datetime.date(1, 1, 1)
+assert datetime.date.fromisoformat('9999-W52-5') == datetime.date(9999, 12, 31)
+
+for bad in [
+    '2021-W53-1',
+    '2024-W00-1',
+    '2024-W01-0',
+    '2024-W01-8',
+    '2024-w01-1',
+    '2024-W1-1',
+    '0000-W01-1',
+    '2024-W01-1x',
+]:
+    try:
+        datetime.date.fromisoformat(bad)
+        assert False, 'expected ValueError'
+    except ValueError as e:
+        assert str(e) == f"Invalid isoformat string: '{bad}'"
+
+try:
+    datetime.date.fromisoformat('9999-W52-6')
+    assert False, 'expected ValueError'
+except ValueError as e:
+    assert str(e) == 'year must be in 1..9999, not 10000'
+
 # === datetime.fromisoformat ===
 
 assert datetime.datetime.fromisoformat('2024-06-15') == datetime.datetime(2024, 6, 15, 0, 0)
@@ -670,6 +710,26 @@ assert datetime.datetime.fromisoformat('2024-06-15T10:30:00.123456') == datetime
 
 iso_utc = datetime.datetime.fromisoformat('2024-06-15T10:30:00+00:00')
 assert iso_utc == datetime.datetime(2024, 6, 15, 10, 30, tzinfo=datetime.timezone.utc)
+
+# ISO week date as the date part
+assert datetime.datetime.fromisoformat('2024-W01-1') == datetime.datetime(2024, 1, 1)
+assert datetime.datetime.fromisoformat('2024-W01T10:00') == datetime.datetime(2024, 1, 1, 10, 0)
+assert datetime.datetime.fromisoformat('2024-W01-1 10:00:05+01:00') == datetime.datetime(
+    2024, 1, 1, 10, 0, 5, tzinfo=datetime.timezone(datetime.timedelta(hours=1))
+)
+
+for bad in ['2024-W01x', '2024-W01-1x', '0000-W01-1']:
+    try:
+        datetime.datetime.fromisoformat(bad)
+        assert False, 'expected ValueError'
+    except ValueError as e:
+        assert str(e) == f"Invalid isoformat string: '{bad}'"
+
+try:
+    datetime.datetime.fromisoformat('9999-W52-6T00:00')
+    assert False, 'expected ValueError'
+except ValueError as e:
+    assert str(e) == 'year must be in 1..9999, not 10000'
 
 # === datetime.strptime ===
 
@@ -1191,7 +1251,7 @@ assert repr(aware_rep_result) == 'datetime.datetime(2025, 6, 15, 12, 30, tzinfo=
 assert bool(datetime.date(2024, 1, 1))
 assert bool(datetime.date(1, 1, 1))
 
-# === date ordering comparisons (date.rs py_cmp) ===
+# === date ordering comparisons ===
 
 assert datetime.date(2024, 1, 1) < datetime.date(2024, 1, 2)
 assert datetime.date(2024, 1, 2) > datetime.date(2024, 1, 1)
@@ -1322,7 +1382,37 @@ except TypeError as e:
     else:
         assert str(e) == 'unsupported type for timedelta days component: str', f'td non-int days: {e}'
 
-# timedelta: kw_only milliseconds as wrong type — exercises the kw_only path
+# timedelta: all seven arguments accepted positionally
+assert datetime.timedelta(1, 2, 3, 4, 5, 6, 7) == datetime.timedelta(
+    days=1, seconds=2, microseconds=3, milliseconds=4, minutes=5, hours=6, weeks=7
+)
+assert datetime.timedelta(0, 0, 0, 500) == datetime.timedelta(milliseconds=500)
+assert datetime.timedelta(0, 0, 0, 0, 2) == datetime.timedelta(minutes=2)
+assert datetime.timedelta(0, 0, 0, 0, 0, 3) == datetime.timedelta(hours=3)
+assert datetime.timedelta(0, 0, 0, 0, 0, 0, 1) == datetime.timedelta(weeks=1)
+assert datetime.timedelta(1, 2, 3, 4, hours=6) == datetime.timedelta(
+    days=1, seconds=2, microseconds=3, milliseconds=4, hours=6
+)
+
+try:
+    datetime.timedelta(1, 2, 3, 4, 5, 6, 7, 8)
+    assert False, 'timedelta with 8 positional args should raise TypeError'
+except TypeError as e:
+    assert str(e) == 'timedelta() takes at most 7 arguments (8 given)'
+
+try:
+    datetime.timedelta(1, 2, 3, 4, 5, 6, 7, badkw=1)
+    assert False, 'timedelta with 8 total args should raise TypeError'
+except TypeError as e:
+    assert str(e) == 'timedelta() takes at most 7 arguments (8 given)'
+
+try:
+    datetime.timedelta(1, days=2)
+    assert False, 'timedelta with duplicate days should raise TypeError'
+except TypeError as e:
+    assert str(e) == "argument for timedelta() given by name ('days') and position (1)"
+
+# timedelta: milliseconds as wrong type via keyword argument
 try:
     datetime.timedelta(milliseconds=[1, 2])
     assert False, 'timedelta(milliseconds=non-int) should raise TypeError'
@@ -1461,7 +1551,7 @@ assert str(datetime.timedelta(seconds=1, microseconds=500)) == '0:00:01.000500'
 assert str(datetime.timedelta(microseconds=1)) == '0:00:00.000001'
 assert str(datetime.timedelta(days=1, microseconds=123456)) == '1 day, 0:00:00.123456'
 
-# === timedelta ordering comparisons (timedelta.rs py_cmp) ===
+# === timedelta ordering comparisons ===
 
 assert datetime.timedelta(days=1) < datetime.timedelta(days=2)
 assert datetime.timedelta(days=2) > datetime.timedelta(days=1)

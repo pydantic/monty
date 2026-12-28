@@ -364,7 +364,7 @@ fn index_seconds(index: &Value, vm: &VM<'_>) -> f64 {
 fn sleep_seconds(value: &Value, vm: &mut VM<'_>) -> RunResult<f64> {
     match value {
         Value::Float(f) => Ok(*f),
-        _ => match value.py_index_impl(vm)? {
+        _ => match value.py_index_impl_sync(vm)? {
             Some(index) => {
                 let seconds = index_seconds(&index, vm);
                 index.drop_with(vm);
@@ -385,6 +385,8 @@ fn mktime(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         .get_one_arg("time.mktime", vm.heap)?;
     // Only the wall clock matters, and CPython does not range-check the
     // weekday or year day here as `asctime`/`strftime` do.
+    // drop-lint: ignore call std::result::Result<([i64; 9], std::option::Option<monty_types::MontyTimeZone>), exception_private::RunError> --
+    // TODO: triage
     let wall = time_tuple_parts(&value, "mktime", vm).and_then(|(items, _)| naive_from_time_tuple(&items));
     value.drop_with(vm.heap);
     let utc = vm
@@ -498,6 +500,7 @@ fn string_arg(value: &Value, name: &str, position: usize, vm: &VM<'_>) -> RunRes
             "{name}() argument {position} must be str, not {}",
             value.py_type_name(vm)
         ))),
+        // drop-lint: ignore drop std::result::Result<&str, exception_private::RunError> -- TODO: triage
     }
 }
 

@@ -61,8 +61,8 @@ pub use crate::{
     run_options::{AssertMessageAnnotations, CompileOptions, SOURCE_SCAN_THRESHOLD},
     scan::ScanArgs,
     type_checking::{
-        CHECKER_MODULE_NAMES, ModuleStub, ModuleStubError, SANDBOX_MODULE_NAMES, TypeCheckState, TypeCheckingConfig,
-        TypeCheckingFormat, is_identifier, validate_module_name,
+        CHECKER_MODULE_NAMES, IMPORT_PRELUDE_MODULES, ModuleStub, ModuleStubError, SANDBOX_MODULE_NAMES,
+        TypeCheckState, TypeCheckingConfig, TypeCheckingFormat, is_identifier, validate_module_name,
     },
     uuid::MontyUuid,
     virtual_path::{normalize_virtual_path, validate_cwd},

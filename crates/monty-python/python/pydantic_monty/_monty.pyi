@@ -814,6 +814,7 @@ class Monty:
         self,
         *,
         script_name: str = 'main.py',
+        import_prelude: bool = True,
         limits: ResourceLimits | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,
@@ -835,6 +836,13 @@ class Monty:
                 basis of the sandbox's `__file__`: its final path component
                 placed under the working directory the feed starts in
                 (`/main.py` by default).
+            import_prelude: Start the session with a `lazy import` of
+                [common standard library modules](https://pydantic.dev/docs/monty/limitations/modules/#import-prelude)
+                such as `json` and `math`, each loaded on first use of its name.
+                `inputs` and assignments rebind those names, but `external_lookup`
+                is not asked for a name while its prelude binding stands.
+                Set to `False` to require explicit imports. A restored session
+                keeps the bindings of its dump.
             limits: Resource limits enforced inside the worker, plus `max_suspensions`,
                 which the pool enforces itself.
             type_check: Type-check each fed snippet before executing it; each
@@ -1164,6 +1172,7 @@ class AsyncMonty:
         self,
         *,
         script_name: str = 'main.py',
+        import_prelude: bool = True,
         limits: ResourceLimits | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,
@@ -1334,6 +1343,7 @@ class AsyncMontyRemote:
         self,
         *,
         script_name: str = 'main.py',
+        import_prelude: bool = True,
         limits: ResourceLimits | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,

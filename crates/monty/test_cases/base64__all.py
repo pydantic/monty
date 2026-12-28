@@ -2,6 +2,8 @@ import base64
 import binascii
 
 assert base64.b64decode(s=b'YWJj') == b'abc'
+assert base64.b64encode(bytearray(b'abc')) == b'YWJj'
+assert base64.b64decode(bytearray(b'YQ==')) == b'a'
 
 # === b64 round trip over every byte value ===
 every_byte = b''
@@ -12,6 +14,8 @@ assert base64.b64decode(base64.b64encode(every_byte)) == every_byte
 
 # === altchars ===
 assert base64.b64encode(b'\xfb\xef', b'-_') == b'--8='
+assert base64.b64encode(b'\xfb\xff', altchars=bytearray(b'-_')) == b'-_8='
+assert base64.b64decode(b'--8=', bytearray(b'-_')) == b'\xfb\xef'
 
 # Translation runs before strict padding checks. Duplicate altchars use the last mapping.
 assert base64.b64decode(b'!!!!', altchars=b'!!', validate=True) == b'\xff' * 3
@@ -174,17 +178,23 @@ try:
 except ValueError as exc:
     assert str(exc) == "invalid altchars: b'-'"
 
-try:
-    base64.b64decode(b'YWJj', altchars=b'-')
-    assert False, 'expected ValueError'
-except ValueError as exc:
-    assert str(exc) == "invalid altchars: b'-'"
+for altchars, expected in [
+    (b'-', "invalid altchars: b'-'"),
+    ('abc', "invalid altchars: b'abc'"),
+    (bytearray(b'abc'), "invalid altchars: bytearray(b'abc')"),
+]:
+    try:
+        base64.b64decode(b'YWJj', altchars=altchars)
+        assert False, 'expected ValueError'
+    except ValueError as exc:
+        assert str(exc) == expected
 
 # === module constants ===
 assert base64.MAXBINSIZE == 57
 assert base64.MAXLINESIZE == 76
 
 # === b32encode / b32decode ===
+assert base64.b32decode(bytearray(b'ME======')) == b'a'
 assert base64.b32encode(b'abcdef') == b'MFRGGZDFMY======'
 assert base64.b32decode(b'mFrGgZdF', casefold=True) == b'abcde'
 assert base64.b32decode(base64.b32encode(every_byte)) == every_byte
@@ -232,6 +242,7 @@ except ValueError as exc:
     assert str(exc) == 'maketrans arguments must have same length'
 
 # === b32hex ===
+assert base64.b32hexdecode(bytearray(b'C4======')) == b'a'
 assert base64.b32hexdecode(base64.b32hexencode(every_byte)) == every_byte
 
 try:
@@ -266,6 +277,7 @@ except TypeError as exc:
     assert str(exc) == "a bytes-like object is required, not 'str'"
 
 # === b16encode / b16decode ===
+assert base64.b16decode(bytearray(b'61')) == b'a'
 assert base64.b16decode(base64.b16encode(every_byte)) == every_byte
 
 try:
@@ -350,6 +362,7 @@ except TypeError as exc:
     assert str(exc) == "a bytes-like object is required, not 'str'"
 
 # === a85encode / a85decode ===
+assert base64.a85decode(bytearray(b'z')) == bytes(4)
 # An all-zero word folds to `z`, which is expanded again when it must be trimmed.
 assert base64.a85encode(b'\x00\x00\x00\x00') == b'z'
 assert base64.a85encode(b'\x00') == b'!!'

@@ -141,6 +141,7 @@ assert fnmatch.translate(pat='*') == '(?s:.*)\\z'
 # === errors ===
 for _call, _msg in [
     (lambda: fnmatch.fnmatch(1, '*'), 'expected str, bytes or os.PathLike object, not int'),
+    (lambda: fnmatch.fnmatch(bytearray(b'abc'), b'a*'), 'expected str, bytes or os.PathLike object, not bytearray'),
     (lambda: fnmatch.fnmatch('a', 1), 'expected str, bytes or os.PathLike object, not int'),
     (lambda: fnmatch.fnmatch(b'a', '*'), 'cannot use a string pattern on a bytes-like object'),
     (lambda: fnmatch.fnmatch('a', b'*'), 'cannot use a bytes pattern on a string-like object'),

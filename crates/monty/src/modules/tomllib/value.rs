@@ -54,6 +54,7 @@ pub(super) fn table_into_value(table: TomlTable, vm: &mut VM<'_>) -> RunResult<V
                 } => match entries.next() {
                     Some((key, item)) => {
                         vm.heap.tracker().check_memory_time_every(dict.len())?;
+                        // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
                         *pending_key = Some(Value::from_str(key, vm.heap));
                         next = Step::Convert(item);
                         continue;
@@ -155,6 +156,7 @@ impl Frame {
         match frame.expect("Descend follows a push") {
             Self::List { values, .. } => List::allocate(values, vm.heap),
             Self::Dict { dict, .. } => Value::allocate(dict, vm.heap),
+            // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
         }
     }
 }

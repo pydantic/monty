@@ -187,7 +187,11 @@ fn path_append_methods_forward_the_path_and_data() {
 
     let (func, args) = run_to_oscall("from pathlib import Path; Path.append_bytes(Path('/log'), b'more')");
     assert_eq!(func, "Path.append_bytes");
-    assert_eq!(args, vec![path, MontyObject::bytes(b"more".to_vec())]);
+    assert_eq!(args, vec![path.clone(), MontyObject::bytes(b"more".to_vec())]);
+
+    let (func, args) = run_to_oscall(r"from pathlib import Path; Path('/log').append_bytes(bytearray(b'\x00\xff'))");
+    assert_eq!(func, "Path.append_bytes");
+    assert_eq!(args, vec![path, MontyObject::bytes(vec![0, 255])]);
 }
 
 #[test]
@@ -920,6 +924,22 @@ os.environ
     assert_eq!(func, "os.environ");
     // GetEnviron takes no arguments
     assert!(args.is_empty(), "expected empty args, got {args:?}");
+}
+
+#[test]
+fn module_property_lookup_suspends_before_call_arguments() {
+    let call = run_to_oscall_start("import os\nos.environ(os.getenv('HOME'))");
+    assert_eq!(call.function_call.name(), "os.environ");
+    // Answering with a non-callable ends the run at the call, after the argument's own OS call.
+    let RunProgress::OsCall(call) = call.resume(MontyObject::dict(vec![]), PrintWriter::Stdout).unwrap() else {
+        panic!("expected the argument's os.getenv call");
+    };
+    assert_eq!(call.function_call.name(), "os.getenv");
+    let err = call.resume(MontyObject::none(), PrintWriter::Stdout).unwrap_err();
+    assert_eq!(
+        err.to_string().lines().last().unwrap_or_default(),
+        "TypeError: 'dict' object is not callable"
+    );
 }
 
 #[test]

@@ -62,7 +62,12 @@ export {
   type MontyException,
   MontyFileHandle,
   type MontyFileHandleOptions,
+  type MontyNamedTupleInput,
   type MontyTime,
   type MontyTimeDelta,
   type MontyTimeZone,
+  type StatInt,
+  StatResult,
+  type StatResultFields,
+  type StatResultOptions,
 } from './types.js'

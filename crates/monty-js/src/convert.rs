@@ -27,6 +27,8 @@
 //! - `ClassInstance` → `{ __monty_type__: 'ClassInstance', type, instanceId, attrs }`
 //! - `Module` ↔ `{ __monty_type__: 'Module', name, id, attrs }`
 //! - `FileHandle` ↔ `{ __monty_type__: 'FileHandle', path, mode, position }`
+//! - `StatResult` ← `{ __monty_type__: 'StatResult', st_mode, ..., st_ctime }`
+//! - `NamedTuple` ← `{ __monty_type__: 'NamedTuple', typeName, fieldNames, values }`
 //! - `Complex` ↔ `{ __monty_type__: 'Complex', real, imag }`
 //! - `Decimal` ↔ `{ __monty_type__: 'Decimal', value }`, `value` being `str(d)`
 //! - `Repr` → plain `string`
@@ -35,7 +37,7 @@
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ptr,
     time::{Duration, Instant},
     vec::IntoIter,
@@ -931,6 +933,55 @@ impl<'e> GraphEncoder<'e> {
                     Ok((Pending::Module { name, id }, children))
                 });
             }
+            "StatResult" => {
+                let ids = [
+                    self.push_stat_int(&obj, "st_mode", true)?,
+                    self.push_stat_int(&obj, "st_ino", false)?,
+                    self.push_stat_int(&obj, "st_dev", false)?,
+                    self.push_stat_int(&obj, "st_nlink", true)?,
+                    self.push_stat_int(&obj, "st_uid", false)?,
+                    self.push_stat_int(&obj, "st_gid", false)?,
+                    self.push_stat_int(&obj, "st_size", true)?,
+                    self.push_stat_float(&obj, "st_atime")?,
+                    self.push_stat_float(&obj, "st_mtime")?,
+                    self.push_stat_float(&obj, "st_ctime")?,
+                ];
+                MontyNode::NamedTuple {
+                    type_name: "StatResult".to_owned(),
+                    field_names: STAT_RESULT_FIELDS.iter().map(|&name| name.to_owned()).collect(),
+                    values: ids.to_vec(),
+                }
+            }
+            "NamedTuple" => {
+                return self.enter(obj, |_| {
+                    let type_name = get_required_string_property(&obj, "typeName", "NamedTuple")?;
+                    if type_name.is_empty() {
+                        return Err(Error::from_reason("NamedTuple typeName must be a non-empty string"));
+                    }
+                    let field_names = js_string_array_property(&obj, "fieldNames", "NamedTuple")?;
+                    let mut seen_fields = HashSet::new();
+                    for field in &field_names {
+                        if field.is_empty() {
+                            return Err(Error::from_reason(
+                                "NamedTuple fieldNames entries must be non-empty strings",
+                            ));
+                        }
+                        if !seen_fields.insert(field.as_str()) {
+                            return Err(Error::from_reason(
+                                "NamedTuple fieldNames must not contain duplicate field names",
+                            ));
+                        }
+                    }
+                    let values_obj = get_array_property(&obj, "values", "NamedTuple", "an array")?;
+                    let children = js_array_items(&values_obj)?;
+                    if field_names.len() != children.len() {
+                        return Err(Error::from_reason(
+                            "NamedTuple fieldNames and values must have the same length",
+                        ));
+                    }
+                    Ok((Pending::NamedTuple { type_name, field_names }, children))
+                });
+            }
             _ => return Err(Error::from_reason(format!("Unknown Monty marker type: {monty_type}"))),
         };
         Ok(self.leaf(node))
@@ -939,6 +990,76 @@ impl<'e> GraphEncoder<'e> {
     /// Pushes a leaf node.
     fn leaf(&mut self, node: MontyNode) -> Step<'e> {
         Step::Done(self.graph.push(node))
+    }
+
+    /// Reads an integer field from a `StatResult` marker and pushes it as `Int` or `BigInt`.
+    fn push_stat_int(&mut self, obj: &Object<'e>, name: &str, non_negative: bool) -> Result<NodeId> {
+        if !obj.has_named_property(name)? {
+            return Err(Error::from_reason(format!(
+                "StatResult {name} must be a safe integer or bigint"
+            )));
+        }
+        let value: Unknown<'e> = obj.get_named_property(name)?;
+        let node = match value.get_type()? {
+            ValueType::Number => {
+                let num = value.coerce_to_number()?.get_double()?;
+                if !num.is_finite()
+                    || num.fract() != 0.0
+                    || num <= (JS_SAFE_INT_MIN as f64)
+                    || num >= (JS_SAFE_INT_MAX as f64)
+                {
+                    return Err(Error::from_reason(format!(
+                        "StatResult {name} must be a safe integer or bigint"
+                    )));
+                }
+                #[expect(clippy::cast_possible_truncation, reason = "verified finite safe integer")]
+                let int = num as i64;
+                if non_negative && int < 0 {
+                    return Err(Error::from_reason(format!("StatResult {name} must be non-negative")));
+                }
+                MontyNode::Int(int)
+            }
+            ValueType::BigInt => {
+                let bigint = BigInt::from_unknown(value)?;
+                if non_negative && bigint.sign_bit {
+                    return Err(Error::from_reason(format!("StatResult {name} must be non-negative")));
+                }
+                let mut bi = NumBigInt::from(0u64);
+                for &word in bigint.words.iter().rev() {
+                    bi <<= 64;
+                    bi |= NumBigInt::from(word);
+                }
+                if bigint.sign_bit {
+                    bi = -bi;
+                }
+                match i64::try_from(&bi) {
+                    Ok(i) => MontyNode::Int(i),
+                    Err(_) => MontyNode::BigInt(bi),
+                }
+            }
+            _ => {
+                return Err(Error::from_reason(format!(
+                    "StatResult {name} must be a safe integer or bigint"
+                )));
+            }
+        };
+        Ok(self.graph.push(node))
+    }
+
+    /// Reads a timestamp field from a `StatResult` marker and always pushes it as a Python `float`.
+    fn push_stat_float(&mut self, obj: &Object<'e>, name: &str) -> Result<NodeId> {
+        if !obj.has_named_property(name)? {
+            return Err(Error::from_reason(format!("StatResult {name} must be a finite number")));
+        }
+        let value: Unknown<'e> = obj.get_named_property(name)?;
+        if value.get_type()? != ValueType::Number {
+            return Err(Error::from_reason(format!("StatResult {name} must be a finite number")));
+        }
+        let num = value.coerce_to_number()?.get_double()?;
+        if !num.is_finite() {
+            return Err(Error::from_reason(format!("StatResult {name} must be a finite number")));
+        }
+        Ok(self.graph.push(MontyNode::Float(num)))
     }
 
     /// Opens a frame for a container, unless it is memoized: a finished one
@@ -1017,6 +1138,11 @@ impl<'e> GraphEncoder<'e> {
                 name,
                 id,
                 attrs: id_pairs(&ids),
+            },
+            Pending::NamedTuple { type_name, field_names } => MontyNode::NamedTuple {
+                type_name,
+                field_names,
+                values: ids,
             },
         };
         let attr_less_class = match &node {
@@ -1126,6 +1252,11 @@ enum Pending {
     Module {
         name: String,
         id: MontyUuid,
+    },
+    /// Children are the positional field values, in `field_names` order.
+    NamedTuple {
+        type_name: String,
+        field_names: Vec<String>,
     },
 }
 
@@ -1324,6 +1455,44 @@ fn get_required_string_property(obj: &Object, name: &str, marker: &str) -> Resul
     } else {
         Err(Error::from_reason(format!("{marker} {name} must be a string")))
     }
+}
+
+const STAT_RESULT_FIELDS: &[&str] = &[
+    "st_mode", "st_ino", "st_dev", "st_nlink", "st_uid", "st_gid", "st_size", "st_atime", "st_mtime", "st_ctime",
+];
+
+/// Reads a required JS Array property from a marked object.
+fn get_array_property<'e>(obj: &Object<'e>, name: &str, marker: &str, expected: &str) -> Result<Object<'e>> {
+    let bad = || Error::from_reason(format!("{marker} {name} must be {expected}"));
+    if !obj.has_named_property(name)? {
+        return Err(bad());
+    }
+    let value: Unknown<'e> = obj.get_named_property(name)?;
+    if value.get_type()? != ValueType::Object {
+        return Err(bad());
+    }
+    let arr = value.coerce_to_object()?;
+    if !arr.is_array()? {
+        return Err(bad());
+    }
+    Ok(arr)
+}
+
+/// Reads a required JS Array of strings from a marked object without coercion.
+fn js_string_array_property(obj: &Object<'_>, name: &str, marker: &str) -> Result<Vec<String>> {
+    let arr = get_array_property(obj, name, marker, "an array of strings")?;
+    let length: u32 = arr.get_named_property("length")?;
+    let mut strings = Vec::new();
+    for i in 0..length {
+        let elem: Unknown = arr.get_element(i)?;
+        if elem.get_type()? != ValueType::String {
+            return Err(Error::from_reason(format!(
+                "{marker} {name} must be an array of strings"
+            )));
+        }
+        strings.push(elem.coerce_to_string()?.into_utf8()?.into_owned()?);
+    }
+    Ok(strings)
 }
 
 /// Helper to get an optional string property from a JS object.

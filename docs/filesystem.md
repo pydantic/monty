@@ -251,7 +251,7 @@ Each mount opens a directory descriptor (`cap_std::fs::Dir`) once, at mount time
 that descriptor, so `..`, symlinks and directories swapped mid-operation cannot reach outside it.
 `..` and `.` are collapsed in the virtual namespace before anything touches the filesystem, null bytes are rejected, and
 paths handed back to the sandbox (from `Path.resolve()`, for example) are virtual paths — a host path never leaks in.
-See the [security model](security.md#mounts-and-the-os-callback).
+See the [security model](security/architecture.md#mounts-and-the-os-callback).
 
 The cost of the structural boundary is symlink support: read-only and read-write mounts refuse a symlink with an
 absolute target even when it points back inside the mount, and overlay mounts refuse symlinks entirely.
@@ -358,7 +358,7 @@ from an invalid parent directory.
 A handler that declines `Path.scan` makes `glob()` return nothing and `walk()` report a `PermissionError`, since both
 treat a directory they cannot read as CPython does.
 With `os_policy` configured to call the host, the handler also receives clock and sleep calls
-(see [the clock](security.md#the-clock)).
+(see [the clock](security/architecture.md#the-clock)).
 Unseeded random generators and `random.seed()` call `os.urandom` only under `random_start='call_host'`
 (see [random](limitations/random.md)).
 
@@ -430,6 +430,9 @@ For JavaScript `open` callbacks, return `new MontyFileHandle(path, mode, { posit
 The marker canonicalizes `mode` and exposes `path`, `mode`, `position`, `binary`, `readable` and `writable`.
 Paths are virtual POSIX paths; `position` defaults to zero.
 Returning a handle answers only `open`; reads and writes are separate callbacks, never operations on a live host descriptor.
+
+For JavaScript `Path.stat` callbacks, return `StatResult.fileStat(size, { mode, mtime })`, `StatResult.dirStat({ mode, mtime })`, `StatResult.symlinkStat({ mode, mtime })`, or `new StatResult({ st_mode, ... })` from `@pydantic/monty`.
+Integer fields accept `number` or `bigint` (such as values from `fs.statSync(path, { bigint: true })`), and `StatResult` supplies the named tuple shape expected by `os.stat()`, `os.path.getsize()`, `os.path.getmtime()`, `os.path.samefile()`, `os.chdir()`, and `file.seek(..., SEEK_END)`.
 
 Text appends through `OSAccess` preserve the file's storage type: `str` stays `str`, and `bytes` stays `bytes`.
 For bytes-backed files, only the appended text is UTF-8 encoded; existing bytes are not decoded.

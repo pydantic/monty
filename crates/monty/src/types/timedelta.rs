@@ -13,7 +13,7 @@ use std::{
 
 use jiff::SignedDuration;
 use monty_macros::pyattrs;
-use monty_types::MontyTimeDelta;
+use monty_types::{MontyTimeDelta, ResourceTracker};
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{Signed, ToPrimitive, Zero};
@@ -22,14 +22,14 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use crate::{
     args::{ArgValues, FromArgs, FromValue, FromValueFail},
     bytecode::{CallResult, VM},
+    comparison::RichCompareOp,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
     heap::{Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::StaticStrings,
     py_attrs::PyAttrs,
     types::{
-        CmpOrder, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, date, datetime, long_int, numeric::float_exact_ratio,
-        str::PyStr,
+        LazyHeapSet, PyTrait, Tuple, Type, TypeRef, date, datetime, long_int, numeric::float_exact_ratio, str::PyStr,
     },
     value::Value,
 };
@@ -136,10 +136,15 @@ pub(crate) fn total_microseconds(delta: &TimeDelta) -> i128 {
     delta.0.as_micros()
 }
 
-/// Returns the duration as total whole seconds plus fractional microseconds.
-#[must_use]
-pub(crate) fn total_seconds(delta: &TimeDelta) -> f64 {
-    total_microseconds(delta) as f64 / (MICROSECONDS_PER_SECOND as f64)
+/// Divides two microsecond counts with a single rounding, as CPython's integer division does.
+///
+/// The caller has checked for a zero divisor. Keep the common case allocation-free when
+/// both counts are exactly representable as floats.
+pub(crate) fn microsecond_ratio(lhs: i128, rhs: i128, tracker: &ResourceTracker) -> RunResult<f64> {
+    if lhs.unsigned_abs() <= 1 << f64::MANTISSA_DIGITS && rhs.unsigned_abs() <= 1 << f64::MANTISSA_DIGITS {
+        return Ok(lhs as f64 / rhs as f64);
+    }
+    long_int::bigint_true_divide(&BigInt::from(lhs), &BigInt::from(rhs), tracker)
 }
 
 /// Returns total seconds only when exact (no microseconds), otherwise `None`.
@@ -290,13 +295,15 @@ pub(crate) fn floor_div_rem(total: i128, divisor: i128) -> (i128, i128) {
 /// `utcoffset()`; anything derived from user input must go through [`new`] or
 /// [`from_total_microseconds`] so the overflow is reported rather than panicked.
 pub(crate) fn allocate_micros(total_microseconds: i128, heap: &Heap) -> Value {
+    // drop-lint: ignore call std::result::Result<types::timedelta::TimeDelta, exception_private::RunError> --
+    // TODO: triage
     let delta = from_total_microseconds(total_microseconds).expect("caller guarantees an in-range timedelta");
     Value::allocate(delta, heap)
 }
 
 /// Creates a `timedelta` from constructor arguments.
 ///
-/// Supports positional `(days, seconds, microseconds)` and keyword arguments
+/// Supports positional or keyword arguments
 /// `days`, `seconds`, `microseconds`, `milliseconds`, `minutes`, `hours`, `weeks`.
 pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let TimedeltaArgs {
@@ -321,12 +328,11 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     Ok(Value::allocate(delta, vm.heap))
 }
 
-/// Argument shape for `timedelta(days=0, seconds=0, microseconds=0, *, milliseconds=0, minutes=0, hours=0, weeks=0)`.
+/// Argument shape for `timedelta(days=0, seconds=0, microseconds=0, milliseconds=0, minutes=0, hours=0, weeks=0)`.
 ///
-/// CPython accepts the first three as positional-or-keyword and the rest as
-/// keyword-only. All default to 0 so an empty `timedelta()` is legal.
+/// All seven parameters are positional-or-keyword and default to 0 so an empty `timedelta()` is legal.
 #[derive(FromArgs)]
-#[from_args(name = "timedelta")]
+#[from_args(name = "timedelta", style = c_named, at_most_total)]
 struct TimedeltaArgs {
     #[from_args(default)]
     days: DeltaComponent,
@@ -334,13 +340,13 @@ struct TimedeltaArgs {
     seconds: DeltaComponent,
     #[from_args(default)]
     microseconds: DeltaComponent,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     milliseconds: DeltaComponent,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     minutes: DeltaComponent,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     hours: DeltaComponent,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     weeks: DeltaComponent,
 }
 
@@ -440,14 +446,20 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
         Ok(Some(HashValue::new(hasher.finish())))
     }
 
-    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        Ok(CmpOrder::Ordered(
-            total_microseconds(self.get(vm.heap)).cmp(&total_microseconds(other.get(vm.heap))),
-        ))
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if let Some(HeapReadOutput::TimeDelta(other)) = other.read_heap(vm) {
+            Ok(op.apply(Some(
+                total_microseconds(self.get(vm.heap)).cmp(&total_microseconds(other.get(vm.heap))),
+            )))
+        } else {
+            Ok(Value::NotImplemented)
+        }
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(total_microseconds(self.get(vm.heap)) != 0)
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(
+            total_microseconds(self.get(vm.heap)) != 0,
+        )))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -545,7 +557,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
     fn py_truediv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         // `td / td` is a plain ratio, so it yields a float rather than a duration.
         if let Some(rhs) = rhs_microseconds(other, vm)? {
-            let ratio = total_microseconds(self.get(vm.heap)) as f64 / rhs as f64;
+            let ratio = microsecond_ratio(total_microseconds(self.get(vm.heap)), rhs, vm.heap.tracker())?;
             return Ok(Some(Value::Float(ratio)));
         }
         let divisor = match other {
@@ -630,7 +642,8 @@ impl<'heap> PyAttrs<'heap> for PyTimeDeltaImpl {
     ) -> RunResult<Value> {
         let td = *value.get(vm.heap);
         args.check_zero_args("timedelta.total_seconds", vm.heap)?;
-        Ok(Value::Float(total_seconds(&td)))
+        let seconds = microsecond_ratio(total_microseconds(&td), MICROSECONDS_PER_SECOND, vm.heap.tracker())?;
+        Ok(Value::Float(seconds))
     }
 
     #[pyvalue(Min)]

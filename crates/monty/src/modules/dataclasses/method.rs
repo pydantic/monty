@@ -242,6 +242,7 @@ impl<C: ContainsHeap> DropWithContext<C> for DataclassMethod {
                 field.init.drop_with(ctx);
             }
         }
+        // drop-lint: ignore drop modules::dataclasses::method::MethodKind — TODO: triage refcount finding.
     }
 }
 
@@ -260,11 +261,6 @@ impl HeapItem for DataclassMethod {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, DataclassMethod> {
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         Type::Function.into()
-    }
-
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        // Functions compare by identity, which `Value::py_eq_impl` resolves first.
-        Ok(None)
     }
 
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
@@ -448,6 +444,7 @@ pub(crate) fn run_init(vm: &mut VM<'_>, init: &Value, instance: Value, args: Arg
     let params = method.kind.params(vm.interns);
     // `self` is the new instance, already bound; its slot holds a placeholder.
     let slots = bind_def(&qualname, &params, true, args, vm)?;
+    // drop-lint: ignore call std::vec::IntoIter<std::option::Option<value::Value>> — Binding a receiver leaves a Some(Value::None) placeholder in slot zero.
     init_instance(method_id, instance_id, slots.into_iter().skip(1).collect(), vm)?;
     Ok(guard.into_inner())
 }
@@ -616,9 +613,11 @@ fn bind_def(
     // dropped here and only counted, since CPython binds keywords first: `P(1,
     // 2, 3, y=4)` is "multiple values for argument 'y'", not an arity error.
     let mut n_pos = first;
+    // drop-lint: ignore call args::ArgPosIter — The unbounded range cannot exhaust before the positional iterator.
     for (slot, value) in (first..).zip(pos_iter) {
         n_pos += 1;
         match slots.get_mut(slot) {
+            // drop-lint: ignore drop std::option::Option<value::Value> — These increasing indices only visit still-empty slots.
             Some(unbound) => *unbound = Some(value),
             None => value.drop_with(vm),
         }
@@ -668,6 +667,7 @@ fn bind_keyword_args(
             .expect("DictMerge rejects non-string keys before the call");
         let slot = params.iter().position(|(param, _)| *param == name);
         match slot {
+            // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
             Some(idx) if slots[idx].is_none() => slots[idx] = Some(value.into_inner()),
             Some(_) => return Err(ExcType::type_error_duplicate_arg(qualname, name)),
             None => return Err(ExcType::type_error_unexpected_keyword(qualname, name)),

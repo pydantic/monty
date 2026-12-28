@@ -1,11 +1,13 @@
 //! Random initialization policies, host entropy and state across snapshots and REPL feeds.
 //! `test_cases/random__*.py` covers algorithms against CPython.
 
+use std::{borrow::Cow, thread, time::Duration};
+
 use insta::assert_snapshot;
-use monty::{Dump, MontyRepl, MontyRun, RunProgress, Session, SessionRef, dump};
+use monty::{Dump, MontyRepl, MontyRun, ReplProgress, RunProgress, Session, SessionRef, dump};
 use monty_types::{
     CompileOptions, ExcType, ExtFunctionResult, MontyException, MontyObject, MontyType, OsFunctionCall, OsPolicy,
-    PrintWriter, RandomSeed, RandomStart, ResourceTracker, UrandomArgs,
+    PrintWriter, PrintWriterCallback, RandomSeed, RandomStart, ResourceLimits, ResourceTracker, UrandomArgs,
     unstable::{self, MontyNode},
 };
 
@@ -172,9 +174,80 @@ fn explicit_seed_with_no_argument_reseeds_from_entropy() {
     assert_ne!(result, MontyObject::float(0.639_426_798_457_883_7));
 }
 
+#[test]
+fn choice_rejects_a_zero_draw_bound() {
+    let code = "\
+import random
+
+class Shrinking:
+    size = 2
+
+    def __len__(self):
+        self.size -= 1
+        return self.size
+
+random.choice(Shrinking())";
+    let mut runner = runner_with(code, RandomStart::Seed(RandomSeed::Int(0.into())));
+    let error = runner
+        .run(
+            vec![],
+            ResourceTracker::new(ResourceLimits::default().max_feed_duration(Duration::from_secs(1))),
+            PrintWriter::Disabled,
+        )
+        .unwrap_err();
+    assert_eq!(error.exc_type(), ExcType::IndexError);
+    assert_snapshot!(error.message().unwrap(), @"Cannot choose from an empty sequence");
+}
+
 // ---------------------------------------------------------------------------
 // `RandomStart::CallHost`: the host supplies the first state
 // ---------------------------------------------------------------------------
+
+#[test]
+fn host_seed_replay_charges_the_length_hook_to_the_feed_budget() {
+    let code = "\
+import random
+
+class SingleItem:
+    def __len__(self):
+        print('length')
+        return 1
+
+    def __getitem__(self, index):
+        return 42
+
+random.choice(SingleItem())
+";
+    let repl =
+        MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default()).with_os_policy(OsPolicy {
+            random_start: RandomStart::CallHost,
+            ..OsPolicy::default()
+        });
+    let mut progress = repl.feed_start(code, vec![], PrintWriter::Disabled).unwrap();
+    progress.tracker_mut().set_max_feed_duration(Duration::from_millis(50));
+    let ReplProgress::OsCall(call) = progress else {
+        panic!("expected a host entropy call");
+    };
+    assert!(matches!(call.function_call, OsFunctionCall::Urandom(_)));
+    let error = call
+        .resume(pattern(), PrintWriter::Callback(&mut DelayedPrint))
+        .expect_err("the replay must charge time spent in the length hook");
+    assert_eq!(error.error.exc_type(), ExcType::TimeoutError);
+}
+
+struct DelayedPrint;
+
+impl PrintWriterCallback for DelayedPrint {
+    fn stdout_write(&mut self, output: Cow<'_, str>) -> Result<(), MontyException> {
+        assert_eq!(output, "length");
+        thread::sleep(Duration::from_millis(100));
+        Ok(())
+    }
+
+    fn stdout_push(&mut self, _: char) -> Result<(), MontyException> {
+        Ok(())
+    }
+}
 
 #[test]
 fn call_host_asks_the_host_for_one_state_vector() {

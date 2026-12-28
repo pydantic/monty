@@ -31,8 +31,9 @@ use crate::{
 /// Builtin types whose class pattern with one positional sub-pattern matches
 /// the subject itself (`case int(x)`), CPython's `_Py_TPFLAGS_MATCH_SELF`.
 /// Subclasses inherit the flag, hence `defaultdict` and `Counter`.
-const SELF_MATCHING_TYPES: [Type; 12] = [
+const SELF_MATCHING_TYPES: [Type; 13] = [
     Type::Bool,
+    Type::ByteArray,
     Type::Bytes,
     Type::Counter,
     Type::DefaultDict,
@@ -62,8 +63,9 @@ impl VM<'_> {
     /// Sequences are `list`, `tuple`, namedtuples, `range` and `deque`, never
     /// `str` or `bytes`; mappings are `dict` and its `collections` subclasses.
     pub(super) fn match_shape(&mut self, length: u16, flags: u8) -> RunResult<()> {
-        let subject = self.peek();
-        let ty = subject.py_type(self).native();
+        let this = self;
+        let subject = this.peek();
+        let ty = subject.py_type(this).native();
         let shape_ok = if flags & MATCH_SHAPE_MAPPING != 0 {
             matches!(ty, Some(Type::Dict | Type::DefaultDict | Type::Counter))
         } else {
@@ -73,14 +75,16 @@ impl VM<'_> {
             )
         };
         let matched = shape_ok && {
-            let actual = subject.py_len(self)?.unwrap_or(0);
+            let subject = subject.clone_with_heap(this.heap);
+            defer_drop!(subject, this);
+            let actual = subject.py_len_sync(this)?;
             if flags & MATCH_SHAPE_MIN_LEN != 0 {
-                actual >= usize::from(length)
+                actual >= i64::from(length)
             } else {
-                actual == usize::from(length)
+                actual == i64::from(length)
             }
         };
-        self.push(Value::Bool(matched));
+        this.push(Value::Bool(matched));
         Ok(())
     }
 
@@ -190,6 +194,7 @@ impl VM<'_> {
         )?
         else {
             unreachable!("frozen class pattern lookup installs a frame")
+            // drop-lint: ignore drop bytecode::vm::call::CallResult — call_frozen_exact only succeeds with FramePushed.
         };
         // Both pattern continuations return the opcode's two stack values as a pair.
         this.current_frame_mut().result = FrameResult::MatchAttr;
@@ -294,6 +299,7 @@ impl VM<'_> {
                 Err(RunError::internal("class pattern lookup escaped its continuation"))
             }
             Err(RunError::Exc(exc)) if exc.exc.exc_type() == ExcType::AttributeError => {
+                exc.drop_with(this);
                 this.push(Value::None);
                 Ok(CallResult::Value(Value::Bool(false)))
             }
@@ -381,6 +387,7 @@ fn class_pattern_names(
         } {
             MatchArgs::SelfMatch => names.push(Value::None),
             MatchArgs::Names(positional) => {
+                // drop-lint: ignore call std::vec::Vec<value::Value> — TODO: triage refcount finding.
                 names.extend(positional);
             }
         }

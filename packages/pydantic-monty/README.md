@@ -68,7 +68,10 @@ with Monty() as pool:
 ```
 
 `Monty()` is a pool of workers; `pool.checkout()` dedicates one worker to a
-REPL session. Session state persists across `feed_run` calls:
+REPL session.
+A session starts with an [import prelude](https://pydantic.dev/docs/monty/limitations/modules/#import-prelude) that
+loads common modules such as `json` on first use; pass `checkout(import_prelude=False)` to require explicit imports.
+Session state persists across `feed_run` calls:
 
 ```python
 from pydantic_monty import Monty

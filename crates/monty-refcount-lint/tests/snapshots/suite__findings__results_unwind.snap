@@ -1,0 +1,10 @@
+---
+source: crates/monty-refcount-lint/tests/suite/findings.rs
+expression: "fixture.describe(&fixture.mir, policy, ScanMode::WholeCrate, true)"
+---
+lib.rs:15:5 owned_error: unmodeled call Result::<Owner, Owner>::unwrap (std::result::Result<Owner, Owner>)
+lib.rs:21:5 unknown_error: unmodeled call Result::<Owner, other::Error>::unwrap (std::result::Result<Owner, other::Error>); unknown other::Error
+lib.rs:28:5 different_error: Result::ok (other::Error); unknown other::Error
+lib.rs:32:5 map_error: unmodeled call Result::<Owner, dep::Error>::map_err::<(), fn(dep::Error) {std::mem::drop::<dep::Error>}> (std::result::Result<Owner, dep::Error>)
+lib.rs:37:1 lose_success: drop (Owner)
+lib.rs:43:5 discard_opaque_arm: drop (std::result::Result<Owner, other::Error>); unknown other::Error

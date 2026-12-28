@@ -18,11 +18,10 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::DropWithContext,
     intern::StaticStrings,
     modules::{
         ModuleFunctions,
-        base64::{b64_decode, b64_encode_reserving, binascii_error, decode_input_described},
+        base64::{DecoderInput, b64_decode, b64_encode_reserving, binascii_error, decode_input_described},
     },
     py_value::PyValue,
     resource_checks::check_estimated_size,
@@ -136,9 +135,12 @@ fn call_hexlify(vm: &mut VM<'_>, args: ArgValues, name: &str) -> RunResult<Value
     };
     defer_drop!(data, vm);
     defer_drop!(sep, vm);
-
+    defer_drop!(bytes_per_sep, vm);
+    let export = data.export_buffer(vm)?;
+    defer_drop!(export, vm);
+    let bytes_per_sep = bytes_per_sep.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)?;
     let separator = hex_separator(sep.as_ref(), vm)?;
-    let encoded = hex_encode(data.try_as_bytes(vm)?, separator, bytes_per_sep, vm.heap.tracker())?;
+    let encoded = hex_encode(data.try_as_buffer(vm)?, separator, bytes_per_sep, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
 
@@ -167,10 +169,10 @@ fn call_b2a_base64(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(data, vm);
     defer_drop!(newline, vm);
 
-    // Resolved before encoding so the newline is reserved with the rest, which
-    // is also where CPython's Argument Clinic `p` converter reads it.
-    let newline = newline.py_bool(vm)?;
-    let mut encoded = b64_encode_reserving(data.try_as_bytes(vm)?, usize::from(newline), vm.heap.tracker())?;
+    let export = data.export_buffer(vm)?;
+    defer_drop!(export, vm);
+    let newline = newline.py_bool_sync(vm)?;
+    let mut encoded = b64_encode_reserving(data.try_as_buffer(vm)?, usize::from(newline), vm.heap.tracker())?;
     if newline {
         encoded.push(b'\n');
     }
@@ -184,12 +186,11 @@ fn call_a2b_base64(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(data, vm);
     defer_drop!(strict_mode, vm);
 
-    let strict = strict_mode.py_bool(vm)?;
-    let decoded = b64_decode(
-        decode_input_described(data, vm, "bytes, buffer or ASCII string")?,
-        strict,
-        None,
-    )?;
+    let input = DecoderInput::new_described(data, vm, "bytes, buffer or ASCII string")?;
+    let export = input.export(vm);
+    defer_drop!(export, vm);
+    let strict = strict_mode.py_bool_sync(vm)?;
+    let decoded = b64_decode(input.as_slice(vm), strict, None)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
 
@@ -199,18 +200,16 @@ fn call_crc32(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let Crc32Args { data, crc } = Crc32Args::from_args(args, vm)?;
     defer_drop!(data, vm);
     defer_drop!(crc, vm);
+    let export = data.export_buffer(vm)?;
+    defer_drop!(export, vm);
 
     // CPython converts `crc` with the `I` format, which takes any int modulo
     // 2**32 rather than rejecting one out of range.
     let seed = match crc {
         None => 0,
-        Some(value) => {
-            // CPython validates the buffer before calling the seed's __index__.
-            data.try_as_bytes(vm)?;
-            wrapping_u32(value, vm)?
-        }
+        Some(value) => wrapping_u32(value, vm)?,
     };
-    let checksum = crc32(data.try_as_bytes(vm)?, seed);
+    let checksum = crc32(data.try_as_buffer(vm)?, seed);
     Ok(Value::Int(i64::from(checksum)))
 }
 
@@ -220,12 +219,13 @@ fn call_crc_hqx(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let CrcHqxArgs { data, crc } = CrcHqxArgs::from_args(args, vm)?;
     defer_drop!(data, vm);
     defer_drop!(crc, vm);
+    let export = data.export_buffer(vm)?;
+    defer_drop!(export, vm);
 
-    data.try_as_bytes(vm)?;
     // The `I` format takes the seed modulo 2**32, then the body narrows it to
     // the 16 bits the register holds — so `-1` and `0xffff` seed alike.
     let seed = u16::try_from(wrapping_u32(crc, vm)? & 0xffff).expect("masked below 2**16");
-    let checksum = crc_hqx(data.try_as_bytes(vm)?, seed);
+    let checksum = crc_hqx(data.try_as_buffer(vm)?, seed);
     Ok(Value::Int(i64::from(checksum)))
 }
 
@@ -236,20 +236,19 @@ fn call_b2a_uu(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(data, vm);
     defer_drop!(backtick, vm);
 
-    let backtick = backtick.py_bool(vm)?;
-    let encoded = uu_encode(data.try_as_bytes(vm)?, backtick)?;
+    let export = data.export_buffer(vm)?;
+    defer_drop!(export, vm);
+    let backtick = backtick.py_bool_sync(vm)?;
+    let encoded = uu_encode(data.try_as_buffer(vm)?, backtick)?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
 
 /// `binascii.a2b_uu(data)` — the inverse, tolerant of either padding
 /// convention and of a line truncated before its length byte promised.
 fn call_a2b_uu(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let mut positional = args.into_pos_only("binascii.a2b_uu", vm.heap)?;
-    let count = positional.len();
-    let Some(data) = positional.next().filter(|_| count == 1) else {
-        positional.drop_with(vm.heap);
-        return Err(ExcType::type_error_arg_count("binascii.a2b_uu", 1, count));
-    };
+    let data = args
+        .reject_kwargs("binascii.a2b_uu", vm.heap)?
+        .get_one_arg("binascii.a2b_uu", vm.heap)?;
     defer_drop!(data, vm);
 
     let decoded = uu_decode(decode_input_described(data, vm, "bytes, buffer or ASCII string")?)?;
@@ -270,12 +269,14 @@ fn call_b2a_qp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(istext, vm);
     defer_drop!(header, vm);
 
+    let export = data.export_buffer(vm)?;
+    defer_drop!(export, vm);
     let options = QpOptions {
-        quotetabs: quotetabs.py_bool(vm)?,
-        istext: istext.py_bool(vm)?,
-        header: header.py_bool(vm)?,
+        quotetabs: quotetabs.py_bool_sync(vm)?,
+        istext: istext.py_bool_sync(vm)?,
+        header: header.py_bool_sync(vm)?,
     };
-    let encoded = qp_encode(data.try_as_bytes(vm)?, options, vm.heap.tracker())?;
+    let encoded = qp_encode(data.try_as_buffer(vm)?, options, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
 
@@ -286,11 +287,11 @@ fn call_a2b_qp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(data, vm);
     defer_drop!(header, vm);
 
-    let header = header.py_bool(vm)?;
-    let decoded = qp_decode(
-        decode_input_described(data, vm, "bytes, buffer or ASCII string")?,
-        header,
-    );
+    let input = DecoderInput::new_described(data, vm, "bytes, buffer or ASCII string")?;
+    let export = input.export(vm);
+    defer_drop!(export, vm);
+    let header = header.py_bool_sync(vm)?;
+    let decoded = qp_decode(input.as_slice(vm), header);
     Ok(Bytes::allocate(decoded, vm.heap))
 }
 
@@ -304,8 +305,8 @@ struct HexlifyArgs {
     data: Value,
     #[from_args(default)]
     sep: Option<Value>,
-    #[from_args(default = 1)]
-    bytes_per_sep: i32,
+    #[from_args(default = Value::Int(1))]
+    bytes_per_sep: Value,
 }
 
 /// The same shape under the `b2a_hex` name, which its signature errors report.
@@ -315,8 +316,8 @@ struct B2aHexArgs {
     data: Value,
     #[from_args(default)]
     sep: Option<Value>,
-    #[from_args(default = 1)]
-    bytes_per_sep: i32,
+    #[from_args(default = Value::Int(1))]
+    bytes_per_sep: Value,
 }
 
 /// CPython's `unhexlify` signature, including the unsupported `ignorechars` slot
@@ -421,7 +422,7 @@ struct A2bQpArgs {
 /// wraps modulo 2**32 rather than rejecting a value out of range — so a
 /// negative or huge `crc` seed is accepted, as CPython accepts it.
 fn wrapping_u32(value: &Value, vm: &mut VM<'_>) -> RunResult<u32> {
-    let index = value.py_index(vm)?;
+    let index = value.py_index_sync(vm)?;
     defer_drop!(index, vm);
     Ok(match index.py_value(vm) {
         PyValue::Int(integer) => integer.wrapping_u32(vm),
@@ -434,10 +435,10 @@ fn wrapping_u32(value: &Value, vm: &mut VM<'_>) -> RunResult<u32> {
 ///
 /// A positive `bytes_per_sep` groups from the right, so any short group leads;
 /// a negative one groups from the left. Zero, or no separator, means none.
-fn hex_encode(data: &[u8], sep: Option<u8>, bytes_per_sep: i32, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
+fn hex_encode(data: &[u8], sep: Option<u8>, bytes_per_sep: i64, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
     let group = match sep {
         Some(_) if bytes_per_sep != 0 && !data.is_empty() => usize::try_from(bytes_per_sep.unsigned_abs())
-            .expect("u32 fits usize on supported targets")
+            .unwrap_or(usize::MAX)
             .min(data.len()),
         // Without a separator, or with an empty input, emit one flat run.
         _ => data.len().max(1),
@@ -507,13 +508,11 @@ fn hex_digit(byte: u8) -> Option<u8> {
 /// `ValueError` — "sep must be str or bytes." only applies to a sized object
 /// of length one. `None` is not "no separator": omitting `sep` leaves it
 /// unset, so an explicit `None` fails the length check as any other object.
-fn hex_separator(sep: Option<&Value>, vm: &VM<'_>) -> RunResult<Option<u8>> {
+fn hex_separator(sep: Option<&Value>, vm: &mut VM<'_>) -> RunResult<Option<u8>> {
     let Some(sep) = sep else {
         return Ok(None);
     };
-    let length = sep
-        .py_len(vm)?
-        .ok_or_else(|| ExcType::type_error(format!("object of type '{}' has no len()", sep.py_type_name(vm))))?;
+    let length = sep.py_len_sync(vm)?;
 
     if length != 1 {
         Err(value_error("sep must be length 1."))

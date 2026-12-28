@@ -3,7 +3,8 @@ use std::mem;
 use insta::assert_snapshot;
 use monty::{Dump, MontyRun, RunProgress, Session, SessionRef, dump};
 use monty_types::{
-    CompileOptions, ExcType, ExtFunctionResult, MontyException, MontyObject, MontyUuid, PrintWriter, ResourceTracker,
+    CompileOptions, ExcType, ExtFunctionResult, MontyException, MontyObject, MontyUuid, PrintWriter, ResourceLimits,
+    ResourceTracker,
     unstable::{self, ClassEq, ClassHash, MontyNode},
 };
 
@@ -164,6 +165,26 @@ fn external_function_as_init_raises_not_implemented() {
         ~~~~~
     NotImplementedError: external function 'ext_fn' cannot suspend in this synchronous context
     "#);
+}
+
+#[test]
+fn mismatched_progress_accessor_discards_the_suspended_stack() {
+    let runner = MontyRun::new(
+        "([1], ext_fn())".to_owned(),
+        "test.py",
+        vec!["ext_fn".to_owned()],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let progress = runner
+        .start(
+            vec![MontyObject::function("ext_fn".to_owned(), None)],
+            ResourceTracker::default(),
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    assert!(matches!(progress, RunProgress::FunctionCall(_)));
+    assert!(progress.into_complete().is_none());
 }
 
 /// `functools.reduce` runs its callback from a frozen Python frame, allowing
@@ -357,6 +378,51 @@ fn external_function_in_next_suspends() {
                ~~~~~~~~
     ValueError: host failed
     "#);
+}
+
+/// Native length and truthiness consumers impose a synchronous boundary;
+/// handlers inside the hook and around its caller can both catch the error.
+#[test]
+fn native_truthiness_consumers_cannot_suspend() {
+    for (slot, invocation, fallback) in [
+        ("__len__", "random.Random(0).choices(obj, k=0)", "0"),
+        ("__len__", "any([obj])", "0"),
+        ("__bool__", "all([obj])", "False"),
+    ] {
+        let code = format!(
+            "\
+import random
+
+class Subject:
+    def {slot}(self):
+        if self.catch_inside:
+            try:
+                ext_fn()
+            except NotImplementedError as exc:
+                messages.append(str(exc))
+                return {fallback}
+        return ext_fn()
+messages = []
+obj = Subject()
+obj.catch_inside = True
+{invocation}
+obj.catch_inside = False
+try:
+    {invocation}
+except NotImplementedError as exc:
+    messages.append(str(exc))
+messages"
+        );
+        let mut runner = MontyRun::new(code, "test.py", vec!["ext_fn".to_owned()], CompileOptions::default()).unwrap();
+        let result = runner
+            .run_no_limits(vec![MontyObject::function("ext_fn".to_owned(), None)])
+            .unwrap();
+        let message = "external function 'ext_fn' cannot suspend in this synchronous context".to_owned();
+        assert_eq!(
+            result,
+            MontyObject::list([MontyObject::string(message.clone()), MontyObject::string(message)])
+        );
+    }
 }
 
 /// Iterator acquisition reports both the synchronous consumer and the suspended method in its traceback.
@@ -581,6 +647,38 @@ fn not_implemented_in_list_sort_key_has_traceback() {
     "#);
 }
 
+/// Comparison dunders reject suspension synchronously and leave outer exception handlers usable.
+#[test]
+fn rich_comparison_external_calls_cannot_suspend() {
+    let mut messages = Vec::new();
+    for (method, op) in [
+        ("__eq__", "=="),
+        ("__ne__", "!="),
+        ("__lt__", "<"),
+        ("__le__", "<="),
+        ("__gt__", ">"),
+        ("__ge__", ">="),
+    ] {
+        let code = format!(
+            "class Compare:\n    def {method}(self, other):\n        return ext_fn()\n\
+             try:\n    Compare() {op} 0\nexcept NotImplementedError as exc:\n    message = str(exc)\nmessage"
+        );
+        let mut run = MontyRun::new(code, "test.py", vec!["ext_fn".to_owned()], CompileOptions::default()).unwrap();
+        let result = run
+            .run_no_limits(vec![MontyObject::function("ext_fn".to_owned(), None)])
+            .unwrap();
+        messages.push(result.as_ref().as_str().unwrap().to_owned());
+    }
+    assert_snapshot!(messages.join("\n"), @"
+    external function 'ext_fn' cannot suspend in this synchronous context
+    external function 'ext_fn' cannot suspend in this synchronous context
+    external function 'ext_fn' cannot suspend in this synchronous context
+    external function 'ext_fn' cannot suspend in this synchronous context
+    external function 'ext_fn' cannot suspend in this synchronous context
+    external function 'ext_fn' cannot suspend in this synchronous context
+    ");
+}
+
 /// Synchronous adaptor callbacks report a generic error with the consuming expression in the traceback.
 /// `accumulate` needs two items, since the first is yielded untouched.
 #[test]
@@ -648,6 +746,7 @@ fn external_function_as_itertools_callable_raises_not_implemented() {
 fn class_with_native_base_raises_type_error() {
     for (code, base) in [
         ("type('A', (int,), {})", "int"),
+        ("class B(bytearray):\n    pass", "bytearray"),
         ("class E(ValueError):\n    pass", "ValueError"),
     ] {
         let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
@@ -980,6 +1079,134 @@ p = functools.partial(len, Mutator())
         ex.run_no_limits(vec![]).unwrap().py_repr(),
         "[[[1, 2, 3]], Repr('functools.partial(<built-in function len>, m)'), Holder(x=[9])]"
     );
+}
+
+/// `SystemExit.code` attribute resolution when uninitialized or constructed via `__new__`
+/// must preserve its value across reading `.args` (which mutates `ExceptionArgs` representation).
+#[test]
+fn system_exit_code_after_args_access() {
+    let code = "
+se_new_single = SystemExit.__new__(SystemExit, 5)
+assert se_new_single.code is None
+assert se_new_single.args == (5,)
+assert se_new_single.code is None
+
+se_new_empty = SystemExit.__new__(SystemExit)
+assert se_new_empty.code is None
+assert se_new_empty.args == ()
+assert se_new_empty.code is None
+
+se_new_multi = SystemExit.__new__(SystemExit, 1, 2)
+assert se_new_multi.code is None
+assert se_new_multi.args == (1, 2)
+assert se_new_multi.code is None
+
+se_init = SystemExit(5)
+assert se_init.code == 5
+assert se_init.args == (5,)
+assert se_init.code == 5
+";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    ex.run_no_limits(vec![]).unwrap();
+}
+
+#[test]
+fn export_preserves_terminal_error_from_carried_exception_repr() {
+    let code = "
+import functools
+
+class Arg:
+    def __str__(self):
+        return 'x' * 2_000_000
+
+class Obj:
+    def __repr__(self):
+        raise ValueError(Arg())
+
+functools.partial(len, Obj())
+";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(100_000));
+    let err = ex.run(vec![], tracker, PrintWriter::Disabled).unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
+
+#[test]
+fn unhandled_exception_with_failing_str_uses_fallback_message() {
+    let cases = [
+        (
+            "class Bad:\n    def __str__(self):\n        raise RuntimeError('nope')\nraise ValueError(Bad())",
+            Some("<exception str() failed>"),
+        ),
+        (
+            "class Bad:\n    def __str__(self):\n        raise RuntimeError('nope')\ne = ValueError(Bad())\n_ = e.args\nraise e",
+            Some("<exception str() failed>"),
+        ),
+        (
+            "class Bad:\n    def __repr__(self):\n        raise RuntimeError('nope')\nraise ValueError(Bad(), 2)",
+            Some("<exception str() failed>"),
+        ),
+        (
+            "class Bad:\n    def __repr__(self):\n        raise RuntimeError('nope')\nraise KeyError(Bad())",
+            Some("<exception str() failed>"),
+        ),
+    ];
+    for (code, expected_msg) in cases {
+        let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+        let err = ex.run_no_limits(vec![]).unwrap_err();
+        assert_eq!(err.message(), expected_msg);
+    }
+}
+
+#[test]
+fn self_referential_exception_repr_and_str_terminate() {
+    let cycle_list_code = "
+lst = []
+lst.append(lst)
+e = ValueError(lst)
+assert '...' in repr(e)
+assert '...' in str(e)
+";
+    let mut ex = MontyRun::new(cycle_list_code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    ex.run_no_limits(vec![]).unwrap();
+
+    let self_cycle_code = "
+e = ValueError()
+e.args = (e,)
+try:
+    repr(e)
+    assert False
+except RecursionError:
+    pass
+try:
+    str(e)
+    assert False
+except RecursionError:
+    pass
+";
+    let mut ex = MontyRun::new(self_cycle_code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_recursion_depth(50));
+    ex.run(vec![], tracker, PrintWriter::Disabled).unwrap();
+}
+
+#[test]
+fn export_formats_carried_exception_with_failing_arg_str() {
+    let code = "
+import functools
+
+class Bad:
+    def __str__(self):
+        raise RuntimeError('str boom')
+
+class Obj:
+    def __repr__(self):
+        raise ValueError(Bad())
+
+functools.partial(len, Obj())
+";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let out = ex.run_no_limits(vec![]).unwrap();
+    assert!(format!("{out:?}").contains("<exception str() failed>"));
 }
 
 #[test]

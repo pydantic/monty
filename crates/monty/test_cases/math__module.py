@@ -1391,6 +1391,14 @@ assert math.lcm(0, 5) == 0
 assert math.perm(5) == 120
 assert math.perm(5, 2) == 20
 assert math.perm(0) == 1
+# an explicit `k=None` is the same as leaving `k` out
+assert math.perm(5, None) == 120
+assert math.perm(0, None) == 1
+try:
+    math.perm(-1, None)
+    assert False, 'expected ValueError'
+except ValueError as e:
+    assert str(e) == 'factorial() not defined for negative values'
 
 # === isclose with rel_tol/abs_tol kwargs ===
 assert math.isclose(1.0, 1.1, rel_tol=0.2) == True
@@ -1599,6 +1607,32 @@ for compute, message in [
     (lambda: math.log10(-1.0), 'expected a positive input, got -1.0'),
     (lambda: math.log(float('-inf')), 'expected a positive input, got -inf'),
     (lambda: math.log(10, 0.0), 'expected a positive input, got 0.0'),
+]:
+    try:
+        compute()
+        assert False, 'expected ValueError'
+    except ValueError as e:
+        assert str(e) == message
+
+# === Domain errors show the offending float as repr() does ===
+for compute, message in [
+    (lambda: math.sqrt(-1e300), 'expected a nonnegative input, got -1e+300'),
+    (lambda: math.sqrt(-1e16), 'expected a nonnegative input, got -1e+16'),
+    (lambda: math.sqrt(-1e15), 'expected a nonnegative input, got -1000000000000000.0'),
+    (lambda: math.sqrt(-1e-5), 'expected a nonnegative input, got -1e-05'),
+    (lambda: math.sqrt(-0.0001), 'expected a nonnegative input, got -0.0001'),
+    (lambda: math.log(-1e300), 'expected a positive input, got -1e+300'),
+    (lambda: math.log2(-1e-5), 'expected a positive input, got -1e-05'),
+    (lambda: math.log10(-1.5e300), 'expected a positive input, got -1.5e+300'),
+    (lambda: math.log1p(-1e300), 'expected argument value > -1, got -1e+300'),
+    (lambda: math.asin(1e300), 'expected a number in range from -1 up to 1, got 1e+300'),
+    (lambda: math.acos(-1e300), 'expected a number in range from -1 up to 1, got -1e+300'),
+    (lambda: math.acosh(1e-5), 'expected argument value not less than 1, got 1e-05'),
+    (lambda: math.atanh(1e300), 'expected a number between -1 and 1, got 1e+300'),
+    (lambda: math.gamma(-1e300), 'expected a noninteger or positive integer, got -1e+300'),
+    (lambda: math.gamma(float('-inf')), 'expected a noninteger or positive integer, got -inf'),
+    (lambda: math.lgamma(-1e300), 'expected a noninteger or positive integer, got -1e+300'),
+    (lambda: math.sin(float('-inf')), 'expected a finite input, got -inf'),
 ]:
     try:
         compute()

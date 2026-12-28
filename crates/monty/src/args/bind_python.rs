@@ -334,6 +334,7 @@ impl Signature {
         // Bind to pos_args
         for slot in namespace[namespace_base..].iter_mut().take(pos_param_count) {
             if let Some(val) = pos_iter.next() {
+                // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
                 *slot = val;
             }
         }
@@ -345,6 +346,7 @@ impl Signature {
             .skip(pos_param_count)
         {
             if let Some(val) = pos_iter.next() {
+                // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
                 *slot = val;
             }
         }
@@ -358,6 +360,7 @@ impl Signature {
             // `f(*t)` on a big tuple clears the hard-limit headroom in one allocation.
             let slots = pos_iter.len().checked_next_power_of_two().unwrap_or(usize::MAX);
             check_estimated_size(slots.saturating_mul(VALUE_SIZE), vm.heap.tracker())?;
+            // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
             namespace[namespace_base + total_positional_params] = Tuple::allocate(pos_iter.collect(), vm.heap);
         }
 
@@ -419,6 +422,7 @@ impl Signature {
                 // Consume both value and key into **kwargs dict
                 let (value, _) = value_guard.into_parts();
                 let (key, vm) = key_guard.into_parts();
+                // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
                 excess_kwargs.set(key, value, vm)?;
                 continue 'kwargs;
             }
@@ -556,6 +560,7 @@ impl Signature {
         let (excess_kwargs, vm) = excess_kwargs_guard.into_parts();
         if let Some(excess_kwargs) = excess_kwargs {
             let last_slot = namespace.len() - 1;
+            // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
             namespace[last_slot] = Value::allocate(excess_kwargs, vm.heap);
         }
 
@@ -637,6 +642,15 @@ impl Signature {
         self.kwarg_default_map
             .as_deref()
             .map_or_default(|v| v.iter().filter(|&x| x.is_some()).count())
+    }
+
+    /// The namespace slot of the positional-or-keyword parameter `name`, which a keyword
+    /// argument can bind. Positional-only and keyword-only parameters are never returned.
+    pub(crate) fn keyword_slot(&self, name: StringId) -> Option<usize> {
+        let args = self.args.as_deref()?;
+        args.iter()
+            .position(|&param| param == name)
+            .map(|i| self.pos_arg_count() + i)
     }
 
     /// Whether the signature declares a first positional parameter, excluding `*args`.

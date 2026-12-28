@@ -67,6 +67,25 @@ assert fmean([10, 20], weights=(1, 3)) == 17.5
 assert fmean([float('inf'), 1]) == float('inf')
 
 
+class UnsizedData:
+    def __init__(self, error):
+        self.error = error
+
+    def __len__(self):
+        raise self.error('length failed')
+
+    def __iter__(self):
+        return iter([1, 3])
+
+
+assert fmean(UnsizedData(TypeError)) == 2.0
+try:
+    fmean(UnsizedData(ValueError))
+    assert False, 'expected fmean to propagate ValueError'
+except ValueError as exc:
+    assert str(exc) == 'length failed'
+
+
 # weights are read before data, so a one-shot iterator feeding both is split in that order
 class Draw:
     """A lazy iterator that pulls `count` values from `source` only when it is iterated."""

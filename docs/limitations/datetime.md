@@ -25,6 +25,8 @@ so `timezone.utc is timezone.utc` holds.
 
 ## `fromisoformat`
 
+`date.fromisoformat` and `datetime.fromisoformat` accept extended ISO week
+dates (`'2024-W01-1'`, `'2024-W01'`) as CPython does. Apart from those,
 `date.fromisoformat`, `datetime.fromisoformat` and `time.fromisoformat`
 all parse with [speedate](https://docs.rs/speedate), which accepts a
 narrower grammar than CPython 3.11+:
@@ -131,7 +133,7 @@ classes defined in Python and `object` (see [classes.md](classes.md#inheritance)
 
 ## Reading the clock
 
-The [session clock](../security.md#the-clock) has separate `datetime` and `timezone` settings.
+The [session clock](../security/architecture.md#the-clock) has separate `datetime` and `timezone` settings.
 The `time` module's wall clocks share the `datetime` source, and its conversion functions the `timezone`
 (see [time.md](time.md)).
 
@@ -182,12 +184,6 @@ boundary, but is never read: Monty has no DST model, so it cannot use the flag
 to pick between the two readings of a repeated wall clock. As in CPython, `fold`
 is excluded from `==` and `hash()`, and omitted by `isoformat()`.
 
-Ordering an aware `time` against a naive one raises
-`TypeError: '<' not supported between instances of 'datetime.time' and 'datetime.time'`, where CPython raises
-`TypeError: can't compare offset-naive and offset-aware times`. `==` returns `False` without
-raising, matching CPython. The same wording divergence applies to
-`datetime`.
-
 A host `datetime.time` carrying a `tzinfo` that is not a `datetime.timezone`
 (a `ZoneInfo`, say) is rejected with `cannot convert datetime.time with tzinfo of type '...' to a Monty value`. A bare
 time has no instant to resolve
@@ -197,10 +193,7 @@ date, and its zone resolves through `utcoffset(dt)`.
 
 ## `timedelta`
 
-Constructor: `timedelta(days=0, seconds=0, microseconds=0, *, milliseconds=0, minutes=0, hours=0, weeks=0)`.
-`milliseconds`,
-`minutes`, `hours`, and `weeks` are keyword-only in Monty; CPython accepts
-all seven positionally.
+Constructor: `timedelta(days=0, seconds=0, microseconds=0, milliseconds=0, minutes=0, hours=0, weeks=0)`.
 Attributes: `days`, `seconds`, `microseconds`.
 Methods: `total_seconds`.
 

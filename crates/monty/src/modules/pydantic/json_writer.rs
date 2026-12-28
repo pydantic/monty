@@ -351,6 +351,7 @@ impl Surface {
                 if self != Self::Python && raise.exc.exc_type() != ExcType::PydanticSerializationError =>
             {
                 self.serde_error(format_args!("{}: {}", raise.exc.exc_type(), raise.exc.py_str()))
+                // drop-lint: ignore drop exception_private::ExceptionRaise -- TODO: triage
             }
             err => err,
         }

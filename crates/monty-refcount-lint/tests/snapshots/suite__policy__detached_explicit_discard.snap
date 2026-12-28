@@ -1,0 +1,19 @@
+---
+source: crates/monty-refcount-lint/tests/suite/policy.rs
+expression: report
+---
+error[refcount]: `std::mem::drop` may discard `Value` without `drop_with`
+  --> src/lib.rs:5:1
+  |
+5 | }
+  | ^
+if audited, add above the source line and supply a reason:
+// drop-lint: allow std::mem::drop Value --
+
+error[refcount]: stale ignore: no finding matched (call Value)
+  --> src/lib.rs:4:1
+  |
+4 | // drop-lint: ignore call Value -- audited
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+2 errors; 0 ignored; 0 allowed

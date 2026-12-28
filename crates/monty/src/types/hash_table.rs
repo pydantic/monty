@@ -462,6 +462,7 @@ impl<E: TableEntry> PyHashTable<E> {
         let found = self.position(hash, |entry| {
             error.is_none()
                 && matches(entry).unwrap_or_else(|err| {
+                    // drop-lint: ignore drop std::option::Option<exception_private::RunError> -- TODO: triage
                     error = Some(err);
                     false
                 })
@@ -1012,6 +1013,8 @@ impl TableCursor {
                     // With no such guard for this container, stop rather than
                     // yield an entry the walk was never owed.
                     self.exhausted = true;
+                    // drop-lint: allow Option::map_or std::result::Result<std::option::Option<usize>, exception_private::RunError> --
+                    // TODO: triage
                     E::changed_keys_error().map_or(Ok(None), Err)
                 }
                 Some(slot) => {

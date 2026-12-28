@@ -43,6 +43,7 @@ pub fn builtin_sum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     match start.py_type(vm).native() {
         Some(Type::Str) => return Err(ExcType::type_error_sum_start("strings", "''")),
         Some(Type::Bytes) => return Err(ExcType::type_error_sum_start("bytes", "b''")),
+        Some(Type::ByteArray) => return Err(ExcType::type_error_sum_start("bytearray", "b''")),
         _ => {}
     }
     // Take the start value out of its guard (dropping `None` is a no-op).

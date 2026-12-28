@@ -118,6 +118,14 @@ def check_exc(fn, exc_type, msg):
         assert str(e) == msg, f'unexpected message: got {str(e)!r}, expected {msg!r}'
 
 
+# Only TypeError from __index__ permits the iterable fallback.
+class BadSize(FallbackIter):
+    def __index__(self):
+        raise ValueError('bad size')
+
+
+check_exc(lambda: bytes(BadSize()), ValueError, 'bad size')
+
 # Range errors on elements
 check_exc(lambda: bytes([256]), ValueError, 'bytes must be in range(0, 256)')
 check_exc(lambda: bytes([-1]), ValueError, 'bytes must be in range(0, 256)')

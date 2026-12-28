@@ -6,17 +6,18 @@
 
 use monty_types::OsFunctionCall;
 
-use crate::bytecode::CallResult;
+use crate::{
+    bytecode::{CallResult, VM},
+    exception_private::RunResult,
+};
 
 /// Property descriptor for computed attributes (mirrors Python's descriptor
 /// protocol — accessing the property invokes its getter).
-///
-/// Currently only supports zero-arg OS properties (e.g. `os.environ`).
-/// Future variants will likely add `Callable(FunctionId)` for `@property`
-/// and `External(StringId)` for external function getters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Property {
     Os(ZeroArgOsProperty),
+    SysModules,
+    SysLazyModules,
 }
 
 /// Discriminant for zero-arg OS-backed [`Property`]s. Kept `Copy` so
@@ -34,13 +35,17 @@ impl Property {
     pub fn name(self) -> &'static str {
         match self {
             Self::Os(ZeroArgOsProperty::GetEnviron) => "os.environ",
+            Self::SysModules => "sys.modules",
+            Self::SysLazyModules => "sys.lazy_modules",
         }
     }
 
     /// Invokes the getter, returning the `CallResult` the VM should act on.
-    pub fn get(self) -> CallResult {
+    pub fn get(self, vm: &mut VM<'_>) -> RunResult<CallResult> {
         match self {
-            Self::Os(ZeroArgOsProperty::GetEnviron) => CallResult::OsCall(OsFunctionCall::GetEnviron),
+            Self::Os(ZeroArgOsProperty::GetEnviron) => Ok(CallResult::OsCall(OsFunctionCall::GetEnviron)),
+            Self::SysModules => vm.sys_modules().map(CallResult::Value),
+            Self::SysLazyModules => vm.sys_lazy_modules().map(CallResult::Value),
         }
     }
 }

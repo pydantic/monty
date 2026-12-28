@@ -13,14 +13,14 @@ use super::native::Constructor;
 pub use super::native::Type;
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::BuiltinsFunctions,
+    builtins::{Builtins, BuiltinsFunctions, type_},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{DropWithContext, Heap},
+    heap::{DropGuard, DropWithContext, Heap},
     intern::StaticStrings,
     modules::collections,
-    py_attrs::{self, AttrDef},
+    py_attrs::{self, AttrDef, NativeMethod, PyAttrs},
     py_value::PyValue,
     types::{
         BoundMethod, GenericAlias, LongInt, PyTrait, Tuple, TypeRef,
@@ -31,6 +31,37 @@ use crate::{
     },
     value::Value,
 };
+
+#[monty_macros::pyattrs]
+impl<'h> PyAttrs<'h> for Type {
+    type Receiver = PyValue<'h>;
+
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        type_::builtin_type_new(vm, args)
+    }
+
+    #[pyclassmethod(DunderPrepare)]
+    #[expect(clippy::unnecessary_wraps, reason = "native classmethod signature")]
+    fn __prepare__(_name: StaticStrings, _cls: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        args.drop_with(vm);
+        Ok(CallResult::Value(Value::allocate(super::Dict::new(), vm.heap)))
+    }
+
+    #[pymethod(DunderCall)]
+    fn __call__<'h>(receiver: &mut PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        match receiver {
+            PyValue::Class(class) => class.default_call(args, vm),
+            PyValue::Builtin(Builtins::Type(ty)) => ty.call(vm, args),
+            other => other.py_call(args, vm),
+        }
+    }
+
+    #[pyvalue(Mro)]
+    fn mro_function(_: &mut VM<'_>) -> Value {
+        Value::from(BuiltinsFunctions::TypeMro)
+    }
+}
 
 impl Type {
     /// The name CPython's `__name__` reports: [`name`](Self::name) with any
@@ -137,6 +168,18 @@ impl Type {
         vm: &mut VM<'h>,
     ) -> RunResult<CallResult> {
         match self.lookup_attr(attr, vm) {
+            // Calling `object.__new__` directly would bypass a class, super proxy or
+            // module's own lookup for `__new__`.
+            Some((_, AttrDef::StaticMethod(call))) if !matches!(self, Self::Type | Self::Super | Self::Module) => {
+                call(args, vm)
+            }
+            Some((_, AttrDef::Accessor(accessor))) => {
+                let mut pending = DropGuard::new(args, vm);
+                let callable = (accessor.get)(obj, pending.ctx())?;
+                let (args, vm) = pending.into_parts();
+                defer_drop!(callable, vm);
+                vm.call_function(callable, args)
+            }
             Some((owner, AttrDef::Method(call))) => py_attrs::call_method(owner, obj, attr, call, args, vm),
             Some((_, AttrDef::ClassMethod(call))) => match obj.class_method_receiver(vm) {
                 Some(class) => call(class, args, vm),
@@ -149,10 +192,12 @@ impl Type {
     /// Calls an attribute through the class object, as in `list.append(items, x)`.
     ///
     /// Instance methods take the receiver from the first positional argument.
-    /// Class methods receive this class. Other attributes are read and then called.
+    /// Class methods receive this class. Static methods take only the caller's arguments.
+    /// Other attributes are read and then called.
     /// Generic classes also support a direct call to `__class_getitem__`.
     pub(crate) fn call_on_class<'h>(self, attr: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         match self.lookup_attr(attr, vm) {
+            Some((_, AttrDef::StaticMethod(call))) => return call(args, vm),
             Some((_, AttrDef::ClassMethod(classmethod))) => {
                 return classmethod(TypeRef::Native(self), args, vm);
             }
@@ -191,21 +236,42 @@ impl Type {
             "__mro__" => Tuple::allocate(self.mro().map(Value::from).collect(), vm.heap),
             // `type.mro` is the method itself; any other type's is bound to that type.
             "__class__" => Value::from(Self::Type),
-            "mro" if self == Self::Type => Value::from(BuiltinsFunctions::TypeMro),
-            "mro" => BoundMethod::allocate(Value::from(self), Value::from(BuiltinsFunctions::TypeMro), vm.heap),
+            "mro" => {
+                let mro = Self::Type.class_constant(attr, vm)?;
+                if self == Self::Type {
+                    mro
+                } else {
+                    BoundMethod::allocate(Value::from(self), mro, vm.heap)
+                }
+            }
+            // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
             "__init_subclass__" => bind_init_subclass(Value::from(self), self.class_constant(attr, vm)?, vm.heap),
-            _ => py_attrs::read_member(self, attr, None, vm)?,
+            // `type`'s own methods bind to the class; `type` defines no accessors that could fail.
+            _ => {
+                if let Some(value) = py_attrs::read_class_member(self, attr, vm) {
+                    value
+                } else {
+                    let class = Value::from(self);
+                    defer_drop!(class, vm);
+                    match py_attrs::read_member(Self::Type, attr, class, vm)? {
+                        Ok(value) => value,
+                        Err(error) => {
+                            error.drop_with(vm);
+                            return None;
+                        }
+                    }
+                }
+            }
         })
     }
 
-    /// The class-level members of the type or a native ancestor (`time.max`,
-    /// `timezone.utc`, `object.__init__`), which instances also see; `None`
-    /// when no such member exists.
-    ///
-    /// Every lookup allocates a fresh object, so `date.min is date.min` is
-    /// `False` where CPython caches (see limitations/datetime.md).
+    /// Looks up a class value or static method shared with instances.
+    /// Static methods keep their identity across reads. Value getters can allocate
+    /// fresh objects, as for `date.min` (see limitations/datetime.md).
     pub(crate) fn class_constant<'h>(self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
-        match self.lookup_attr(attr, vm) {
+        let key = attr.static_string(vm)?;
+        match self.lookup_static_attr(key) {
+            Some((owner, AttrDef::StaticMethod(_))) => Some(NativeMethod::static_method(owner, key, vm)),
             Some((_, AttrDef::Value(get))) => Some(get(vm)),
             _ => None,
         }
@@ -221,7 +287,7 @@ impl Type {
 
     /// Calls this type as a constructor (e.g., `list(x)`, `int(x)`).
     ///
-    /// Iterator acquisition may suspend in user code; other constructors complete natively.
+    /// Iterator acquisition and truth testing may suspend in user code.
     pub(crate) fn call(self, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         match self.def().ctor {
             Constructor::Value(new) => new(vm, args).map(CallResult::Value),
@@ -243,7 +309,7 @@ pub(crate) fn bind_init_subclass(class: Value, hook: Value, heap: &Heap) -> Valu
 /// The types the `CallBuiltinType` opcode can name, indexed by operand.
 ///
 /// Append-only: the index is a bytecode operand persisted in dumps.
-const CALLABLE_TYPES: [Type; 17] = [
+const CALLABLE_TYPES: [Type; 18] = [
     Type::Bool,
     Type::Int,
     Type::Float,
@@ -261,9 +327,10 @@ const CALLABLE_TYPES: [Type; 17] = [
     Type::Complex,
     Type::Map,
     Type::Filter,
+    Type::ByteArray,
 ];
 
-/// `float(x=0.0, /)`: numeric coercion, then str/bytes parsing.
+/// `float(x=0.0, /)`: numeric coercion, then string or buffer parsing.
 pub(crate) fn float_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let Some(v) = args.get_zero_one_arg("float", vm.heap)? else {
         return Ok(Value::Float(0.0));
@@ -271,22 +338,26 @@ pub(crate) fn float_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(v, vm);
     if let Some(value) = v.py_float(vm)? {
         Ok(Value::Float(value))
-    } else {
-        match v.py_value(vm) {
-            PyValue::Str(value) => Ok(Value::Float(parse_f64_from_str(value.as_str(vm))?)),
-            PyValue::Bytes(value) => Ok(Value::Float(parse_f64_from_bytes(value.as_slice(vm))?)),
-            _ => Err(ExcType::type_error_float_conversion(&v.py_type_name(vm))),
+    } else if let Some(text) = v.as_str(vm) {
+        parse_f64_from_str(text).map(Value::Float)
+    } else if let Some(bytes) = v.as_buffer(vm) {
+        // Only str inputs allow Unicode digits and whitespace.
+        match str::from_utf8(bytes).ok().filter(|s| s.is_ascii()).and_then(parse_f64) {
+            Some(value) => Ok(Value::Float(value)),
+            None => Err(value_error_could_not_convert_string_to_float(v.py_repr_string(vm)?)),
         }
+    } else {
+        Err(ExcType::type_error_float_conversion(&v.py_type_name(vm)))
     }
 }
 
 /// `bool(x=False, /)`: the truth value of `x`.
-pub(crate) fn bool_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+pub(crate) fn bool_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let Some(v) = args.reject_kwargs("bool", vm.heap)?.get_zero_one_arg("bool", vm.heap)? else {
-        return Ok(Value::Bool(false));
+        return Ok(CallResult::Value(Value::Bool(false)));
     };
     defer_drop!(v, vm);
-    Ok(Value::Bool(v.py_bool(vm)?))
+    v.py_bool(vm)
 }
 
 /// `typing.Union(...)`: CPython words this differently from other uncallable types.
@@ -305,15 +376,6 @@ pub(crate) fn union_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 pub(crate) fn parse_f64_from_str(value: &str) -> RunResult<f64> {
     parse_f64(&ascii_decimal_digits(value))
         .ok_or_else(|| value_error_could_not_convert_string_to_float(StringRepr(value)))
-}
-
-/// Parses ASCII bytes without accepting Unicode digits or whitespace encoded as UTF-8.
-fn parse_f64_from_bytes(value: &[u8]) -> RunResult<f64> {
-    str::from_utf8(value)
-        .ok()
-        .filter(|text| text.is_ascii())
-        .and_then(parse_f64)
-        .ok_or_else(|| value_error_could_not_convert_string_to_float(bytes_repr(value)))
 }
 
 /// Parses shared float syntax without constructing the caller-specific error.
@@ -405,6 +467,7 @@ pub(crate) fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             match x.py_value(vm) {
                 PyValue::Str(value) => parse_int_from_str(value.as_str(vm), base, vm.heap),
                 PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(vm), base, vm.heap),
+                PyValue::ByteArray(value) => parse_int_from_bytes(value.get(vm.heap).as_slice(), base, vm.heap),
                 _ => Err(ExcType::type_error_int_non_string_with_base()),
             }
         }
@@ -415,12 +478,13 @@ pub(crate) fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn int_convert(x: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
     if let Some(value) = x.py_int_impl(vm)? {
         Ok(value)
-    } else if let Some(value) = x.py_index_impl(vm)? {
+    } else if let Some(value) = x.py_index_impl_sync(vm)? {
         Ok(value)
     } else {
         match x.py_value(vm) {
             PyValue::Str(value) => parse_int_from_str(value.as_str(vm), 10, vm.heap),
             PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(vm), 10, vm.heap),
+            PyValue::ByteArray(value) => parse_int_from_bytes(value.get(vm.heap).as_slice(), 10, vm.heap),
             _ => Err(ExcType::type_error_int_conversion(&x.py_type_name(vm))),
         }
     }

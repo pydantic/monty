@@ -1,0 +1,526 @@
+Type the unittest mixins and mark deliberate invalid arguments and CPython APIs absent from Monty stubs.
+
+--- a/test/test_bytes.py
++++ b/test/test_bytes.py
+@@ -64,3 +64,12 @@
+ 
+-class BaseBytesTest:
++from typing import TYPE_CHECKING
++
++if TYPE_CHECKING:
++    class _BytesTestMixin(unittest.TestCase):
++        type2test: type[bytes] | type[bytearray]
++else:
++    _BytesTestMixin = object
++
++
++class BaseBytesTest(_BytesTestMixin):
+ 
+@@ -155,3 +164,3 @@
+                 if len(a) < 1000:
+-                    a.append(self)
++                    a.append(self)  # ty: ignore[invalid-argument-type]
+                 return 42
+@@ -415,4 +424,4 @@
+         self.assertEqual(bytes(b"def") + b1, b"defabc")
+-        self.assertRaises(TypeError, lambda: b1 + "def")
+-        self.assertRaises(TypeError, lambda: "abc" + b2)
++        self.assertRaises(TypeError, lambda: b1 + "def")  # ty: ignore[unsupported-operator]
++        self.assertRaises(TypeError, lambda: "abc" + b2)  # ty: ignore[unsupported-operator]
+ 
+@@ -423,4 +432,4 @@
+             self.assertEqual(b * -1, b"")
+-            self.assertRaises(TypeError, lambda: b * 3.14)
+-            self.assertRaises(TypeError, lambda: 3.14 * b)
++            self.assertRaises(TypeError, lambda: b * 3.14)  # ty: ignore[unsupported-operator]
++            self.assertRaises(TypeError, lambda: 3.14 * b)  # ty: ignore[unsupported-operator]
+             # XXX Shouldn't bytes and bytearray agree on what to raise?
+@@ -442,5 +451,5 @@
+         self.assertRaises(ValueError, lambda: sys.maxsize+1 in b)
+-        self.assertRaises(TypeError, lambda: None in b)
+-        self.assertRaises(TypeError, lambda: float(ord('a')) in b)
+-        self.assertRaises(TypeError, lambda: "a" in b)
++        self.assertRaises(TypeError, lambda: None in b)  # ty: ignore[unsupported-operator]
++        self.assertRaises(TypeError, lambda: float(ord('a')) in b)  # ty: ignore[unsupported-operator]
++        self.assertRaises(TypeError, lambda: "a" in b)  # ty: ignore[unsupported-operator]
+         for f in bytes, bytearray:
+@@ -478,3 +487,3 @@
+             ("bytearray", bytearray),
+-            ("memoryview", memoryview),
++            ("memoryview", memoryview),  # ty: ignore[unresolved-reference]
+             ("array.array", lambda bs: array.array('B', bs)),
+@@ -495,3 +504,3 @@
+         ):
+-            self.type2test.fromhex(())
++            self.type2test.fromhex(())  # ty: ignore[invalid-argument-type]
+         self.assertRaises(ValueError, self.type2test.fromhex, 'a')
+@@ -553,3 +562,3 @@
+         with self.assertRaises(TypeError):
+-            three_bytes.hex(None, 0)
++            three_bytes.hex(None, 0)  # ty: ignore[invalid-argument-type]
+         with self.assertRaises(ValueError):
+@@ -670,3 +679,3 @@
+         with self.assertRaises(TypeError):
+-            dot_join([bytearray(b"ab"), "cd", b"ef"])
++            dot_join([bytearray(b"ab"), "cd", b"ef"])  # ty: ignore[invalid-argument-type]
+         if sys.platform != 'monty':
+@@ -684,3 +693,3 @@
+                     mutate(seq)
+-                    return memoryview(b'x')
++                    return memoryview(b'x')  # ty: ignore[unresolved-reference]
+             seq = [b'a', Item(), b'c']
+@@ -733,3 +742,3 @@
+         with self.assertRaises(TypeError) as cm:
+-            b.startswith([b'h'])
++            b.startswith([b'h'])  # ty: ignore[invalid-argument-type]
+         exc = str(cm.exception)
+@@ -747,3 +756,3 @@
+         with self.assertRaises(TypeError) as cm:
+-            b.endswith([b'o'])
++            b.endswith([b'o'])  # ty: ignore[invalid-argument-type]
+         exc = str(cm.exception)
+@@ -914,3 +923,3 @@
+             def __buffer__(self, flags):
+-                return memoryview(b'abc')
++                return memoryview(b'abc')  # ty: ignore[unresolved-reference]
+ 
+@@ -939,4 +948,4 @@
+         with self.assertRaises(TypeError):
+-            object() % self.type2test(b'abc')
+-        self.assertIs(self.type2test(b'abc').__rmod__('%r'), NotImplemented)
++            object() % self.type2test(b'abc')  # ty: ignore[unsupported-operator]
++        self.assertIs(self.type2test(b'abc').__rmod__('%r'), NotImplemented)  # ty: ignore[invalid-argument-type, missing-union-attribute]
+ 
+@@ -1022,5 +1031,5 @@
+     def test_strip_bytearray(self):
+-        self.assertEqual(self.type2test(b'abc').strip(memoryview(b'ac')), b'b')
+-        self.assertEqual(self.type2test(b'abc').lstrip(memoryview(b'ac')), b'bc')
+-        self.assertEqual(self.type2test(b'abc').rstrip(memoryview(b'ac')), b'ab')
++        self.assertEqual(self.type2test(b'abc').strip(memoryview(b'ac')), b'b')  # ty: ignore[unresolved-reference]
++        self.assertEqual(self.type2test(b'abc').lstrip(memoryview(b'ac')), b'bc')  # ty: ignore[unresolved-reference]
++        self.assertEqual(self.type2test(b'abc').rstrip(memoryview(b'ac')), b'ab')  # ty: ignore[unresolved-reference]
+ 
+@@ -1209,8 +1218,8 @@
+         with self.assertRaisesRegex(TypeError, msg):
+-            b['a']
++            b['a']  # ty: ignore[invalid-argument-type]
+ 
+     def test_buffer_is_readonly(self):
+-        fd = os.open(__file__, os.O_RDONLY)
++        fd = os.open(__file__, os.O_RDONLY)  # ty: ignore[missing-attribute]
+         with open(fd, "rb", buffering=0) as f:
+-            self.assertRaises(TypeError, f.readinto, b"")
++            self.assertRaises(TypeError, f.readinto, b"")  # ty: ignore[missing-attribute]
+ 
+@@ -1237,6 +1246,6 @@
+                 self = str.__new__(cls, '\u20ac')
+-                self.value = value
++                self.value = value  # ty: ignore[missing-attribute]
+                 return self
+             def __bytes__(self):
+-                return self.value
++                return self.value  # ty: ignore[missing-attribute]
+         self.assertEqual(bytes(StrWithBytes(b'abc')), b'abc')
+@@ -1261,6 +1270,6 @@
+                 self = bytes.__new__(cls, b'\xa4')
+-                self.value = value
++                self.value = value  # ty: ignore[missing-attribute]
+                 return self
+             def __bytes__(self):
+-                return self.value
++                return self.value  # ty: ignore[missing-attribute]
+         self.assertTypedEqual(bytes(BytesWithBytes(b'abc')), b'abc')
+@@ -1279,4 +1288,4 @@
+         _testcapi = import_helper.import_module('_testcapi')
+-        from ctypes import pythonapi, py_object
+-        from ctypes import (
++        from ctypes import pythonapi, py_object  # ty: ignore[import-not-found]
++        from ctypes import (  # ty: ignore[import-not-found]
+             c_int, c_uint,
+@@ -1450,3 +1459,3 @@
+         with self.assertRaisesRegex(TypeError, msg):
+-            b['a']
++            b['a']  # ty: ignore[invalid-argument-type]
+ 
+@@ -1456,3 +1465,3 @@
+         with self.assertRaisesRegex(TypeError, msg):
+-            b['a'] = "python"
++            b['a'] = "python"  # ty: ignore[invalid-assignment]
+ 
+@@ -1615,3 +1624,3 @@
+                     expected = ba[offset:]
+-                    del ba[:offset]
++                    del ba[:offset]  # ty: ignore[not-subscriptable]
+                 else:
+@@ -1626,3 +1635,3 @@
+                     expected = ba[offset:]
+-                    del ba[:offset]
++                    del ba[:offset]  # ty: ignore[not-subscriptable]
+                 else:
+@@ -1644,3 +1653,3 @@
+                             if logical_offset:
+-                                del ba[:offset]
++                                del ba[:offset]  # ty: ignore[not-subscriptable]
+                             index = slice(start, stop)
+@@ -1652,3 +1661,3 @@
+                                 else:
+-                                    del ba[index]
++                                    del ba[index]  # ty: ignore[not-subscriptable]
+                             self.assertEqual(ba, expected)
+@@ -1657,3 +1666,3 @@
+                             ba.append(ord('5'))
+-                            del ba[:1]
++                            del ba[:1]  # ty: ignore[not-subscriptable]
+                             self.assertEqual(ba, expected[1:] + b'5')
+@@ -1662,8 +1671,8 @@
+         ba = bytearray(b'ab')
+-        self.assertEqual(ba.take_bytes(), b'ab')
++        self.assertEqual(ba.take_bytes(), b'ab')  # ty: ignore[missing-attribute]
+         self.assertEqual(len(ba), 0)
+         self.assertEqual(ba, bytearray(b''))
+-        self.assertEqual(ba.__alloc__(), 0)
+-        base_size = sys.getsizeof(bytearray())
+-        self.assertEqual(sys.getsizeof(ba), base_size)
++        self.assertEqual(ba.__alloc__(), 0)  # ty: ignore[missing-attribute]
++        base_size = sys.getsizeof(bytearray())  # ty: ignore[missing-attribute]
++        self.assertEqual(sys.getsizeof(ba), base_size)  # ty: ignore[missing-attribute]
+ 
+@@ -1671,12 +1680,12 @@
+         ba = bytearray(b'abcdef')
+-        self.assertEqual(ba.take_bytes(1), b'a')
++        self.assertEqual(ba.take_bytes(1), b'a')  # ty: ignore[missing-attribute]
+         self.assertEqual(ba, bytearray(b'bcdef'))
+         self.assertEqual(len(ba), 5)
+-        self.assertEqual(ba.take_bytes(-5), b'')
++        self.assertEqual(ba.take_bytes(-5), b'')  # ty: ignore[missing-attribute]
+         self.assertEqual(ba, bytearray(b'bcdef'))
+         self.assertEqual(len(ba), 5)
+-        self.assertEqual(ba.take_bytes(-3), b'bc')
++        self.assertEqual(ba.take_bytes(-3), b'bc')  # ty: ignore[missing-attribute]
+         self.assertEqual(ba, bytearray(b'def'))
+         self.assertEqual(len(ba), 3)
+-        self.assertEqual(ba.take_bytes(3), b'def')
++        self.assertEqual(ba.take_bytes(3), b'def')  # ty: ignore[missing-attribute]
+         self.assertEqual(ba, bytearray(b''))
+@@ -1685,11 +1694,11 @@
+         # Take nothing from emptiness.
+-        self.assertEqual(ba.take_bytes(0), b'')
+-        self.assertEqual(ba.take_bytes(), b'')
+-        self.assertEqual(ba.take_bytes(None), b'')
++        self.assertEqual(ba.take_bytes(0), b'')  # ty: ignore[missing-attribute]
++        self.assertEqual(ba.take_bytes(), b'')  # ty: ignore[missing-attribute]
++        self.assertEqual(ba.take_bytes(None), b'')  # ty: ignore[missing-attribute]
+ 
+         # Out of bounds, bad take value.
+-        self.assertRaises(IndexError, ba.take_bytes, -1)
+-        self.assertRaises(TypeError, ba.take_bytes, 3.14)
++        self.assertRaises(IndexError, ba.take_bytes, -1)  # ty: ignore[missing-attribute]
++        self.assertRaises(TypeError, ba.take_bytes, 3.14)  # ty: ignore[missing-attribute]
+         ba = bytearray(b'abcdef')
+-        self.assertRaises(IndexError, ba.take_bytes, 7)
++        self.assertRaises(IndexError, ba.take_bytes, 7)  # ty: ignore[missing-attribute]
+ 
+@@ -1697,5 +1706,5 @@
+         ba = bytearray(b'abcde')
+-        del ba[:2]
++        del ba[:2]  # ty: ignore[not-subscriptable]
+         self.assertEqual(ba, bytearray(b'cde'))
+-        self.assertEqual(ba.take_bytes(), b'cde')
++        self.assertEqual(ba.take_bytes(), b'cde')  # ty: ignore[missing-attribute]
+ 
+@@ -1703,8 +1712,8 @@
+         ba = bytearray(b'abcde')
+-        del ba[-2:]
++        del ba[-2:]  # ty: ignore[not-subscriptable]
+         self.assertEqual(ba, bytearray(b'abc'))
+-        self.assertEqual(ba.take_bytes(), b'abc')
++        self.assertEqual(ba.take_bytes(), b'abc')  # ty: ignore[missing-attribute]
+         ba = bytearray(b'abcde')
+         ba.resize(4)
+-        self.assertEqual(ba.take_bytes(), b'abcd')
++        self.assertEqual(ba.take_bytes(), b'abcd')  # ty: ignore[missing-attribute]
+ 
+@@ -1712,5 +1721,5 @@
+         ba = bytearray(b'abc')
+-        with memoryview(ba) as mv:
+-            self.assertRaises(BufferError, ba.take_bytes)
+-        self.assertEqual(ba.take_bytes(), b'abc')
++        with memoryview(ba) as mv:  # ty: ignore[unresolved-reference]
++            self.assertRaises(BufferError, ba.take_bytes)  # ty: ignore[missing-attribute]
++        self.assertEqual(ba.take_bytes(), b'abc')  # ty: ignore[missing-attribute]
+ 
+@@ -1719,3 +1728,3 @@
+         ba = bytearray(b'abc')
+-        self.assertEqual(ba.take_bytes(2), b'ab')
++        self.assertEqual(ba.take_bytes(2), b'ab')  # ty: ignore[missing-attribute]
+         ba[0] = ord('A')
+@@ -1739,3 +1748,3 @@
+                         expected = ba[3:]
+-                        del ba[:3]
++                        del ba[:3]  # ty: ignore[not-subscriptable]
+                     else:
+@@ -1743,3 +1752,3 @@
+                     with inject_memory_error(self, start):
+-                        ba.take_bytes(to_take)
++                        ba.take_bytes(to_take)  # ty: ignore[missing-attribute]
+                     self.assertEqual(ba, expected)
+@@ -1752,21 +1761,21 @@
+         ba = bytearray(b'abcdef' + b'0' * 1000)
+-        start_alloc = ba.__alloc__()
++        start_alloc = ba.__alloc__()  # ty: ignore[missing-attribute]
+ 
+         # Take two bytes at a time, checking alloc doesn't change.
+-        self.assertEqual(ba.take_bytes(2), b'ab')
+-        self.assertEqual(ba.__alloc__(), start_alloc)
++        self.assertEqual(ba.take_bytes(2), b'ab')  # ty: ignore[missing-attribute]
++        self.assertEqual(ba.__alloc__(), start_alloc)  # ty: ignore[missing-attribute]
+         self.assertEqual(len(ba), 4 + 1000)
+-        self.assertEqual(ba.take_bytes(2), b'cd')
+-        self.assertEqual(ba.__alloc__(), start_alloc)
++        self.assertEqual(ba.take_bytes(2), b'cd')  # ty: ignore[missing-attribute]
++        self.assertEqual(ba.__alloc__(), start_alloc)  # ty: ignore[missing-attribute]
+         self.assertEqual(len(ba), 2 + 1000)
+-        self.assertEqual(ba.take_bytes(2), b'ef')
+-        self.assertEqual(ba.__alloc__(), start_alloc)
++        self.assertEqual(ba.take_bytes(2), b'ef')  # ty: ignore[missing-attribute]
++        self.assertEqual(ba.__alloc__(), start_alloc)  # ty: ignore[missing-attribute]
+         self.assertEqual(len(ba), 0 + 1000)
+-        self.assertEqual(ba.__alloc__(), start_alloc)
++        self.assertEqual(ba.__alloc__(), start_alloc)  # ty: ignore[missing-attribute]
+ 
+         # Take over half, alloc shrinks to exact size.
+-        self.assertEqual(ba.take_bytes(501), b'0' * 501)
++        self.assertEqual(ba.take_bytes(501), b'0' * 501)  # ty: ignore[missing-attribute]
+         self.assertEqual(len(ba), 499)
+-        bytes_header_size = sys.getsizeof(b'')
+-        self.assertEqual(ba.__alloc__(), 499 + bytes_header_size)
++        bytes_header_size = sys.getsizeof(b'')  # ty: ignore[missing-attribute]
++        self.assertEqual(ba.__alloc__(), 499 + bytes_header_size)  # ty: ignore[missing-attribute]
+ 
+@@ -1791,3 +1800,3 @@
+         ba[0] = ord('H')
+-        taken = ba.take_bytes()
++        taken = ba.take_bytes()  # ty: ignore[missing-attribute]
+         self.assertEqual(taken, b'Hello')
+@@ -1931,3 +1940,3 @@
+             with self.assertRaises(TypeError):
+-                b[3:4] = elem
++                b[3:4] = elem  # ty: ignore[invalid-assignment]
+ 
+@@ -1954,3 +1963,3 @@
+         b.pop()        # Defeat expanding buffer off-by-one quirk
+-        del b[:1]      # Advance start pointer without reallocating
++        del b[:1]      # Advance start pointer without reallocating  # ty: ignore[not-subscriptable]
+         b += bytes(2)  # Append exactly the number of deleted bytes
+@@ -1961,5 +1970,5 @@
+         b = bytearray(10)
+-        size = sys.getsizeof(b)
+-        del b[:1]
+-        self.assertLessEqual(sys.getsizeof(b), size)
++        size = sys.getsizeof(b)  # ty: ignore[missing-attribute]
++        del b[:1]  # ty: ignore[not-subscriptable]
++        self.assertLessEqual(sys.getsizeof(b), size)  # ty: ignore[missing-attribute]
+ 
+@@ -2004,6 +2013,6 @@
+                 self.resize()
+-                return memoryview(b'ABCDEFGH')
++                return memoryview(b'ABCDEFGH')  # ty: ignore[unresolved-reference]
+         # clear() during __buffer__: extend appends to the emptied bytearray.
+         b = bytearray(b'x' * 100)
+-        b.extend(Evil(b.clear))
++        b.extend(Evil(b.clear))  # ty: ignore[invalid-argument-type]
+         self.assertEqual(b, b'ABCDEFGH')
+@@ -2011,3 +2020,3 @@
+         b = bytearray(b'x' * 100)
+-        b.extend(Evil(lambda: b.__delitem__(slice(30, None))))
++        b.extend(Evil(lambda: b.__delitem__(slice(30, None))))  # ty: ignore[invalid-argument-type, missing-attribute]
+         self.assertEqual(b, b'x' * 30 + b'ABCDEFGH')
+@@ -2015,3 +2024,3 @@
+         b = bytearray(b'x' * 10)
+-        b.extend(Evil(lambda: b.extend(b'y' * 100)))
++        b.extend(Evil(lambda: b.extend(b'y' * 100)))  # ty: ignore[invalid-argument-type]
+         self.assertEqual(b, b'x' * 10 + b'ABCDEFGH' + b'y' * 100)
+@@ -2028,3 +2037,3 @@
+         try:
+-            b += ""
++            b += ""  # ty: ignore[unsupported-operator]
+         except TypeError:
+@@ -2052,3 +2061,3 @@
+         b = bytearray()
+-        alloc = b.__alloc__()
++        alloc = b.__alloc__()  # ty: ignore[missing-attribute]
+         self.assertGreaterEqual(alloc, 0)
+@@ -2057,3 +2066,3 @@
+             b += b"x"
+-            alloc = b.__alloc__()
++            alloc = b.__alloc__()  # ty: ignore[missing-attribute]
+             self.assertGreater(alloc, len(b))  # including trailing null byte
+@@ -2071,8 +2080,8 @@
+                 self.assertLessEqual(len(b), i)
+-                alloc = b.__alloc__()
++                alloc = b.__alloc__()  # ty: ignore[missing-attribute]
+                 self.assertGreater(alloc, len(b))  # including trailing null byte
+-        b.__init__(g())
++        b.__init__(g())  # ty: ignore[too-many-positional-arguments]
+         self.assertEqual(list(b), list(range(1, 100)))
+         self.assertEqual(len(b), 99)
+-        alloc = b.__alloc__()
++        alloc = b.__alloc__()  # ty: ignore[missing-attribute]
+         self.assertGreater(alloc, len(b))
+@@ -2088,3 +2097,3 @@
+             b.resize(200)
+-            del b[:100]
++            del b[:100]  # ty: ignore[not-subscriptable]
+             # Fill remaining already allocated space
+@@ -2092,3 +2101,3 @@
+         # Fill to end. Used to land out of bounds and crash.
+-        b.__init__(iterator_which_resets())
++        b.__init__(iterator_which_resets())  # ty: ignore[too-many-positional-arguments]
+         self.assertEqual(b, bytes(100) + b'A' * 100)
+@@ -2138,3 +2147,3 @@
+         self.assertRaises(ValueError, lambda: b.remove(400))
+-        self.assertRaises(TypeError, lambda: b.remove('e'))
++        self.assertRaises(TypeError, lambda: b.remove('e'))  # ty: ignore[invalid-argument-type]
+         # remove first and last
+@@ -2143,3 +2152,3 @@
+         self.assertEqual(b, b'e')
+-        self.assertRaises(TypeError, lambda: b.remove(b'e'))
++        self.assertRaises(TypeError, lambda: b.remove(b'e'))  # ty: ignore[invalid-argument-type]
+         b.remove(Indexable(ord('e')))
+@@ -2165,3 +2174,3 @@
+     def test_nosort(self):
+-        self.assertRaises(AttributeError, lambda: bytearray().sort())
++        self.assertRaises(AttributeError, lambda: bytearray().sort())  # ty: ignore[missing-attribute]
+ 
+@@ -2175,3 +2184,3 @@
+         self.assertEqual(len(b), 1)
+-        self.assertRaises(TypeError, lambda: b.append(b'o'))
++        self.assertRaises(TypeError, lambda: b.append(b'o'))  # ty: ignore[invalid-argument-type]
+         b = bytearray()
+@@ -2187,3 +2196,3 @@
+         self.assertEqual(b, b'mississippi')
+-        self.assertRaises(TypeError, lambda: b.insert(0, b'1'))
++        self.assertRaises(TypeError, lambda: b.insert(0, b'1'))  # ty: ignore[invalid-argument-type]
+         b = bytearray()
+@@ -2229,3 +2238,3 @@
+         b = bytearray(10)
+-        v = memoryview(b)
++        v = memoryview(b)  # ty: ignore[unresolved-reference]
+         def manual_resize(n):
+@@ -2247,3 +2256,3 @@
+         def delitem():
+-            del b[1]
++            del b[1]  # ty: ignore[not-subscriptable]
+         self.assertRaises(BufferError, delitem)
+@@ -2377,4 +2386,4 @@
+                 self.ba.clear()
+-                return memoryview(self.ba)
+-            def __release_buffer__(self, view: memoryview) -> None:
++                return memoryview(self.ba)  # ty: ignore[unresolved-reference]
++            def __release_buffer__(self, view: memoryview) -> None:  # ty: ignore[unresolved-reference]
+                 view.release()
+@@ -2467,3 +2476,3 @@
+         a = bytearray()
+-        with memoryview(a):
++        with memoryview(a):  # ty: ignore[unresolved-reference]
+             self.assertRaises(BufferError, a.__init__, "x", "ascii")
+@@ -2572,3 +2581,3 @@
+         sample = bytes(b"Hello world\n\x80\x81\xfe\xff")
+-        buf = memoryview(sample)
++        buf = memoryview(sample)  # ty: ignore[unresolved-reference]
+         b = bytearray(buf)
+@@ -2590,6 +2599,6 @@
+     def test_split_bytearray(self):
+-        self.assertEqual(b'a b'.split(memoryview(b' ')), [b'a', b'b'])
++        self.assertEqual(b'a b'.split(memoryview(b' ')), [b'a', b'b'])  # ty: ignore[unresolved-reference]
+ 
+     def test_rsplit_bytearray(self):
+-        self.assertEqual(b'a b'.rsplit(memoryview(b' ')), [b'a', b'b'])
++        self.assertEqual(b'a b'.rsplit(memoryview(b' ')), [b'a', b'b'])  # ty: ignore[unresolved-reference]
+ 
+@@ -2604,3 +2613,3 @@
+         def bytes_warning():
+-            return warnings_helper.check_warnings(('', BytesWarning))
++            return warnings_helper.check_warnings(('', BytesWarning))  # ty: ignore[unresolved-reference]
+         with bytes_warning():
+@@ -2672,6 +2681,6 @@
+ 
+-class FixedStringTest(test.string_tests.BaseTest):
++class FixedStringTest(test.string_tests.BaseTest, _BytesTestMixin):
+     def fixtype(self, obj):
+         if isinstance(obj, str):
+-            return self.type2test(obj.encode("utf-8"))
++            return self.type2test(obj.encode("utf-8"))  # ty: ignore[not-callable]
+         return super().fixtype(obj)
+@@ -2681,3 +2690,3 @@
+     def test_mixed_cmp(self):
+-        a = self.type2test(b'ab')
++        a = self.type2test(b'ab')  # ty: ignore[not-callable]
+         for t in bytes, bytearray, BytesSubclass, ByteArraySubclass:
+@@ -2694,3 +2703,4 @@
+ 
+-class SubclassTest:
++class SubclassTest(_BytesTestMixin):
++    basetype: type[bytes] | type[bytearray]
+ 
+@@ -2735,4 +2745,4 @@
+         a = self.type2test(b"abcd")
+-        a.x = 10
+-        a.z = self.type2test(b"efgh")
++        a.x = 10  # ty: ignore[invalid-assignment]
++        a.z = self.type2test(b"efgh")  # ty: ignore[invalid-assignment]
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+@@ -2741,6 +2751,6 @@
+             self.assertEqual(a, b)
+-            self.assertEqual(a.x, b.x)
+-            self.assertEqual(a.z, b.z)
++            self.assertEqual(a.x, b.x)  # ty: ignore[missing-attribute]
++            self.assertEqual(a.z, b.z)  # ty: ignore[missing-attribute]
+             self.assertEqual(type(a), type(b))
+-            self.assertEqual(type(a.z), type(b.z))
++            self.assertEqual(type(a.z), type(b.z))  # ty: ignore[missing-attribute]
+             self.assertNotHasAttr(b, 'y')
+@@ -2749,4 +2759,4 @@
+         a = self.type2test(b"abcd")
+-        a.x = 10
+-        a.z = self.type2test(b"efgh")
++        a.x = 10  # ty: ignore[invalid-assignment]
++        a.z = self.type2test(b"efgh")  # ty: ignore[invalid-assignment]
+         for copy_method in (copy.copy, copy.deepcopy):
+@@ -2755,6 +2765,6 @@
+             self.assertEqual(a, b)
+-            self.assertEqual(a.x, b.x)
+-            self.assertEqual(a.z, b.z)
++            self.assertEqual(a.x, b.x)  # ty: ignore[missing-attribute]
++            self.assertEqual(a.z, b.z)  # ty: ignore[missing-attribute]
+             self.assertEqual(type(a), type(b))
+-            self.assertEqual(type(a.z), type(b.z))
++            self.assertEqual(type(a.z), type(b.z))  # ty: ignore[missing-attribute]
+             self.assertNotHasAttr(b, 'y')
+@@ -2766,3 +2776,3 @@
+ 
+-        class B1(self.basetype):
++        class B1(self.basetype):  # ty: ignore[unsupported-base]
+             def __new__(cls, value):
+@@ -2777,3 +2787,3 @@
+ 
+-        class B2(self.basetype):
++        class B2(self.basetype):  # ty: ignore[unsupported-base]
+             def __init__(me, *args, **kwargs):
+@@ -2790,4 +2800,4 @@
+ # The subclass cases are excluded on Monty, but their classes must load.
+-_ByteArrayBase = object if sys.platform == 'monty' else bytearray
+-_BytesBase = object if sys.platform == 'monty' else bytes
++_ByteArrayBase = bytearray if TYPE_CHECKING or sys.platform != 'monty' else object
++_BytesBase = bytes if TYPE_CHECKING or sys.platform != 'monty' else object
+ 
+@@ -2823,6 +2833,6 @@
+                 bytearray.__init__(me, *args, **kwargs)
+-        x = subclass(4, b"abcd")
+-        x = subclass(4, source=b"abcd")
++        x = subclass(4, b"abcd")  # ty: ignore[invalid-argument-type]
++        x = subclass(4, source=b"abcd")  # ty: ignore[no-matching-overload]
+         self.assertEqual(x, b"abcd")
+-        x = subclass(newarg=4, source=b"abcd")
++        x = subclass(newarg=4, source=b"abcd")  # ty: ignore[no-matching-overload]
+         self.assertEqual(x, b"abcd")

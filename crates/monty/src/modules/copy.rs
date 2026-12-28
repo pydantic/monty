@@ -17,7 +17,10 @@ use crate::{
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
     modules::ModuleFunctions,
-    types::{Dict, List, Module, Type, hash_table::TableCursor, instance_call_copy_hook},
+    types::{
+        Dict, List, Module, Type, builtin_descriptor::BuiltinDescriptor, hash_table::TableCursor,
+        instance_call_copy_hook,
+    },
     value::{VALUE_SIZE, Value},
 };
 
@@ -170,10 +173,15 @@ fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
                 let copy = stream.get(vm.heap).copy(vm)?;
                 Ok(Value::Ref(vm.heap.allocate(HeapData::BytesIo(Box::new(copy)))))
             }
+            HeapReadOutput::ByteArray(bytes) => bytes.allocate_copy(vm),
             // `Context.__copy__`: the same settings and flags in a new object.
             HeapReadOutput::DecimalContext(context) => {
                 let settings = *context.get(vm.heap);
                 Ok(Value::allocate(settings, vm.heap))
+            }
+            HeapReadOutput::Exception(exc) => {
+                let new_exc = exc.shallow_copy(vm)?;
+                Ok(Value::allocate(new_exc, vm.heap))
             }
             // A new adapter over the same validators, as pydantic's copy is.
             HeapReadOutput::TypeAdapter(adapter) => adapter.allocate_like(vm),
@@ -246,8 +254,10 @@ pub(crate) fn deep_copy(source: &Value, memo: &mut Memo, vm: &mut VM<'_>) -> Run
             }
             HeapReadOutput::Partial(partial) => partial.py_deep_copy(source, memo, vm),
             HeapReadOutput::Random(random) => random.py_deep_copy(source, memo, vm),
+            HeapReadOutput::Exception(exc) => exc.py_deep_copy(source, memo, vm),
             // A stream holds no references, so its deep copy is its shallow one.
             HeapReadOutput::StringIo(_) | HeapReadOutput::BytesIo(_) => shallow_copy(source, vm),
+            HeapReadOutput::ByteArray(bytes) => bytes.allocate_copy(vm),
             // A context holds no references, so its deep copy is its shallow one.
             HeapReadOutput::DecimalContext(context) => {
                 let settings = *context.get(vm.heap);
@@ -303,7 +313,10 @@ enum Copyability {
 /// Decides what the two passes do with a heap value.
 fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
     match output {
-        HeapReadOutput::BoundMethod(method) if matches!(method.get(vm.heap).func, Value::NativeMethod(_)) => {
+        HeapReadOutput::BoundMethod(method)
+            if matches!(method.get(vm.heap).func, Value::NativeMethod(native)
+                if !BuiltinDescriptor::is_wrapper_type(native.owner)) =>
+        {
             Copyability::Shared
         }
         HeapReadOutput::Object(_)
@@ -315,11 +328,13 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
         | HeapReadOutput::Instance(_)
         | HeapReadOutput::BoundMethod(_)
         | HeapReadOutput::Partial(_)
+        | HeapReadOutput::ByteArray(_)
         | HeapReadOutput::Random(_)
         | HeapReadOutput::StringIo(_)
         | HeapReadOutput::BytesIo(_)
         | HeapReadOutput::TypeAdapter(_)
-        | HeapReadOutput::DecimalContext(_) => Copyability::Rebuilt,
+        | HeapReadOutput::DecimalContext(_)
+        | HeapReadOutput::Exception(_) => Copyability::Rebuilt,
         HeapReadOutput::Tuple(_) | HeapReadOutput::FrozenSet(_) | HeapReadOutput::Super(_) => Copyability::ShallowShared,
         // CPython's cache wrappers share their state through both copy operations.
         HeapReadOutput::LruCache(_) => Copyability::Shared,
@@ -337,7 +352,6 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
         | HeapReadOutput::Slice(_)
         | HeapReadOutput::RePattern(_)
         | HeapReadOutput::ReMatch(_)
-        | HeapReadOutput::Exception(_)
         | HeapReadOutput::Date(_)
         | HeapReadOutput::Time(_)
         | HeapReadOutput::DateTime(_)
@@ -384,6 +398,7 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
         | HeapReadOutput::DictItemIterator(_)
         | HeapReadOutput::DictValueIterator(_)
         | HeapReadOutput::SetIterator(_)
+        | HeapReadOutput::SequenceIterator(_)
         | HeapReadOutput::CallableIterator(_)
         | HeapReadOutput::MapFilter(_)
         | HeapReadOutput::Generator(_)
@@ -465,6 +480,7 @@ where
         let item = clone_item(index, vm);
         let result = deep_copy(&item, memo, vm);
         item.drop_with(vm);
+        // drop-lint: ignore call std::iter::Once<value::Value> — TODO: triage refcount finding.
         copied.extend(once(result?));
     }
     let (copied, _) = guard.into_parts();
@@ -512,7 +528,7 @@ pub(crate) struct Memo {
 impl Memo {
     /// `None` allocates a fresh dict; a caller's dict is adopted, so they see
     /// what the pass recorded.
-    fn new(memo: Value, vm: &mut VM<'_>) -> RunResult<Self> {
+    pub(crate) fn new(memo: Value, vm: &mut VM<'_>) -> RunResult<Self> {
         let dict = match memo {
             Value::None => Value::allocate(Dict::new(), vm.heap),
             Value::Ref(id) if matches!(vm.heap.read(id), HeapReadOutput::Dict(_)) => memo,

@@ -9,7 +9,7 @@
 //! synchronously, which is where a forward reference to an undefined name
 //! fails.
 
-use std::{fmt::Write, rc::Rc};
+use std::{fmt::Write, sync::Arc};
 
 use ahash::AHashMap;
 
@@ -257,7 +257,7 @@ impl Builder<'_> {
             name.push_str(repr)?;
         }
         name.push(']')?;
-        let expected = Rc::new(expected.finish_raw()?);
+        let expected = Arc::new(expected.finish_raw()?);
         let name = name.finish_raw()?;
         let validator = LiteralValidator {
             choices: choices.iter().map(|choice| choice.clone_with_heap(vm.heap)).collect(),

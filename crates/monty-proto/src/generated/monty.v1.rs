@@ -890,6 +890,10 @@ pub struct Configure {
     /// `StreamedCalls` on must clear it before forwarding.
     #[prost(bool, tag = "17")]
     pub accepts_streamed_calls: bool,
+    /// Bind common stdlib modules with `lazy import` before the session's first feed.
+    /// Omitted or false skips the prelude; pool clients send true by default.
+    #[prost(bool, tag = "18")]
+    pub import_prelude: bool,
     /// The session's first request, so that one round trip opens the session and
     /// runs it. If the `Configure` is refused, the request does not run and the
     /// reply is `SessionRefused`; otherwise the reply is the request's own,

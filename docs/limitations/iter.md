@@ -16,14 +16,14 @@ Synchronous consumers such as `sum()`, `sorted()`, and `itertools.islice()` driv
 A host call made in a Python iterator method, generator body, or callback they drive raises `NotImplementedError`
 inside that Python code.
 
+When a class defines only `__getitem__`, iteration calls it synchronously.
+An external or OS call inside it raises `NotImplementedError`, even in a `for` loop.
+
 ## Two-argument `iter()`
 
 - `iter(callable, sentinel)` calls `callable` synchronously. An external or OS call raises `NotImplementedError`.
 
 ## Other differences
-
-- The vendored type stub is upstream typeshed's verbatim, so `-t` accepts `iter(obj)` for an object with only
-    `__getitem__`; Monty has no `__getitem__` iteration fallback and raises `TypeError` at runtime.
 
 - `-t` accepts `for x in obj` (though not `a, b = obj`) for a class that opts out of iteration with `__iter__ = None`,
     which raises `TypeError` at runtime as it does in CPython.

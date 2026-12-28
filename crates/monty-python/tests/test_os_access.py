@@ -2432,4 +2432,5 @@ def test_special_characters_in_content(monty_run: RunMonty):
     content = 'line1\nline2\ttab\r\nwindows'
     fs = OSAccess([MemoryFile('/special.txt', content=content)])
     result = monty_run('from pathlib import Path; Path("/special.txt").read_text()', os=fs)
-    assert result == snapshot('line1\nline2\ttab\r\nwindows')
+    # read_text() uses universal newlines, as in CPython.
+    assert result == snapshot('line1\nline2\ttab\nwindows')

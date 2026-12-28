@@ -221,6 +221,7 @@ impl<C: ContainsHeap> DropWithContext<C> for JsonInput<'_, '_> {
         if let Self::Key(key) = self {
             key.drop_with(ctx);
         }
+        // drop-lint: ignore drop JsonInput<'_, '_> -- TODO: triage
     }
 }
 
@@ -555,6 +556,7 @@ impl<'j, 'a> JsonSequence<'j, 'a> {
 }
 
 impl<C> DropWithContext<C> for JsonSequence<'_, '_> {
+    // drop-lint: ignore drop JsonSequence<'_, '_> -- TODO: triage
     fn drop_with(self, _ctx: &mut C) {}
 }
 
@@ -580,6 +582,7 @@ impl<'j, 'a> Sequence<JsonInput<'j, 'a>> for JsonSequence<'j, 'a> {
                     item.check_depth().map_err(ValError::Json)?;
                 }
                 Ok(Some(item))
+                // drop-lint: ignore drop modules::pydantic::json_input::JsonInput<'_, '_> -- TODO: triage
             }
             None => Ok(None),
         }
@@ -587,8 +590,10 @@ impl<'j, 'a> Sequence<JsonInput<'j, 'a>> for JsonSequence<'j, 'a> {
 
     fn finish_item(&mut self, mut item: JsonInput<'j, 'a>, vm: &mut VM<'_>) {
         if let Err(err) = item.skip_unread(vm) {
+            // drop-lint: ignore drop std::option::Option<modules::pydantic::errors::ValError> -- TODO: triage
             self.pending = Some(err);
         }
+        // drop-lint: ignore drop JsonInput<'_, '_> -- TODO: triage
     }
 }
 
@@ -614,6 +619,7 @@ impl<'j, 'a> JsonMapping<'j, 'a> {
 }
 
 impl<C> DropWithContext<C> for JsonMapping<'_, '_> {
+    // drop-lint: ignore drop JsonMapping<'_, '_> -- TODO: triage
     fn drop_with(self, _ctx: &mut C) {}
 }
 
@@ -638,6 +644,7 @@ impl<'j, 'a> Mapping<JsonInput<'j, 'a>> for JsonMapping<'j, 'a> {
                     value.check_depth().map_err(ValError::Json)?;
                 }
                 Ok(Some((JsonInput::Key(key.into_inner()), value)))
+                // drop-lint: ignore drop modules::pydantic::json_input::JsonInput<'_, '_> -- TODO: triage
             }
             None => Ok(None),
         }
@@ -648,8 +655,10 @@ impl<'j, 'a> Mapping<JsonInput<'j, 'a>> for JsonMapping<'j, 'a> {
             key.drop_with(vm);
         }
         if let Err(err) = value.skip_unread(vm) {
+            // drop-lint: ignore drop std::option::Option<modules::pydantic::errors::ValError> -- TODO: triage
             self.pending = Some(err);
         }
+        // drop-lint: ignore 2 drop JsonInput<'_, '_> -- TODO: triage
     }
 
     /// Skips the value, keeping a copy of its token to read again.

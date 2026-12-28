@@ -29,14 +29,14 @@ use monty::{
 };
 use monty_type_checking::{
     ImportFiles, ImportSearch, MAX_IMPORT_MODULES, MAX_IMPORT_SOURCE_BYTES, SourceFile, TypeCheckContext, TypeChecker,
-    scan_imports,
+    scan_imports, top_level_names,
 };
 use monty_types::{
     AssertMessageAnnotations, CHECKER_MODULE_NAMES, CompileOptions, ExcType, ExecutionClock, ExtFunctionResult,
-    IMPORT_STUBS_CALL_ID, ModuleFile, ModuleStub, MontyException, MontyObject, NamedValues, OsFunctionCall, OsPolicy,
-    PrintStream, PrintWriter, PrintWriterCallback, ResourceLimits, ResourceTracker, SANDBOX_MODULE_NAMES,
-    SOURCE_SCAN_THRESHOLD, SourceRange, TypeCheckState, TypeCheckingConfig, measure_into_baseline,
-    release_from_baseline,
+    IMPORT_PRELUDE_MODULES, IMPORT_STUBS_CALL_ID, ModuleFile, ModuleStub, MontyException, MontyObject, NamedValues,
+    OsFunctionCall, OsPolicy, PrintStream, PrintWriter, PrintWriterCallback, ResourceLimits, ResourceTracker,
+    SANDBOX_MODULE_NAMES, SOURCE_SCAN_THRESHOLD, SourceRange, TypeCheckState, TypeCheckingConfig,
+    measure_into_baseline, release_from_baseline,
 };
 
 use super::{
@@ -659,6 +659,7 @@ impl Worker {
             type_check,
             type_check_stubs,
             assert_message_annotations,
+            import_prelude,
             // read above, through the accessor that validates the enum number
             type_check_format: _,
             type_check_color: _,
@@ -681,16 +682,41 @@ impl Worker {
         } = *config;
         let limits = limits.unwrap_or_default().into();
         self.script_name = script_name;
-        self.type_check = type_check.then(|| TypeCheckState {
-            committed_stubs: type_check_stubs.unwrap_or_default(),
-            pending_snippet: None,
-            config: type_check_config,
-            committed_imports: String::new(),
-            pending_imports: String::new(),
-            asked_modules: Vec::new(),
-            offered_modules: BTreeSet::new(),
-            pending_module_files: BTreeMap::new(),
-            cached_type_files: BTreeMap::new(),
+        // A name the host's stubs declare is the host's to supply, so the prelude leaves it unbound
+        // for `external_lookup`, at runtime and in the checker alike.
+        let host_names = match &type_check_stubs {
+            Some(stubs) if type_check && import_prelude => top_level_names(stubs),
+            _ => BTreeSet::new(),
+        };
+        let prelude_source = |statement| {
+            if import_prelude {
+                import_prelude_source(statement, &host_names)
+            } else {
+                String::new()
+            }
+        };
+        self.type_check = type_check.then(|| {
+            // Later snippets are checked against the stubs file, where `import` lines are not
+            // re-exported: the prelude goes there for earlier definitions and in the imports for new code.
+            let checker_prelude = prelude_source("import");
+            let mut committed_stubs = type_check_stubs.unwrap_or_default();
+            // One line, on the blank line that otherwise precedes the first snippet, keeps
+            // the line numbers of diagnostics that point into the stubs file.
+            if !committed_stubs.is_empty() && !committed_stubs.ends_with('\n') {
+                committed_stubs.push('\n');
+            }
+            committed_stubs.push_str(&checker_prelude.trim_end().replace("\nimport ", ", "));
+            TypeCheckState {
+                committed_stubs,
+                pending_snippet: None,
+                config: type_check_config,
+                committed_imports: checker_prelude,
+                pending_imports: String::new(),
+                asked_modules: Vec::new(),
+                offered_modules: BTreeSet::new(),
+                pending_module_files: BTreeMap::new(),
+                cached_type_files: BTreeMap::new(),
+            }
         });
         // Missing field means an older client; the feature defaults to on.
         let options = CompileOptions {
@@ -712,8 +738,23 @@ impl Worker {
         )
         .with_os_policy(self.os_policy.clone());
         repl.set_legacy_binary_writes(self.legacy_binary_writes);
+        // Lazy imports bind the names without loading a module, so the prelude cannot suspend or print.
+        // It runs unnumbered, so the first fed snippet is still `<python-input-0>`.
+        let prelude = if import_prelude {
+            repl.feed_run_unnumbered(
+                &prelude_source("lazy import"),
+                "<import-prelude>",
+                NamedValues::default(),
+                PrintWriter::Disabled,
+            )
+        } else {
+            Ok(MontyObject::none())
+        };
         self.state = SessionState::Ready(Box::new(repl));
-        Ok(())
+        match prelude {
+            Ok(_) => Ok(()),
+            Err(exc) => Err(Box::new(error_event_from(&exc))),
+        }
     }
 
     /// Checks source nesting and requests missing host stubs before starting a feed.
@@ -1637,6 +1678,19 @@ fn error_event_from(exc: &MontyException) -> pb::WorkerEvent {
     event(pb::worker_event::Kind::Error(pb::Error {
         exception: Some(exc.into()),
     }))
+}
+
+/// One `statement` line per [`IMPORT_PRELUDE_MODULES`] entry not in `skip`: the session's prelude
+/// with `lazy import`, or the checker's view of it with `import`.
+fn import_prelude_source(statement: &str, skip: &BTreeSet<String>) -> String {
+    let mut source = String::new();
+    for module in IMPORT_PRELUDE_MODULES.iter().filter(|module| !skip.contains(**module)) {
+        source.push_str(statement);
+        source.push(' ');
+        source.push_str(module);
+        source.push('\n');
+    }
+    source
 }
 
 /// Stamps `tracker`'s timing and client-enforced limits onto an event. Called

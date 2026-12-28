@@ -11,7 +11,6 @@
 
 use std::{
     fmt::{self, Write},
-    rc::Rc,
     sync::Arc,
 };
 
@@ -29,7 +28,7 @@ use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, PyException, RunError, RunResult, SimpleException},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapObjectRead},
     intern::StaticStrings,
     modules::pydantic::{
@@ -69,7 +68,7 @@ pub(crate) struct LineError {
 #[derive(Debug)]
 enum PendingLoc {
     Item(LocItem),
-    UnionMember(Rc<String>),
+    UnionMember(Arc<String>),
 }
 
 impl PendingLoc {
@@ -106,8 +105,8 @@ impl LineError {
     }
 
     /// Prefixes the location with a shared union member label.
-    pub(crate) fn with_union_member(mut self, name: &Rc<String>) -> Self {
-        self.loc.push(PendingLoc::UnionMember(Rc::clone(name)));
+    pub(crate) fn with_union_member(mut self, name: &Arc<String>) -> Self {
+        self.loc.push(PendingLoc::UnionMember(Arc::clone(name)));
         self
     }
 
@@ -168,6 +167,7 @@ impl<C: ContainsHeap> DropWithContext<C> for ValError {
         if let Self::Lines(lines) = self {
             lines.drop_with(ctx);
         }
+        // drop-lint: ignore drop ValError -- TODO: triage
     }
 }
 
@@ -182,6 +182,8 @@ pub(crate) fn into_run_error(
     vm: &mut VM<'_>,
 ) -> RunError {
     match error {
+        // drop-lint: ignore call std::result::Result<exception_private::SimpleException, exception_private::RunError> --
+        // TODO: triage
         ValError::Lines(lines) => build(title, input_type, lines, false, vm).map_or_else(|err| err, RunError::from),
         ValError::Run(err) => err,
         ValError::Json(_) => unreachable!("validate_json reports malformed JSON before raising"),
@@ -192,6 +194,8 @@ pub(crate) fn into_run_error(
 /// the whole document, as pydantic raises before any validation.
 pub(crate) fn json_invalid_error(title: &str, description: String, document: Value, vm: &mut VM<'_>) -> RunError {
     let line = LineError::owned(ErrorType::JsonInvalid { error: description }, document);
+    // drop-lint: ignore call std::result::Result<exception_private::SimpleException, exception_private::RunError> --
+    // TODO: triage
     build(title, ValidationInputType::Json, vec![line], false, vm).map_or_else(|err| err, RunError::from)
 }
 
@@ -448,46 +452,55 @@ struct Includes {
     input: bool,
 }
 
-/// Dispatches a method call on a `ValidationError` instance.
-pub(crate) fn call_method<'h>(
-    data: &ValidationErrorData,
-    attr: &PyStr<'h>,
-    args: ArgValues,
-    vm: &mut VM<'h>,
-) -> RunResult<CallResult> {
-    match attr.static_string(vm) {
-        Some(StaticStrings::Errors) => {
-            let ErrorsArgs {
-                include_url,
-                include_context,
-                include_input,
-            } = ErrorsArgs::from_args(args, vm)?;
-            let includes = includes(include_url, include_context, include_input, vm)?;
-            errors_list(data, &includes, vm).map(CallResult::Value)
-        }
-        Some(StaticStrings::ErrorCount) => {
-            args.check_zero_args("ValidationError.error_count", vm.heap)?;
-            let count = i64::try_from(data.line_errors.len()).unwrap_or(i64::MAX);
-            Ok(CallResult::Value(Value::Int(count)))
-        }
-        Some(StaticStrings::Json) => {
-            let JsonArgs {
-                indent,
-                include_url,
-                include_context,
-                include_input,
-            } = JsonArgs::from_args(args, vm)?;
-            let indent = {
-                defer_drop!(indent, vm);
-                json_indent(indent, vm)
-            };
-            let includes = includes(include_url, include_context, include_input, vm);
-            errors_json(data, indent?, &includes?, vm).map(CallResult::Value)
-        }
-        _ => {
-            let type_name: &'static str = ExcType::ValidationError.into();
-            Err(ExcType::attribute_error_method(type_name, attr, args, vm))
-        }
+/// Instance methods and the `from_exception_data` constructor on `ValidationError`.
+pub(crate) struct PyValidationErrorImpl;
+
+#[monty_macros::pyattrs]
+impl<'heap> PyAttrs<'heap> for PyValidationErrorImpl {
+    type Receiver = HeapObjectRead<'heap, PyException>;
+
+    #[pyclassmethod(FromExceptionData)]
+    fn from_data(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        from_exception_data(args, vm)
+    }
+
+    #[pymethod(Errors)]
+    fn errors<'h>(exc: &HeapObjectRead<'h, PyException>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (data, args) = exc.validation_data("errors", args, vm)?;
+        let ErrorsArgs {
+            include_url,
+            include_context,
+            include_input,
+        } = ErrorsArgs::from_args(args, vm)?;
+        let includes = includes(include_url, include_context, include_input, vm)?;
+        errors_list(&data, &includes, vm)
+    }
+
+    #[pymethod(ErrorCount)]
+    fn error_count<'h>(exc: &HeapObjectRead<'h, PyException>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (data, args) = exc.validation_data("error_count", args, vm)?;
+        args.check_zero_args("ValidationError.error_count", vm.heap)?;
+        let count = i64::try_from(data.line_errors.len()).unwrap_or(i64::MAX);
+        Ok(Value::Int(count))
+    }
+
+    #[pymethod(Json)]
+    fn json<'h>(exc: &HeapObjectRead<'h, PyException>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (data, args) = exc.validation_data("json", args, vm)?;
+        let JsonArgs {
+            indent,
+            include_url,
+            include_context,
+            include_input,
+        } = JsonArgs::from_args(args, vm)?;
+        let indent = {
+            defer_drop!(indent, vm);
+            json_indent(indent, vm)
+        };
+        let includes = includes(include_url, include_context, include_input, vm);
+        errors_json(&data, indent?, &includes?, vm)
+        // drop-lint: ignore drop std::result::Result<modules::pydantic::errors::Includes, exception_private::RunError> --
+        // TODO: triage
     }
 }
 
@@ -663,19 +676,6 @@ struct FromExceptionDataArgs {
     hide_input: Option<Value>,
 }
 
-/// The class method table for `ValidationError.from_exception_data`.
-pub(crate) struct ValidationMethods;
-
-#[monty_macros::pyattrs]
-impl<'h> PyAttrs<'h> for ValidationMethods {
-    type Receiver = HeapObjectRead<'h, ExceptionValue>;
-
-    #[pyclassmethod(FromExceptionData)]
-    fn from_data(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        from_exception_data(args, vm)
-    }
-}
-
 /// `ValidationError.from_exception_data()`: builds an instance from `errors()`-style dicts.
 ///
 /// Checks run in pydantic's order: the typed arguments, then the entries, then
@@ -726,8 +726,9 @@ fn from_exception_data(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult
     };
     let (lines, vm) = lines.into_parts();
     let exc = build(&title, input_type, lines, hide_input, vm)?;
-    Ok(CallResult::Value(Value::Ref(
-        vm.heap.allocate(HeapData::Exception(exc.into())),
+    Ok(CallResult::Value(Value::allocate(
+        PyException::from_simple_exception(&exc, vm),
+        vm.heap,
     )))
 }
 

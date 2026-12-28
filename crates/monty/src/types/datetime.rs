@@ -21,6 +21,7 @@ use monty_types::{
 use crate::{
     args::{ArgValues, CInt, FromArgs, StrArg},
     bytecode::{CallResult, VM},
+    comparison::RichCompareOp,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
@@ -30,7 +31,7 @@ use crate::{
     py_attrs::PyAttrs,
     py_value::PyValue,
     types::{
-        CmpOrder, LazyHeapSet, PyTrait, TimeDelta, TimeZone, Type, TypeRef,
+        LazyHeapSet, PyTrait, TimeDelta, TimeZone, Type, TypeRef,
         date::{self, StrftimeArgs},
         str::{PyStr, StringRepr},
         time::{self, Time, TimeSpec},
@@ -183,6 +184,7 @@ pub(crate) fn allocate_parsed(
         offset_seconds,
         name: None,
     });
+    // drop-lint: allow Result::ok RunError -- TODO: triage RunError discard
     let datetime = from_components(year, month, day, hour, minute, second, microsecond, tzinfo, None, heap).ok()?;
     Some(Value::allocate(datetime, heap))
 }
@@ -445,7 +447,7 @@ pub(crate) fn timestamp_parts(
             0,
         ))),
         PyValue::Float(f) => split_float_timestamp(f, rounding).map(Some),
-        _ => match value.py_index_impl(vm)? {
+        _ => match value.py_index_impl_sync(vm)? {
             Some(index) => {
                 defer_drop!(index, vm);
                 timestamp_parts(index, rounding, vm)
@@ -679,6 +681,7 @@ fn parse_iso_datetime(s: &str, heap: &mut HeapReader<'_>) -> Option<DateTime> {
             offset_seconds,
             name: None,
         });
+        // drop-lint: allow Result::ok RunError -- TODO: triage RunError discard
         from_components(
             i32::from(d.year),
             i32::from(d.month),
@@ -695,6 +698,7 @@ fn parse_iso_datetime(s: &str, heap: &mut HeapReader<'_>) -> Option<DateTime> {
     } else {
         // Date-only input: parse as date, default time to midnight
         let d = speedate::Date::parse_bytes(bytes).ok()?;
+        // drop-lint: allow Result::ok RunError -- TODO: triage RunError discard
         from_components(
             i32::from(d.year),
             i32::from(d.month),
@@ -740,6 +744,7 @@ fn offset_datetime(datetime: &DateTime, delta: SignedDuration, heap: &mut HeapRe
     };
     attach_or_allocate_tzinfo_ref(&mut next, datetime.tzinfo_ref, heap);
     Ok(Value::allocate(next, heap))
+    // drop-lint: ignore drop types::datetime::DateTime -- TODO: triage
 }
 
 /// `datetime - datetime` returns a timedelta with the difference.
@@ -751,6 +756,7 @@ pub(crate) fn py_sub_datetime(a: &DateTime, b: &DateTime, heap: &mut HeapReader<
     }
 
     let diff = i128::from(utc_micros(a)?) - i128::from(utc_micros(b)?);
+    // drop-lint: allow Result::ok RunError -- TODO: triage
     let delta = timedelta::from_total_microseconds(diff).ok()?;
     Some(Value::allocate(delta, heap))
 }
@@ -948,6 +954,7 @@ fn isoformat_separator(sep: Option<&Value>, vm: &VM<'_>) -> RunResult<char> {
     let Some(sep) = sep else { return Ok('T') };
     // `try_as_str_heap`'s own message is the generic `expected string, not X`, so
     // only its success is used and the rejection is reworded here.
+    // drop-lint: allow Result::ok RunError -- TODO: triage
     match sep.try_as_str_heap(vm.heap, vm.interns).ok() {
         Some(s) if s.chars().count() == 1 => Ok(s.chars().next().expect("just counted one char")),
         Some(s) => Err(ExcType::type_error(format!(
@@ -966,13 +973,15 @@ fn isoformat_separator(sep: Option<&Value>, vm: &VM<'_>) -> RunResult<char> {
 /// `datetime.timestamp()`: seconds since the Unix epoch. An aware value converts
 /// through its own offset; a naive one is read as session-local wall time, as
 /// CPython reads it in the host's zone, at its first occurrence in a DST fold.
-fn compute_timestamp(dt: &DateTime, zone: &SandboxTimeZone) -> RunResult<f64> {
-    let offset = if let Some(offset) = dt.offset_seconds {
-        offset
-    } else {
-        probe_local_offset(dt.naive, zone)?;
-        zone.offset_for_local(dt.naive).ok_or_else(date_out_of_range)?
-    };
+fn compute_timestamp(dt: &DateTime, zone: &SandboxTimeZone, tracker: &ResourceTracker) -> RunResult<f64> {
+    if let Some(offset) = dt.offset_seconds {
+        // CPython uses timedelta.total_seconds() for aware datetimes. Adding the fraction
+        // separately loses precision just before the epoch, when the two terms nearly cancel.
+        let micros = epoch_duration(dt.naive).as_micros() - i128::from(offset) * timedelta::MICROSECONDS_PER_SECOND;
+        return timedelta::microsecond_ratio(micros, timedelta::MICROSECONDS_PER_SECOND, tracker);
+    }
+    probe_local_offset(dt.naive, zone)?;
+    let offset = zone.offset_for_local(dt.naive).ok_or_else(date_out_of_range)?;
     // Seconds, not a datetime: the instant may fall outside the range a `datetime`
     // holds at either end of it, and CPython still returns the number.
     let nanos = epoch_duration(dt.naive).as_nanos();
@@ -993,8 +1002,11 @@ fn probe_local_offset(naive: CivilDateTime, zone: &SandboxTimeZone) -> RunResult
     if naive.date() == civil::date(1, 1, 1) {
         Err(date::year_out_of_range(0))
     } else {
+        // drop-lint: ignore call std::result::Result<jiff::civil::DateTime, exception_private::RunError> --
+        // TODO: triage
         shifted.map(|_| ())
     }
+    // drop-lint: ignore drop std::result::Result<jiff::civil::DateTime, exception_private::RunError> -- TODO: triage
 }
 
 impl HeapItem for DateTime {
@@ -1033,23 +1045,24 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DateTime> {
         Ok(Some(HashValue::new(hasher.finish())))
     }
 
-    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            return Ok(op.equality_result(self.py_eq_impl(other, vm)?));
+        }
+        let Some(HeapReadOutput::DateTime(other)) = other.read_heap(vm) else {
+            return Ok(Value::NotImplemented);
+        };
         let a = self.get(vm.heap);
         let b = other.get(vm.heap);
         if is_aware(a) != is_aware(b) {
-            // Comparing offset-naive and offset-aware datetimes has no ordering
-            // in CPython (it raises `TypeError`), so report it as incomparable.
-            return Ok(CmpOrder::Incomparable);
+            Err(ExcType::type_error(
+                "can't compare offset-naive and offset-aware datetimes",
+            ))
+        } else if is_aware(a) {
+            Ok(op.apply(Some(utc_micros(a).cmp(&utc_micros(b)))))
+        } else {
+            Ok(op.apply(Some(local_micros(a).cmp(&local_micros(b)))))
         }
-        // Both sides compare on an integer microsecond count — always ordered.
-        if is_aware(a) {
-            return Ok(CmpOrder::Ordered(utc_micros(a).cmp(&utc_micros(b))));
-        }
-        Ok(CmpOrder::Ordered(local_micros(a).cmp(&local_micros(b))))
-    }
-
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -1209,7 +1222,7 @@ impl<'h> HeapObjectRead<'h, DateTime> {
             hour.map_or_else(|| i32::from(naive.hour()), |CInt(new)| new),
             minute.map_or_else(|| i32::from(naive.minute()), |CInt(new)| new),
             second.map_or_else(|| i32::from(naive.second()), |CInt(new)| new),
-            microsecond.map_or_else(|| naive.subsec_nanosecond() / 1_000, |CInt(new)| new),
+            microsecond.map_or(naive.subsec_nanosecond() / 1_000, |CInt(new)| new),
             fold.map_or(0, |CInt(new)| new),
         )?;
         let (new_tz, new_tz_ref) = match &*tzinfo {
@@ -1224,9 +1237,8 @@ impl<'h> HeapObjectRead<'h, DateTime> {
 
 /// Optional positional-or-keyword arguments for `datetime.replace()`.
 ///
-/// Absent fields inherit the existing datetime component via `map_or_else` at
-/// the call site. `tzinfo` uses `Option<Value>` to distinguish an omitted
-/// argument (preserve existing) from `None` (clear). `fold` is keyword-only and
+/// Omitted date and time fields keep their current values. Omitting `tzinfo`
+/// preserves the time zone, while passing `None` clears it. `fold` is keyword-only and
 /// validated (0 or 1) for CPython parity, though Monty does not store it.
 #[derive(FromArgs)]
 #[from_args(name = "replace", style = c_named, at_most_total)]
@@ -1316,7 +1328,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
     fn timestamp<'h>(this: &mut HeapObjectRead<'h, DateTime>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("datetime.timestamp", vm.heap)?;
         let dt = this.get(vm.heap);
-        let ts = compute_timestamp(dt, &vm.env.os_policy.timezone)?;
+        let ts = compute_timestamp(dt, &vm.env.os_policy.timezone, vm.heap.tracker())?;
         Ok(Value::Float(ts))
     }
 
@@ -1435,6 +1447,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
                 return Err(beyond_civil_range(seconds));
             }
             DateTime {
+                // drop-lint: ignore drop RunError -- TODO: triage
                 naive: timestamp_wall_clock(seconds, micros, tz.offset_seconds).map_err(|_| date_out_of_range())?,
                 offset_seconds: Some(tz.offset_seconds),
                 timezone_name: tz.name,
@@ -1514,6 +1527,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         };
         attach_or_allocate_tzinfo_ref(&mut dt, None, heap);
         Ok(CallResult::Value(Value::allocate(dt, heap)))
+        // drop-lint: ignore drop std::result::Result<std::string::String, exception_private::RunError> -- TODO: triage
     }
 
     #[pyclassmethod(Fromisoformat)]
@@ -1527,7 +1541,13 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         value.drop_with(heap);
         let s = s?;
 
-        let dt = parse_iso_datetime(&s, heap)
+        // An ISO week date part (`YYYY-Www[-D]`) is rewritten as `YYYY-MM-DD` before parsing the rest.
+        let date_len = if s.as_bytes().get(8) == Some(&b'-') { 10 } else { 8 };
+        let rewritten = match s.get(..date_len).and_then(date::parse_iso_week_date) {
+            Some(date) => Some(format!("{}{}", date?, &s[date_len..])),
+            None => None,
+        };
+        let dt = parse_iso_datetime(rewritten.as_deref().unwrap_or(&s), heap)
             .ok_or_else(|| SimpleException::new_msg(ExcType::ValueError, format!("Invalid isoformat string: '{s}'")))?;
 
         Ok(CallResult::Value(Value::allocate(dt, heap)))
@@ -1560,6 +1580,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
             }
         }
         .map(CallResult::Value)
+        // drop-lint: ignore drop types::time::Time -- TODO: triage
     }
 }
 

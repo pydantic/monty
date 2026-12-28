@@ -23,6 +23,16 @@ pub(crate) enum ExactPositionalCall {
     Async(usize),
 }
 
+/// Import target recorded without executing the resolver.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct LazyImportSpec {
+    /// Full path, including leading dots for a relative import.
+    pub module: StringId,
+    pub attribute: Option<StringId>,
+    /// An unaliased dotted import binds only the root; each child is looked up separately.
+    pub binds_root: bool,
+}
+
 /// A defined function once compiled and ready for execution.
 ///
 /// Contains compiled code, parameter metadata and closure layout.
@@ -113,6 +123,8 @@ pub(crate) struct Function {
     /// `__doc__`: the cleaned docstring, `None` without one (or from a dump that predates it).
     #[serde(rename = "O", default, skip_serializing_if = "Option::is_none")]
     pub doc: Option<StringId>,
+    #[serde(rename = "L", default, skip_serializing_if = "Option::is_none")]
+    pub lazy_import: Option<Box<LazyImportSpec>>,
     /// Compiled body borrowed by active frames, which track body-relative instruction offsets.
     #[serde(rename = "B")]
     pub code: Code,
@@ -162,6 +174,7 @@ impl Function {
             annotate: None,
             qualname_prefix: None,
             doc: None,
+            lazy_import: None,
             code,
         }
     }

@@ -24,6 +24,9 @@ for left in [b'\x00\x80\xff', b''.join([b'\x00', b'\x80\xff'])]:
     assert left[::-1] == b'\xff\x80\x00'
     assert left[::2] == b'\x00\xff'
     assert left[20:] == b''
+    assert hash(left) == hash(b'\x00\x80\xff')
+    assert {left: 1}[b'\x00\x80\xff'] == 1
+    assert {b'\x00\x80\xff': 1}[left] == 1
     assert len(left) == 3
     assert bool(left) is True
     assert len(left[20:]) == 0
@@ -86,6 +89,15 @@ for left in [b'\x00\x80\xff', b''.join([b'\x00', b'\x80\xff'])]:
         assert False, 'expected a zero slice step to raise'
     except ValueError as exc:
         assert str(exc) == 'slice step cannot be zero'
+
+# === Iterator identity and consumption ===
+for source in [b'abc', bytes([97, 98, 99])]:
+    it = iter(source)
+    assert iter(it) is it
+    assert it != iter(source)
+    assert next(it) == 97
+    assert bytes(it) == b'bc'
+    assert bytes(it) == b''
 
 # === Bytes length ===
 assert len(b'') == 0

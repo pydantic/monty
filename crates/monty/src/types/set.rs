@@ -8,9 +8,9 @@ use crate::{
     args::{ArgPosIter, ArgValues},
     builtins::Builtins,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
+    comparison::RichCompareOp,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    expressions::CmpOperator,
     frozen::FrozenFunction,
     hash::HashValue,
     heap::{
@@ -193,9 +193,11 @@ fn lookup_hash(value: &Value, vm: &mut VM<'_>) -> RunResult<u64> {
             if let Value::Ref(id) = value
                 && let PyValue::Set(set) = PyValue::from_heap(*id, vm.heap) =>
         {
+            // drop-lint: ignore call std::result::Result<hash::HashValue, exception_private::RunError> -- TODO: triage
             set.get(vm.heap).storage().members_hash(vm).map(HashValue::raw)
         }
         result => result,
+        // drop-lint: ignore drop std::result::Result<u64, exception_private::RunError> -- TODO: triage
     }
 }
 
@@ -404,6 +406,7 @@ impl SetStorage {
                 #[cfg(feature = "memory-model-checks")]
                 entry.value.dec_ref_forget();
             }
+            // drop-lint: ignore drop std::vec::Vec<types::set::SetEntry> — Each entry hands off and marks its ref before the buffer drops.
         }
     }
 }
@@ -425,17 +428,17 @@ impl<'h> HeapRead<'h, SetStorage> {
     }
 
     /// Set ordering tests containment; overlapping sets can satisfy neither <= nor >=.
-    fn compare_storage(&self, other: &Self, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
+    fn compare_storage(&self, other: &Self, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         let lhs_len = self.get(vm.heap).len();
         let rhs_len = other.get(vm.heap).len();
 
         // Strict containment requires different lengths; non-strict containment includes equality.
         let (smaller, larger) = match op {
-            CmpOperator::Lt if lhs_len < rhs_len => (self, other),
-            CmpOperator::LtE if lhs_len <= rhs_len => (self, other),
-            CmpOperator::Gt if lhs_len > rhs_len => (other, self),
-            CmpOperator::GtE if lhs_len >= rhs_len => (other, self),
-            CmpOperator::Lt | CmpOperator::LtE | CmpOperator::Gt | CmpOperator::GtE => return Ok(Some(false)),
+            RichCompareOp::Lt if lhs_len < rhs_len => (self, other),
+            RichCompareOp::Le if lhs_len <= rhs_len => (self, other),
+            RichCompareOp::Gt if lhs_len > rhs_len => (other, self),
+            RichCompareOp::Ge if lhs_len >= rhs_len => (other, self),
+            RichCompareOp::Lt | RichCompareOp::Le | RichCompareOp::Gt | RichCompareOp::Ge => return Ok(Some(false)),
             _ => return Ok(None),
         };
 
@@ -456,17 +459,18 @@ impl<'h> HeapRead<'h, SetStorage> {
 
     /// Ordering accepts set, frozenset, dict_keys and dict_items, in either operand position.
     /// Other iterables (including dict_values) are accepted by issubset/issuperset, but not by these operators.
-    fn compare_operand(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
+    fn compare_operand(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         match other.read_heap(vm) {
             Some(view @ (HeapReadOutput::DictKeysView(_) | HeapReadOutput::DictItemsView(_))) => {
                 let view = PyValue::from(view);
                 let lhs_len = self.get(vm.heap).len();
-                let rhs_len = view.py_len(vm)?.expect("dict views have a length");
+                let rhs_len = usize::try_from(view.py_len_impl_sync(vm)?.expect("dict views have a length"))
+                    .expect("dict view length fits usize");
                 let possible = match op {
-                    CmpOperator::Lt => lhs_len < rhs_len,
-                    CmpOperator::LtE => lhs_len <= rhs_len,
-                    CmpOperator::Gt => lhs_len > rhs_len,
-                    CmpOperator::GtE => lhs_len >= rhs_len,
+                    RichCompareOp::Lt => lhs_len < rhs_len,
+                    RichCompareOp::Le => lhs_len <= rhs_len,
+                    RichCompareOp::Gt => lhs_len > rhs_len,
+                    RichCompareOp::Ge => lhs_len >= rhs_len,
                     _ => return Ok(None),
                 };
                 if !possible {
@@ -475,7 +479,7 @@ impl<'h> HeapRead<'h, SetStorage> {
 
                 // Probe the view directly: an items view may contain unhashable values
                 // without preventing a set from being its subset.
-                if matches!(op, CmpOperator::Lt | CmpOperator::LtE) {
+                if matches!(op, RichCompareOp::Lt | RichCompareOp::Le) {
                     let iter = self.iter(vm)?;
                     defer_drop_mut!(iter, vm);
                     while let Some(elem) = iter.next(vm)? {
@@ -492,6 +496,8 @@ impl<'h> HeapRead<'h, SetStorage> {
                 defer_drop!(storage, vm);
                 self.compare_storage(&vm.heap.protect(storage), op, vm)
             }
+            // drop-lint: allow Option::map_or std::result::Result<std::option::Option<bool>, exception_private::RunError> --
+            // TODO: triage
             Some(other) => other
                 .set_storage()
                 .map_or(Ok(None), |storage| self.compare_storage(&storage, op, vm)),
@@ -790,12 +796,6 @@ impl Set {
     #[must_use]
     pub fn len(&self) -> usize {
         self.0.len()
-    }
-
-    /// Returns true if the set is empty.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
     }
 
     /// Adds an element to the set, transferring ownership.
@@ -1323,12 +1323,21 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Set> {
         )))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(Some(self.get(vm.heap).len()))
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
-    fn py_cmp_op(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        self.storage().compare_operand(other, op, vm)
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            Ok(op.equality_result(self.py_eq_impl(other, vm)?))
+        } else {
+            Ok(self
+                .storage()
+                .compare_operand(other, op, vm)?
+                .map_or(Value::NotImplemented, Value::Bool))
+        }
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -1341,10 +1350,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Set> {
             .and_then(HeapReadOutput::set_storage)
             .map(|other| self.storage().eq(&other, vm))
             .transpose()
-    }
-
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).is_empty())
     }
 
     fn py_sub_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -1475,12 +1480,6 @@ impl FrozenSet {
         self.storage.len()
     }
 
-    /// Returns true if the frozenset is empty.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.storage.is_empty()
-    }
-
     /// Returns the internal storage.
     pub(crate) fn storage(&self) -> &SetStorage {
         &self.storage
@@ -1567,12 +1566,21 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FrozenSet> {
         )))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(Some(self.get(vm.heap).len()))
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
-    fn py_cmp_op(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        self.storage().compare_operand(other, op, vm)
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            Ok(op.equality_result(self.py_eq_impl(other, vm)?))
+        } else {
+            Ok(self
+                .storage()
+                .compare_operand(other, op, vm)?
+                .map_or(Value::NotImplemented, Value::Bool))
+        }
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -1601,10 +1609,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FrozenSet> {
         let hash = frozenset.storage.members_hash(vm)?;
         frozenset.cached_hash.set(Some(hash));
         Ok(Some(hash))
-    }
-
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).is_empty())
     }
 
     fn py_sub_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -1770,16 +1774,16 @@ impl HeapItem for SetIterator {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, SetIterator> {
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        self.get(vm.heap).size_hint()
+    }
+
     fn py_is_iterable(&self, _: &VM<'h>) -> bool {
         true
     }
 
     fn py_type(&self, _: &VM<'h>) -> TypeRef {
         Type::SetIterator.into()
-    }
-
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
     }
 
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {

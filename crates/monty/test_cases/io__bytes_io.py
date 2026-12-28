@@ -110,6 +110,14 @@ assert [line for line in b] == [b'y']
 check(StopIteration, '', lambda: next(BytesIO()))
 
 # === write and writelines ===
+initial = bytearray(b'abc')
+with BytesIO(initial) as stream:
+    initial[0] = 0
+    assert stream.getvalue() == b'abc'
+    assert stream.write(bytearray(b'x')) == 1
+    stream.writelines([bytearray(b'y'), b'z'])
+    assert stream.getvalue() == b'xyz'
+
 b = BytesIO()
 assert b.write(b'hey') == 3
 assert b.write(b'') == 0

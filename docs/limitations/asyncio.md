@@ -76,9 +76,12 @@ task returns its cached result (or re-raises its cached exception).
 `cancelled()` exist. `cancelled()` is always `False`: Monty never cancels a
 task. `cancel()` on a pending task raises `NotImplementedError` instead of
 stopping it.
-Each `exception()` call builds a new exception object, so
+Each `exception()` call builds a new exception object from the task's stored
+built-in type, string message, and basic fields, so
 `task.exception() is task.exception()` is `False`, and neither is the object an
-`await task` raises.
+`await task` raises. Custom instance attributes, non-string `args`, and
+exception chains (`__cause__` / `__context__`) on the original exception are not
+preserved.
 
 `context=` and `eager_start=` are rejected as unexpected keyword arguments;
 `create_task` accepts only `name`.

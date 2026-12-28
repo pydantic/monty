@@ -494,6 +494,10 @@ assert 'a,b,c'.rsplit(sep=',', maxsplit=1) == ['a,b', 'c']
 # splitlines with keyword args
 assert 'a\nb\nc'.splitlines(keepends=True) == ['a\n', 'b\n', 'c']
 assert 'a\nb\nc'.splitlines(keepends=False) == ['a', 'b', 'c']
+assert 'a\nb'.splitlines([]) == ['a', 'b']
+assert 'a\nb'.splitlines(keepends='') == ['a', 'b']
+assert 'a\nb'.splitlines(keepends=0.0) == ['a', 'b']
+assert 'a\nb'.splitlines([0]) == ['a\n', 'b']
 
 # replace with keyword args
 assert 'aaa'.replace('a', 'b', count=2) == 'bba'

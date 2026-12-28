@@ -40,6 +40,14 @@ try:
 except TypeError as e:
     assert str(e) == "sum() can't sum bytes [use b''.join(seq) instead]"
 
+for parts in [[], [b'a', b'b']]:
+    try:
+        sum(parts, bytearray())
+    except TypeError as exc:
+        assert str(exc) == "sum() can't sum bytearray [use b''.join(seq) instead]"
+    else:
+        assert False
+
 # sum with different iterables
 assert sum({1, 2, 3}) == 6
 assert sum({1: 'a', 2: 'b', 3: 'c'}) == 6

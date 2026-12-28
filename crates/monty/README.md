@@ -102,7 +102,7 @@ The dump includes the interpreter state and the supplied script name, type-check
 Published releases with the same dump version can read and resume each other's dumps.
 This guarantee does not extend to unreleased Git revisions.
 A release that breaks compatibility in either direction uses a new dump version, even if it is a patch release.
-Current builds write dump format 18 and load formats 13–18, upgrading older state as needed:
+Current builds write dump format 19 and load formats 13–19, upgrading older state as needed:
 
 ```rust
 use monty::{Dump, MontyRepl, Session, SessionRef, dump};
@@ -184,6 +184,21 @@ The reverse mappings follow CPython on Linux, including `EDEADLOCK` for 35 and `
 - [`monty-type-checking`](https://crates.io/crates/monty-type-checking) — type checking of sandboxed code, powered by [ty](https://docs.astral.sh/ty/).
 - [`monty-typeshed`](https://crates.io/crates/monty-typeshed) — the trimmed typeshed stubs describing the stdlib subset Monty implements.
 - [`monty-macros`](https://crates.io/crates/monty-macros) — the proc macros behind `monty`'s argument parsing.
+
+### Mutable byte buffers
+
+`bytearray` owns a native contiguous byte buffer and uses heap capabilities for scoped reads and writes.
+A mutable slice permits content changes while Rust's borrow prevents resizing or releasing its storage.
+Byte algorithms are shared with `bytes`; mutation methods retain the bytearray's identity.
+Shared algorithms allocate their result directly as bytes or bytearray, including split and partition pieces.
+`join` holds a scoped export of its separator during user iteration: aliases may change its contents but cannot resize it.
+Nested calls release their own exports on success or error; export counts are omitted from snapshots.
+Bytearray snapshots use named fields and still accept the original byte-string representation.
+Search methods convert bounds before exporting the receiver for a needle's `__index__` callback.
+`replace` exports mutable `old` and `new` arguments during count conversion; its receiver can still resize unless aliased
+by one of those arguments.
+See [the builtin limitations](https://github.com/pydantic/monty/blob/main/docs/limitations/builtins.md#bytearray) and
+[host conversion rules](https://github.com/pydantic/monty/blob/main/docs/limitations/host-values.md#mutable-byte-buffers).
 
 ## License
 

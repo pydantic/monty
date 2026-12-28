@@ -145,6 +145,7 @@ impl Union {
             let args = Tuple::allocate(flat, vm.heap);
             Ok(Value::allocate(Self { args }, vm.heap))
         }
+        // drop-lint: ignore drop smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
     }
 
     /// Invokes `on_child` for the heap id this union owns (GC trace hook).

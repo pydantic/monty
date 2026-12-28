@@ -4,6 +4,8 @@
 for alias in ('utf-8', 'utf8', 'utf_8', 'UTF-8', 'utf', 'u8', 'cp65001', 'utf8-ucs2', 'utf8-ucs4', ' UTF 8 ', 'UTF--8'):
     assert 'héllo'.encode(alias) == b'h\xc3\xa9llo', f'utf-8 alias {alias}'
     assert b'h\xc3\xa9llo'.decode(alias) == 'héllo', f'utf-8 decode alias {alias}'
+assert 'héllo'.encode('csUTF8') == b'h\xc3\xa9llo'
+assert b'h\xc3\xa9llo'.decode('csUTF8') == 'héllo'
 for alias in (
     'ascii',
     'ASCII',
@@ -22,18 +24,20 @@ for alias in (
 ):
     assert 'hello'.encode(alias) == b'hello', f'ascii alias {alias}'
     assert b'hello'.decode(alias) == 'hello', f'ascii decode alias {alias}'
-for alias in ('utf-16', 'utf16', 'utf_16', 'u16', 'UTF 16'):
+for alias in ('utf-16', 'utf16', 'utf_16', 'u16', 'UTF 16', 'csUTF16'):
     assert 'a'.encode(alias) == b'\xff\xfea\x00', f'utf-16 alias {alias}'
-for alias in ('utf-16-le', 'utf-16le', 'UTF_16_LE', 'UnicodeLittleUnmarked'):
+for alias in ('utf-16-le', 'utf-16le', 'UTF_16_LE', 'UnicodeLittleUnmarked', 'csUTF16LE'):
     assert 'a'.encode(alias) == b'a\x00', f'utf-16-le alias {alias}'
-for alias in ('utf-16-be', 'utf-16be', 'UnicodeBigUnmarked'):
+for alias in ('utf-16-be', 'utf-16be', 'UnicodeBigUnmarked', 'csUTF16BE'):
     assert 'a'.encode(alias) == b'\x00a', f'utf-16-be alias {alias}'
-for alias in ('utf-32', 'utf32', 'u32'):
+for alias in ('utf-32', 'utf32', 'u32', 'csUTF32'):
     assert 'a'.encode(alias) == b'\xff\xfe\x00\x00a\x00\x00\x00', f'utf-32 alias {alias}'
 assert 'a'.encode('utf-32-le') == b'a\x00\x00\x00'
 assert 'a'.encode('utf-32le') == b'a\x00\x00\x00'
+assert 'a'.encode('csUTF32LE') == b'a\x00\x00\x00'
 assert 'a'.encode('utf-32-be') == b'\x00\x00\x00a'
 assert 'a'.encode('utf-32be') == b'\x00\x00\x00a'
+assert 'a'.encode('csUTF32BE') == b'\x00\x00\x00a'
 
 # Dots are preserved by normalization, so 'utf.8' is NOT an alias of utf-8.
 try:

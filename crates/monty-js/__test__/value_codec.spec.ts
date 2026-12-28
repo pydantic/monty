@@ -4,6 +4,7 @@
 
 import { test } from 'vitest'
 
+import { StatResult } from '@pydantic/monty'
 import { t } from './assertions.js'
 import { encodeValue } from '../ts/worker/value.js'
 
@@ -60,4 +61,78 @@ test('the component codec encodes the holes of a sparse array as None', () => {
     { tag: 'integer', val: 2n },
     { tag: 'list-value', val: Uint32Array.from([0, 1, 2]) },
   ])
+})
+
+test('the component codec encodes StatResult with float timestamps and rejects malformed NamedTuple markers', () => {
+  const stat = StatResult.fileStat(5n, { mode: 0o644n, mtime: 0 })
+  const encoded = encodeValue(stat)
+  const root = encoded.nodes[encoded.root]
+  t.is(root?.tag, 'named-tuple')
+  if (root?.tag === 'named-tuple') {
+    t.is(root.val.typeName, 'StatResult')
+    t.is(root.val.fieldNames.length, 10)
+    t.is(root.val.items.length, 10)
+    // Whole-number timestamps still encode as Python floats.
+    t.deepEqual(encoded.nodes[root.val.items[7]!], { tag: 'float', val: 0 })
+    t.deepEqual(encoded.nodes[root.val.items[8]!], { tag: 'float', val: 0 })
+    t.deepEqual(encoded.nodes[root.val.items[9]!], { tag: 'float', val: 0 })
+  }
+
+  const sparseValues = Array.from<unknown>({ length: 2 })
+  delete sparseValues[0]
+  sparseValues[1] = 42
+  const sparseEncoded = encodeValue({
+    __monty_type__: 'NamedTuple',
+    typeName: 'Pair',
+    fieldNames: ['a', 'b'],
+    values: sparseValues,
+  })
+  t.deepEqual(sparseEncoded.nodes, [
+    { tag: 'none' },
+    { tag: 'integer', val: 42n },
+    { tag: 'named-tuple', val: { typeName: 'Pair', fieldNames: ['a', 'b'], items: Uint32Array.from([0, 1]) } },
+  ])
+
+  const badCases: Array<[Record<string, unknown>, string]> = [
+    [{ __monty_type__: 'NamedTuple', typeName: '', fieldNames: [], values: [] }, 'non-empty string'],
+    [{ __monty_type__: 'NamedTuple', typeName: 123, fieldNames: [], values: [] }, 'typeName must be a string'],
+    [{ __monty_type__: 'NamedTuple', typeName: 'P', fieldNames: 'x', values: [] }, 'array of strings'],
+    [{ __monty_type__: 'NamedTuple', typeName: 'P', fieldNames: [1], values: [1] }, 'array of strings'],
+    [{ __monty_type__: 'NamedTuple', typeName: 'P', fieldNames: [''], values: [1] }, 'non-empty strings'],
+    [{ __monty_type__: 'NamedTuple', typeName: 'P', fieldNames: ['x', 'x'], values: [1, 2] }, 'duplicate field names'],
+    [{ __monty_type__: 'NamedTuple', typeName: 'P', fieldNames: ['x'], values: 'x' }, 'values must be an array'],
+    [{ __monty_type__: 'NamedTuple', typeName: 'P', fieldNames: ['x', 'y'], values: [1] }, 'same length'],
+  ]
+  for (const [marker, expected] of badCases) {
+    t.throws(() => encodeValue(marker), { message: new RegExp(expected) })
+  }
+
+  const cyclic: Record<string, unknown> = {
+    __monty_type__: 'NamedTuple',
+    typeName: 'Loop',
+    fieldNames: ['self'],
+    values: [],
+  }
+  ;(cyclic.values as unknown[]).push(cyclic)
+  t.throws(() => encodeValue(cyclic), { message: /Circular reference/ })
+
+  const customIter = [1, 2]
+  Object.defineProperty(customIter, Symbol.iterator, {
+    value: function* () {
+      yield 99
+    },
+  })
+  const iterEncoded = encodeValue({
+    __monty_type__: 'NamedTuple',
+    typeName: 'Pair',
+    fieldNames: ['a', 'b'],
+    values: customIter,
+  })
+  const iterRoot = iterEncoded.nodes[iterEncoded.root]
+  t.is(iterRoot?.tag, 'named-tuple')
+  if (iterRoot?.tag === 'named-tuple') {
+    t.is(iterRoot.val.items.length, 2)
+    t.deepEqual(iterEncoded.nodes[iterRoot.val.items[0]!], { tag: 'integer', val: 1n })
+    t.deepEqual(iterEncoded.nodes[iterRoot.val.items[1]!], { tag: 'integer', val: 2n })
+  }
 })

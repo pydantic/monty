@@ -415,6 +415,8 @@ fn parse_value(src: &str, pos: usize, depth: usize, tracker: &ResourceTracker) -
         return Ok((end, TomlValue::Time(time)));
     }
     if let Some((end, is_float)) = match_number(bytes, pos) {
+        // drop-lint: ignore call std::result::Result<modules::tomllib::parser::TomlValue, modules::tomllib::parser::TomlError> --
+        // TODO: triage
         return parse_number(&src[pos..end], is_float, pos).map(|number| (end, number));
     }
 

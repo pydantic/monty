@@ -188,7 +188,7 @@ Replacing those declarations with call-time `strict=True` would test a different
 
 **Adapter construction and typing.** Seven builtin/union rows of `test_type_adapter.py::test_types` run.
 Restore its named-tuple row with its class declaration; the others need a model, `TypedDict` or a generic alias.
-`test_type_alias` needs string-hint resolution and reads a bound method.
+`test_type_alias` needs string-hint resolution.
 `test_correct_frame_used_parametrized` and `test_global_namespace_variables` depend on caller/module namespaces,
 a module factory or build-count instrumentation. Forward references inside dataclass fields are not equivalent.
 `types/test_literal.py::test_literal_field[typing_extensions.Literal]` has an enabled `typing.Literal` sibling;

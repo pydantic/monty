@@ -57,6 +57,13 @@ assert os.path.join('a', Path('b')) == 'a/b'
 assert os.path.join(b'a', b'b') == b'a/b'
 assert os.path.join(b'a', b'/b', b'c') == b'/b/c'
 
+for call in [lambda: os.path.basename(bytearray(b'/a/b')), lambda: os.path.join(bytearray(b'/a'), b'b')]:
+    try:
+        call()
+        assert False, 'expected TypeError'
+    except TypeError as exc:
+        assert str(exc) == 'expected str, bytes or os.PathLike object, not bytearray'
+
 try:
     os.path.join(1)
     assert False, 'expected TypeError'

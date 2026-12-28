@@ -720,6 +720,9 @@ message Configure {
   // protocol version change is needed. A forwarder that cannot pass
   // `StreamedCalls` on must clear it before forwarding.
   bool accepts_streamed_calls = 17;
+  // Bind common stdlib modules with `lazy import` before the session's first feed.
+  // Omitted or false skips the prelude; pool clients send true by default.
+  bool import_prelude = 18;
 }
 
 // How a serving relay treats the session's state; workers ignore it.

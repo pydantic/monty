@@ -1,0 +1,9 @@
+---
+source: crates/monty-refcount-lint/tests/suite/findings.rs
+expression: "Fixture::new(program).findings(policy)"
+---
+lib.rs:5:6 <impl>::drop_with: abandon (Ticket)
+lib.rs:40:1 abandoned: drop (std::vec::Vec<Ticket>)
+lib.rs:48:1 retained: drop (Extra)
+lib.rs:56:1 refilled: drop (Wrapper)
+lib.rs:64:5 same_name: drop (other::Wrapper)

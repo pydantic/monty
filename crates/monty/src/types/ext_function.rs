@@ -7,7 +7,6 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::HeapObjectRead,
     types::{LazyHeapSet, PyTrait, Type, TypeRef},
-    value::Value,
 };
 
 /// A host-provided callable identified by its external lookup name.
@@ -85,18 +84,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ExtFunction> {
         Type::Function.into()
     }
 
-    /// Identity only. Two lookups of the same name share one heap entry (the
-    /// weak external-function cache), so `is` already answers this.
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id())))
-    }
-
-    fn py_bool(&self, _: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {

@@ -24,7 +24,7 @@ use ruff_python_parser::{InterpolatedStringErrorType, LexicalErrorType, Mode, Pa
 
 use crate::{
     args::{ArgValues, KwargsValues},
-    bytecode::{ExecutionState, FrameExit, SuspendedExecution, VM, VMSnapshot},
+    bytecode::{ExecutionState, FrameExit, VM, VMSnapshot},
     defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult},
     heap::{DropWithContext, Heap, HeapData, TrackedHeap},
@@ -41,6 +41,18 @@ use crate::{
     types::Tuple,
     value::Value,
     virtual_path::canonical_cwd,
+};
+
+// A paused session is held across `.await` like the run state in
+// `run_progress`, so it must stay `Send` too.
+const _: () = {
+    const fn assert_send<T: Send>() {}
+    assert_send::<MontyRepl>();
+    assert_send::<ReplProgress>();
+    assert_send::<ReplFunctionCall>();
+    assert_send::<ReplOsCall>();
+    assert_send::<ReplNameLookup>();
+    assert_send::<ReplResolveFutures>();
 };
 
 /// Stateful REPL session that executes snippets incrementally without replay.
@@ -352,17 +364,48 @@ impl MontyRepl {
             return Ok(MontyObject::none());
         }
         source_nesting_exception(code, &self.script_name, self.options.source_scan_threshold)?;
+        let input_script_name = self.next_input_script_name();
+        self.run_snippet(code, &input_script_name, inputs.into(), print)
+    }
 
-        let (input_values, names) = unstable::into_named_values_parts(inputs.into());
+    /// Runs `code` like [`Self::feed_run`], but as `script_name` rather than the next `<python-input-N>`.
+    ///
+    /// For setup a host runs before the user's first snippet, which then still runs as `<python-input-0>`.
+    /// `script_name` must differ from every other snippet's, which is how tracebacks find their source.
+    ///
+    /// # Errors
+    /// Returns [`MontyException`] for syntax/compile/runtime failures.
+    pub fn feed_run_unnumbered(
+        &mut self,
+        code: &str,
+        script_name: &str,
+        inputs: impl Into<NamedValues>,
+        print: PrintWriter<'_>,
+    ) -> Result<MontyObject, MontyException> {
+        if code.is_empty() {
+            return Ok(MontyObject::none());
+        }
+        source_nesting_exception(code, &self.script_name, self.options.source_scan_threshold)?;
+        self.run_snippet(code, script_name, inputs.into(), print)
+    }
+
+    /// Compiles and runs one snippet to completion as `input_script_name`, for [`Self::feed_run`].
+    fn run_snippet(
+        &mut self,
+        code: &str,
+        input_script_name: &str,
+        inputs: NamedValues,
+        print: PrintWriter<'_>,
+    ) -> Result<MontyObject, MontyException> {
+        let (input_values, names) = unstable::into_named_values_parts(inputs);
         let (input_names, input_ids): (Vec<_>, Vec<_>) = names.into_iter().unzip();
 
-        let input_script_name = self.next_input_script_name();
         // Preserve this snippet's source before anything can fail, so later
         // tracebacks with frames from this snippet can still resolve line/
         // column/preview information — `Executor.code` only survives until
         // the next feed. The one copy of the text is shared with the executor.
         let code: Arc<str> = Arc::from(code);
-        self.sources.insert(input_script_name.clone(), Arc::clone(&code));
+        self.sources.insert(input_script_name.to_owned(), Arc::clone(&code));
         let session = ReplSession {
             script_name: &self.script_name,
             cwd: &self.state.cwd,
@@ -372,7 +415,7 @@ impl MontyRepl {
         };
         let mut executor = Executor::new_repl_snippet(
             code,
-            &input_script_name,
+            input_script_name,
             &mut self.global_names,
             &mut self.interns,
             &input_names,
@@ -682,12 +725,19 @@ impl ReplProgress {
         }
     }
 
+    /// Releases a suspension rejected by a consuming accessor.
+    fn discard<T>(self) -> Option<T> {
+        // drop-lint: ignore drop repl::MontyRepl -- into_repl abandons the suspended stack; MontyRepl::drop clears the session.
+        let _ = self.into_repl();
+        None
+    }
+
     /// Consumes the progress and returns the [`ReplFunctionCall`] struct.
     #[must_use]
     pub fn into_function_call(self) -> Option<ReplFunctionCall> {
         match self {
             Self::FunctionCall(call) => Some(call),
-            _ => None,
+            other => other.discard(),
         }
     }
 
@@ -696,7 +746,7 @@ impl ReplProgress {
     pub fn into_resolve_futures(self) -> Option<ReplResolveFutures> {
         match self {
             Self::ResolveFutures(state) => Some(state),
-            _ => None,
+            other => other.discard(),
         }
     }
 
@@ -705,7 +755,7 @@ impl ReplProgress {
     pub fn into_name_lookup(self) -> Option<ReplNameLookup> {
         match self {
             Self::NameLookup(lookup) => Some(lookup),
-            _ => None,
+            other => other.discard(),
         }
     }
 
@@ -714,7 +764,7 @@ impl ReplProgress {
     pub fn into_complete(self) -> Option<(MontyRepl, MontyObject)> {
         match self {
             Self::Complete { repl, value } => Some((repl, value)),
-            _ => None,
+            other => other.discard(),
         }
     }
 
@@ -1030,7 +1080,7 @@ impl ReplNameLookup {
 ///
 /// This is the REPL-aware counterpart to [`ResolveFutures`](crate::ResolveFutures).
 #[derive(Debug, serde::Deserialize)]
-#[serde(from = "dump::DumpedReplFutures<MontyRepl, Executor, SuspendedExecution, Vec<u32>, SourceRange>")]
+#[serde(from = "dump::LoadReplFutures")]
 pub struct ReplResolveFutures {
     snapshot: ReplSnapshot,
     /// Pending call IDs expected by this snapshot.
@@ -1206,7 +1256,7 @@ enum Turn {
 ///
 /// This is the internal REPL-aware counterpart to `Snapshot`.
 #[derive(Debug, serde::Deserialize)]
-#[serde(from = "dump::DumpedReplSnapshot<MontyRepl, Executor, SuspendedExecution>")]
+#[serde(from = "dump::LoadReplSnapshot")]
 pub(crate) struct ReplSnapshot {
     /// Persistent REPL session state while this snippet is suspended.
     repl: MontyRepl,
@@ -1404,6 +1454,7 @@ fn build_repl_progress(
             Err(Box::new(ReplStartError { repl, error }))
         }
     }
+    // drop-lint: ignore drop std::option::Option<VMSnapshot> — TODO: triage refcount finding.
 }
 
 /// Converts host call arguments to internal `ArgValues` for function calls;

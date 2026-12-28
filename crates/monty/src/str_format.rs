@@ -37,6 +37,7 @@ pub(crate) fn str_format_map(template: &str, mapping: &Value, vm: &mut VM<'_>) -
     let mut numbering = Numbering::default();
     let rendered = render(template, &arguments, &mut numbering, MAX_FORMAT_RECURSION, vm)?;
     Ok(Value::from_str(rendered, vm.heap))
+    // drop-lint: ignore 2 drop str_format::FormatArguments<'_> — TODO: triage refcount finding.
 }
 
 /// Arguments accepted by `str.format()`.

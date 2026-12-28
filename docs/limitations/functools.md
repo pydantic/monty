@@ -54,6 +54,7 @@ These names are absent from the module namespace rather than stubbed, so they ar
 - Explicit `__call__` and `__get__` attribute access is unsupported.
 - `lru_cache(maxsize=...)` returns a configured wrapper rather than CPython's decorating closure, so its type and
     `repr()` differ.
+    For an integer or `None` maxsize, Monty truth-tests `typed` when creating the decorator; CPython waits until the decorator is applied.
     The module does not expose CPython's private `_lru_cache_wrapper` constructor or `_CacheInfo` class.
 - Integer `maxsize` values outside the signed 64-bit range are rejected with `TypeError`.
     CPython accepts arbitrarily negative sizes as zero and raises `OverflowError` when decorating with an oversized

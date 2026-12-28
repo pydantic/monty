@@ -1,0 +1,9 @@
+---
+source: crates/monty-refcount-lint/tests/suite/findings.rs
+expression: "Fixture::new(program).findings(policy)"
+---
+lib.rs:5:6 <impl>::drop_with: abandon (Ticket)
+lib.rs:82:1 release_raw: drop (RawAction)
+lib.rs:87:1 release_union: drop (UnionAction)
+lib.rs:101:1 ignore_held: drop (Choice)
+lib.rs:128:6 <impl>::drop_with: abandon (LeakyLease)

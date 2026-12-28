@@ -298,6 +298,9 @@ interface worker {
         script-name: string,
         limits: option<resource-limits>,
         type-check: bool,
+        /// Bind common stdlib modules with `lazy import` before the session's first feed.
+        /// The host always supplies the flag and chooses its own default.
+        import-prelude: bool,
         type-check-stubs: option<string>,
         assert-message-annotations: option<u32>,
         type-check-format: type-check-format,

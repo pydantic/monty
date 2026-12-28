@@ -191,8 +191,8 @@ impl ForwardRef {
             Precedence::Tuple
         };
         // Converted before any field is cloned, so a failing `__bool__` leaks nothing.
-        let is_argument = is_argument.py_bool(vm)?;
-        let is_class = is_class.py_bool(vm)?;
+        let is_argument = is_argument.py_bool_sync(vm)?;
+        let is_class = is_class.py_bool_sync(vm)?;
         let forward_ref = Self {
             arg: arg.clone_with_heap(vm),
             module: module.clone_with_heap(vm),
@@ -808,7 +808,7 @@ fn write_call<'h>(
     write_callee(text, vm)?;
     text.push('(')?;
     render_items(positional.as_slice(), vm, text)?;
-    for (index, pair) in keywords.by_ref().enumerate() {
+    for (index, pair) in keywords.enumerate() {
         defer_drop!(pair, vm);
         let (name, value) = pair;
         vm.heap.tracker().check_memory_time_every(index)?;

@@ -30,6 +30,9 @@ import itertools
 import pathlib
 import random
 import re
+import sys
+lazy import unresolved_dump.child
+lazy from math import isqrt as restored_isqrt
 
 big = 2**100
 neg = -7
@@ -188,7 +191,8 @@ class Pending:
 
 /// The host call the fixture is suspended on, from inside an `exec()` frame with a
 /// globals dict, a `finally` block, an `except` handler and an `__init__`.
-const FIXTURE_CALL: &str = "Pending(xs, d, b).result + 1";
+// Suspend with the prepared list.append handler on the stack.
+const FIXTURE_CALL: &str = "results = []\nresults.append(Pending(xs, d, b).result)\nresults[0] + 1";
 
 /// Fed after restoring and resuming the fixture: every value must have survived.
 const FIXTURE_CHECK: &str = r"
@@ -233,6 +237,9 @@ assert gen_started.send('x') == (1, 'x') and next(gen_fresh) == 5
 assert next(gen_outer) == (7, None) and next(gen_outer) == 'gen-done' and stop_exc.value == [1]
 assert functools.reduce(lambda a, b: a + b, [1, 2, 3]) == 6
 assert add5(2) == 7
+assert restored_isqrt(81) == 9
+assert 'unresolved_dump.child' in sys.lazy_modules
+assert 'unresolved_dump' not in sys.modules
 (result, c.value)
 ";
 
@@ -355,6 +362,38 @@ fn check_fixture(bytes: &[u8]) {
     );
 }
 
+/// v1.8.0-beta.2 compiled `legacy` with the three original attribute call opcodes.
+/// Its bytecode looks up the method after `arg()` replaces it, unlike newly compiled calls.
+#[test]
+fn legacy_attribute_calls_keep_their_evaluation_order() {
+    let loaded = Dump::load(include_bytes!("fixtures/calls_v18.bin")).unwrap();
+    let Session::Idle(mut repl) = loaded.state else {
+        panic!("expected idle session");
+    };
+    repl.feed_run(
+        r"
+class C:
+    pass
+
+obj = C()
+def replace():
+    obj.method = lambda x, n=obj.method(0) + 1: n
+    return 0
+
+def current(obj, arg):
+    return obj.method(arg()), obj.method(x=arg()), obj.method(**{'x': arg()})
+
+obj.method = lambda x: 0
+assert legacy(obj, replace) == (1, 2, 3)
+obj.method = lambda x: 0
+assert current(obj, replace) == (0, 1, 2)
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+}
+
 /// Older fixtures, including the independent upstream v16, retain usable namedtuple names.
 #[test]
 fn upstream_fixtures_load_after_name_ownership_bump() {
@@ -380,6 +419,36 @@ fn upstream_fixtures_load_after_name_ownership_bump() {
         )
         .unwrap();
     }
+}
+
+/// Legacy exceptions loaded from `dump_v18.bin` retain their args and `StopIteration.value`,
+/// including after setting custom attributes on the restored exception.
+#[test]
+fn legacy_exceptions_upgrade_on_load() {
+    let bytes = fs::read(fixture_path_for(18)).expect("dump_v18.bin fixture exists");
+    let loaded = Dump::load(&bytes).expect("dump_v18.bin loads");
+    let Session::Suspended(progress) = loaded.state else {
+        panic!("fixture was dumped suspended on a host call");
+    };
+    let call = progress.into_function_call().expect("suspended on host_call");
+    let progress = call.resume(MontyObject::int(41), PrintWriter::Disabled).unwrap();
+    let (mut repl, _) = progress.into_complete().expect("host_call resumed to completion");
+    repl.feed_run(
+        "
+assert isinstance(err, ValueError)
+assert err.args == ('boom',)
+assert str(err) == 'boom'
+assert isinstance(stop_exc, StopIteration)
+assert stop_exc.value == [1]
+assert stop_exc.args == ([1],)
+stop_exc.foo = 1
+assert stop_exc.foo == 1
+assert stop_exc.value == [1]
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
 }
 
 /// The state in `names_v15.bin`, written by upstream commit 7b9c5061 (version 15).
@@ -811,6 +880,36 @@ fn types_fixture_loads_and_resumes() {
     let mut repl = err.repl;
     let checked = repl.feed_run(TYPES_FIXTURE_CHECK, vec![], PrintWriter::Stdout).unwrap();
     assert_eq!(checked, MontyObject::string("done"));
+}
+
+/// A partially consumed sequence iterator keeps its index and identity as a dict key.
+#[test]
+fn sequence_iterator_round_trip() {
+    let mut repl = MontyRepl::new("sequence.py", ResourceTracker::default(), CompileOptions::default());
+    let setup = r"
+class Sequence:
+    def __getitem__(self, index):
+        return (10, 20)[index]
+
+
+seq_it = iter(Sequence())
+seq_keys = {seq_it: type(seq_it)}
+next(seq_it)
+spent = iter(Sequence())
+list(spent)
+";
+    repl.feed_run(setup, vec![], PrintWriter::Disabled).unwrap();
+    let bytes = dump("sequence.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    let checks = r"
+assert seq_keys[seq_it] is type(seq_it)
+assert type(seq_it) is not iter
+assert list(seq_it) == [20]
+assert next(spent, None) is None
+";
+    restored.feed_run(checks, vec![], PrintWriter::Disabled).unwrap();
 }
 
 /// Dict and set entries persist their hash, so the hash of every kind of key

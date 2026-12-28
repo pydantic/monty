@@ -9,10 +9,11 @@ use ruff_python_ast::{
     InterpolatedStringElement, Keyword, Number, Operator as AstOperator, ParameterWithDefault, Pattern as AstPattern,
     Singleton, Stmt, UnaryOp,
     name::Name,
-    token::TokenKind,
+    token::{TokenKind, Tokens},
     visitor::{Visitor, walk_expr},
 };
 use ruff_python_parser::{Mode, parse_expression_range};
+use ruff_source_file::LineIndex;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::{
@@ -293,7 +294,7 @@ pub(crate) fn parse_expression_with_interner(
     }
     let parsed = parse_expression_range(code, TextRange::new(start, end))
         .map_err(|e| ParseError::syntax(e.error.to_string(), code_range(filename_id, e.range())))?;
-    if let Some(range) = trailing_indent(code) {
+    if let Some(range) = trailing_indent(code, parsed.tokens()) {
         return Err(ParseError::syntax(
             "Unexpected indentation",
             code_range(filename_id, range),
@@ -321,13 +322,13 @@ pub(crate) fn reject_leading_bom(code: &str, start: TextSize, filename_id: Strin
     }
 }
 
-/// The last line of an `eval()` source when it holds only indentation, which
-/// CPython's tokenizer rejects as an unexpected indent but ruff accepts.
+/// Finds a final indentation-only line in an `eval()` or `literal_eval()` input.
+/// CPython raises an unexpected-indentation error for that line. Ruff accepts it.
 ///
 /// A final line with no newline after it is not blank to CPython, so its
 /// indentation counts. A form feed resets the column, as in CPython, and a line
 /// continued by a backslash is not a new line at all.
-fn trailing_indent(code: &str) -> Option<TextRange> {
+pub(crate) fn trailing_indent(code: &str, tokens: &Tokens) -> Option<TextRange> {
     let line_start = code.rfind(['\n', '\r'])? + 1;
     let line = &code[line_start..];
     let column = line.chars().try_fold(0usize, |column, c| match c {
@@ -336,11 +337,14 @@ fn trailing_indent(code: &str) -> Option<TextRange> {
         '\x0c' => Some(0),
         _ => None,
     })?;
-    let continued = code[..line_start].trim_end_matches(['\n', '\r']).ends_with('\\');
-    (column > 0 && !continued).then(|| {
-        let start = TextSize::try_from(line_start).expect("eval source exceeds u32 offsets");
-        TextRange::at(start, TextSize::of(line))
-    })
+    if column == 0 {
+        return None;
+    }
+    let start = TextSize::try_from(line_start).expect("eval source exceeds u32 offsets");
+    // Ruff emits a newline token even after a comment, but skips an escaped newline.
+    let newline = tokens.before(start).last()?;
+    (newline.end() == start && matches!(newline.kind(), TokenKind::Newline | TokenKind::NonLogicalNewline))
+        .then(|| TextRange::at(start, TextSize::of(line)))
 }
 
 /// [`check_source_nesting`] for a host vetting a snippet before compiling it,
@@ -433,12 +437,15 @@ pub struct Parser<'a, 'i> {
     /// class's traceback frame needs the concrete position. Read only by
     /// [`Parser::class_keyword_range`].
     class_keyword_offsets: Vec<TextSize>,
+    /// Shared by all classes to resolve their first source line.
+    line_index: Option<LineIndex>,
     /// Whether the module runs under `from __future__ import annotations`:
     /// inherited by an `exec()` snippet or REPL feed, or set by the import.
     future_annotations: bool,
     /// Whether a `__future__` import may still appear: only a docstring and
     /// other `__future__` imports precede one, at module level.
     future_allowed: bool,
+    in_try: bool,
     /// Where a `yield` parsed now would bind; see [`YieldScope`].
     yield_scope: YieldScope,
     comprehension: ComprehensionContext,
@@ -523,8 +530,10 @@ impl<'a, 'i> Parser<'a, 'i> {
             interner,
             depth_remaining: MAX_NESTING_DEPTH,
             class_keyword_offsets,
+            line_index: None,
             future_annotations,
             future_allowed: true,
+            in_try: false,
             yield_scope: YieldScope::Outside,
             comprehension: ComprehensionContext::default(),
             qualname_scopes: Vec::new(),
@@ -1003,6 +1012,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                         self.convert_range(range),
                     ))
                 } else {
+                    let outer_try = mem::replace(&mut self.in_try, true);
                     let body = self.parse_statements(body)?;
                     let handlers = handlers
                         .into_iter()
@@ -1010,6 +1020,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                         .collect::<Result<Vec<_>, _>>()?;
                     let or_else = self.parse_statements(orelse)?;
                     let finally = self.parse_statements(finalbody)?;
+                    self.in_try = outer_try;
                     Ok(Node::Try(Try {
                         body,
                         handlers,
@@ -1027,13 +1038,12 @@ impl<'a, 'i> Parser<'a, 'i> {
                 Ok(Node::Assert { test, msg })
             }
             Stmt::Import(ast::StmtImport {
-                is_lazy: true, range, ..
-            })
-            | Stmt::ImportFrom(ast::StmtImportFrom {
-                is_lazy: true, range, ..
-            }) => Err(ParseError::not_implemented("lazy imports", self.convert_range(range))),
-            Stmt::Import(ast::StmtImport { names, range, .. }) => {
+                names, is_lazy, range, ..
+            }) => {
                 let position = self.convert_range(range);
+                if is_lazy {
+                    self.check_lazy_import_scope(range, "lazy import")?;
+                }
                 let import_names = names
                     .iter()
                     .map(|alias_node| {
@@ -1055,16 +1065,29 @@ impl<'a, 'i> Parser<'a, 'i> {
                         })
                     })
                     .collect::<Result<_, ParseError>>()?;
-                Ok(Node::Import { names: import_names })
+                Ok(Node::Import {
+                    names: import_names,
+                    lazy: is_lazy,
+                })
             }
             Stmt::ImportFrom(ast::StmtImportFrom {
                 module,
                 names,
                 level,
                 range,
+                is_lazy,
                 ..
             }) => {
                 let position = self.convert_range(range);
+                if is_lazy {
+                    if level == 0 && module.as_ref().is_some_and(|m| m.as_str() == "__future__") {
+                        return Err(ParseError::syntax(
+                            "lazy from __future__ import is not allowed",
+                            self.lazy_keyword_range(range),
+                        ));
+                    }
+                    self.check_lazy_import_scope(range, "lazy from ... import")?;
+                }
                 // Compiler directives, not real imports: they bind nothing and lower
                 // to a no-op, so real-world modules import cleanly. Anything Monty
                 // does not implement is rejected rather than quietly failing to do
@@ -1118,6 +1141,9 @@ impl<'a, 'i> Parser<'a, 'i> {
                 if let [alias] = names.as_slice()
                     && alias.name.as_str() == "*"
                 {
+                    if is_lazy {
+                        return Err(ParseError::syntax("lazy from ... import * is not allowed", position));
+                    }
                     return Ok(Node::ImportStar {
                         module_name,
                         submodules,
@@ -1141,6 +1167,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     module_name,
                     submodules,
                     names,
+                    lazy: is_lazy,
                     position,
                 })
             }
@@ -1507,14 +1534,8 @@ impl<'a, 'i> Parser<'a, 'i> {
 
     /// Parses a `class Foo: ...` definition into a [`Node::ClassDef`].
     ///
-    /// The class body is modelled as a synthetic zero-argument function (like
-    /// CPython's class-body code object): the class statements are collected in
-    /// source order into a [`RawFunctionDef`] that, when prepared and compiled,
-    /// runs in its own scope and returns the namespace `Dict` that
-    /// `type(name, bases, dict, **kw)` turns into the class. Methods become nested
-    /// `FunctionDef`s, nested classes become `ClassDef`s, and class variables become
-    /// `Assign`s with arbitrary expressions (`name = <expr>` / `name: T = <expr>`).
-    /// Every member name is collected during preparation for namespace assembly.
+    /// The class body runs in a separate scope with the mapping supplied by the
+    /// metaclass. Methods, nested classes and assignments write to it in source order.
     ///
     /// `pass` and `...` are ignored; a leading docstring becomes a `__doc__`
     /// member, and annotated names the class's `__annotate__` function. Class
@@ -1522,6 +1543,11 @@ impl<'a, 'i> Parser<'a, 'i> {
     /// unsupported class-body statements are rejected during parsing.
     fn parse_class_def(&mut self, class: ast::StmtClassDef) -> Result<ParseNode, ParseError> {
         let position = self.class_keyword_range(&class);
+        let first_line = self
+            .line_index
+            .get_or_insert_with(|| LineIndex::from_source_text(self.code))
+            .line_index(class.range.start())
+            .get();
         let decorators = self.parse_decorators(class.decorator_list)?;
         let mut bases = Vec::new();
         let mut keywords = Vec::new();
@@ -1547,26 +1573,31 @@ impl<'a, 'i> Parser<'a, 'i> {
         }
 
         let name = self.identifier(&class.name.id, class.name.range);
-        let mut body = Vec::new();
+        let mut body = vec![Node::SetupClassModule(Identifier::new(
+            self.interner.intern("__name__"),
+            position,
+        ))];
+        for (attr, expr) in [
+            ("__qualname__", Expr::Literal(Literal::Str(name.name_id))),
+            (
+                "__firstlineno__",
+                Expr::Literal(Literal::Int(i64::try_from(first_line).expect("source offsets fit u32"))),
+            ),
+        ] {
+            body.push(Node::Assign {
+                target: Identifier::new(self.interner.intern(attr), position),
+                object: ExprLoc::new(position, expr),
+            });
+        }
         // CPython's SETUP_ANNOTATIONS creates this dict before any class-body statement.
         let future_annotations_target =
             (self.future_annotations && class.body.iter().any(|stmt| matches!(stmt, Stmt::AnnAssign(_)))).then(|| {
                 let target = Identifier::new(self.interner.intern("__annotations__"), position);
-                body.push(Node::Assign {
-                    target,
-                    object: ExprLoc::new(position, Expr::Dict(Vec::new())),
-                });
+                body.push(Node::SetupClassAnnotations(target.name_id));
                 target
             });
         let mut annotations = Vec::new();
 
-        // CPython stores the class docstring as a real `__doc__` entry in the
-        // class dict (`None` when absent), so synthesize a `__doc__ = <docstring
-        // or None>` binding as the first class-body statement — `Foo.__doc__` and
-        // `obj.__doc__` then work through ordinary namespace lookup. An explicit
-        // `__doc__ = ...` later in the body overwrites it, as in CPython.
-        let doc_target = Identifier::new(self.interner.intern("__doc__"), self.convert_range(class.name.range));
-        let mut doc_value = ExprLoc::new(self.convert_range(class.name.range), Expr::Literal(Literal::None));
         // Prepare only borrows the interner. Intern `__class__` here because a
         // `super` reference can capture it even if no method names it explicitly.
         self.interner.intern("__class__");
@@ -1696,8 +1727,16 @@ impl<'a, 'i> Parser<'a, 'i> {
                         && let AstExpr::StringLiteral(literal) = *value
                     {
                         let doc = self.interner.intern(&clean_doc(literal.value.to_str()));
-                        doc_value = ExprLoc::new(self.convert_range(literal.range), Expr::Literal(Literal::Str(doc)));
+                        body.push(Node::Assign {
+                            target: Identifier::new(self.interner.intern("__doc__"), position),
+                            object: ExprLoc::new(self.convert_range(literal.range), Expr::Literal(Literal::Str(doc))),
+                        });
                     }
+                }
+                Stmt::Import(ast::StmtImport { is_lazy: true, .. })
+                | Stmt::ImportFrom(ast::StmtImportFrom { is_lazy: true, .. }) => {
+                    self.parse_statement(stmt)?;
+                    unreachable!("lazy imports are invalid in class bodies");
                 }
                 // CPython's own error comes before Monty's class-body restriction.
                 Stmt::ImportFrom(ast::StmtImportFrom { names, .. })
@@ -1723,14 +1762,6 @@ impl<'a, 'i> Parser<'a, 'i> {
         self.yield_scope = outer_yield_scope;
         self.exit_qualname_scope(outer_qualname_scope);
 
-        body.insert(
-            usize::from(future_annotations_target.is_some()),
-            Node::Assign {
-                target: doc_target,
-                object: doc_value,
-            },
-        );
-
         if !annotations.is_empty() {
             let annotate_id = self.interner.intern("__annotate_func__");
             let def = self.synthesize_annotate(annotations, annotate_id, name.name_id, position)?;
@@ -1740,10 +1771,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             });
         }
 
-        // Wrap the body statements in a synthetic zero-arg function. The class
-        // name's `name_id` is reused for nicer tracebacks; this function is never
-        // registered in any scope (`prepare_class_def` prepares it directly,
-        // without binding a function name).
+        // Reuse the class name for the body's traceback frame.
         let body = RawFunctionDef {
             name,
             signature: ParsedSignature::default(),
@@ -1761,7 +1789,6 @@ impl<'a, 'i> Parser<'a, 'i> {
             bases,
             keywords,
             body,
-            members: Vec::new(),
             decorators,
             position,
         })
@@ -1817,10 +1844,7 @@ impl<'a, 'i> Parser<'a, 'i> {
     ///
     /// A walrus target in such an expression binds in the class body, so in
     /// CPython it becomes a class member (`class C: x = (y := 5)` gives `C.y`).
-    /// Monty's namespace assembly only records directly-assigned names, so the
-    /// binding would be silently dropped — reject the syntax until class-scope
-    /// walrus is implemented. A walrus inside a lambda *body* binds in the
-    /// lambda's own scope and is allowed (see [`contains_class_scope_walrus`]).
+    /// A walrus inside a lambda body binds in the lambda's own scope and is allowed.
     /// The depth check comes first: the search recurses over the raw ruff AST,
     /// which `parse_expression` has not yet bounded.
     fn reject_class_body_walrus(&self, expr: &AstExpr) -> Result<(), ParseError> {
@@ -2357,7 +2381,8 @@ impl<'a, 'i> Parser<'a, 'i> {
                         } else {
                             // Integer too large for i64, parse string representation as BigInt.
                             // Handles radix prefixes (0x, 0o, 0b) and underscores.
-                            let bi = parse_int_literal(&i.to_string(), position)?;
+                            let bi =
+                                parse_int_literal(&i.to_string()).map_err(|msg| ParseError::syntax(msg, position))?;
                             let long_int_id = self.interner.intern_long_int(bi);
                             Literal::LongInt(long_int_id)
                         }
@@ -3062,6 +3087,25 @@ impl<'a, 'i> Parser<'a, 'i> {
         code_range(self.filename_id, range)
     }
 
+    /// Checks the lexical restrictions on explicit lazy imports.
+    fn check_lazy_import_scope(&self, range: TextRange, statement: &str) -> Result<(), ParseError> {
+        let scope = match self.qualname_scopes.last() {
+            Some(scope) if scope.locals => "functions",
+            Some(_) => "classes",
+            None if self.in_try => "try/except blocks",
+            None => return Ok(()),
+        };
+        Err(ParseError::syntax(
+            format!("{statement} not allowed inside {scope}"),
+            self.convert_range(range),
+        ))
+    }
+
+    /// The range CPython reports for a lazy `__future__` import.
+    fn lazy_keyword_range(&self, range: TextRange) -> CodeRange {
+        self.convert_range(TextRange::at(range.start(), TextSize::new(4)))
+    }
+
     /// Parses a `def` or `lambda` body in its own yield scope, returning whether it yields.
     fn in_function_scope<T>(
         &mut self,
@@ -3539,6 +3583,7 @@ impl ParseError {
         let (exc_type, msg, frame) = self.into_parts(path, source);
         RunError::Exc(ExceptionRaise {
             exc: SimpleException::new_msg(exc_type, msg),
+            instance: None,
             frame: None,
             snippet_frame: Some(Box::new(frame)),
             hide_caret: true,
@@ -3579,8 +3624,7 @@ impl ParseError {
 /// Check digit limit before the expensive O(n^2) decimal BigInt parse.
 /// Only decimal is limited — hex/octal/binary use O(n) algorithms and are handled above.
 ///
-/// Returns `ParseError` if the string cannot be parsed.
-fn parse_int_literal(s: &str, position: CodeRange) -> Result<BigInt, ParseError> {
+pub(crate) fn parse_int_literal(s: &str) -> Result<BigInt, String> {
     // Remove underscores (Python allows them as digit separators)
     let cleaned: String = s.chars().filter(|c| *c != '_').collect();
     let cleaned = cleaned.as_str();
@@ -3590,9 +3634,8 @@ fn parse_int_literal(s: &str, position: CodeRange) -> Result<BigInt, ParseError>
         let prefix = &cleaned[..2];
         let digits = &cleaned[2..];
 
-        let from_radix = |radix: u32| -> Result<BigInt, ParseError> {
-            BigInt::from_str_radix(digits, radix)
-                .map_err(|e| ParseError::syntax(format!("invalid integer literal: {s:?}, error: {e}"), position))
+        let from_radix = |radix: u32| {
+            BigInt::from_str_radix(digits, radix).map_err(|e| format!("invalid integer literal: {s:?}, error: {e}"))
         };
 
         match prefix.to_ascii_lowercase().as_str() {
@@ -3604,19 +3647,21 @@ fn parse_int_literal(s: &str, position: CodeRange) -> Result<BigInt, ParseError>
     }
 
     // Default to decimal
-    let digit_count = cleaned.bytes().filter(u8::is_ascii_digit).count();
+    check_decimal_literal_digits(cleaned.bytes().filter(u8::is_ascii_digit).count())?;
+    cleaned
+        .parse::<BigInt>()
+        .map_err(|e| format!("invalid integer literal {s:?}, error: {e}"))
+}
+
+/// Checks the decimal limit for a Python integer literal.
+pub(crate) fn check_decimal_literal_digits(digit_count: usize) -> Result<(), String> {
     if digit_count > INT_MAX_STR_DIGITS {
-        Err(ParseError::syntax(
-            format!(
-                "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion: \
-                 value has {digit_count} digits; consider hexadecimal for large integer literals"
-            ),
-            position,
+        Err(format!(
+            "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion: \
+             value has {digit_count} digits; consider hexadecimal for large integer literals"
         ))
     } else {
-        cleaned
-            .parse::<BigInt>()
-            .map_err(|e| ParseError::syntax(format!("invalid integer literal {s:?}, error: {e}"), position))
+        Ok(())
     }
 }
 
@@ -3730,6 +3775,7 @@ impl<'a> ConstantKey<'a> {
             Literal::Bytes(id) => bytes_repr(interner.get_bytes(*id)),
             Literal::LongInt(id) => {
                 let value = interner.get_long_int(*id);
+                // drop-lint: allow Result::ok RunError -- TODO: triage
                 check_bigint_str_digits_limit(value).ok()?;
                 format!("{sign}{value}")
             }

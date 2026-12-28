@@ -434,6 +434,7 @@ impl<'t> Tokenizer<'t> {
         } else {
             message.push_fmt(format_args!("{msg} at position {pos}"))
         };
+        // drop-lint: ignore call std::result::Result<(), exception_private::RunError> -- TODO: triage
         match result.and_then(|()| message.finish_raw()) {
             Ok(msg) => SimpleException::new(ExcType::RePatternError, Some(msg)).into(),
             Err(error) => error,

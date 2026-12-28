@@ -1,0 +1,122 @@
+# The Rust API reference under docs/api/rust/, written by `make generate-api-docs`.
+# The file name starts with a dot so that scripts/branch_diff.py counts it as tooling.
+# See https://github.com/pydantic/rustdoc-markdown for the format.
+#
+# Most of the crates use their README as crate docs, which would repeat install instructions
+# and crates.io links in the reference, so each page opens with a hand-written `intro` and
+# only shows the crate docs (`docs = true`) where they are real `//!` module documentation.
+out_dir = "docs/api/rust"
+generated_by = "make generate-api-docs"
+
+[[crate]]
+name = "monty"
+
+[[crate]]
+name = "monty-pool"
+# documented with these on, so that the items they gate appear; the page says so
+features = ["telemetry-adapter"]
+
+[[crate]]
+name = "monty-types"
+
+[[crate]]
+name = "monty-fs"
+
+[[crate]]
+name = "monty-proto"
+
+[[crate]]
+name = "monty-type-checking"
+
+[[page]]
+crate = "monty"
+intro = """
+The in-process interpreter: compile, run, suspend and resume sandboxed Python inside your own
+process. Most hosts should use [`monty-pool`](monty-pool.md) instead, which keeps a sandbox crash
+from taking the host process down.
+"""
+# reading order: one-shot runs and their suspensions, the REPL and
+# its suspensions, then session dump/restore and the internal macros
+order = [
+    "MontyRun",
+    "RunProgress",
+    "FunctionCall",
+    "NameLookup",
+    "OsCall",
+    "ResolveFutures",
+    "MontyRepl",
+    "ReplProgress",
+    "ReplFunctionCall",
+    "ReplNameLookup",
+    "ReplOsCall",
+    "ReplResolveFutures",
+    "ReplStartError",
+    "ReplContinuationMode",
+    "detect_repl_continuation_mode",
+    "Session",
+    "SessionRef",
+    "dump",
+    "Dump",
+    "DumpError",
+    "DumpDecodeError",
+    "DumpEncodeError",
+    "DUMP_VERSION",
+    "MIN_SUPPORTED_DUMP_VERSION",
+]
+
+[[page]]
+crate = "monty-pool"
+intro = """
+An async pool of `monty` worker subprocesses: crash isolation, hard per-turn timeouts and elastic
+scaling for running untrusted Python. This is the recommended Rust embedding surface — see the [Rust
+quickstart](../../quickstart/rust.md).
+"""
+# the feature-gated telemetry module is declared first in lib.rs;
+# keep the core pool API ahead of it
+order = [
+    "Pool",
+    "PoolConfig",
+    "Checkout",
+    "ReplConfig",
+    "TurnEvent",
+    "ResumeValue",
+    "OnPrint",
+    "OnRawEvent",
+    "PrintFuture",
+    "on_print_sync",
+    "MountSpec",
+    "MountSpecMode",
+    "MontyTransport",
+    "PoolError",
+    "CrashCause",
+]
+
+[[page]]
+crate = "monty-types"
+intro = """
+The shared boundary types exchanged between hosts and the sandbox: values, exceptions, resource
+limits and host-call payloads. Host-side code depends on this crate rather than on the interpreter.
+"""
+
+[[page]]
+crate = "monty-fs"
+intro = """
+Host-side filesystem mounts: a `MountTable` maps real directories into the sandbox at virtual paths
+and services the sandbox's OS calls.
+"""
+docs = true
+
+[[page]]
+crate = "monty-proto"
+intro = """
+The wire protocol between pool parents and `monty` workers: the protobuf-generated messages, 4-byte
+length-prefixed framing, and validated conversions between wire frames and
+[`monty-types`](monty-types.md) values.
+"""
+
+[[page]]
+crate = "monty-type-checking"
+intro = """
+Type checking for Monty sessions, powered by [ty](https://github.com/astral-sh/ty): checks code
+against Monty's trimmed typeshed before execution.
+"""

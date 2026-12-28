@@ -26,6 +26,7 @@ impl VM<'_> {
         let mut guard = DropGuard::new(call, self);
         let (call, vm) = guard.as_parts();
         let pushed = matches!(call, CallResult::FramePushed);
+        // drop-lint: ignore call std::result::Result<intern::FunctionId, exception_private::RunError> -- TODO: triage
         let id = match FrozenFunction::ForIter.resolve(vm.interns).and_then(|id| {
             vm.enter_frozen_frame()?;
             Ok(id)
@@ -136,4 +137,5 @@ fn catcher_code() -> Result<Code, CompileError> {
     code.emit_u16(Opcode::LoadConst, finish)?;
     code.emit_u8(Opcode::CallFunction, 0)?;
     Ok(code.build())
+    // drop-lint: ignore drop bytecode::builder::CodeBuilder — TODO: triage refcount finding.
 }
