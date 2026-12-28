@@ -9,7 +9,7 @@ use monty_types::{
     MontyObject, ScanArgs,
     scan::{
         EntryInfo, GlobSelector, Listing, ScanEntry, ScanReply, ScanSource, ScanTree, SegmentPattern, collect_scan,
-        parse_scan_reply, split_literal_prefix,
+        parse_scan_reply, scan_reply, split_literal_prefix,
     },
 };
 
@@ -157,22 +157,42 @@ fn tree(items: &[(&str, char)]) -> ScanTree {
     ScanTree::new(
         items
             .iter()
-            .map(|(path, kind)| ScanEntry {
-                path: (*path).to_owned(),
-                info: EntryInfo {
+            .map(|(path, kind)| {
+                let info = EntryInfo {
                     is_dir: *kind != 'f',
                     is_file: *kind == 'f',
                     is_symlink: *kind == 'l',
-                },
+                };
+                ScanEntry::listed((*path).to_owned(), info)
             })
             .collect(),
     )
 }
 
-/// Selects with `selector` from a source that never caps its matches.
+/// Selects with `selector` from a source that cannot fail.
 fn all_matches(selector: &GlobSelector<'_>, source: &mut impl ScanSource<Error = Infallible>) -> Vec<String> {
     let Ok(matches) = selector.select(source);
-    matches.expect("an uncapped source keeps every match")
+    matches
+}
+
+/// The entries a host replies to a glob of `pattern` over `source` with.
+fn host_reply(
+    source: &mut impl ScanSource<Error = Infallible>,
+    parts: &[String],
+    case_sensitive: Option<bool>,
+    recurse_symlinks: bool,
+) -> Vec<ScanEntry> {
+    let args = ScanArgs::glob("".into(), parts.to_vec(), case_sensitive, recurse_symlinks);
+    let Ok(reply) = collect_scan(&args, source);
+    match reply {
+        Some(ScanReply::Tree(entries)) => entries,
+        other => panic!("expected a tree, got {other:?}"),
+    }
+}
+
+/// Splits a `/`-separated pattern into its parts.
+fn parts(pattern: &str) -> Vec<String> {
+    pattern.split('/').map(str::to_owned).collect()
 }
 
 /// Globs `pattern` over `tree`, sorted.
@@ -213,8 +233,9 @@ fn selector_follows_cpython_semantics() {
     assert_eq!(select(&mut tree, "a.py/", false), Vec::<String>::new());
 }
 
-/// A source that counts its listings, to show repeated pattern states read once.
-struct Counting(ScanTree, usize);
+/// A source that counts its listings, to show repeated pattern states read
+/// once, and the entries examined (its third field).
+struct Counting(ScanTree, usize, usize);
 
 impl ScanSource for Counting {
     type Error = Infallible;
@@ -229,6 +250,7 @@ impl ScanSource for Counting {
     }
 
     fn visit(&mut self) -> Result<(), Infallible> {
+        self.2 += 1;
         Ok(())
     }
 
@@ -239,7 +261,7 @@ impl ScanSource for Counting {
 
 #[test]
 fn repeated_pattern_states_are_visited_once() {
-    let mut source = Counting(tree(&[("", 'd'), ("a", 'd'), ("a/b", 'd'), ("a/b/c", 'f')]), 0);
+    let mut source = Counting(tree(&[("", 'd'), ("a", 'd'), ("a/b", 'd'), ("a/b/c", 'f')]), 0, 0);
     let parts: Vec<String> = "*/**/*/**".split('/').map(str::to_owned).collect();
     let matches = all_matches(&GlobSelector::new(&parts, None, false), &mut source);
     assert_eq!(matches, ["a/b/c", "a/b/"]);
@@ -254,7 +276,7 @@ fn dot_dot_routes_collapse() {
     let mut entries = vec![(String::new(), 'd')];
     entries.extend(names.iter().map(|name| (name.clone(), 'd')));
     let entries: Vec<(&str, char)> = entries.iter().map(|(path, kind)| (path.as_str(), *kind)).collect();
-    let mut source = Counting(tree(&entries), 0);
+    let mut source = Counting(tree(&entries), 0, 0);
     let pattern = "*/../".repeat(13) + "*";
     let parts: Vec<String> = pattern.split('/').map(str::to_owned).collect();
     all_matches(&GlobSelector::new(&parts, None, false), &mut source);
@@ -301,30 +323,40 @@ impl ScanSource for Charging {
     }
 }
 
-/// Glob states are charged to the source as they queue, so a pattern holding
-/// one per entry for every wildcard part pays for each, and a cap stops it.
+/// The selector charges each state it queues, so a pattern holding one per
+/// entry for every wildcard part pays for each, and a cap stops it. A host
+/// reading for the same pattern holds one node per path, whatever the pattern.
 #[test]
-fn glob_states_are_charged_to_the_source() {
+fn selector_states_are_charged_and_host_nodes_do_not_multiply() {
     let names: Vec<String> = (0..50).map(|i| format!("{i:0200}")).collect();
     let mut entries = vec![(String::new(), 'd')];
     entries.extend(names.iter().map(|name| (name.clone(), 'd')));
     let entries: Vec<(&str, char)> = entries.iter().map(|(path, kind)| (path.as_str(), *kind)).collect();
-    let charged = |pattern: &str, cap: usize| {
-        let mut source = Charging {
-            tree: tree(&entries),
-            charged: 0,
-            cap,
-        };
-        let parts = pattern.split('/').map(str::to_owned).collect();
-        let args = ScanArgs::glob("".into(), parts, None, false);
-        collect_scan(&args, &mut source).map(|_| source.charged)
+    let source = |cap: usize| Charging {
+        tree: tree(&entries),
+        charged: 0,
+        cap,
     };
-    let single = charged("*", usize::MAX).unwrap();
-    let crafted = charged(&("*/../".repeat(31) + "*"), usize::MAX).unwrap();
+    let selected = |pattern: &str, cap: usize| {
+        let mut source = source(cap);
+        GlobSelector::new(&parts(pattern), None, false)
+            .select(&mut source)
+            .map(|_| source.charged)
+    };
+    let read = |pattern: &str| {
+        let mut source = source(usize::MAX);
+        let args = ScanArgs::glob("".into(), parts(pattern), None, false);
+        collect_scan(&args, &mut source).map(|_| source.charged).unwrap()
+    };
+    let crafted_pattern = "*/../".repeat(31) + "*";
+    let single = selected("*", usize::MAX).unwrap();
+    let crafted = selected(&crafted_pattern, usize::MAX).unwrap();
     // each of the 31 wildcards with more parts to come queues a state per entry
     assert!(crafted > 31 * 50 * 200, "charged {crafted}");
     assert!(single < 50 * 2 * 200, "charged {single}");
-    assert!(charged(&("*/../".repeat(31) + "*"), crafted / 2).is_err());
+    assert!(selected(&crafted_pattern, crafted / 2).is_err());
+    // the host's nodes are the 50 directories either way
+    assert_eq!(read(&crafted_pattern), read("*"));
 }
 
 /// Following symlinks, a merged trailing `**` needs a segment, as CPython's `.*` after `/` does.
@@ -335,10 +367,10 @@ fn followed_recursive_tail_matches_like_cpython() {
     assert_eq!(select(&mut tree, "**/a/**", false), ["a/", "a/b", "a/b/f"]);
 }
 
-/// A host replies with a glob's matches, in the order the sandbox would select
-/// them, unless they outnumber the entries read; then with those entries.
+/// A host replies to a glob with the entries its pattern can reach, sorted by
+/// path, and leaves out what no part of the pattern would keep.
 #[test]
-fn collect_scan_replies_with_matches_unless_they_outnumber_the_entries() {
+fn collect_scan_replies_with_the_entries_a_pattern_reaches() {
     let mut source = tree(&[
         ("", 'd'),
         ("b", 'd'),
@@ -349,20 +381,205 @@ fn collect_scan_replies_with_matches_unless_they_outnumber_the_entries() {
         ("a/c", 'd'),
         ("a/c/w.py", 'f'),
     ]);
-    let parts = |pattern: &str| pattern.split('/').map(str::to_owned).collect::<Vec<_>>();
-    let selective = parts("**/*.py");
-    let Ok(reply) = collect_scan(&ScanArgs::glob("".into(), selective.clone(), None, false), &mut source);
-    let expected = all_matches(&GlobSelector::new(&selective, None, false), &mut source);
-    assert_eq!(expected.len(), 3);
-    assert_eq!(reply, Some(ScanReply::Matches(expected)));
-
-    // `**/*/**` yields each entry once per directory above it
-    let amplifying = parts("**/*/**");
-    let Ok(reply) = collect_scan(&ScanArgs::glob("".into(), amplifying, None, false), &mut source);
-    let Some(ScanReply::Tree(entries)) = reply else {
-        panic!("expected the tree, got {reply:?}");
+    let paths = |source: &mut ScanTree, pattern: &str| -> Vec<String> {
+        host_reply(source, &parts(pattern), None, false)
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect()
     };
-    assert_eq!(entries.len(), 8);
+    // every directory `**` walks, and the files `*.py` matches
+    assert_eq!(
+        paths(&mut source, "**/*.py"),
+        ["", "a", "a/c", "a/c/w.py", "a/y.py", "b", "b/x.py"]
+    );
+    assert_eq!(paths(&mut source, "*/*.txt"), ["", "a", "a/z.txt", "b"]);
+    // a literal is looked up, not listed, and a missing one is left out
+    assert_eq!(paths(&mut source, "a/y.py"), ["", "a/y.py"]);
+    assert_eq!(paths(&mut source, "a/nope"), [""]);
+    assert_eq!(paths(&mut source, "**/*/**").len(), 8);
+}
+
+/// A tree of `chains` directories, each the top of a chain `depth` deep.
+fn chains(chains: usize, depth: usize) -> ScanTree {
+    let mut entries = vec![(String::new(), 'd')];
+    for chain in 0..chains {
+        let mut path = format!("c{chain}");
+        entries.push((path.clone(), 'd'));
+        for _ in 0..depth {
+            path.push_str("/d");
+            entries.push((path.clone(), 'd'));
+        }
+    }
+    let entries: Vec<(&str, char)> = entries.iter().map(|(path, kind)| (path.as_str(), *kind)).collect();
+    tree(&entries)
+}
+
+/// The host lists each directory once and examines each entry at most once
+/// per pattern part, however many routes a pattern has to a directory:
+/// `**/..` repeated reaches every directory from every one below it.
+#[test]
+fn host_work_is_linear_in_the_entries_read() {
+    let directories = 1 + 20 * 31;
+    for repeats in [1, 8, 31] {
+        let pattern = parts(&["**/.."; 31][..repeats].join("/"));
+        let mut source = Counting(chains(20, 30), 0, 0);
+        let reply = host_reply(&mut source, &pattern, None, false);
+        // every directory but the deepest of each chain is some directory's parent
+        assert_eq!(reply.len(), directories);
+        assert_eq!(source.1, directories, "{repeats} repeats listed {} times", source.1);
+        // only the `**` parts list, and each sees an entry once
+        assert!(
+            source.2 <= repeats * directories,
+            "{repeats} repeats examined {}",
+            source.2
+        );
+    }
+}
+
+/// A pattern too long for the reader to track falls back to the walk its
+/// `max_depth` and `follow_symlinks` describe, not to an unbounded one.
+#[test]
+fn overlong_patterns_walk_no_deeper_than_they_can_match() {
+    let mut source = chains(1, 200);
+    let pattern: Vec<String> = repeat_n("*".to_owned(), 130).collect();
+    let reply = host_reply(&mut source, &pattern, None, false);
+    assert_eq!(reply.len(), 131);
+}
+
+/// A source that finds a path whatever its case, as a case-insensitive
+/// filesystem does, while listing names as they are stored (all lower case).
+struct Folding(ScanTree);
+
+impl ScanSource for Folding {
+    type Error = Infallible;
+
+    fn list(&mut self, dir: &str) -> Result<Option<Listing>, Infallible> {
+        self.0.list(&dir.to_lowercase())
+    }
+
+    fn lookup(&mut self, path: &str) -> Result<Option<EntryInfo>, Infallible> {
+        self.0.lookup(&path.to_lowercase())
+    }
+
+    fn visit(&mut self) -> Result<(), Infallible> {
+        Ok(())
+    }
+
+    fn charge(&mut self, _bytes: usize) -> Result<(), Infallible> {
+        Ok(())
+    }
+}
+
+/// An entry a host only looked up answers a literal part but is not among its
+/// parent's children, so a wildcard over the parent does not find it.
+#[test]
+fn unlisted_entries_are_looked_up_but_not_listed() {
+    let dir = EntryInfo {
+        is_dir: true,
+        is_file: false,
+        is_symlink: false,
+    };
+    let entries = vec![
+        ScanEntry::listed(String::new(), dir),
+        ScanEntry::listed("a".to_owned(), dir),
+        ScanEntry {
+            path: "A".to_owned(),
+            info: dir,
+            listed: false,
+        },
+        ScanEntry::listed("A/x".to_owned(), dir),
+    ];
+    let select = |pattern: &str| {
+        let parts = parts(pattern);
+        // only the default case sensitivity looks literal parts up
+        all_matches(
+            &GlobSelector::new(&parts, None, false),
+            &mut ScanTree::new(entries.clone()),
+        )
+    };
+    assert_eq!(select("*"), ["a"]);
+    assert_eq!(select("A/*"), ["A/x"]);
+    assert_eq!(select("A/../*"), ["a"]);
+    // the flag is a fifth tuple item, present only when false
+    let reply = scan_reply(entries.clone());
+    assert_eq!(parse_scan_reply(&reply), Ok(ScanReply::Tree(entries)));
+    let tuple = |listed: Option<bool>| {
+        let flags = [true, false, false].into_iter().chain(listed).map(MontyObject::bool);
+        MontyObject::list([MontyObject::tuple(
+            [MontyObject::string("A".to_owned())].into_iter().chain(flags),
+        )])
+    };
+    let listed = |reply: MontyObject| match parse_scan_reply(&reply) {
+        Ok(ScanReply::Tree(entries)) => entries[0].listed,
+        other => panic!("expected a tree, got {other:?}"),
+    };
+    assert!(listed(tuple(None)), "four items are a listed entry");
+    assert!(listed(tuple(Some(true))), "a true fifth item is a listed entry");
+    assert!(!listed(tuple(Some(false))), "a false fifth item is an unlisted entry");
+
+    // a host whose lookups fold case marks what only a lookup found
+    let mut source = Folding(tree(&[("", 'd'), ("a", 'd'), ("a/x", 'f')]));
+    let reply = host_reply(&mut source, &parts("A/*"), None, false);
+    let unlisted: Vec<&str> = reply.iter().filter(|e| !e.listed).map(|e| e.path.as_str()).collect();
+    assert_eq!(unlisted, ["A"]);
+}
+
+/// Selecting from a host's reply gives exactly what selecting from the whole
+/// tree gives, in the same order and with the same repeats, for every pattern
+/// of up to four parts over a tree with symlinked directories, read through
+/// lookups that find names their directory does not list.
+#[test]
+fn selecting_from_a_host_reply_matches_selecting_from_the_tree() {
+    let items = [
+        ("", 'd'),
+        ("c.py", 'f'),
+        ("a", 'd'),
+        ("a/z.txt", 'f'),
+        ("a/b", 'd'),
+        ("a/b/x.py", 'f'),
+        ("a/b/c", 'd'),
+        ("a/b/c/y.py", 'f'),
+        ("a/link", 'l'),
+        ("a/link/a", 'd'),
+        ("a/link/a/q.py", 'f'),
+        ("b", 'd'),
+        ("b/a", 'd'),
+        ("b/a/w.py", 'f'),
+        ("link", 'l'),
+        ("link/b", 'd'),
+        ("link/b/x.py", 'f'),
+    ];
+    let alphabet = ["**", "*", "..", ".", "", "a", "A", "b", "c", "a*", "*.py"];
+    let mut patterns: Vec<Vec<String>> = vec![Vec::new()];
+    let mut checked = 0;
+    for _ in 0..4 {
+        patterns = patterns
+            .iter()
+            .flat_map(|pattern| {
+                alphabet.iter().map(move |part| {
+                    let mut longer = pattern.clone();
+                    longer.push((*part).to_owned());
+                    longer
+                })
+            })
+            .collect();
+        for pattern in &patterns {
+            for case_sensitive in [None, Some(true), Some(false)] {
+                for recurse_symlinks in [false, true] {
+                    let selector = GlobSelector::new(pattern, case_sensitive, recurse_symlinks);
+                    let expected = all_matches(&selector, &mut Folding(tree(&items)));
+                    let reply = host_reply(&mut Folding(tree(&items)), pattern, case_sensitive, recurse_symlinks);
+                    let selected = all_matches(&selector, &mut ScanTree::new(reply));
+                    assert_eq!(
+                        selected, expected,
+                        "{pattern:?} case_sensitive={case_sensitive:?} recurse_symlinks={recurse_symlinks}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 6 * (11 + 121 + 1331 + 14_641));
 }
 
 /// Matches round-trip through their encoding, normalized but keeping a

@@ -108,8 +108,10 @@ Consequences of the shared budget that have no CPython analogue:
 
 - Every entry a scan reads counts against the mount's memory limit, including entries excluded from a glob's matches,
     so walking or globbing a tree with millions of entries raises `MemoryError` where CPython would stream it.
-- A glob also charges each directory it reaches at each wildcard part, so a pattern that returns to the same
-    directories many times (`'*/../' * 30 + '*'`) can raise `MemoryError` on a tree its single-part form reads.
+- A mount replies to a glob with the entries its pattern can reach, and the sandbox selects the matches from them.
+    A pattern with many routes to the same directories (`'**/../' * 30 + '*'`) therefore lists each directory once,
+    with host work bounded by pattern parts × entries read, and costs the sandbox execution time and `max_memory`
+    to select from.
 - A scan that outlasts the session's [OS call time limit](../resource-limits.md#os-call-time) (five seconds by
     default) raises `TimeoutError: OS call exceeded its time limit`. CPython has no such limit. Here it bounds
     patterns like `*/**/*/**/*`, whose cost multiplies with every recursive part, and walks through symlink cycles.

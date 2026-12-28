@@ -10,7 +10,7 @@ use std::{fs, iter::repeat_n, time::Duration};
 use monty_fs::{Mount, MountCallOutcome, MountError, MountMode, MountTable, OverlayState};
 use monty_types::{
     ExcType, MontyException, MontyObject, MontyPath, OsFunctionCall, PathStringDataArgs, RenameCallArgs, ScanArgs,
-    scan::{EntryInfo, ScanReply, parse_scan_reply},
+    scan::{EntryInfo, GlobSelector, ScanEntry, ScanReply, ScanTree, parse_scan_reply},
 };
 use tempfile::TempDir;
 
@@ -56,22 +56,40 @@ fn all_modes() -> [MountMode; 3] {
     ]
 }
 
-/// Runs a scan, returning the reply decoded as `(path, kind)` pairs sorted by
-/// path, where kind is `d`(ir), `f`(ile), `D`/`F` for links to them, `l` for a
-/// dangling link, `?` for anything else and `m` for a glob match.
+/// Runs a scan, returning `(path, kind)` pairs sorted by path: for a walk the
+/// reply's entries, where kind is `d`(ir), `f`(ile), `D`/`F` for links to them,
+/// `l` for a dangling link and `?` for anything else; for a glob the matches
+/// the sandbox selects from the reply, with kind `m`.
 fn scan(table: &mut MountTable, args: ScanArgs) -> Result<Vec<(String, char)>, MountError> {
-    let MountCallOutcome::Handled(result) = table.handle_os_call(OsFunctionCall::Scan(args)) else {
-        panic!("a scan under /mnt must be handled by the mount");
-    };
-    let mut entries: Vec<(String, char)> = match parse_scan_reply(&result?).unwrap() {
-        ScanReply::Tree(entries) => entries
+    let pattern = args
+        .pattern
+        .clone()
+        .map(|parts| (parts, args.case_sensitive, args.recurse_symlinks));
+    let entries = scan_entries(table, args)?;
+    let mut entries: Vec<(String, char)> = match pattern {
+        Some((parts, case_sensitive, recurse_symlinks)) => {
+            let selector = GlobSelector::new(&parts, case_sensitive, recurse_symlinks);
+            let Ok(matches) = selector.select(&mut ScanTree::new(entries));
+            matches.into_iter().map(|path| (path, 'm')).collect()
+        }
+        None => entries
             .into_iter()
             .map(|entry| (entry.path, kind(entry.info)))
             .collect(),
-        ScanReply::Matches(matches) => matches.into_iter().map(|path| (path, 'm')).collect(),
     };
     entries.sort();
     Ok(entries)
+}
+
+/// Runs a scan, returning the entries of the tree the mount replies with.
+fn scan_entries(table: &mut MountTable, args: ScanArgs) -> Result<Vec<ScanEntry>, MountError> {
+    let MountCallOutcome::Handled(result) = table.handle_os_call(OsFunctionCall::Scan(args)) else {
+        panic!("a scan under /mnt must be handled by the mount");
+    };
+    match parse_scan_reply(&result?).unwrap() {
+        ScanReply::Tree(entries) => Ok(entries),
+        ScanReply::Matches(matches) => panic!("a mount replies with a tree, got matches {matches:?}"),
+    }
 }
 
 /// The one-letter kind [`scan`] reports.
@@ -161,20 +179,57 @@ fn glob_replies_with_its_matches() {
     }
 }
 
-/// Matches that outnumber the entries read fall back to those entries, so a
-/// pattern yielding an entry once per ancestor costs no more than its tree.
+/// A glob's reply is the entries its pattern reaches, each once: what the
+/// pattern leaves out is not sent, and what it yields repeatedly (an entry once
+/// per ancestor, for `**/*/**`) is repeated by the sandbox's selection.
 #[test]
-fn amplifying_globs_reply_with_the_tree() {
+fn globs_reply_with_the_entries_they_reach() {
     let dir = create_tree();
-    fs::create_dir_all(dir.path().join("sub/deep/x/y")).unwrap();
-    fs::write(dir.path().join("sub/deep/x/y/e.py"), "e").unwrap();
     let mut table = mount(&dir, MountMode::ReadOnly);
-    let reply = scan(&mut table, glob("/mnt", &["**", "*", "**"])).unwrap();
-    assert!(reply.iter().all(|(_, kind)| *kind != 'm'), "{reply:?}");
-    assert!(reply.contains(&("sub/deep/x/y/e.py".to_owned(), 'f')), "{reply:?}");
-    // with fewer levels the same pattern's matches are the smaller reply
-    let shallow = scan(&mut table, glob("/mnt/sub/deep/x", &["**", "*", "**"])).unwrap();
-    assert_eq!(shallow, entries(&[("y/", 'm'), ("y/e.py", 'm')]));
+    let paths = |table: &mut MountTable, parts: &[&str]| -> Vec<String> {
+        let reply = scan_entries(table, glob("/mnt", parts)).unwrap();
+        reply.into_iter().map(|entry| entry.path).collect()
+    };
+    assert_eq!(
+        paths(&mut table, &["**", "*.py"]),
+        ["", "b.py", "sub", "sub/deep", "sub/deep/d.py"]
+    );
+    assert_eq!(paths(&mut table, &["*", "*.txt"]), ["", "sub", "sub/c.txt"]);
+    let amplifying = ["**", "*", "**"];
+    // the root's files are not directories, so `*` has no use for them
+    assert_eq!(
+        paths(&mut table, &amplifying),
+        ["", "sub", "sub/c.txt", "sub/deep", "sub/deep/d.py"]
+    );
+    let matches = scan(&mut table, glob("/mnt", &amplifying)).unwrap();
+    assert_eq!(
+        matches,
+        entries(&[
+            ("sub/", 'm'),
+            ("sub/c.txt", 'm'),
+            ("sub/deep", 'm'),
+            ("sub/deep/", 'm'),
+            ("sub/deep/d.py", 'm'),
+            ("sub/deep/d.py", 'm'),
+        ])
+    );
+}
+
+/// `**/..` repeated has a route to every directory from every one below it,
+/// at every repeat. The mount reads each directory once all the same, in
+/// every mode, and replies with the tree alone.
+#[test]
+fn repeated_recursive_parts_read_each_directory_once() {
+    let dir = TempDir::new().unwrap();
+    for chain in 0..40 {
+        fs::create_dir_all(dir.path().join(format!("c{chain}")).join(["d"; 60].join("/"))).unwrap();
+    }
+    let parts = [["**", ".."]; 31].concat();
+    for mode in all_modes() {
+        let mut table = mount(&dir, mode);
+        let reply = scan_entries(&mut table, glob("/mnt", &parts)).unwrap();
+        assert_eq!(reply.len(), 1 + 40 * 61);
+    }
 }
 
 #[test]
@@ -382,10 +437,11 @@ fn reply_is_charged_to_the_mount_memory_limit() {
     assert_eq!(err.into_exception().exc_type(), ExcType::MemoryError);
 }
 
-/// A glob's states share the mount budget with the entries it reads, so a
-/// pattern that holds one per entry for every wildcard part cannot outgrow it.
+/// A glob holds one node per path it reaches, charged to the mount budget
+/// with the entries it reads, so a pattern returning to the same directories
+/// at every part costs what its single-part form costs.
 #[test]
-fn glob_states_are_charged_to_the_mount_memory_limit() {
+fn a_glob_holds_no_more_than_the_paths_it_reaches() {
     let dir = TempDir::new().unwrap();
     for i in 0..500 {
         fs::create_dir(dir.path().join(format!("{i:0200}"))).unwrap();
@@ -398,10 +454,16 @@ fn glob_states_are_charged_to_the_mount_memory_limit() {
     // reading every entry, and matching them, fits
     assert_eq!(scan(&mut table, glob("/mnt", &["*"])).unwrap().len(), 500);
     assert_eq!(scan(&mut table, glob("/mnt", &["*", "..", "*"])).unwrap().len(), 500);
-    // 31 wildcards hold the 500 entries' paths 62 times over
     let pattern = "*/../".repeat(31) + "*";
     let parts: Vec<&str> = pattern.split('/').collect();
-    let err = scan(&mut table, glob("/mnt", &parts)).unwrap_err();
+    assert_eq!(scan_entries(&mut table, glob("/mnt", &parts)).unwrap().len(), 501);
+    // the budget still bounds the entries read
+    let mount = Mount::new("/mnt", dir.path(), MountMode::ReadOnly, None)
+        .unwrap()
+        .with_memory_usage_limit(100_000);
+    let mut table = MountTable::new();
+    table.push_mount(mount).unwrap();
+    let err = scan_entries(&mut table, glob("/mnt", &["*"])).unwrap_err();
     assert_eq!(err.into_exception().exc_type(), ExcType::MemoryError);
 }
 
@@ -647,4 +709,31 @@ fn links_leaving_their_directory_are_followed_within_the_mount() {
         let globbed = scan(&mut table, glob("/mnt", &["*", "*", "d.py"])).unwrap();
         assert_eq!(globbed, entries(&[("sub/deep/d.py", 'm'), ("sub/up/d.py", 'm')]));
     }
+}
+
+/// A nested mount point is found by a literal part without being among its
+/// parent's children, so the reply marks it and a wildcard that returns to the
+/// parent does not match it.
+#[test]
+fn a_mount_point_its_parent_does_not_list_is_not_matched_by_a_wildcard() {
+    let dir = create_tree();
+    let inner = TempDir::new().unwrap();
+    fs::create_dir(inner.path().join("d")).unwrap();
+    let mut table = mount(&dir, MountMode::ReadWrite);
+    table
+        .mount("/mnt/sub/inner", inner.path(), MountMode::ReadOnly, None)
+        .unwrap();
+    let pattern = ["*", "inner", "*", "..", "..", "*"];
+    let reply = scan_entries(&mut table, glob("/mnt", &pattern)).unwrap();
+    let unlisted: Vec<&str> = reply
+        .iter()
+        .filter(|entry| !entry.listed)
+        .map(|entry| entry.path.as_str())
+        .collect();
+    assert_eq!(unlisted, ["sub/inner"]);
+    let matches = scan(&mut table, glob("/mnt", &pattern)).unwrap();
+    assert_eq!(matches, entries(&[("sub/c.txt", 'm'), ("sub/deep", 'm')]));
+    // the literal part itself still finds it
+    let found = scan(&mut table, glob("/mnt", &["*", "inner"])).unwrap();
+    assert_eq!(found, entries(&[("sub/inner", 'm')]));
 }

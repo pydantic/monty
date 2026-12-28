@@ -12,8 +12,14 @@
 //! that ignores the pattern and returns everything within `max_depth` (descending
 //! symlinks when `follow_symlinks` says so) is still correct. Or it may run the
 //! selector itself and reply with the matches ([`ScanReply::Matches`]), which
-//! the sandbox uses as they are. [`collect_scan`] is the implementation hosts
-//! can share; it replies with matches unless they outnumber the entries read.
+//! the sandbox uses as they are.
+//!
+//! [`collect_scan`] is the implementation hosts can share. It always replies
+//! with a tree, pruned to what the pattern can reach in time linear in the
+//! entries it reads: enumerating matches is the selector's job, whose cost a
+//! pattern can multiply, so it runs in the sandbox where that cost is limited.
+
+mod glob_reader;
 
 use std::{
     borrow::Cow,
@@ -22,6 +28,8 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+
+use glob_reader::{MAX_PARTS, read_glob};
 
 use crate::{
     graph::{MontyGraph, MontyNode, NodeId},
@@ -125,6 +133,23 @@ pub struct ScanEntry {
     pub path: String,
     /// Kind of entry.
     pub info: EntryInfo,
+    /// Whether listing its parent returns it. `false` for an entry a host
+    /// found only by looking its path up, which exists without being listed:
+    /// a name spelled in another case on a case-insensitive filesystem, or a
+    /// mount point its parent's directory does not hold.
+    pub listed: bool,
+}
+
+impl ScanEntry {
+    /// An entry its parent's listing returns, as every entry of a walk is.
+    #[must_use]
+    pub fn listed(path: String, info: EntryInfo) -> Self {
+        Self {
+            path,
+            info,
+            listed: true,
+        }
+    }
 }
 
 /// What a host answers a scan with.
@@ -134,6 +159,7 @@ pub enum ScanReply {
     Tree(Vec<ScanEntry>),
     /// A glob's matches as [`GlobSelector::select`] returns them, already
     /// selected, so the sandbox skips selection; valid only for a glob scan.
+    /// [`collect_scan`] never replies this way: a host of its own may.
     Matches(Vec<String>),
 }
 
@@ -157,15 +183,18 @@ const MATCHES_KEY: &str = "matches";
 
 /// Encodes a tree scan reply as the host returns it: a list of
 /// `(path, is_dir, is_file, is_symlink)` tuples, including the root as `""`.
+/// An entry that is not [`ScanEntry::listed`] takes a fifth item, `False`.
 #[must_use]
 pub fn scan_reply(entries: impl IntoIterator<Item = ScanEntry>) -> MontyObject {
     MontyObject::list(entries.into_iter().map(|entry| {
-        MontyObject::tuple([
+        let items = [
             MontyObject::string(entry.path),
             MontyObject::bool(entry.info.is_dir),
             MontyObject::bool(entry.info.is_file),
             MontyObject::bool(entry.info.is_symlink),
-        ])
+        ];
+        let unlisted = (!entry.listed).then(|| MontyObject::bool(false));
+        MontyObject::tuple(items.into_iter().chain(unlisted))
     }))
 }
 
@@ -264,7 +293,8 @@ pub fn indexed_size(reply: &MontyObject) -> usize {
         .fold(0, usize::saturating_add)
 }
 
-/// Decodes one `(path, is_dir, is_file, is_symlink)` tuple.
+/// Decodes one `(path, is_dir, is_file, is_symlink)` tuple, or one with a
+/// fifth item saying whether the entry is [`ScanEntry::listed`].
 fn parse_entry(graph: &MontyGraph, id: NodeId) -> Result<ScanEntry, String> {
     let invalid = || {
         format!(
@@ -277,8 +307,10 @@ fn parse_entry(graph: &MontyGraph, id: NodeId) -> Result<ScanEntry, String> {
     else {
         return Err(invalid());
     };
-    let [path, is_dir, is_file, is_symlink] = items.as_slice() else {
-        return Err(invalid());
+    let (path, is_dir, is_file, is_symlink, listed) = match items.as_slice() {
+        [path, is_dir, is_file, is_symlink] => (path, is_dir, is_file, is_symlink, None),
+        [path, is_dir, is_file, is_symlink, listed] => (path, is_dir, is_file, is_symlink, Some(listed)),
+        _ => return Err(invalid()),
     };
     let flag = |id: &NodeId| match graph.node(*id) {
         MontyNode::Bool(value) => Ok(*value),
@@ -300,6 +332,7 @@ fn parse_entry(graph: &MontyGraph, id: NodeId) -> Result<ScanEntry, String> {
             is_file: flag(is_file)?,
             is_symlink: flag(is_symlink)?,
         },
+        listed: listed.map(flag).transpose()?.unwrap_or(true),
     })
 }
 
@@ -339,18 +372,12 @@ pub trait ScanSource {
     /// this, would leave that work unbounded without anything failing.
     fn visit(&mut self) -> Result<(), Self::Error>;
 
-    /// Charged with the bytes of each glob state a scan holds, which a pattern
-    /// can multiply per entry read (`*/../*/../*`), so a host can bound them
-    /// with the entries.
+    /// Charged with the bytes a scan holds beside the entries it reads: each
+    /// path a host's glob reaches, and each state of a [`GlobSelector`] run,
+    /// which a pattern can multiply per entry (`*/../*/../*`).
     ///
     /// No default, for the same reason as [`Self::visit`].
     fn charge(&mut self, bytes: usize) -> Result<(), Self::Error>;
-
-    /// Most matches [`GlobSelector::select`] collects from this source before
-    /// it stops collecting them; unlimited by default.
-    fn match_capacity(&self) -> usize {
-        usize::MAX
-    }
 }
 
 /// A directory's children by name, shared so memoized and indexed listings
@@ -360,46 +387,38 @@ pub type Listing = Arc<[(String, EntryInfo)]>;
 /// Runs a scan against `source` for a host and returns its reply, or `None`
 /// when the root does not exist.
 ///
-/// Listings are memoized, so each directory is read at most once however many
-/// pattern states reach it. With a pattern only the entries [`GlobSelector`]
-/// visits are read, and the reply is the matches, unless they outnumber those
-/// entries (`**/*/**` yields an entry once per ancestor); then it is every
-/// entry read, root included, as it is without a pattern for the tree to `max_depth`.
+/// The reply is a tree: without a pattern, every entry to `max_depth`; with
+/// one, the entries the pattern can reach, which the sandbox's [`GlobSelector`]
+/// then selects from. The host's work is linear in the entries it reads
+/// whatever the pattern, since it tracks which parts reach each directory
+/// rather than each route there. Each directory is listed at most once.
 pub fn collect_scan<E>(args: &ScanArgs, source: &mut impl ScanSource<Error = E>) -> Result<Option<ScanReply>, E> {
-    let mut recorder = Recorder {
-        source,
-        listed: HashMap::new(),
-        entries: BTreeMap::new(),
-    };
-    let Some(root) = recorder.lookup("")? else {
+    let Some(root) = source.lookup("")? else {
         return Ok(None);
     };
-    if root.is_dir {
-        match &args.pattern {
-            Some(parts) => {
-                let selector = GlobSelector::new(parts, args.case_sensitive, args.recurse_symlinks);
-                if let Some(matches) = selector.select(&mut recorder)? {
-                    return Ok(Some(ScanReply::Matches(matches)));
-                }
-            }
-            None => walk_to_depth(&mut recorder, args.max_depth, args.follow_symlinks)?,
+    let entries = match &args.pattern {
+        _ if !root.is_dir => vec![ScanEntry::listed(String::new(), root)],
+        Some(parts) if parts.len() <= MAX_PARTS => {
+            let selector = GlobSelector::new(parts, args.case_sensitive, args.recurse_symlinks);
+            read_glob(&selector, root, source)?
         }
-    }
-    let entries = recorder
-        .entries
-        .into_iter()
-        .map(|(path, info)| ScanEntry { path, info })
-        .collect();
+        // A pattern too long to track gets the walk its `max_depth` and
+        // `follow_symlinks` describe, which reaches all it could match.
+        _ => walk_to_depth(root, source, args.max_depth, args.follow_symlinks)?,
+    };
     Ok(Some(ScanReply::Tree(entries)))
 }
 
-/// Lists every directory shallower than `max_depth`, descending symlinked ones
-/// only when `follow_symlinks`.
+/// Lists every directory shallower than `max_depth` below the root directory,
+/// descending symlinked ones only when `follow_symlinks`, and returns every
+/// entry read, the root included, sorted by path.
 fn walk_to_depth<E>(
+    root: EntryInfo,
     source: &mut impl ScanSource<Error = E>,
     max_depth: Option<u32>,
     follow_symlinks: bool,
-) -> Result<(), E> {
+) -> Result<Vec<ScanEntry>, E> {
+    let mut entries = BTreeMap::from([(String::new(), root)]);
     let mut stack = vec![(String::new(), 0_u32)];
     while let Some((dir, depth)) = stack.pop() {
         if max_depth.is_some_and(|max| depth >= max) {
@@ -407,82 +426,17 @@ fn walk_to_depth<E>(
         }
         for (name, info) in source.list(&dir)?.unwrap_or_default().iter() {
             source.visit()?;
+            let path = join(&dir, name);
             if info.is_dir && (follow_symlinks || !info.is_symlink) {
-                stack.push((join(&dir, name), depth + 1));
+                stack.push((path.clone(), depth + 1));
             }
+            entries.insert(path, *info);
         }
     }
-    Ok(())
-}
-
-/// Memoizes a host source's listings, sorted by name as the sandbox's
-/// [`ScanTree`] sorts them so matches come out in the same order, and records
-/// every entry they return.
-struct Recorder<'s, S> {
-    source: &'s mut S,
-    /// Listings by normalized directory path.
-    listed: HashMap<String, Option<Listing>>,
-    /// Every entry seen, by normalized path; becomes the reply.
-    entries: BTreeMap<String, EntryInfo>,
-}
-
-impl<E, S: ScanSource<Error = E>> ScanSource for Recorder<'_, S> {
-    type Error = E;
-
-    fn list(&mut self, dir: &str) -> Result<Option<Listing>, E> {
-        let Some(dir) = normalize_relative(dir) else {
-            return Ok(None);
-        };
-        if let Some(listing) = self.listed.get(dir.as_ref()) {
-            return Ok(listing.clone());
-        }
-        // Record the directory itself too: a literal part reaches it without a
-        // listing of its parent, and the sandbox only lists what it knows is a directory.
-        if self.lookup(&dir)?.is_none_or(|info| !info.is_dir) {
-            self.listed.insert(dir.into_owned(), None);
-            return Ok(None);
-        }
-        let mut listing = self.source.list(&dir)?;
-        // Copied only if the source still shares an unsorted listing.
-        if let Some(children) = &mut listing
-            && !children.is_sorted_by(|(a, _), (b, _)| a <= b)
-        {
-            Arc::make_mut(children).sort_by(|(a, _), (b, _)| a.cmp(b));
-        }
-        for (name, info) in listing.iter().flat_map(|children| children.iter()) {
-            self.entries.insert(join(&dir, name), *info);
-        }
-        self.listed.insert(dir.into_owned(), listing.clone());
-        Ok(listing)
-    }
-
-    fn lookup(&mut self, path: &str) -> Result<Option<EntryInfo>, E> {
-        let Some(path) = normalize_relative(path) else {
-            return Ok(None);
-        };
-        if let Some(info) = self.entries.get(path.as_ref()) {
-            return Ok(Some(*info));
-        }
-        let info = self.source.lookup(&path)?;
-        if let Some(info) = info {
-            self.entries.insert(path.into_owned(), info);
-        }
-        Ok(info)
-    }
-
-    fn visit(&mut self) -> Result<(), E> {
-        self.source.visit()
-    }
-
-    fn charge(&mut self, bytes: usize) -> Result<(), E> {
-        self.source.charge(bytes)
-    }
-
-    /// Matches stay a smaller reply than the entries they are drawn from
-    /// unless a pattern yields an entry more than once.
-    fn match_capacity(&self) -> usize {
-        self.entries.len()
-    }
+    Ok(entries
+        .into_iter()
+        .map(|(path, info)| ScanEntry::listed(path, info))
+        .collect())
 }
 
 /// A scan reply indexed for the sandbox: the [`ScanSource`] its glob reads and
@@ -496,13 +450,18 @@ pub struct ScanTree {
 }
 
 impl ScanTree {
-    /// Indexes reply entries; a later duplicate of a path replaces the earlier one.
+    /// Indexes reply entries; a later duplicate of a path replaces the earlier
+    /// one. An entry that is not [`ScanEntry::listed`] can be looked up but is
+    /// left out of its parent's children.
     #[must_use]
     pub fn new(entries: Vec<ScanEntry>) -> Self {
-        let entries: HashMap<String, EntryInfo> = entries.into_iter().map(|entry| (entry.path, entry.info)).collect();
+        let entries: HashMap<String, (EntryInfo, bool)> = entries
+            .into_iter()
+            .map(|entry| (entry.path, (entry.info, entry.listed)))
+            .collect();
         let mut children: HashMap<String, Vec<(String, EntryInfo)>> = HashMap::new();
-        for (path, info) in &entries {
-            if !path.is_empty() {
+        for (path, (info, listed)) in &entries {
+            if *listed && !path.is_empty() {
                 let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
                 let child = (name.to_owned(), *info);
                 match children.get_mut(parent) {
@@ -520,6 +479,7 @@ impl ScanTree {
                 (dir, Listing::from(siblings))
             })
             .collect();
+        let entries = entries.into_iter().map(|(path, (info, _))| (path, info)).collect();
         Self { entries, children }
     }
 
@@ -683,15 +643,11 @@ impl<'p> GlobSelector<'p> {
     /// states would multiply by the fan-out per `..`. A directory matched with
     /// more parts to come keeps a trailing `/`, which the caller strips as
     /// `pathlib` does.
-    ///
-    /// `None` when the matches outgrew [`ScanSource::match_capacity`]: the run
-    /// then stops collecting them but still reads everything it would have, so
-    /// a host can reply with what it read instead.
-    pub fn select<E>(&self, source: &mut impl ScanSource<Error = E>) -> Result<Option<Vec<String>>, E> {
+    pub fn select<E>(&self, source: &mut impl ScanSource<Error = E>) -> Result<Vec<String>, E> {
         let mut run = Run {
             stack: Vec::new(),
             seen: HashSet::new(),
-            out: Some(Vec::new()),
+            out: Vec::new(),
         };
         self.run(source, &mut run)?;
         Ok(run.out)
@@ -707,7 +663,7 @@ impl<'p> GlobSelector<'p> {
             match step {
                 Step::Exists => {
                     if exists || lexists(&path, source)? {
-                        run.emit(path.to_string(), source);
+                        run.out.push(path.to_string());
                     }
                 }
                 Step::Special => {
@@ -725,7 +681,7 @@ impl<'p> GlobSelector<'p> {
                         if matcher.as_ref().is_none_or(|matcher| matcher.matches(name)) {
                             let entry = join(&path, name);
                             if !dir_only {
-                                run.emit(entry, source);
+                                run.out.push(entry);
                             } else if info.is_dir {
                                 run.push(*next, &(entry + "/"), true, source)?;
                             }
@@ -769,13 +725,13 @@ impl<'p> GlobSelector<'p> {
                             if dir_only {
                                 run.push(next, &entry, true, source)?;
                             } else {
-                                run.emit(entry.clone(), source);
+                                run.out.push(entry.clone());
                             }
                         }
                         dirs.push(entry);
                     } else if matched {
                         // Only a file match gets here (`dir_only` is false), so it takes the path.
-                        run.emit(entry, source);
+                        run.out.push(entry);
                     }
                 }
             }
@@ -798,8 +754,8 @@ struct Run {
     stack: Vec<State>,
     /// Every state ever queued, so each is processed once.
     seen: HashSet<State>,
-    /// Matches, until they outgrow the source's [`ScanSource::match_capacity`].
-    out: Option<Vec<String>>,
+    /// Matches so far.
+    out: Vec<String>,
 }
 
 impl Run {
@@ -835,17 +791,6 @@ impl Run {
             self.stack.push(state);
         }
         Ok(())
-    }
-
-    /// Records a match, or stops collecting once `source` would hold one too many.
-    fn emit<E>(&mut self, path: String, source: &impl ScanSource<Error = E>) {
-        if let Some(out) = &mut self.out {
-            if out.len() < source.match_capacity() {
-                out.push(path);
-            } else {
-                self.out = None;
-            }
-        }
     }
 }
 
