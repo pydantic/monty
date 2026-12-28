@@ -489,7 +489,6 @@ impl VM<'_> {
         lazy_child: bool,
     ) -> RunResult<()> {
         let compiled = crate::modules::vendored::VendoredStore::get_or_compile(module_index);
-        self.interns.record_vendored_module(module_index);
         let namespace = self.vendored_module_namespace(compiled);
         let module = Module::vendored(compiled.name_id, namespace, compiled.path_id);
         let module_id = self.heap.allocate(HeapData::Module(Box::new(module)));
@@ -506,6 +505,7 @@ impl VM<'_> {
         });
         match self.push_snippet_frame(compiled.init_func_id, None, frame_namespace) {
             Ok(()) => {
+                self.interns.record_vendored_module(module_index);
                 self.modules.set_source(vendored.name(), compiled.filename_id);
                 let frame = self.current_frame_mut();
                 frame.is_initializer = true;

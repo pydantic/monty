@@ -227,7 +227,6 @@ impl FrozenFunction {
         // Successful compilation checked the bytecode's function-ID limit.
         let id = FunctionId::from_index(u16::try_from(index).expect("compiled function ID fits u16"));
         Ok((id, overlay))
-        // drop-lint: ignore drop intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
     }
 }
 

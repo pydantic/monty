@@ -214,22 +214,36 @@ fn collection_too_large(count: usize, position: CodeRange) -> CompileError {
     )
 }
 
-/// Checks that an index in the interner's function table fits the `u16` bytecode operand.
-/// Nested definitions and frozen functions created at runtime share the `0x0000..=0x7FFF` range.
-pub(super) fn check_function_count_u16(func_id: usize, position: CodeRange) -> Result<u16, CompileError> {
-    if func_id < MAX_SESSION_FUNCTIONS || (func_id >= VENDORED_FUNCTION_ID_BASE && u16::try_from(func_id).is_ok()) {
+/// Checks that an index in the interner's function table fits the active target's
+/// `u16` range: `0x0000..=0x7FFF` for session compilations, `0x8000..=0xFFFF` for vendored.
+pub(super) fn check_function_count_u16(
+    func_id: usize,
+    position: CodeRange,
+    is_vendored: bool,
+) -> Result<u16, CompileError> {
+    let valid = if is_vendored {
+        func_id >= VENDORED_FUNCTION_ID_BASE && u16::try_from(func_id).is_ok()
+    } else {
+        func_id < MAX_SESSION_FUNCTIONS
+    };
+    if valid {
         Ok(u16::try_from(func_id).expect("checked u16 range"))
     } else {
-        Err(too_many_functions(func_id, position))
+        Err(too_many_functions(func_id, position, is_vendored))
     }
 }
 
 #[cold]
 #[inline(never)]
-fn too_many_functions(func_id: usize, position: CodeRange) -> CompileError {
+fn too_many_functions(func_id: usize, position: CodeRange, is_vendored: bool) -> CompileError {
+    let max = if is_vendored {
+        usize::from(u16::MAX) - VENDORED_FUNCTION_ID_BASE + 1
+    } else {
+        MAX_SESSION_FUNCTIONS
+    };
     CompileError::new(
         format!(
-            "module defines too many functions/lambdas ({}); maximum is {MAX_SESSION_FUNCTIONS}",
+            "module defines too many functions/lambdas ({}); maximum is {max}",
             func_id + 1,
         ),
         position,
@@ -1048,7 +1062,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         for default_expr in &func_def.default_exprs {
             self.compile_expr(default_expr)?;
         }
-        let func_id_u16 = check_function_count_u16(func_id, func_pos)?;
+        let func_id_u16 = check_function_count_u16(func_id, func_pos, self.interns.is_vendored())?;
 
         // 4. Emit MakeFunction or MakeClosure (if has free vars)
         if func_def.free_var_enclosing_slots.is_empty() {
@@ -1105,6 +1119,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         Ok(FunctionId::from_index(check_function_count_u16(
             func_id,
             annotate.name.position,
+            self.interns.is_vendored(),
         )?))
     }
 
@@ -1355,8 +1370,10 @@ impl<'a, 'i> Compiler<'a, 'i> {
         let id = self.interns.push_function(function);
 
         self.code.set_location(position, None);
-        self.code
-            .emit_u16(Opcode::LoadLazyImport, check_function_count_u16(id, position)?)?;
+        self.code.emit_u16(
+            Opcode::LoadLazyImport,
+            check_function_count_u16(id, position, self.interns.is_vendored())?,
+        )?;
         self.compile_store(binding)
         // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> -- The resolver's constant pool is empty even on error.
     }

@@ -1091,10 +1091,10 @@ fn module_with_too_many_names_returns_syntax_error() {
 
 #[test]
 fn module_with_too_many_interned_strings_returns_syntax_error() {
-    // 66 000 distinct attribute references push the executor-local interner
-    // beyond the bytecode format's `u16` ID range.
+    // 33 000 distinct attribute references push the session interner beyond
+    // the `129..0x8000` range reserved for session bytecode names.
     let mut code = "x = None\n".to_owned();
-    for i in 0..66_000 {
+    for i in 0..33_000 {
         writeln!(code, "x.a{i}").unwrap();
     }
     let result = MontyRun::new(code, "test.py", vec![], CompileOptions::default());
@@ -1102,7 +1102,24 @@ fn module_with_too_many_interned_strings_returns_syntax_error() {
     assert_eq!(err.exc_type(), ExcType::SyntaxError);
     assert_eq!(
         err.message(),
-        Some("module has too many distinct names; the bytecode format supports up to 65536 interned strings"),
+        Some("module has too many distinct names; the bytecode format supports up to 32639 session-interned strings"),
+    );
+}
+
+#[test]
+fn module_with_too_many_session_functions_returns_syntax_error() {
+    // Session function IDs are capped at 0x8000 (32,768) so they cannot cross
+    // into the shared vendored function range.
+    let mut code = String::new();
+    for i in 0..32_769 {
+        writeln!(code, "f{i} = lambda: 0").unwrap();
+    }
+    let result = MontyRun::new(code, "test.py", vec![], CompileOptions::default());
+    let err = result.expect_err("expected compile error");
+    assert_eq!(err.exc_type(), ExcType::SyntaxError);
+    assert_eq!(
+        err.message(),
+        Some("module defines too many functions/lambdas (32769); maximum is 32768"),
     );
 }
 

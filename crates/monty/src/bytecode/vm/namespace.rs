@@ -303,7 +303,6 @@ impl<'h> VM<'h> {
         );
         vm.push_admitted_frame(frame);
         Ok(())
-        // drop-lint: ignore drop std::option::Option<CompileInterns<'_>> — Rejected code has only immediate constants.
     }
 
     /// The dict `locals()` returns in the current frame.

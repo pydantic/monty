@@ -3876,11 +3876,7 @@ fn get_string_id_by_name(
 /// # Panics
 ///
 /// Panics if the ID is neither reserved, vendored, nor a slot in this interner.
-fn get_str<'a>(
-    strings: &'a Entries<InternedString>,
-    captured: Option<&'a CapturedVendored>,
-    id: StringId,
-) -> &'a str {
+fn get_str<'a>(strings: &'a Entries<InternedString>, captured: Option<&'a CapturedVendored>, id: StringId) -> &'a str {
     let idx = id.index();
     if let Some(text) = RESERVED_STRS.get(idx) {
         text
@@ -4083,6 +4079,7 @@ impl serde::Serialize for Interns {
             captured_vendored,
         }
         .serialize(serializer)
+        // drop-lint: ignore drop std::option::Option<intern::CapturedVendored> -- Captured snapshot holds no session heap refs.
     }
 }
 
@@ -4298,11 +4295,18 @@ impl Interns {
         } else if idx >= VENDORED_SOURCE_ID_BASE {
             let offset = idx - VENDORED_SOURCE_ID_BASE;
             match self.captured_vendored.as_deref() {
-                Some(c) => &c.get_source(u32::try_from(offset).expect("vendored source offset fits u32")).expect("missing captured vendored source").path,
+                Some(c) => {
+                    &c.get_source(u32::try_from(offset).expect("vendored source offset fits u32"))
+                        .expect("missing captured vendored source")
+                        .path
+                }
                 None => VendoredStore::get_filename(offset),
             }
         } else if idx >= SOURCE_ID_BASE {
-            assert!(idx - SOURCE_ID_BASE < self.eval_sources.len(), "invalid snippet source ID");
+            assert!(
+                idx - SOURCE_ID_BASE < self.eval_sources.len(),
+                "invalid snippet source ID"
+            );
             "<string>"
         } else {
             get_str(&self.strings, self.captured_vendored.as_deref(), id)
@@ -4381,13 +4385,13 @@ impl Interns {
     pub(crate) fn file_source(&self, filename: StringId) -> Option<&str> {
         let index = filename.index();
         if index >= FILE_SOURCE_ID_BASE {
-            self.file_sources.get(index - FILE_SOURCE_ID_BASE).map(|file| &*file.source)
+            self.file_sources
+                .get(index - FILE_SOURCE_ID_BASE)
+                .map(|file| &*file.source)
         } else if index >= VENDORED_SOURCE_ID_BASE {
             let offset = index - VENDORED_SOURCE_ID_BASE;
             match self.captured_vendored.as_deref() {
-                Some(c) => c
-                    .get_source(u32::try_from(offset).ok()?)
-                    .map(|file| &*file.source),
+                Some(c) => c.get_source(u32::try_from(offset).ok()?).map(|file| &*file.source),
                 None => VendoredStore::file_source(offset),
             }
         } else {

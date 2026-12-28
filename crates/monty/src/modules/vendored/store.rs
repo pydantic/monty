@@ -55,17 +55,14 @@ const _: () = assert!(sources::SOURCES.len() <= VendoredModuleSet::CAPACITY);
 
 static MODULES: [OnceLock<CompiledVendoredModule>; sources::SOURCES.len()] =
     [const { OnceLock::new() }; sources::SOURCES.len()];
-static STRING_CHUNKS: [OnceLock<Box<[InternedString]>>; STR_CHUNKS] =
-    [const { OnceLock::new() }; STR_CHUNKS];
-static FUNCTION_CHUNKS: [OnceLock<Box<[Function]>>; FUNC_CHUNKS] =
-    [const { OnceLock::new() }; FUNC_CHUNKS];
+static STRING_CHUNKS: [OnceLock<Box<[InternedString]>>; STR_CHUNKS] = [const { OnceLock::new() }; STR_CHUNKS];
+static FUNCTION_CHUNKS: [OnceLock<Box<[Function]>>; FUNC_CHUNKS] = [const { OnceLock::new() }; FUNC_CHUNKS];
 type BytesChunk = OnceLock<Box<[WithHash<Vec<u8>>]>>;
 static BYTES_CHUNKS_STORE: [BytesChunk; BYTES_CHUNKS] = [const { OnceLock::new() }; BYTES_CHUNKS];
 static LONG_INT_CHUNKS_STORE: [OnceLock<Box<[WithHash<BigInt>]>>; LONG_INT_CHUNKS] =
     [const { OnceLock::new() }; LONG_INT_CHUNKS];
 
-static COMPILE_LOCK: LazyLock<Mutex<VendoredAllocator>> =
-    LazyLock::new(|| Mutex::new(VendoredAllocator::default()));
+static COMPILE_LOCK: LazyLock<Mutex<VendoredAllocator>> = LazyLock::new(|| Mutex::new(VendoredAllocator::default()));
 
 /// Pre-interned dunder keys for building a vendored module's namespace dict.
 #[derive(Debug, Clone, Copy)]
@@ -168,11 +165,7 @@ impl VendoredCompileState {
             StringId::EMPTY
         } else if text.len() == 1 {
             StringId::from_ascii(text.as_bytes()[0])
-        } else if let Some(&id) = self
-            .new_string_ids
-            .get(text)
-            .or_else(|| self.prev_string_ids.get(text))
-        {
+        } else if let Some(&id) = self.new_string_ids.get(text).or_else(|| self.prev_string_ids.get(text)) {
             self.record_ref(id);
             id
         } else if let Ok(tag) = text.parse::<StaticStrings>() {
@@ -219,11 +212,7 @@ impl VendoredCompileState {
             Some(StringId::EMPTY)
         } else if text.len() == 1 {
             Some(StringId::from_ascii(text.as_bytes()[0]))
-        } else if let Some(&id) = self
-            .new_string_ids
-            .get(text)
-            .or_else(|| self.prev_string_ids.get(text))
-        {
+        } else if let Some(&id) = self.new_string_ids.get(text).or_else(|| self.prev_string_ids.get(text)) {
             Some(id)
         } else if let Ok(tag) = text.parse::<StaticStrings>() {
             self.new_static_string_ids
@@ -239,7 +228,10 @@ impl VendoredCompileState {
         let offset = self.base_bytes_offset + self.new_bytes.len();
         let id = BytesId::vendored(u32::try_from(offset).expect("vendored BytesId overflow"));
         self.new_bytes.push(WithHash::for_bytes(bytes.to_vec()));
-        assert!((offset >> BYTES_CHUNK_SHIFT) < BYTES_CHUNKS, "vendored bytes chunks exhausted");
+        assert!(
+            (offset >> BYTES_CHUNK_SHIFT) < BYTES_CHUNKS,
+            "vendored bytes chunks exhausted"
+        );
         id
     }
 
@@ -313,6 +305,7 @@ impl VendoredStore {
         if let Some(compiled) = MODULES[module_index].get() {
             return compiled;
         }
+        // Workers are single-threaded; multi-threaded embedders leave BASELINE_MEMORY unset (no-op).
         let compiled = allocate_into_baseline(|| compile_module(module_index, &mut allocator));
         let _ = MODULES[module_index].set(compiled);
         MODULES[module_index].get().expect("just published vendored module")
@@ -356,9 +349,7 @@ impl VendoredStore {
 
     #[inline]
     pub(crate) fn get_filename(module_index: usize) -> &'static str {
-        let compiled = MODULES[module_index]
-            .get()
-            .expect("vendored module not initialized");
+        let compiled = MODULES[module_index].get().expect("vendored module not initialized");
         Self::get_str(compiled.path_id).as_str()
     }
 
@@ -435,9 +426,8 @@ fn compile_module(module_index: usize, allocator: &mut VendoredAllocator) -> Com
         (None, None) => "",
     };
 
-    let filename_id = StringId::from_raw(
-        u32::try_from(VENDORED_SOURCE_ID_BASE + module_index).expect("vendored source ID fits u32"),
-    );
+    let filename_id =
+        StringId::from_raw(u32::try_from(VENDORED_SOURCE_ID_BASE + module_index).expect("vendored source ID fits u32"));
 
     let mut state = VendoredCompileState::from_allocator(allocator);
     let name_id = state.intern(name);
@@ -469,6 +459,7 @@ fn compile_module(module_index: usize, allocator: &mut VendoredAllocator) -> Com
         let mut globals = NameMap::new();
         let nodes = prepare_snippet(parsed.nodes, &compile_interns, &mut globals, SnippetNames::NameOverDict)
             .unwrap_or_else(|e| panic!("failed to prepare vendored module '{name}': {e:?}"));
+        // drop-lint: ignore call std::result::Result<bytecode::code::Code, bytecode::compiler::CompileError> -- Vendored code constants are immediate values, not heap refs.
         let code = Compiler::compile_snippet(
             &nodes,
             &mut compile_interns,
@@ -507,13 +498,33 @@ fn compile_module(module_index: usize, allocator: &mut VendoredAllocator) -> Com
         func.signature.prewarm_bind_mode();
     }
 
-    let str_chunks_added = publish_chunks(&STRING_CHUNKS, allocator.next_str_chunk, STR_CHUNK_SIZE, take(&mut state.new_strings));
+    let str_chunks_added = publish_chunks(
+        &STRING_CHUNKS,
+        allocator.next_str_chunk,
+        STR_CHUNK_SIZE,
+        take(&mut state.new_strings),
+    );
     let func_count = state.new_functions.len();
-    let func_chunks_added = publish_chunks(&FUNCTION_CHUNKS, allocator.next_func_chunk, FUNC_CHUNK_SIZE, take(&mut state.new_functions));
+    let func_chunks_added = publish_chunks(
+        &FUNCTION_CHUNKS,
+        allocator.next_func_chunk,
+        FUNC_CHUNK_SIZE,
+        take(&mut state.new_functions),
+    );
     let bytes_count = state.new_bytes.len();
-    let bytes_chunks_added = publish_chunks(&BYTES_CHUNKS_STORE, allocator.next_bytes_chunk, BYTES_CHUNK_SIZE, take(&mut state.new_bytes));
+    let bytes_chunks_added = publish_chunks(
+        &BYTES_CHUNKS_STORE,
+        allocator.next_bytes_chunk,
+        BYTES_CHUNK_SIZE,
+        take(&mut state.new_bytes),
+    );
     let long_int_count = state.new_long_ints.len();
-    let long_int_chunks_added = publish_chunks(&LONG_INT_CHUNKS_STORE, allocator.next_long_int_chunk, LONG_INT_CHUNK_SIZE, take(&mut state.new_long_ints));
+    let long_int_chunks_added = publish_chunks(
+        &LONG_INT_CHUNKS_STORE,
+        allocator.next_long_int_chunk,
+        LONG_INT_CHUNK_SIZE,
+        take(&mut state.new_long_ints),
+    );
 
     allocator.next_str_chunk += str_chunks_added;
     allocator.next_func_chunk += func_chunks_added;
@@ -548,29 +559,27 @@ fn compile_module(module_index: usize, allocator: &mut VendoredAllocator) -> Com
         long_int_offsets: long_start..long_end,
         referenced_strings: state.referenced_strings.into_boxed_slice(),
     }
+    // drop-lint: ignore drop std::vec::Vec<function::Function> -- Emptied by take() into FUNCTION_CHUNKS; contains no heap refs.
 }
 
-fn publish_chunks<T>(
-    store: &[OnceLock<Box<[T]>>],
-    start_chunk: usize,
-    chunk_size: usize,
-    mut items: Vec<T>,
-) -> usize {
+fn publish_chunks<T>(store: &[OnceLock<Box<[T]>>], start_chunk: usize, chunk_size: usize, mut items: Vec<T>) -> usize {
     if items.is_empty() {
         return 0;
     }
     let mut written = 0;
     while !items.is_empty() {
         let take = items.len().min(chunk_size);
+        // drop-lint: ignore call std::vec::Drain<'_, T> -- Immediately collected into the published chunk.
         let chunk: Box<[T]> = items.drain(..take).collect();
         assert!(start_chunk + written < store.len(), "vendored chunk store exhausted");
-        assert!(
-            store[start_chunk + written].set(chunk).is_ok(),
-            "vendored chunk already initialized"
-        );
+        // drop-lint: ignore call std::boxed::Box<[T]> -- Published into process-wide OnceLock storage.
+        let result = store[start_chunk + written].set(chunk);
+        assert!(result.is_ok(), "vendored chunk already initialized");
+        // drop-lint: ignore 2 drop std::result::Result<(), std::boxed::Box<[T]>> -- Only Err on double-init, impossible under COMPILE_LOCK.
         written += 1;
     }
     written
+    // drop-lint: ignore 2 drop std::vec::Vec<T> -- Emptied into chunks; vendored items contain no heap refs.
 }
 
 #[cfg(test)]
@@ -599,10 +608,7 @@ mod tests {
                 "referenced_strings out of range for {}",
                 sources::SOURCES[idx].name()
             );
-            assert_eq!(
-                compiled.filename_id.raw() as usize,
-                VENDORED_SOURCE_ID_BASE + idx
-            );
+            assert_eq!(compiled.filename_id.raw() as usize, VENDORED_SOURCE_ID_BASE + idx);
         }
         let allocator = COMPILE_LOCK.lock().expect("lock poisoned");
         assert!(

@@ -65,7 +65,9 @@ const MAGIC: &[u8; 6] = b"MONTY\0";
 /// private native helper contracts need compatibility handling or a bump. Compatible
 /// source-body changes do not require one; restored sessions retain their captured code.
 /// Older releases reject dumps with newer versions, and this build rejects dumps
-/// below [`MIN_SUPPORTED_DUMP_VERSION`].
+/// below [`MIN_SUPPORTED_DUMP_VERSION`]. Legacy dumps (`v13..=v19`) are also
+/// rejected if their intern tables exceed the session `u16` range reserved for
+/// vendored stdlib modules.
 pub const DUMP_VERSION: u16 = 20;
 
 /// The oldest dump version this build loads. `Dump::load` runs `dump_upgrade`
@@ -205,7 +207,7 @@ impl Dump {
                     "trailing bytes after the payload",
                 )))
             }
-            // drop-lint: ignore drop dump_format::Dump — TODO: triage refcount finding.
+            // drop-lint: ignore 2 drop dump_format::Dump — TODO: triage refcount finding.
         }
     }
 }

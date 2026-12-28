@@ -20,16 +20,9 @@ pub(crate) struct CompileInterns<'i>(CompileTarget<'i>);
 
 #[derive(Debug)]
 enum CompileTarget<'i> {
-    Overlay {
-        base: &'i Interns,
-        pending: PendingInterns,
-    },
-    Direct {
-        base: &'i mut Interns,
-    },
-    Vendored {
-        state: &'i mut VendoredCompileState,
-    },
+    Overlay { base: &'i Interns, pending: PendingInterns },
+    Direct { base: &'i mut Interns },
+    Vendored { state: &'i mut VendoredCompileState },
 }
 
 /// An unpublished suffix of a session's tables, discarded unless compilation commits.
@@ -51,6 +44,7 @@ impl<'i> CompileInterns<'i> {
         assert!(!base.compiling.replace(true), "overlapping compilations");
         Self(CompileTarget::Overlay {
             base,
+            // drop-lint: ignore transfer intern::compile::PendingInterns -- Pending code constants are immediate values, not heap refs.
             pending: PendingInterns::default(),
         })
     }
@@ -65,6 +59,12 @@ impl<'i> CompileInterns<'i> {
     /// Compiles a vendored stdlib module into `VendoredStore`'s partitioned ID ranges.
     pub(crate) fn vendored(state: &'i mut VendoredCompileState) -> Self {
         Self(CompileTarget::Vendored { state })
+    }
+
+    /// Whether compilation targets the shared `VendoredStore` (`0x8000..=0xFFFF`).
+    #[inline]
+    pub(crate) fn is_vendored(&self) -> bool {
+        matches!(self.0, CompileTarget::Vendored { .. })
     }
 
     /// Publishes an overlay in provisional-ID order; direct compilation is already published.
@@ -94,7 +94,6 @@ impl<'i> CompileInterns<'i> {
                 base.file_sources.push(file);
             }
         }
-        // drop-lint: ignore drop CompileInterns<'_> — Pending code constants are immediate values, not heap refs.
     }
 
     /// Deduplicates against pending and committed text before assigning an ID.

@@ -246,9 +246,7 @@ impl<'h> VM<'h> {
         self.register_lazy_children(spec, &module)?;
         if !self.lazy_target_loaded(&module, spec.attribute) {
             let attr_id = match spec.attribute {
-                Some(attribute) if attribute.is_vendored() => {
-                    Some(self.lazy_name_id(self.interns.get_str(attribute))?)
-                }
+                Some(attribute) if attribute.is_vendored() => Some(self.lazy_name_id(self.interns.get_str(attribute))?),
                 other => other,
             };
             self.heap.tracker().check_allocation(128)?;
@@ -405,7 +403,14 @@ impl<'h> VM<'h> {
             } else if !self.lazy_imports.targets.is_empty()
                 && let Some(module) = self.lazy_target_module(spec)?
             {
-                self.lazy_imports.remove_target(&module, spec.attribute);
+                let attr_id = match spec.attribute {
+                    Some(attribute) if attribute.is_vendored() => self
+                        .interns
+                        .get_string_id_by_name(self.interns.get_str(attribute))
+                        .or(Some(attribute)),
+                    other => other,
+                };
+                self.lazy_imports.remove_target(&module, attr_id);
             }
         }
         match binding {

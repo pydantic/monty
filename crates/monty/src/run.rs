@@ -546,7 +546,6 @@ impl Executor {
             heap_capacity: 0,
         })
         // drop-lint: ignore drop bytecode::builder::CodeBuilder — TODO: triage refcount finding.
-        // drop-lint: ignore drop intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
     }
 
     /// Executes the code with a custom resource tracker.
@@ -903,7 +902,6 @@ fn compile_module_source(
         .map_err(|e| e.into_python_exc(script_name, code))?;
     interns.commit();
     Ok((module_code, input_slots))
-    // drop-lint: ignore drop CompileInterns<'_> — Rejected code has only immediate constants.
 }
 
 /// Check if input names are valid Python identifiers.

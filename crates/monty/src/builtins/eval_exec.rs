@@ -379,7 +379,6 @@ fn compile_snippet<'h>(
     overlay.push_function(function);
     Ok((func_id, overlay))
     // drop-lint: ignore drop function::Function — TODO: triage refcount finding.
-    // drop-lint: ignore drop intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
 }
 
 /// The snippet's text: a string or a buffer decoded as UTF-8.

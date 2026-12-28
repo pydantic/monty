@@ -3,9 +3,7 @@
 use std::thread;
 
 use monty::{Dump, MontyRepl, MontyRun, ReplProgress, Session, SessionRef, dump};
-use monty_types::{
-    CompileOptions, ExtFunctionResult, MontyObject, NameLookupResult, PrintWriter, ResourceTracker,
-};
+use monty_types::{CompileOptions, ExtFunctionResult, MontyObject, NameLookupResult, PrintWriter, ResourceTracker};
 
 fn run(code: &str) -> MontyObject {
     let mut runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
@@ -71,7 +69,7 @@ html.entities.html5["euro;"][0]
 }
 
 #[test]
-fn repeated_monty_run_does_not_fail_or_grow_unboundedly() {
+fn repeated_monty_run_reuses_vendored_modules() {
     let code = r#"
 import io
 import operator
@@ -199,10 +197,7 @@ round(sm.ratio(), 2)
     };
 
     let final_val = loop {
-        match call.resume(
-            ExtFunctionResult::Return(MontyObject::bool(false)),
-            PrintWriter::Stdout,
-        ) {
+        match call.resume(ExtFunctionResult::Return(MontyObject::bool(false)), PrintWriter::Stdout) {
             Ok(ReplProgress::FunctionCall(next)) => call = next,
             Ok(ReplProgress::Complete { value, .. }) => break value,
             Ok(other) => panic!("unexpected progress: {other:?}"),

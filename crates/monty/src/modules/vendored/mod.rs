@@ -2,8 +2,8 @@
 //!
 //! `scripts/vendor_stdlib.py` copies the files listed in `crates/monty/stdlib/vendor.toml` from a pinned CPython
 //! release, applies `crates/monty/stdlib/patches/`, and generates [`sources`]. An import finds these after the
-//! native modules and before the host, and runs them like a module from a file: compiled per session, cached by
-//! name, with no OS call.
+//! native modules and before the host, compiles them lazily once per process into [`VendoredStore`], and caches
+//! each session's module instance by name, with no OS call.
 
 mod sources;
 mod store;

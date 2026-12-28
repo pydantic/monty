@@ -635,9 +635,9 @@ impl CodeBuilder {
     /// `u16` operand of a name-bearing opcode. Used by emit helpers that
     /// inline the name id directly (e.g. `LoadGlobalCallable`).
     ///
-    /// The count is `u16::MAX + 1` (`65 536`) because a `u16` operand can
-    /// address indices `0..=u16::MAX`, so the format can name that many
-    /// distinct interned strings before overflowing.
+    /// Session-local bytecode strings occupy `129..0x8000` (`SESSION_BYTECODE_STRING_LIMIT`
+    /// entries); `0x8000..=0xFFFE` is reserved for vendored stdlib strings and `0xFFFF`
+    /// is the `DictMerge` unknown-caller sentinel.
     #[cold]
     #[inline(never)]
     fn name_id_too_large(&self) -> CompileError {

@@ -46,9 +46,9 @@ pub(crate) struct FileModule {
     origin: ModuleName,
 }
 
-/// A module's name: interned for a bundled module, owned text for a host or
-/// file one, since the VM cannot intern at runtime. Untagged so a bundled name
-/// still dumps as the bare interned id it always has.
+/// A module's name: interned for bundled and vendored stdlib modules, owned text
+/// for host and non-vendored file modules, since the VM cannot intern at runtime.
+/// Untagged so an interned name still dumps as the bare interned id it always has.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub(crate) enum ModuleName {
