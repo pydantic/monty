@@ -449,7 +449,7 @@ See [resource limits](../resource-limits.md) for the full picture; the security-
     Neither accumulates across feeds — there is no session-lifetime budget, so bounding what a session costs in total is
     the host's job.
 - Work a [mount](../filesystem.md) does for a filesystem call runs on the host, where no execution clock sees it.
-    `max_os_call_duration_secs` (5 by default) bounds each call and `max_total_os_duration_secs` (60 by default)
+    `max_os_duration_secs` (5 by default) bounds each call and `max_total_os_duration_secs` (60 by default)
     bounds their sum over a session; see [OS call time](../resource-limits.md#os-call-time).
     Your own `os=` handler is not timed.
 - The in-sandbox time check only runs at interpreter checkpoints.

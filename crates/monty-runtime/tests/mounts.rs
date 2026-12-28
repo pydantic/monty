@@ -152,9 +152,9 @@ fn max_total_sleep_refuses_a_sleep_over_budget() {
     assert!(start.elapsed().as_secs() < 5, "the sleep was not refused");
 }
 
-/// A mount call over `--max-os-call-duration` raises a catchable `TimeoutError`.
+/// A mount call over `--max-os-duration` raises a catchable `TimeoutError`.
 #[test]
-fn max_os_call_duration_raises_a_catchable_timeout() {
+fn max_os_duration_raises_a_catchable_timeout() {
     let host_dir = TempDir::new().expect("tempdir should be created");
     fs::write(host_dir.path().join("data.txt"), "x").expect("file should be written");
     let script_dir = script_dir(
@@ -166,7 +166,7 @@ fn max_os_call_duration_raises_a_catchable_timeout() {
     let (success, stderr) = run_monty(&[
         "-m",
         &mount,
-        "--max-os-call-duration",
+        "--max-os-duration",
         "0",
         script.to_str().expect("utf-8 path"),
     ]);

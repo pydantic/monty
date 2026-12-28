@@ -53,15 +53,15 @@ Set resource limits at checkout to bound how much memory or execution time sandb
 | `max_recursion_depth`        | Nested Python calls                                              | 1000     |
 | `max_suspensions`            | Calls and other events that need the host, per session           | 1000     |
 | `max_total_sleep_secs`       | Cumulative system sleep time, in seconds                         | No limit |
-| `max_os_call_duration_secs`  | Host time servicing one OS call from a mount, in seconds         | 5        |
+| `max_os_duration_secs`       | Host time servicing one OS call from a mount, in seconds         | 5        |
 | `max_total_os_duration_secs` | Host time servicing a session's OS calls from mounts, in seconds | 60       |
 | `gc_interval`                | Allocations between garbage collections                          | 100,000  |
 
 Every setting is optional; passing `None` is the same as omitting it.
 Recursion and suspension limits, the two OS call time limits and garbage collection cannot be disabled from Python or JavaScript.
 
-JavaScript uses `maxMemory`, `maxFeedDurationSecs`, `maxTurnDurationSecs`, `maxRecursionDepth`, `maxSuspensions`, `maxTotalSleepSecs`, `maxOsCallDurationSecs`, `maxTotalOsDurationSecs` and `gcInterval`.
-Rust uses [`monty_types::ResourceLimits`](api/rust/monty-types.md#resourcelimits), with `Duration` fields `max_feed_duration`, `max_turn_duration`, `max_total_sleep`, `max_os_call_duration` and `max_total_os_duration`.
+JavaScript uses `maxMemory`, `maxFeedDurationSecs`, `maxTurnDurationSecs`, `maxRecursionDepth`, `maxSuspensions`, `maxTotalSleepSecs`, `maxOsDurationSecs`, `maxTotalOsDurationSecs` and `gcInterval`.
+Rust uses [`monty_types::ResourceLimits`](api/rust/monty-types.md#resourcelimits), with `Duration` fields `max_feed_duration`, `max_turn_duration`, `max_total_sleep`, `max_os_duration` and `max_total_os_duration`.
 In Rust the two OS call limits are `Option`s, and `None` removes the limit.
 
 ## Cooperative checks
@@ -157,7 +157,7 @@ See [sleep modes](limitations/time.md) for behavior visible to sandbox code.
 Filesystem calls that a [mount](filesystem.md) answers run on the host, while the execution clock is paused.
 Two limits bound that work, and neither is sent to the worker.
 
-`max_os_call_duration_secs` bounds one call.
+`max_os_duration_secs` bounds one call.
 A scan (`os.walk`, `os.scandir`, `Path.glob`) and an overlay directory rename check it as they work, and raise a catchable `TimeoutError: OS call exceeded its time limit` in the sandbox.
 A glob raises it instead of returning the matches found so far.
 

@@ -107,7 +107,7 @@ pub(crate) struct Cli {
     /// Maximum time servicing one filesystem call from the mounts, in seconds
     /// (default 5, `inf` for no limit). Longer calls raise `TimeoutError`.
     #[arg(long)]
-    max_os_call_duration: Option<f64>,
+    max_os_duration: Option<f64>,
 
     /// Maximum cumulative time servicing filesystem calls from the mounts, in
     /// seconds (default 60, `inf` for no limit). Past it the run is aborted.
@@ -177,7 +177,7 @@ impl Cli {
             || self.max_recursion_depth.is_some()
             || self.max_suspensions.is_some()
             || self.max_total_sleep.is_some()
-            || self.max_os_call_duration.is_some()
+            || self.max_os_duration.is_some()
             || self.max_total_os_duration.is_some()
     }
 
@@ -217,8 +217,8 @@ impl Cli {
                     .map_err(|err| format!("invalid --max-total-sleep: {err}"))?,
             );
         }
-        if let Some(secs) = self.max_os_call_duration {
-            limits = limits.max_os_call_duration(optional_duration_flag(secs, "--max-os-call-duration")?);
+        if let Some(secs) = self.max_os_duration {
+            limits = limits.max_os_duration(optional_duration_flag(secs, "--max-os-duration")?);
         }
         if let Some(secs) = self.max_total_os_duration {
             limits = limits.max_total_os_duration(optional_duration_flag(secs, "--max-total-os-duration")?);

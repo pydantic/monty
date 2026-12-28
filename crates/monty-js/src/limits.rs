@@ -34,7 +34,7 @@ pub struct JsResourceLimits {
     /// Maximum cumulative seconds of pool-managed system sleeps.
     pub max_total_sleep_secs: Option<f64>,
     /// Maximum seconds servicing one OS call from a mount (default: 5).
-    pub max_os_call_duration_secs: Option<f64>,
+    pub max_os_duration_secs: Option<f64>,
     /// Maximum cumulative seconds servicing OS calls from mounts (default: 60).
     pub max_total_os_duration_secs: Option<f64>,
 }
@@ -78,8 +78,8 @@ pub fn extract_limits(js_limits: JsResourceLimits) -> Result<ResourceLimits> {
             Duration::try_from_secs_f64(secs).map_err(|err| Error::new(Status::InvalidArg, err.to_string()))?,
         );
     }
-    if let Some(secs) = js_limits.max_os_call_duration_secs {
-        limits = limits.max_os_call_duration(Some(js_number_to_duration(secs)?));
+    if let Some(secs) = js_limits.max_os_duration_secs {
+        limits = limits.max_os_duration(Some(js_number_to_duration(secs)?));
     }
     if let Some(secs) = js_limits.max_total_os_duration_secs {
         limits = limits.max_total_os_duration(Some(js_number_to_duration(secs)?));

@@ -1065,7 +1065,7 @@ msg";
 /// A session with OS call time limits, for the mount tests below.
 async fn checkout_with_os_limits(pool: &Pool, per_call: Option<Duration>, total: Option<Duration>) -> Checkout {
     let limits = ResourceLimits::default()
-        .max_os_call_duration(per_call)
+        .max_os_duration(per_call)
         .max_total_os_duration(total);
     pool.checkout(&ReplConfig {
         limits: Some(limits),
@@ -1075,7 +1075,7 @@ async fn checkout_with_os_limits(pool: &Pool, per_call: Option<Duration>, total:
     .unwrap()
 }
 
-/// A mount-serviced call over `max_os_call_duration` raises `TimeoutError` in
+/// A mount-serviced call over `max_os_duration` raises `TimeoutError` in
 /// the sandbox, which a glob does not swallow as it does other `OSError`s.
 #[tokio::test]
 async fn os_call_time_limit_raises_a_catchable_timeout() {

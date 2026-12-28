@@ -186,7 +186,7 @@ class ResourceLimits(TypedDict, total=False):
     """Maximum cumulative seconds of `'system'` sleep, excluded from execution duration limits.
     The pool charges each sleep before waiting; exceeding the limit raises an uncatchable `TimeoutError`."""
 
-    max_os_call_duration_secs: float | None
+    max_os_duration_secs: float | None
     """Maximum seconds the pool spends servicing one OS call from a mount (default: 5).
 
     A longer call raises `TimeoutError` in the sandbox. Mount work runs on the host, outside the

@@ -37,7 +37,7 @@ hello world
 | `--max-suspensions`       | Maximum suspensions serviced, per run or across a whole interactive session (default 1000); [what counts](resource-limits.md#suspensions)  |
 | `--max-sleep`             | Longest wait a `time.sleep()` or `asyncio.sleep()` performs, in seconds; longer sleeps are cut short (default 10, `inf` for no limit)      |
 | `--max-total-sleep`       | Maximum cumulative host wait for those sleeps, in seconds; a sleep that would go past it is refused (off unless given, `inf` for no limit) |
-| `--max-os-call-duration`  | Longest the CLI spends on one filesystem call from a mount, in seconds; longer calls raise `TimeoutError` (default 5, `inf` for no limit)  |
+| `--max-os-duration`       | Longest the CLI spends on one filesystem call from a mount, in seconds; longer calls raise `TimeoutError` (default 5, `inf` for no limit)  |
 | `--max-total-os-duration` | Maximum cumulative time on those calls, in seconds; past it the next one aborts the run (default 60, `inf` for no limit)                   |
 | `--version`               | Print the version                                                                                                                          |
 

@@ -1008,14 +1008,14 @@ test('absolute symlink target is refused inside a mount', async (ctx) => {
 // OS call time limits
 // =============================================================================
 
-test('a mount call over maxOsCallDurationSecs raises a catchable TimeoutError', async (ctx) => {
+test('a mount call over maxOsDurationSecs raises a catchable TimeoutError', async (ctx) => {
   skipIfWasm(ctx)
   const { mount, cleanup } = createTestDir()
   try {
     const code =
       "from pathlib import Path\ntry:\n    Path('/mnt/hello.txt').read_text()\nexcept TimeoutError as exc:\n    result = str(exc)\nresult"
     const md = mount({ virtualPath: '/mnt', mode: 'read-only' })
-    t.is(await run(code, { limits: { maxOsCallDurationSecs: 0 }, mount: md }), 'OS call exceeded its time limit')
+    t.is(await run(code, { limits: { maxOsDurationSecs: 0 }, mount: md }), 'OS call exceeded its time limit')
   } finally {
     cleanup()
   }

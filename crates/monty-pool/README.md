@@ -137,7 +137,7 @@ Invalid snapshots have no correctness or availability guarantees.
   `None` disables that backstop).
   A `max_suspensions` budget is enforced by the pool alone: it counts the suspensions it services
   and ends the feed past the budget with an uncatchable `RuntimeError` in the sandbox.
-  So are `max_os_call_duration` and `max_total_os_duration`, which bound the time mounts spend
+  So are `max_os_duration` and `max_total_os_duration`, which bound the time mounts spend
   answering OS calls: the mount table polls the first as it works (`TimeoutError` in the sandbox),
   the second ends the feed uncatchably, and a call that polls neither is abandoned after
   `os_call_limit_grace` (1s by default; `None` disables that backstop) with `PoolError::Timeout`.

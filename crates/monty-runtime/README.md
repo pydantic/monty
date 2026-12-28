@@ -51,7 +51,7 @@ monty --help
   in seconds; longer sleeps are cut short (`inf` for no limit)
 - `--max-total-sleep 30` — maximum cumulative time the host waits for those
   sleeps, in seconds; a sleep that would go over is refused (off unless given)
-- `--max-os-call-duration 5` — longest the CLI spends on one filesystem call
+- `--max-os-duration 5` — longest the CLI spends on one filesystem call
   from a mount, in seconds; a longer one raises `TimeoutError` (`inf` for no limit)
 - `--max-total-os-duration 60` — maximum cumulative time on those calls, in
   seconds; past it the next one aborts the run (`inf` for no limit)

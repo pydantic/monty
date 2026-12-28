@@ -52,7 +52,7 @@ pub use crate::{
         UnknownTimeZone, ZoneConstants, local_wall_clock, unix_seconds,
     },
     resource::{
-        BASELINE_MEMORY, DEFAULT_GC_INTERVAL, DEFAULT_MAX_OS_CALL_DURATION, DEFAULT_MAX_RECURSION_DEPTH,
+        BASELINE_MEMORY, DEFAULT_GC_INTERVAL, DEFAULT_MAX_OS_DURATION, DEFAULT_MAX_RECURSION_DEPTH,
         DEFAULT_MAX_SUSPENSIONS, DEFAULT_MAX_TOTAL_OS_DURATION, ExecutionClock, LARGE_RESULT_THRESHOLD, LIVE_MEMORY,
         OOM_EXIT_CODE, OsTimeBudget, ResourceError, ResourceLimits, ResourceTracker, TimeLimitScope,
         allocate_into_baseline, measure_into_baseline, memory_limit_with_headroom, release_from_baseline,

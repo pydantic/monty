@@ -102,7 +102,7 @@ def test_total_sleep_limit(monty_run: RunMonty):
     assert exc_info.value.display(format='type-msg') == snapshot('TimeoutError: sleep limit exceeded: 625ms > 250ms')
 
 
-def test_os_call_duration_limit(pool: Monty, tmp_path: Path):
+def test_os_duration_limit(pool: Monty, tmp_path: Path):
     (tmp_path / 'data.txt').write_text('x')
     code = """
 from pathlib import Path
@@ -114,7 +114,7 @@ result
 """
     with (
         MountDir(virtual_path='/mnt', host_path=tmp_path) as mount,
-        pool.checkout(limits={'max_os_call_duration_secs': 0}) as session,
+        pool.checkout(limits={'max_os_duration_secs': 0}) as session,
     ):
         assert session.feed_run(code, mount=mount) == snapshot('OS call exceeded its time limit')
 
@@ -219,7 +219,7 @@ def test_limits_unknown_key_raises_error(pool: Monty):
         "unknown limits key 'max_memroy'; accepted keys are "
         "'max_feed_duration_secs', 'max_turn_duration_secs', 'max_memory', "
         "'gc_interval', 'max_recursion_depth', 'max_suspensions', 'max_total_sleep_secs', "
-        "'max_os_call_duration_secs', 'max_total_os_duration_secs'"
+        "'max_os_duration_secs', 'max_total_os_duration_secs'"
     )
 
 
@@ -231,7 +231,7 @@ def test_limits_non_string_key_raises_error(pool: Monty):
         'unknown limits key 1; accepted keys are '
         "'max_feed_duration_secs', 'max_turn_duration_secs', 'max_memory', "
         "'gc_interval', 'max_recursion_depth', 'max_suspensions', 'max_total_sleep_secs', "
-        "'max_os_call_duration_secs', 'max_total_os_duration_secs'"
+        "'max_os_duration_secs', 'max_total_os_duration_secs'"
     )
 
 
@@ -247,7 +247,7 @@ def test_limits_unprintable_key_still_raises_value_error(pool: Monty):
         'unknown limits key <unprintable key>; accepted keys are '
         "'max_feed_duration_secs', 'max_turn_duration_secs', 'max_memory', "
         "'gc_interval', 'max_recursion_depth', 'max_suspensions', 'max_total_sleep_secs', "
-        "'max_os_call_duration_secs', 'max_total_os_duration_secs'"
+        "'max_os_duration_secs', 'max_total_os_duration_secs'"
     )
 
 
