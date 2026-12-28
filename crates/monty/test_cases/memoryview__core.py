@@ -92,6 +92,14 @@ assert memoryview(b'abc').hex(':') == '61:62:63'
 assert hash(memoryview(b'abc')) == hash(b'abc')
 assert memoryview(b'abc') == b'abc'
 assert memoryview(b'abc') == bytearray(b'abc')
+assert memoryview(b'\xff').cast('b').tolist() == [-1]
+assert memoryview(b'\xff').cast('b') != b'\xff'
+assert memoryview(b'a').cast('c').tolist() == [b'a']
+assert memoryview(b'a').cast('c') != b'a'
+signed = memoryview(bytearray(b'\x00')).cast('b')
+signed[0] = -1
+assert signed.tobytes() == b'\xff'
+signed.release()
 
 assert b':'.join([memoryview(b'a'), bytearray(b'b')]) == b'a:b'
 assert b'abc'.startswith(memoryview(b'ab'))
@@ -99,6 +107,7 @@ assert b'abc'.find(memoryview(b'bc')) == 1
 assert b'%b' % memoryview(b'abcd')[::2] == b'ac'
 assert bytearray(memoryview(b'abcd')[::2]) == b'ac'
 assert bytearray.fromhex(memoryview(b'41 42')) == b'AB'
+assert memoryview(b'a').cast('@B').format == '@B'
 assert memoryview(b'ababa').count(97) == 3
 assert memoryview(b'ababa').index(97, 1) == 2
 assert memoryview(b'ababa')[::-1].index(98) == 1
@@ -111,6 +120,15 @@ else:
 
 assert memoryview(b'a')[:: -(2**63)].tobytes() == b'a'
 assert memoryview(b'ab')[1 :: (2**63 - 1)][1:1].tobytes() == b''
+
+v = memoryview(b'a')
+v.release()
+try:
+    v.cast(['B'])
+except TypeError as e:
+    assert str(e) == "cast() argument 'format' must be str, not list"
+else:
+    assert False
 
 assert memoryview[int].__origin__ is memoryview
 

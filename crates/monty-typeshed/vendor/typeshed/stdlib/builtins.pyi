@@ -977,7 +977,32 @@ class bytearray(Sequence[int]):
     def resize(self, size: SupportsIndex, /) -> None: ...
 
 _IntegerFormats: TypeAlias = Literal[
-    "b", "B", "@b", "@B", "h", "H", "@h", "@H", "i", "I", "@i", "@I", "l", "L", "@l", "@L", "q", "Q", "@q", "@Q", "P", "@P"
+    'b',
+    'B',
+    '@b',
+    '@B',
+    'h',
+    'H',
+    '@h',
+    '@H',
+    'i',
+    'I',
+    '@i',
+    '@I',
+    'l',
+    'L',
+    '@l',
+    '@L',
+    'q',
+    'Q',
+    '@q',
+    '@Q',
+    'P',
+    '@P',
+    'n',
+    'N',
+    '@n',
+    '@N',
 ]
 
 @final
@@ -1012,6 +1037,22 @@ class memoryview(Sequence[_I]):
         self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: TracebackType | None, /
     ) -> None: ...
     @overload
+    def cast(self, format: Literal['c', '@c'], shape: list[int] | tuple[int, ...] = ...) -> memoryview[bytes]: ...
+    @overload
+    def cast(
+        self, format: Literal['f', '@f', 'd', '@d', 'e', '@e'], shape: list[int] | tuple[int, ...] = ...
+    ) -> memoryview[float]: ...
+    @overload
+    def cast(
+        self, format: Literal['Zf', '@Zf', 'Zd', '@Zd'], shape: list[int] | tuple[int, ...] = ...
+    ) -> memoryview[complex]: ...
+    @overload
+    def cast(self, format: Literal['?', '@?'], shape: list[int] | tuple[int, ...] = ...) -> memoryview[bool]: ...
+    @overload
+    def cast(self, format: _IntegerFormats, shape: list[int] | tuple[int, ...] = ...) -> memoryview[int]: ...
+    @overload
+    def __getitem__(self, key: types.EllipsisType, /) -> Self: ...
+    @overload
     def __getitem__(self, key: SupportsIndex | tuple[SupportsIndex, ...], /) -> _I: ...
     @overload
     def __getitem__(self, key: slice[SupportsIndex | None], /) -> memoryview[_I]: ...
@@ -1024,7 +1065,7 @@ class memoryview(Sequence[_I]):
     def __setitem__(self, key: slice[SupportsIndex | None], value: ReadableBuffer, /) -> None: ...
     @overload
     def __setitem__(
-        self, key: SupportsIndex | tuple[SupportsIndex, ...], value: _I, /
+        self, key: SupportsIndex | tuple[SupportsIndex, ...] | types.EllipsisType, value: _I, /
     ) -> None: ...
     if sys.version_info >= (3, 10):
         def tobytes(self, order: Literal['C', 'F', 'A'] | None = 'C') -> bytes: ...

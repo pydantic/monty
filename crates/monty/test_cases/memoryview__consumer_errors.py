@@ -24,6 +24,24 @@ for invalid in [released, strided]:
         "int() argument must be a string, a bytes-like object or a real number, not 'memoryview'",
     )
 
+# Search bounds are converted before dimensional lookup is checked.
+for shape in [[], [1], [1, 1]]:
+    view = memoryview(b'x').cast('B', shape)
+    for bound in [None, 1.5]:
+        try:
+            view.index(0, bound)
+        except TypeError as exc:
+            assert str(exc) == 'slice indices must be integers or have an __index__ method'
+        else:
+            assert False
+
+try:
+    0 in memoryview(b'x').cast('B', [])
+except TypeError as exc:
+    assert str(exc) == "argument of type 'memoryview' is not a container or iterable"
+else:
+    assert False
+
 released = memoryview(b'x')
 released.release()
 try:

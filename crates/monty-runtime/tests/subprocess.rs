@@ -4989,6 +4989,37 @@ fn memoryview_failed_copy_preserves_the_worker() {
 }
 
 #[test]
+fn memoryview_numeric_multidimensional_results_preserve_worker() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(8 * 1024 * 1024));
+    assert_eq!(
+        child
+            .feed_complete("owner = bytearray(3_000_000)\nview = memoryview(owner).cast('Q', [750, 500])\nview.nbytes"),
+        MontyObject::int(3_000_000)
+    );
+    let (_, event) = child.feed("view.tolist()");
+    assert_eq!(expect_error(event).exc_type, "MemoryError");
+    assert_eq!(
+        child.feed_complete("view.release()\nowner.clear()\nlen(owner)"),
+        MontyObject::int(0)
+    );
+    child.shutdown();
+}
+
+#[test]
+fn memoryview_contiguous_multidimensional_hash_does_not_copy_buffer() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(8 * 1024 * 1024));
+    assert_eq!(
+        child.feed_complete(
+            "owner = b'\\0' * 6_000_000\nview = memoryview(owner).cast('B', [2000, 3000])\nisinstance(hash(view), int)"
+        ),
+        MontyObject::bool(true)
+    );
+    child.shutdown();
+}
+
+#[test]
 fn memoryview_slice_assignment_preflights_temporary_copy() {
     for rhs in [
         "rhs = b'x' * (2 * 1024 * 1024)",

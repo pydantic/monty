@@ -185,9 +185,10 @@ It differs from CPython's:
 ## `memoryview`
 
 Custom buffer providers (`__buffer__`) are not implemented.
-Only one-dimensional byte views are supported.
-`memoryview.cast()` is unavailable.
-If an index callback releases its view, Monty raises `ValueError` before accessing the buffer.
+If a valid index or coordinate's `__index__` releases its view, Monty raises `ValueError` before converting later coordinates or accessing its buffer.
+Native formats use a fixed little-endian LP64 layout on every host.
+`l`, `L`, `n`, `N`, and `P` are always eight bytes, so their widths differ from Windows or 32-bit CPython where applicable.
+Native byte order differs from CPython on big-endian hosts.
 Indirect buffers are not implemented.
 The type checker cannot distinguish writable and readonly views.
 Some standard library functions accept only `bytes` and `bytearray` as buffers.

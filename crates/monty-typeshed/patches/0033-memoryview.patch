@@ -28,9 +28,37 @@ Add the memoryview builtin and include views in buffer annotations.
  _T_co = TypeVar("_T_co", covariant=True)
  _T_contra = TypeVar("_T_contra", contravariant=True)
  _R_co = TypeVar("_R_co", covariant=True)
-@@ -979,6 +979,70 @@
+@@ -977,8 +977,113 @@
+     def resize(self, size: SupportsIndex, /) -> None: ...
+ 
  _IntegerFormats: TypeAlias = Literal[
-     "b", "B", "@b", "@B", "h", "H", "@h", "@H", "i", "I", "@i", "@I", "l", "L", "@l", "@L", "q", "Q", "@q", "@Q", "P", "@P"
+-    "b", "B", "@b", "@B", "h", "H", "@h", "@H", "i", "I", "@i", "@I", "l", "L", "@l", "@L", "q", "Q", "@q", "@Q", "P", "@P"
++    'b',
++    'B',
++    '@b',
++    '@B',
++    'h',
++    'H',
++    '@h',
++    '@H',
++    'i',
++    'I',
++    '@i',
++    '@I',
++    'l',
++    'L',
++    '@l',
++    '@L',
++    'q',
++    'Q',
++    '@q',
++    '@Q',
++    'P',
++    '@P',
++    'n',
++    'N',
++    '@n',
++    '@N',
  ]
 +
 +@final
@@ -65,6 +93,22 @@ Add the memoryview builtin and include views in buffer annotations.
 +        self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: TracebackType | None, /
 +    ) -> None: ...
 +    @overload
++    def cast(self, format: Literal['c', '@c'], shape: list[int] | tuple[int, ...] = ...) -> memoryview[bytes]: ...
++    @overload
++    def cast(
++        self, format: Literal['f', '@f', 'd', '@d', 'e', '@e'], shape: list[int] | tuple[int, ...] = ...
++    ) -> memoryview[float]: ...
++    @overload
++    def cast(
++        self, format: Literal['Zf', '@Zf', 'Zd', '@Zd'], shape: list[int] | tuple[int, ...] = ...
++    ) -> memoryview[complex]: ...
++    @overload
++    def cast(self, format: Literal['?', '@?'], shape: list[int] | tuple[int, ...] = ...) -> memoryview[bool]: ...
++    @overload
++    def cast(self, format: _IntegerFormats, shape: list[int] | tuple[int, ...] = ...) -> memoryview[int]: ...
++    @overload
++    def __getitem__(self, key: types.EllipsisType, /) -> Self: ...
++    @overload
 +    def __getitem__(self, key: SupportsIndex | tuple[SupportsIndex, ...], /) -> _I: ...
 +    @overload
 +    def __getitem__(self, key: slice[SupportsIndex | None], /) -> memoryview[_I]: ...
@@ -77,7 +121,7 @@ Add the memoryview builtin and include views in buffer annotations.
 +    def __setitem__(self, key: slice[SupportsIndex | None], value: ReadableBuffer, /) -> None: ...
 +    @overload
 +    def __setitem__(
-+        self, key: SupportsIndex | tuple[SupportsIndex, ...], value: _I, /
++        self, key: SupportsIndex | tuple[SupportsIndex, ...] | types.EllipsisType, value: _I, /
 +    ) -> None: ...
 +    if sys.version_info >= (3, 10):
 +        def tobytes(self, order: Literal['C', 'F', 'A'] | None = 'C') -> bytes: ...

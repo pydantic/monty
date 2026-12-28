@@ -5,6 +5,8 @@ assert b'%.2b' % memoryview(b'1.2.3')[::2] == b'12'
 
 assert int(memoryview(b'123')) == 123
 assert int(memoryview(b' -1_234 ')) == -1234
+assert int(memoryview(b'1234').cast('I')) == 1234
+assert int(memoryview(b'1234').cast('B', [2, 2])) == 1234
 
 view = memoryview(b'password')
 

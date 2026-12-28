@@ -1007,3 +1007,46 @@ fn memoryview_builtin_types() {
     let source = "from typing import Any, assert_type\na = bytearray(b'abc')\nv = memoryview(a)\nassert_type(v, memoryview[int])\nassert_type(v.tolist(), Any)\nv[0] = 65\nv.release()";
     assert!(check(source, "main.py").is_none());
 }
+
+#[test]
+fn memoryview_numeric_cast_types() {
+    let source = "from typing import Any, assert_type\nv = memoryview(bytearray(8))\nassert_type(v.cast('Q'), memoryview[int])\nassert_type(v.cast('N').tolist(), Any)\nassert_type(v.cast('e'), memoryview[float])\nassert_type(v.cast('@?'), memoryview[bool])\nv.cast('H', shape=[2, 2])[1, 1] = 5";
+    assert!(check(source, "main.py").is_none());
+}
+
+#[test]
+fn bytearray_supported_surface() {
+    let valid = check(
+        "from typing import assert_type\na = bytearray(b'abc')\na.append(1)\na[0] = 2\na[:] = b'x'\nassert_type(a % (), bytearray)\nb''.join([memoryview(bytearray(8)).cast('d')])\n",
+        "main.py",
+    );
+    assert!(valid.is_none(), "{valid:?}");
+    for expression in [
+        "del a[0]",
+        "a.__buffer__(0)",
+        "a.__release_buffer__(memoryview(a))",
+        "a.__alloc__()",
+    ] {
+        let source = format!("a = bytearray()\n{expression}");
+        let diagnostics = check_concise(&source, "main.py").expect("expected unsupported API diagnostic");
+        let rule = if expression.starts_with("del ") {
+            "not-subscriptable"
+        } else {
+            "missing-attribute"
+        };
+        assert!(diagnostics.contains(rule), "{expression}: {diagnostics}");
+    }
+}
+
+#[test]
+fn memoryview_zero_dimensional_ellipsis_types() {
+    let source = "from typing import assert_type\nv = memoryview(bytearray(8)).cast('d', [])\nassert_type(v[...], memoryview[float])\nv[...] = 1.25\nassert_type(v[()], float)";
+    let result = check(source, "main.py");
+    assert!(result.is_none(), "{result:?}");
+}
+
+#[test]
+fn memoryview_tolist_all_shapes() {
+    let source = "from typing import Any, assert_type\nv = memoryview(bytearray(8)).cast('d')\nassert_type(v.tolist(), Any)\nassert_type(v.cast('B').cast('d', []).tolist(), Any)\nassert_type(memoryview(bytearray(8)).cast('B', [2, 4]).tolist(), Any)";
+    assert!(check(source, "main.py").is_none());
+}

@@ -3,18 +3,6 @@ The type checker sees CPython-only methods even when Monty excludes them.
 
 --- a/test/test_base64.py
 +++ b/test/test_base64.py
-@@ -48,9 +48,9 @@
-         self.assertRaises(TypeError, f, [])
- 
-     def check_buffer_type_errors(self, f):
--        multidimensional = memoryview(b"1234").cast('B', (2, 2))
-+        multidimensional = memoryview(b"1234").cast('B', (2, 2))  # ty: ignore[missing-attribute]
-         self.assertRaises(TypeError, f, multidimensional)
--        int_data = memoryview(b"1234").cast('I')
-+        int_data = memoryview(b"1234").cast('I')  # ty: ignore[missing-attribute]
-         self.assertRaises(TypeError, f, int_data)
- 
-     def test_encodebytes(self):
 @@ -116,26 +116,26 @@
                         b'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
                         b'0123456789!@#0^&*();:<>,. []{}')
@@ -62,22 +50,6 @@ The type checker sees CPython-only methods even when Monty excludes them.
 +        base64.decode(encoded_file_r, decoded_file_w)  # ty: ignore[missing-attribute]
          decoded = decoded_file_w.getvalue()
          self.assertEqual(payload, decoded)
- 
-@@ -179,13 +179,13 @@
-         padding = b"\x00" if len(data) % 2 else b""
-         bytes_data = data + padding # Make sure cast works
-         shape = (len(bytes_data) // 2, 2)
--        multidimensional = memoryview(bytes_data).cast('B', shape)
-+        multidimensional = memoryview(bytes_data).cast('B', shape)  # ty: ignore[missing-attribute]
-         self.assertEqual(f(multidimensional), f(bytes_data))
- 
-     def check_nonbyte_element_format(self, f, data):
-         padding = b"\x00" * ((4 - len(data)) % 4)
-         bytes_data = data + padding # Make sure cast works
--        int_data = memoryview(bytes_data).cast('I')
-+        int_data = memoryview(bytes_data).cast('I')  # ty: ignore[missing-attribute]
-         self.assertEqual(f(int_data), f(bytes_data))
- 
  
 @@ -242,14 +242,14 @@
  

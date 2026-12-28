@@ -193,7 +193,7 @@ Byte algorithms are shared with `bytes`; mutation methods retain the bytearray's
 Shared algorithms allocate their result directly as bytes or bytearray, including split and partition pieces.
 `join` holds a scoped export of its separator during user iteration: aliases may change its contents but cannot resize it.
 Nested calls release their own exports on success or error. These transient counts are omitted from snapshots.
-Each `memoryview` holds a reference to its original buffer and describes its layout with an offset, length and stride.
+Each `memoryview` holds a reference to its original buffer and describes its layout with an offset, format, shape and strides.
 A view of a bytearray prevents resizing until the view is released or collected.
 A native call that borrows a view keeps that view from being released during callbacks.
 Sibling views can still be released independently.

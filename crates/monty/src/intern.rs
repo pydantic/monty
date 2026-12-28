@@ -3048,6 +3048,8 @@ pub enum StaticStrings {
     /// `hashlib.shake_256()` function and hash name.
     #[strum(serialize = "shake_256")]
     Shake256,
+    /// Memoryview cast dimensions.
+    Shape,
     /// `Decimal.shift()` / `Context.shift()`.
     Shift,
     /// The value of `sys.float_repr_style`.

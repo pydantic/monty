@@ -10,7 +10,7 @@ mod layout;
 use format::BufferFormat;
 
 use crate::{
-    args::{ArgValues, FromArgs},
+    args::{ArgValues, FromArgs, StrArg},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -19,7 +19,7 @@ use crate::{
     py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::check_repeat_size,
-    types::{PyTrait, Type, TypeRef, instance::class_defines, str::PyStr},
+    types::{PyTrait, Type, TypeRef, instance::class_defines, sequence::SequenceItems, str::PyStr},
     value::{VALUE_SIZE, Value},
 };
 
@@ -37,6 +37,10 @@ pub(crate) struct MemoryView {
     native_prefix: bool,
     #[serde(default)]
     cached_hash: Option<HashValue>,
+    #[serde(default)]
+    shape: Option<Vec<usize>>,
+    #[serde(default)]
+    strides: Vec<i64>,
 }
 
 impl MemoryView {
@@ -57,6 +61,8 @@ impl MemoryView {
                 native_prefix: view.native_prefix,
                 exports: 0,
                 cached_hash: None,
+                shape: view.shape.clone(),
+                strides: view.strides.clone(),
             }
         } else {
             let bytes = owner.as_buffer(vm).ok_or_else(|| {
@@ -77,6 +83,8 @@ impl MemoryView {
                 native_prefix: false,
                 exports: 0,
                 cached_hash: None,
+                shape: None,
+                strides: Vec::new(),
             }
         };
         Ok(Self::allocate(view, vm))
@@ -161,10 +169,13 @@ impl<'h> HeapObjectRead<'h, MemoryView> {
             native_prefix: data.native_prefix,
             exports: 0,
             cached_hash: None,
+            shape: data.shape.clone(),
+            strides: data.strides.clone(),
         };
         MemoryView::allocate(view, vm)
     }
     fn scalar_index(&self, key: &Value, assignment: bool, vm: &mut VM<'h>) -> RunResult<usize> {
+        let ndim = self.get(vm.heap).ndim();
         let tuple = if let Value::Ref(id) = key
             && let HeapData::Tuple(tuple) = vm.heap.get(*id)
         {
@@ -182,6 +193,12 @@ impl<'h> HeapObjectRead<'h, MemoryView> {
             None
         };
         defer_drop!(tuple, vm);
+        if ndim == 0 {
+            if matches!(key, Value::Ellipsis) || tuple.as_ref().is_some_and(Vec::is_empty) {
+                return Ok(0);
+            }
+            return Err(ExcType::type_error("invalid indexing of 0-dim memory"));
+        }
         if let Some(values) = tuple {
             let slice_count = values
                 .iter()
@@ -201,19 +218,34 @@ impl<'h> HeapObjectRead<'h, MemoryView> {
             if !values.iter().all(|value| is_index_key(value, vm)) {
                 return Err(invalid_key());
             }
-            if values.len() != 1 {
-                if values.is_empty() {
+            if values.len() != ndim {
+                if values.len() < ndim {
                     return Err(not_implemented("sub-views are not implemented"));
                 }
                 return Err(ExcType::type_error(format!(
-                    "cannot index 1-dimension view with {}-element tuple",
+                    "cannot index {ndim}-dimension view with {}-element tuple",
                     values.len()
                 )));
             }
-            let coordinate = coerce_index(&values[0], vm)?;
-            let index = normalize_index(coordinate, self.get(vm.heap).len, 0)?;
-            self.get(vm.heap).check_live()?;
+            let mut index = 0usize;
+            for (axis, value) in values.iter().enumerate() {
+                let coordinate = coerce_index(value, vm)?;
+                let length = self.get(vm.heap).dimension(axis);
+                let coordinate = normalize_index(coordinate, length, axis)?;
+                self.get(vm.heap).check_live()?;
+                index = index
+                    .checked_mul(length)
+                    .and_then(|i| i.checked_add(coordinate))
+                    .expect("coordinate index");
+            }
             return Ok(index);
+        }
+        if assignment && ndim > 1 {
+            return Err(if is_index_key(key, vm) {
+                not_implemented("sub-views are not implemented")
+            } else {
+                invalid_key()
+            });
         }
         let index = coerce_index(key, vm)?;
         if assignment {
@@ -222,7 +254,150 @@ impl<'h> HeapObjectRead<'h, MemoryView> {
             return Ok(index);
         }
         self.get(vm.heap).check_live()?;
+        if ndim > 1 {
+            return Err(not_implemented("multi-dimensional sub-views are not implemented"));
+        }
         normalize_index(index, self.get(vm.heap).len, 0)
+    }
+
+    fn cast_view(&self, format: &StrArg, shape_value: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Value> {
+        self.get(vm.heap).check_live()?;
+        let source = self.get(vm.heap);
+        if !source.is_contiguous(false) {
+            return Err(ExcType::type_error(
+                "memoryview: casts are restricted to C-contiguous views",
+            ));
+        }
+        if (shape_value.is_some() || source.ndim() > 1) && source.len == 0 {
+            return Err(ExcType::type_error(
+                "memoryview: cannot cast view with zeros in shape or strides",
+            ));
+        }
+        let raw_shape = shape_value
+            .map(|shape| {
+                SequenceItems::from_value(shape, vm.heap)
+                    .ok_or_else(|| ExcType::type_error("shape must be a list or a tuple"))
+            })
+            .transpose()?;
+        if raw_shape.is_some_and(|shape| shape.len() > 64) {
+            return Err(ExcType::value_error(
+                "memoryview: number of dimensions must not exceed 64",
+            ));
+        }
+        if raw_shape.is_some_and(|shape| source.ndim() != 1 && shape.len() != 1) {
+            return Err(ExcType::type_error("memoryview: cast must be 1D -> ND or ND -> 1D"));
+        }
+        let target = BufferFormat::parse(format.as_str(vm))?;
+        let native_prefix = format.as_str(vm).starts_with('@');
+        if !source.format.is_byte() && !target.is_byte() {
+            return Err(ExcType::type_error(
+                "memoryview: cannot cast between two non-byte formats",
+            ));
+        }
+        let nbytes = source.nbytes();
+        if !nbytes.is_multiple_of(target.itemsize()) {
+            return Err(ExcType::type_error("memoryview: length is not a multiple of itemsize"));
+        }
+        let len = nbytes / target.itemsize();
+        let shape = if let Some(items) = raw_shape {
+            let mut shape = Vec::with_capacity(items.len());
+            let mut product = 1u64;
+            for item in items.map(|item| item.py_value(vm)) {
+                let dimension = match item {
+                    PyValue::Bool(value) => i64::from(value),
+                    PyValue::Int(integer) => integer.to_i64(vm).ok_or_else(|| {
+                        SimpleException::new_msg(ExcType::OverflowError, "Python int too large to convert to C ssize_t")
+                    })?,
+                    _ => {
+                        return Err(ExcType::type_error(
+                            "memoryview.cast(): elements of shape must be integers",
+                        ));
+                    }
+                };
+                if dimension <= 0 {
+                    return Err(ExcType::value_error(
+                        "memoryview.cast(): elements of shape must be integers > 0",
+                    ));
+                }
+                let dimension = u64::try_from(dimension).expect("positive dimension");
+                product = product
+                    .checked_mul(dimension)
+                    .filter(|product| i64::try_from(*product).is_ok())
+                    .ok_or_else(|| ExcType::value_error("memoryview.cast(): product(shape) > SSIZE_MAX"))?;
+                shape.push(dimension);
+            }
+            if product != u64::try_from(len).expect("element count") {
+                return Err(ExcType::type_error(
+                    "memoryview: product(shape) * itemsize != buffer size",
+                ));
+            }
+            Some(
+                shape
+                    .into_iter()
+                    .map(|dimension| usize::try_from(dimension).expect("admitted dimension"))
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
+        let mut strides = Vec::new();
+        if let Some(shape) = &shape {
+            strides.resize(shape.len(), 0);
+            let mut stride = i64::try_from(target.itemsize()).expect("item size");
+            for axis in (0..shape.len()).rev() {
+                strides[axis] = stride;
+                stride = stride
+                    .checked_mul(i64::try_from(shape[axis]).expect("shape dimension"))
+                    .expect("admitted cast shape");
+            }
+        }
+        let source = self.get(vm.heap);
+        let view = MemoryView {
+            owner: source.owner.clone_with_heap(vm.heap),
+            start: source.start,
+            step: strides
+                .first()
+                .copied()
+                .unwrap_or(i64::try_from(target.itemsize()).expect("item size")),
+            len,
+            readonly: source.readonly,
+            format: target,
+            native_prefix,
+            exports: 0,
+            cached_hash: None,
+            shape,
+            strides,
+        };
+        Ok(MemoryView::allocate(view, vm))
+    }
+
+    fn list_level(&self, axis: usize, start: usize, vm: &mut VM<'h>) -> RunResult<Value> {
+        let ndim = self.get(vm.heap).ndim();
+        if ndim == 0 {
+            return self.get(vm.heap).item(0, vm);
+        }
+        let mut recursion = vm.recursion_guard()?;
+        let vm = &mut *recursion;
+        let length = self.get(vm.heap).dimension(axis);
+        let inner = (axis + 1..ndim)
+            .map(|dimension| self.get(vm.heap).dimension(dimension))
+            .product::<usize>();
+        let mut guard = DropGuard::new(Vec::with_capacity(length), vm);
+        let (values, vm) = guard.as_parts_mut();
+        for index in 0..length {
+            let index = start + index * inner;
+            let value = if axis + 1 == ndim {
+                self.get(vm.heap).item(index, vm)?
+            } else {
+                self.list_level(axis + 1, index, vm)?
+            };
+            values.push(value);
+            if axis + 1 == ndim {
+                vm.heap.tracker().check_time_every(index)?;
+            }
+        }
+        let (values, vm) = guard.into_parts();
+        Ok(Value::Ref(vm.heap.allocate(HeapData::List(super::List::new(values)))))
     }
 }
 
@@ -266,12 +441,17 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MemoryView> {
         if !data.readonly {
             return Err(ExcType::value_error("cannot hash writable memoryview object"));
         }
+        if !data.format.is_byte() {
+            return Err(ExcType::value_error(
+                "memoryview: hashing is restricted to formats 'B', 'b' or 'c'",
+            ));
+        }
         if let Value::Ref(id) = data.owner
             && matches!(vm.heap.get(id), HeapData::ByteArray(_))
         {
             return Err(ExcType::type_error("unhashable type: 'bytearray'"));
         }
-        let hash = if data.is_contiguous() {
+        let hash = if data.is_contiguous(false) {
             hash_python_bytes(data.contiguous(vm)?)
         } else {
             hash_python_bytes(&data.to_vec(vm)?)
@@ -289,13 +469,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MemoryView> {
             if other.get(vm.heap).is_released() {
                 return Ok(Some(false));
             }
-            if self.get(vm.heap).len != other.get(vm.heap).len {
+            if self.get(vm.heap).shape_values() != other.get(vm.heap).shape_values() {
                 return Ok(Some(false));
             }
             for i in 0..self.get(vm.heap).len {
-                let a = self.get(vm.heap).item(i, vm);
+                let a = self.get(vm.heap).item(i, vm)?;
                 defer_drop!(a, vm);
-                let b = other.get(vm.heap).item(i, vm);
+                let b = other.get(vm.heap).item(i, vm)?;
                 defer_drop!(b, vm);
                 if !a.py_eq_operator(b, vm)? {
                     return Ok(Some(false));
@@ -307,12 +487,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MemoryView> {
         let Some(bytes) = other.as_buffer(vm) else {
             return Ok(None);
         };
-        if self.get(vm.heap).len != bytes.len() {
+        if self.get(vm.heap).ndim() != 1 || self.get(vm.heap).len != bytes.len() {
             return Ok(Some(false));
         }
         for i in 0..self.get(vm.heap).len {
             let byte = Value::Int(i64::from(other.as_buffer(vm).expect("buffer")[i]));
-            let item = self.get(vm.heap).item(i, vm);
+            let item = self.get(vm.heap).item(i, vm)?;
             defer_drop!(item, vm);
             if !item.py_eq_operator(&byte, vm)? {
                 return Ok(Some(false));
@@ -324,52 +504,79 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MemoryView> {
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let data = self.get(vm.heap);
         data.check_live()?;
+        let c_contiguous = data.is_contiguous(false);
+        let f_contiguous = data.is_contiguous(true);
         let value = match attr.as_str(vm) {
             "obj" => data.owner.clone_with_heap(vm.heap),
-            "nbytes" => Value::Int(i64::try_from(data.len).expect("view size")),
+            "nbytes" => Value::Int(i64::try_from(data.nbytes()).expect("view size")),
             "readonly" => Value::Bool(data.readonly),
-            "itemsize" | "ndim" => Value::Int(1),
-            "format" => Value::from_str(data.format.to_string(), vm.heap),
+            "itemsize" => Value::Int(i64::try_from(data.itemsize()).expect("item size")),
+            "ndim" => Value::Int(i64::try_from(data.ndim()).expect("dimensions")),
+            "format" => Value::from_str(data.format_name(), vm.heap),
             "shape" => super::Tuple::allocate(
-                vec![Value::Int(i64::try_from(data.len).expect("view length"))].into(),
+                data.shape_values()
+                    .into_iter()
+                    .map(|v| Value::Int(i64::try_from(v).expect("dimension")))
+                    .collect(),
                 vm.heap,
             ),
-            "strides" => super::Tuple::allocate(vec![Value::Int(data.step)].into(), vm.heap),
+            "strides" => super::Tuple::allocate(data.stride_values().into_iter().map(Value::Int).collect(), vm.heap),
             "suboffsets" => super::Tuple::allocate(vec![].into(), vm.heap),
-            "c_contiguous" | "f_contiguous" | "contiguous" => Value::Bool(data.is_contiguous()),
+            "c_contiguous" => Value::Bool(c_contiguous),
+            "f_contiguous" => Value::Bool(f_contiguous),
+            "contiguous" => Value::Bool(c_contiguous || f_contiguous),
             _ => return Ok(None),
         };
         Ok(Some(CallResult::Value(value)))
     }
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
         self.get(vm.heap).check_live()?;
+        if self.get(vm.heap).ndim() == 0 && matches!(key, Value::Ellipsis) {
+            vm.heap.inc_ref(self.id());
+            return Ok(Value::Ref(self.id()));
+        }
         if let Value::Ref(id) = key
             && let HeapData::Slice(slice) = vm.heap.get(*id)
         {
+            if self.get(vm.heap).ndim() == 0 {
+                return Err(ExcType::type_error("invalid indexing of 0-dim memory"));
+            }
             let (start, stop, step) = slice.indices(self.get(vm.heap).checked_len()?)?;
             // PySlice_Unpack reserves SSIZE_MIN, so native buffer slicing clamps it to -SSIZE_MAX.
             let step = step.max(-i64::MAX);
             let axis_len = slice_length(start, stop, step);
             let data = self.get(vm.heap);
-            let offset = if axis_len == 0 {
+            let inner = (1..data.ndim()).map(|axis| data.dimension(axis)).product::<usize>();
+            let total = axis_len.checked_mul(inner).expect("slice element count");
+            let offset = if total == 0 {
                 0
             } else {
                 start
-                    .checked_mul(data.step)
+                    .checked_mul(data.stride(0))
                     .and_then(|offset| data.start.checked_add(offset))
                     .ok_or_else(ExcType::overflow_index_sized_int)?
             };
             let stride = if axis_len <= 1 {
-                data.step.wrapping_mul(step)
+                data.stride(0).wrapping_mul(step)
             } else {
-                data.step
+                data.stride(0)
                     .checked_mul(step)
                     .ok_or_else(ExcType::overflow_index_sized_int)?
             };
-            return Ok(self.subview(offset, stride, axis_len, data.readonly, vm));
+            let result = self.subview(offset, stride, total, data.readonly, vm);
+            if let Value::Ref(id) = &result {
+                let view = vm.heap.read_as::<MemoryView>(*id).expect("slice view");
+                if let Some(shape) = &mut view.get_mut(vm.heap).shape {
+                    shape[0] = axis_len;
+                }
+                if !view.get(vm.heap).strides.is_empty() {
+                    view.get_mut(vm.heap).strides[0] = stride;
+                }
+            }
+            return Ok(result);
         }
         let index = self.scalar_index(key, false, vm)?;
-        Ok(self.get(vm.heap).item(index, vm))
+        self.get(vm.heap).item(index, vm)
     }
 
     fn py_setitem(&mut self, key: Value, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
@@ -387,13 +594,24 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MemoryView> {
             None
         };
         if let Some(slice) = slice {
+            if self.get(vm.heap).ndim() != 1 {
+                if self.get(vm.heap).ndim() == 0 {
+                    return Err(ExcType::type_error("invalid indexing of 0-dim memory"));
+                }
+                return Err(not_implemented(
+                    "memoryview slice assignments are currently restricted to ndim = 1",
+                ));
+            }
             let (start, stop, step) = slice.indices(self.get(vm.heap).len)?;
             let count = slice_length(start, stop, step);
-            let bytes = if let Value::Ref(id) = value
+            let (rhs_format, bytes) = if let Value::Ref(id) = value
                 && let HeapData::MemoryView(other) = vm.heap.get(*id)
             {
                 other.check_live()?;
-                other.to_vec(vm)?
+                if other.ndim() != 1 {
+                    return Err(structure_error());
+                }
+                (other.format, other.to_vec(vm)?)
             } else {
                 let source = value.as_buffer(vm).ok_or_else(|| {
                     ExcType::type_error(format!(
@@ -402,46 +620,52 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MemoryView> {
                     ))
                 })?;
                 check_repeat_size(source.len(), 1, vm.heap.tracker())?;
-                source.to_vec()
+                (BufferFormat::BYTE, source.to_vec())
             };
             let data = self.get(vm.heap);
-            if bytes.len() != count {
+            if data.format != rhs_format || bytes.len() != count.checked_mul(data.itemsize()).expect("slice bytes") {
                 return Err(structure_error());
             }
             let view_start = data.start;
-            let view_step = data.step;
+            let view_step = data.stride(0);
+            let size = data.itemsize();
             let id = data.owner_id().expect("writable owner");
             let owner = vm.heap.read_as::<super::ByteArray>(id).expect("bytearray owner");
             // End each mutable buffer borrow before polling the execution clock.
             let batch_size = ResourceTracker::LOOP_CHECK_INTERVAL;
-            for (batch_index, batch) in bytes.chunks(batch_size).enumerate() {
+            for (batch_index, batch) in bytes.chunks(size * batch_size).enumerate() {
                 let target = owner.get_mut(vm.heap).as_mut_slice();
-                for (relative, &byte) in batch.iter().enumerate() {
+                for (relative, chunk) in batch.chunks_exact(size).enumerate() {
                     let index = batch_index * batch_size + relative;
                     let logical = i128::from(start) + i128::try_from(index).expect("view index") * i128::from(step);
                     let offset = i128::from(view_start) + logical * i128::from(view_step);
                     let offset = usize::try_from(offset).expect("normalized view offset");
-                    target[offset] = byte;
+                    target[offset..offset + size].copy_from_slice(chunk);
                 }
                 vm.heap
                     .tracker()
-                    .check_time_every(batch_index * batch_size + batch.len() - 1)?;
+                    .check_time_every(batch_index * batch_size + batch.len() / size - 1)?;
             }
             return Ok(());
         }
         let index = self.scalar_index(key, true, vm)?;
         let format = self.get(vm.heap).format;
-        let byte = format.pack(value, vm)?;
+        let bytes = format.pack(value, self, vm)?;
         self.get(vm.heap).check_live()?;
         let data = self.get(vm.heap);
         let offset = data.offset(index);
         let id = data.owner_id().expect("writable owner");
         let owner = vm.heap.read_as::<super::ByteArray>(id).expect("bytearray owner");
-        owner.get_mut(vm.heap).as_mut_slice()[offset] = byte;
+        owner.get_mut(vm.heap).as_mut_slice()[offset..offset + bytes.len()].copy_from_slice(&bytes);
         Ok(())
     }
     fn py_contains_impl(&self, _: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         self.get(vm.heap).check_live()?;
+        if self.get(vm.heap).ndim() == 0 {
+            return Err(ExcType::type_error(
+                "argument of type 'memoryview' is not a container or iterable",
+            ));
+        }
         Ok(None)
     }
     fn py_is_iterable(&self, _: &VM<'h>) -> bool {
@@ -449,6 +673,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MemoryView> {
     }
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         self.get(vm.heap).check_live()?;
+        if self.get(vm.heap).ndim() == 0 {
+            return Err(ExcType::type_error("invalid indexing of 0-dim memory"));
+        }
+        if self.get(vm.heap).ndim() > 1 {
+            return Err(not_implemented("multi-dimensional sub-views are not implemented"));
+        }
         vm.heap.inc_ref(self.id());
         Ok(CallResult::Value(Value::Ref(vm.heap.allocate(
             HeapData::MemoryViewIterator(MemoryViewIterator {
@@ -488,8 +718,8 @@ impl<'h> PyAttrs<'h> for MemoryView {
     fn tobytes<'h>(view: &HeapObjectRead<'h, MemoryView>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let ToBytesArgs { order } = ToBytesArgs::from_args(args, vm)?;
         defer_drop!(order, vm);
-        match order.as_str(vm) {
-            None if matches!(order, Value::None) => {}
+        let fortran = match order.as_str(vm) {
+            None if matches!(order, Value::None) => false,
             None => {
                 return Err(ExcType::type_error_bad_arg_named(
                     "tobytes",
@@ -498,11 +728,16 @@ impl<'h> PyAttrs<'h> for MemoryView {
                     order.py_type_name(vm),
                 ));
             }
-            Some("C" | "F" | "A") => {}
+            Some("C") => false,
+            Some("F") => true,
+            Some("A") => view.get(vm.heap).is_contiguous(true),
             Some(s) if s.contains('\0') => return Err(ExcType::value_error("embedded null character")),
             Some(_) => return Err(ExcType::value_error("order must be 'C', 'F' or 'A'")),
-        }
-        Ok(super::Bytes::allocate(view.get(vm.heap).to_vec(vm)?, vm.heap))
+        };
+        Ok(super::Bytes::allocate(
+            view.get(vm.heap).to_vec_order(vm, fortran)?,
+            vm.heap,
+        ))
     }
 
     #[pymethod(Count)]
@@ -520,15 +755,21 @@ impl<'h> PyAttrs<'h> for MemoryView {
         args.check_zero_args("memoryview.tolist", vm.heap)?;
         let data = view.get(vm.heap);
         data.check_live()?;
-        check_repeat_size(data.len, VALUE_SIZE, vm.heap.tracker())?;
-        let mut guard = DropGuard::new(Vec::with_capacity(data.len), vm);
-        let (values, vm) = guard.as_parts_mut();
-        for index in 0..view.get(vm.heap).len {
-            values.push(view.get(vm.heap).item(index, vm));
-            vm.heap.tracker().check_time_every(index)?;
+        let mut cost = data
+            .len
+            .checked_mul(data.format.allocation_cost_hint())
+            .ok_or_else(ExcType::allocation_too_large)?;
+        let mut containers = 1usize;
+        for axis in 0..data.ndim() {
+            cost = cost
+                .checked_add(containers.checked_mul(128).ok_or_else(ExcType::allocation_too_large)?)
+                .ok_or_else(ExcType::allocation_too_large)?;
+            containers = containers
+                .checked_mul(data.dimension(axis))
+                .ok_or_else(ExcType::allocation_too_large)?;
         }
-        let (values, vm) = guard.into_parts();
-        Ok(Value::Ref(vm.heap.allocate(HeapData::List(super::List::new(values)))))
+        check_repeat_size(cost, 1, vm.heap.tracker())?;
+        view.list_level(0, 0, vm)
     }
 
     #[pymethod(Toreadonly)]
@@ -537,6 +778,14 @@ impl<'h> PyAttrs<'h> for MemoryView {
         let data = view.get(vm.heap);
         data.check_live()?;
         Ok(view.subview(data.start, data.step, data.len, true, vm))
+    }
+
+    #[pymethod(Cast)]
+    fn cast<'h>(view: &HeapObjectRead<'h, MemoryView>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let CastArgs { format, shape } = CastArgs::from_args(args, vm)?;
+        defer_drop!(format, vm);
+        defer_drop!(shape, vm);
+        view.cast_view(format, shape.as_ref(), vm)
     }
 
     #[pymethod(Hex)]
@@ -563,12 +812,29 @@ impl<'h> HeapObjectRead<'h, MemoryView> {
         let start = start.as_ref().map(|v| search_bound(v, vm)).transpose()?.unwrap_or(0);
         let stop = stop.as_ref().map(|v| search_bound(v, vm)).transpose()?.unwrap_or(len);
         self.get(vm.heap).check_live()?;
+        let ndim = self.get(vm.heap).ndim();
+        if ndim == 0 {
+            return Err(ExcType::type_error(if find_index {
+                "invalid lookup on 0-dim memory"
+            } else {
+                "invalid indexing of 0-dim memory"
+            }));
+        }
+        if ndim > 1 {
+            return Err(not_implemented(if find_index {
+                "multi-dimensional lookup is not implemented"
+            } else {
+                "multi-dimensional sub-views are not implemented"
+            }));
+        }
         let start = if start < 0 { start.saturating_add(len) } else { start }.clamp(0, len);
         let stop = if stop < 0 { stop.saturating_add(len) } else { stop }.clamp(0, len);
         let mut count = 0;
         for index in start..stop {
             self.get(vm.heap).check_live()?;
-            let item = self.get(vm.heap).item(usize::try_from(index).expect("view index"), vm);
+            let item = self
+                .get(vm.heap)
+                .item(usize::try_from(index).expect("view index"), vm)?;
             defer_drop!(item, vm);
             if item.py_eq_operator(value, vm)? {
                 if find_index {
@@ -598,6 +864,14 @@ struct InitArgs {
 struct ToBytesArgs {
     #[from_args(default = Value::None)]
     order: Value,
+}
+
+#[derive(FromArgs)]
+#[from_args(name = "cast", bad_arg_named, at_most_total)]
+struct CastArgs {
+    format: StrArg,
+    #[from_args(default)]
+    shape: Option<Value>,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -642,7 +916,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MemoryViewIterator> {
             return Ok(None);
         }
         view.get(vm.heap).check_live()?;
-        let item = view.get(vm.heap).item(data.index, vm);
+        if view.get(vm.heap).ndim() > 1 {
+            return Err(not_implemented("multi-dimensional sub-views are not implemented"));
+        }
+        let item = view.get(vm.heap).item(data.index, vm)?;
         self.get_mut(vm.heap).index += 1;
         Ok(Some(CallResult::Value(item)))
     }
