@@ -38,7 +38,7 @@ use crate::{
         typing::{self, HintFormat, HintsRequest, HintsTask},
     },
     types::{
-        Class, Dict, ForwardRef, GenericAlias, Module, PyTrait, Tuple, TupleVec, Type, TypeRef,
+        Class, Dict, ForwardRef, GenericAlias, Module, OwnedTypeRef, PyTrait, Tuple, TupleVec, Type, TypeRef,
         class::class_getattr,
         generic_alias::AliasOrigin,
         host_class::host_class_type,
@@ -861,6 +861,10 @@ fn is_dataclass(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         Value::Ref(id) => match vm.heap.get(*id) {
             HeapData::Class(_) => is_dataclass_class(*id, vm),
             HeapData::Instance(instance) => is_dataclass_class(instance.class(), vm),
+            HeapData::Exception(exc) => match exc.class() {
+                OwnedTypeRef::Class(class_id) => is_dataclass_class(class_id, vm),
+                OwnedTypeRef::Native(_) => false,
+            },
             // Host-backed instances and classes carry dataclass-ness as a flag
             // set by the host when the class crossed the wire.
             HeapData::HostClass(hc) => host_class_type(vm.heap, hc.class_id()).is_dataclass(),

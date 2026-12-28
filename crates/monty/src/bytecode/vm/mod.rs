@@ -1898,6 +1898,16 @@ impl<'h> VM<'h> {
                 // Exception Handling
                 Opcode::Raise => {
                     let exc = self.pop();
+                    let exc = match self.instantiate_if_user_class(exc) {
+                        Ok(val) => val,
+                        Err(err) => {
+                            if let Some(result) = self.handle_exception(err) {
+                                return Err(result);
+                            }
+                            yield_if_parked!(self);
+                            continue;
+                        }
+                    };
                     let error = self.make_exception(&exc, true); // is_raise=true, hide caret
                     // Re-raise an instance as-is so `raise e` preserves `e`'s
                     // identity, like CPython. A bare type or non-exception has
@@ -2534,12 +2544,18 @@ impl<'h> VM<'h> {
         }
         // Use the normal exception handling mechanism
         // handle_exception returns None if caught, Some(error) if not caught
-        if let Some(uncaught_error) = self.handle_exception(error) {
+        self.heap.tracker().on_execution_start();
+        let handle_result = self.handle_exception(error);
+        self.heap.tracker().on_execution_stop();
+        if let Some(uncaught_error) = handle_result {
             // The turn ends here without entering the run loop, so this is its
             // only chance at the limit re-check every host turn ends with.
             return self.finish_host_turn(Err(uncaught_error));
         }
-        yield_if_parked!(self);
+        if self.current_frame.is_parked {
+            let exit = self.pending_futures_exit();
+            return self.finish_host_turn(exit);
+        }
         // Exception was caught, continue execution
         self.run_external()
     }

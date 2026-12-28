@@ -2184,3 +2184,64 @@ fn reused_task_activation_is_charged_to_the_execution_clock() {
     )
     .unwrap_err();
 }
+
+/// Aborting an external call via `resume_with_exception` can wake another task
+/// with a carried custom exception whose `__str__` runs on failure; that
+/// execution must run inside the feed/turn clock window.
+#[test]
+fn resume_with_exception_custom_str_runs_on_execution_clock() {
+    let code = r"
+import asyncio
+
+loop_on_str = False
+
+class LoopStrError(Exception):
+    def __str__(self):
+        if loop_on_str:
+            while True:
+                pass
+        return 'first'
+
+async def failing():
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    raise LoopStrError()
+
+async def waiter1(t):
+    global loop_on_str
+    try:
+        await t
+    except LoopStrError:
+        loop_on_str = True
+        await external()
+
+async def waiter2(t):
+    await t
+
+async def main():
+    t = asyncio.create_task(failing())
+    w2 = asyncio.create_task(waiter2(t))
+    asyncio.create_task(waiter1(t))
+    await w2
+
+await main()
+";
+    let runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let limits = monty_types::ResourceLimits::default().max_feed_duration(Duration::from_millis(50));
+    let call = runner
+        .start(vec![], ResourceTracker::new(limits), PrintWriter::Disabled)
+        .unwrap()
+        .into_function_call()
+        .expect("expected external() call from waiter1");
+
+    let err = call
+        .resume(
+            ExtFunctionResult::Error(MontyException::new(
+                ExcType::RuntimeError,
+                Some("host error".to_owned()),
+            )),
+            PrintWriter::Disabled,
+        )
+        .expect_err("looping __str__ on second waiter must hit TimeoutError");
+    assert_eq!(err.exc_type(), ExcType::TimeoutError);
+}

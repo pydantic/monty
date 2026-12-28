@@ -18,6 +18,7 @@ impl From<&MontyException> for pb::RaisedException {
             message: exc.message().map(ToOwned::to_owned),
             traceback: exc.traceback().iter().map(pb::StackFrame::from).collect(),
             data: pb_exc_data(exc.data()),
+            custom_type_name: exc.custom_type_name().map(ToOwned::to_owned),
         }
     }
 }
@@ -45,7 +46,9 @@ impl TryFrom<pb::RaisedException> for MontyException {
             }
             None => ExcData::None,
         };
-        Ok(Self::with_traceback(exc_type, message, traceback).with_data(data))
+        Ok(Self::with_traceback(exc_type, message, traceback)
+            .with_data(data)
+            .with_custom_type_name(err.custom_type_name))
     }
 }
 

@@ -57,6 +57,9 @@ pub(crate) struct Class {
     /// Recomputed on first use after restoring a dump.
     #[serde(skip)]
     is_metaclass: OnceCell<bool>,
+    /// Nearest native exception type in `mro`, if any. Recomputed on first use after restoring a dump.
+    #[serde(skip)]
+    nearest_exc_type: OnceCell<Option<ExcType>>,
     /// Boundary identity, generated lazily the first time the class (or one of
     /// its instances) crosses to the host; dumped with the heap so it stays
     /// stable across restores.
@@ -105,6 +108,7 @@ impl Class {
             metaclass,
             bases,
             is_metaclass: OnceCell::from(mro.contains(&TypeRef::Native(Type::Type))),
+            nearest_exc_type: OnceCell::from(mro.iter().find_map(|t| t.native().and_then(Type::exc_type))),
             mro,
             uuid: None,
             descriptor_free,
@@ -158,6 +162,13 @@ impl Class {
             .get_or_init(|| self.mro.contains(&TypeRef::Native(Type::Type)))
     }
 
+    /// Nearest native exception type in this class's immutable `mro`, if any.
+    pub(crate) fn nearest_exc_type(&self) -> Option<ExcType> {
+        *self
+            .nearest_exc_type
+            .get_or_init(|| self.mro.iter().find_map(|t| t.native().and_then(Type::exc_type)))
+    }
+
     /// The direct bases (`__bases__`); empty means `(object,)`.
     #[must_use]
     pub(crate) fn bases(&self) -> &[OwnedTypeRef] {
@@ -197,13 +208,19 @@ impl Class {
         if let Some(value) = self.namespace.get_by_str(name, heap, interns) {
             return Ok(Some(value));
         }
+        let stop_at_base_exception = matches!(name, "__new__" | "__init__" | "__str__" | "__repr__");
         for (index, ancestor) in self.mro.iter().enumerate() {
             poll(index)?;
-            if let TypeRef::Class(id) = ancestor
-                && let HeapData::Class(class) = heap.get(*id)
-                && let Some(value) = class.namespace.get_by_str(name, heap, interns)
-            {
-                return Ok(Some(value));
+            match ancestor {
+                TypeRef::Class(id) => {
+                    if let HeapData::Class(class) = heap.get(*id)
+                        && let Some(value) = class.namespace.get_by_str(name, heap, interns)
+                    {
+                        return Ok(Some(value));
+                    }
+                }
+                TypeRef::Native(ty) if stop_at_base_exception && ty.exc_type().is_some() => return Ok(None),
+                TypeRef::Native(_) => {}
             }
         }
         Ok(None)

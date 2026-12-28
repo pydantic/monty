@@ -2,10 +2,11 @@ use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_types::MontyUuid;
 
-use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor, iter::SequenceIterator};
+use super::{Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor, iter::SequenceIterator};
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, RunReentryGuard, VM},
     comparison::{RichCompareOp, RichCompareResult},
     defer_drop,
@@ -201,6 +202,14 @@ impl<'h> HeapReadMut<'h, Instance> {
             {
                 // The instance takes over `value`'s reference to the new class.
                 let class_id = value.into_ref_id().expect("matched a reference");
+                if TypeRef::Class(class_id).nearest_exc_type(vm.heap).is_some() {
+                    let new = TypeRef::Class(class_id).name(vm.heap, vm.interns);
+                    let old = class_name(self.get(vm.heap).class, vm.heap, vm.interns);
+                    Value::Ref(class_id).drop_with(vm);
+                    return Err(ExcType::type_error(format!(
+                        "__class__ assignment: '{new}' object layout differs from '{old}'"
+                    )));
+                }
                 let previous = mem::replace(&mut self.get_mut(vm.heap).class, class_id);
                 Value::Ref(previous).drop_with(vm);
                 Ok(())
@@ -442,28 +451,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     }
 
     fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
-        if op == RichCompareOp::Ne {
-            return match self.rich_ne(other, vm)? {
-                Some(result) => result.into_value(vm),
-                None => Ok(Value::NotImplemented),
-            };
-        }
-        let result = if op == RichCompareOp::Eq {
-            instance_user_eq(self.id(), other, vm)?
-        } else {
-            call_comparison_dunder(self.id(), op.dunder(), other, vm)?
-        };
-        if let Some(result) = result {
-            Ok(result)
-        } else if op == RichCompareOp::Eq {
-            if matches!(other, Value::Ref(id) if *id == self.id()) {
-                Ok(Value::Bool(true))
-            } else {
-                Ok(Value::NotImplemented)
-            }
-        } else {
-            Ok(Value::NotImplemented)
-        }
+        class_instance_richcompare(self.id(), other, op, vm)
     }
 
     /// Hashes an instance, following CPython's precedence: the class's
@@ -471,21 +459,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     /// defining `__eq__` is the same opt-out implicitly. What is left hashes by
     /// identity. A `@dataclass`-generated `__hash__` runs natively.
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        let class_id = self.get(vm.heap).class();
-        if let Some(field_names) = dataclasses::generated_fields(class_id, "__hash__", vm) {
-            dataclasses::dataclass_hash(self.id(), &field_names, vm).map(Some)
-        } else if class_defines(class_id, "__hash__", vm) {
-            if class_defines_not_none(class_id, "__hash__", vm) {
-                instance_user_hash(self.id(), vm)
-            } else {
-                Ok(None)
-            }
-        } else if class_defines(class_id, "__eq__", vm) {
-            // CPython's `type` sets `__hash__ = None` whenever `__eq__` is defined.
-            Ok(None)
-        } else {
-            Ok(Some(identity_hash(self.id())))
-        }
+        class_instance_hash(self.id(), self.get(vm.heap).class(), vm)
     }
 
     /// Dispatches to the class's `__repr__`, falling back to the
@@ -590,7 +564,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
                     unreachable!("Instance py_exit called with a non-exception heap id");
                 };
                 vm.heap.inc_ref(exc_id);
-                (Value::from(Type::from(e.exc_type())), Value::Ref(exc_id))
+                (e.class().borrow().to_value(vm.heap), Value::Ref(exc_id))
             }
             None => (Value::None, Value::None),
         };
@@ -610,7 +584,12 @@ impl HeapItem for Instance {
 }
 
 /// Call the selected value, binding native methods without allocating a bound method.
-fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+pub(crate) fn instance_call_attr<'h>(
+    id: HeapId,
+    attr: &PyStr<'h>,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+) -> RunResult<CallResult> {
     InstanceCallee::resolve(id, attr.as_str(vm), vm).call(id, attr, args, vm)
 }
 
@@ -782,7 +761,11 @@ pub(crate) fn instance_str(self_id: HeapId, vm: &mut VM<'_>) -> RunResult<Value>
 /// re-enters the VM on the *Rust* stack; `evaluate_function`'s re-entry guard
 /// bounds it with a catchable `RecursionError` — lower than CPython's depth for
 /// deep-but-finite chains, a documented divergence (`limitations/classes.md`).
-fn instance_call_str_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
+pub(crate) fn instance_call_str_dunder(
+    self_id: HeapId,
+    dunder: &'static str,
+    vm: &mut VM<'_>,
+) -> RunResult<Option<Value>> {
     let Some(result) = instance_call_dunder_sync(self_id, dunder, None, vm)? else {
         return Ok(None);
     };
@@ -1021,10 +1004,91 @@ fn heap_subclass_overrides(lhs_id: HeapId, rhs_id: HeapId, dunder: Option<&str>,
 }
 
 /// Returns the `HeapId` of `self_id`'s class object.
-fn instance_class(self_id: HeapId, vm: &VM<'_>) -> HeapId {
+pub(crate) fn instance_class(self_id: HeapId, vm: &VM<'_>) -> HeapId {
     match vm.heap.get(self_id) {
         HeapData::Instance(inst) => inst.class,
+        HeapData::Exception(exc) => match exc.class {
+            OwnedTypeRef::Class(id) => id,
+            OwnedTypeRef::Native(_) => unreachable!("instance_class called on native exception"),
+        },
         _ => unreachable!("instance_class called on non-instance heap value"),
+    }
+}
+
+/// Dispatches rich comparison dunders for a user-class instance (including
+/// class-backed `PyException`), falling back to identity equality for `==`.
+pub(crate) fn class_instance_richcompare(
+    self_id: HeapId,
+    other: &Value,
+    op: RichCompareOp,
+    vm: &mut VM<'_>,
+) -> RunResult<Value> {
+    if op == RichCompareOp::Ne {
+        return match rich_ne_id(self_id, other, vm)? {
+            Some(result) => result.into_value(vm),
+            None => Ok(Value::NotImplemented),
+        };
+    }
+    let result = if op == RichCompareOp::Eq {
+        instance_user_eq(self_id, other, vm)?
+    } else {
+        call_comparison_dunder(self_id, op.dunder(), other, vm)?
+    };
+    if let Some(result) = result {
+        Ok(result)
+    } else if op == RichCompareOp::Eq {
+        if matches!(other, Value::Ref(id) if *id == self_id) {
+            Ok(Value::Bool(true))
+        } else {
+            Ok(Value::NotImplemented)
+        }
+    } else {
+        Ok(Value::NotImplemented)
+    }
+}
+
+/// Shared `!=` implementation for class instances and class-backed exceptions.
+pub(crate) fn rich_ne_id(self_id: HeapId, other: &Value, vm: &mut VM<'_>) -> RunResult<Option<RichCompareResult>> {
+    if let Some(result) = call_comparison_dunder(self_id, "__ne__", other, vm)? {
+        if matches!(result, Value::NotImplemented) {
+            result.drop_with(vm);
+        } else {
+            return Ok(Some(RichCompareResult::Value(result)));
+        }
+    }
+    match instance_user_eq(self_id, other, vm)? {
+        Some(eq_result) if !matches!(eq_result, Value::NotImplemented) => {
+            Ok(Some(RichCompareResult::Negate(eq_result)))
+        }
+        Some(not_impl) => {
+            not_impl.drop_with(vm);
+            Ok(None)
+        }
+        None => {
+            if matches!(other, Value::Ref(id) if *id == self_id) {
+                Ok(Some(RichCompareResult::Value(Value::Bool(false))))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Shared `__hash__` dispatch for class instances and class-backed exceptions.
+pub(crate) fn class_instance_hash(self_id: HeapId, class_id: HeapId, vm: &mut VM<'_>) -> RunResult<Option<HashValue>> {
+    if let Some(field_names) = dataclasses::generated_fields(class_id, "__hash__", vm) {
+        dataclasses::dataclass_hash(self_id, &field_names, vm).map(Some)
+    } else if class_defines(class_id, "__hash__", vm) {
+        if class_defines_not_none(class_id, "__hash__", vm) {
+            instance_user_hash(self_id, vm)
+        } else {
+            Ok(None)
+        }
+    } else if class_defines(class_id, "__eq__", vm) {
+        // CPython's `type` sets `__hash__ = None` whenever `__eq__` is defined.
+        Ok(None)
+    } else {
+        Ok(Some(identity_hash(self_id)))
     }
 }
 
@@ -1117,28 +1181,14 @@ pub(crate) fn call_member_bound(
     args: ArgValues,
     vm: &mut VM<'_>,
 ) -> RunResult<CallResult> {
-    if matches!(vm.heap.get(self_id), HeapData::Instance(_)) && descriptor::has_get(member, vm) {
+    if matches!(vm.heap.get(self_id), HeapData::Instance(_) | HeapData::Exception(_)) && descriptor::has_get(member, vm)
+    {
         descriptor::call_member(member, self_id, args, vm)
     } else if is_method_value(member, vm) {
         vm.heap.inc_ref(self_id);
         vm.call_function(member, args.prepend(Value::Ref(self_id)))
     } else {
         vm.call_function(member, args)
-    }
-}
-
-/// Calls a member looked up on `class_id` with implicit method/descriptor binding for `self_id`.
-pub(crate) fn call_class_member(
-    class_id: HeapId,
-    self_id: HeapId,
-    attr: &str,
-    member: &Value,
-    args: ArgValues,
-    vm: &mut VM<'_>,
-) -> RunResult<CallResult> {
-    match implicit_receiver(attr, self_id, class_id) {
-        Some(receiver) => call_member_bound(member, receiver, args, vm),
-        None => vm.call_function(member, args),
     }
 }
 
@@ -1159,6 +1209,9 @@ pub(crate) fn implicit_receiver(attr: &str, self_id: HeapId, class_id: HeapId) -
 pub(crate) fn is_method_value(value: &Value, vm: &VM<'_>) -> bool {
     match value {
         Value::DefFunction(_) => true,
+        // `BaseException.__init__` keeps its builtin identity for dump compatibility
+        // while still binding `self` when stored on a class (e.g. `__init__ = BaseException.__init__`).
+        Value::Builtin(Builtins::Function(BuiltinsFunctions::BaseExceptionInit)) => true,
         Value::Ref(id) => is_heap_method(vm.heap.get(*id)),
         _ => false,
     }

@@ -21,7 +21,7 @@ use crate::{
     intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
     py_value::PyValue,
-    types::{PyTrait, Tuple, TypeRef},
+    types::{OwnedTypeRef, PyTrait, Tuple, TypeRef},
     value::Value,
 };
 
@@ -113,14 +113,20 @@ pub(crate) fn attribute_helper() -> Value {
 /// Instances remain candidates even before their class defines descriptor hooks.
 pub(crate) fn may_be_descriptor(value: &Value, heap: &Heap) -> bool {
     matches!(value, Value::NativeMethod(method) if method.is_descriptor())
-        || matches!(value, Value::Ref(id) if matches!(heap.get(*id), HeapData::Instance(_) | HeapData::BuiltinDescriptor(_)))
+        || matches!(
+            value,
+            Value::Ref(id) if matches!(
+                heap.get(*id),
+                HeapData::Instance(_) | HeapData::Exception(_) | HeapData::BuiltinDescriptor(_)
+            )
+        )
 }
 
 /// User-defined members may gain setter/deleter hooks through mutations of their type.
 /// Builtin staticmethod/classmethod objects cannot gain those hooks; property is always data.
 pub(crate) fn may_be_data_descriptor(value: &Value, heap: &Heap) -> bool {
     matches!(value, Value::Ref(id) if match heap.get(*id) {
-        HeapData::Instance(_) => true,
+        HeapData::Instance(_) | HeapData::Exception(_) => true,
         HeapData::BuiltinDescriptor(d) => d.is_data(),
         _ => false,
     })
@@ -174,14 +180,24 @@ impl AttributeResolution<'_> {
 
 /// Apply read precedence once: data getter, instance storage, then the class member.
 pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> AttributeResolution<'a> {
-    let HeapData::Instance(instance) = vm.heap.get(id) else {
-        unreachable!("instance resolver requires an instance")
+    let (class_id, stored) = match vm.heap.get(id) {
+        HeapData::Instance(instance) => (instance.class(), instance.attrs().get_by_str(name, vm.heap, vm.interns)),
+        HeapData::Exception(exc) => {
+            let OwnedTypeRef::Class(class_id) = exc.class() else {
+                unreachable!("instance resolver requires a class-backed exception")
+            };
+            (
+                class_id,
+                exc.attrs
+                    .as_ref()
+                    .and_then(|attrs| attrs.get_by_str(name, vm.heap, vm.interns)),
+            )
+        }
+        _ => unreachable!("instance resolver requires an instance"),
     };
-    let class_id = instance.class();
     let HeapData::Class(class) = vm.heap.get(class_id) else {
         unreachable!("instance owns its class")
     };
-    let stored = instance.attrs().get_by_str(name, vm.heap, vm.interns);
     if (class.descriptor_free() || class.data_descriptor_free())
         && let Some(value) = stored
     {
@@ -214,6 +230,12 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
             Some(member) => AttributeResolution::Value(member),
             None if name == "__class__" => AttributeResolution::Class(class_id),
             None if name == "__module__" => AttributeResolution::DefaultModule,
+            None if matches!(vm.heap.get(id), HeapData::Exception(_)) && name == "__init__" => {
+                AttributeResolution::ObjectMethod(BuiltinsFunctions::BaseExceptionInit, Some(id))
+            }
+            None if matches!(vm.heap.get(id), HeapData::Exception(_)) && name == "__new__" => {
+                AttributeResolution::ObjectMethod(BuiltinsFunctions::BaseExceptionNew, None)
+            }
             None => object_method(name).map_or(AttributeResolution::Missing, |f| {
                 AttributeResolution::ObjectMethod(f, implicit_receiver(name, id, class_id))
             }),
@@ -237,6 +259,10 @@ pub(crate) fn descriptor_class(value: &Value, vm: &VM<'_>) -> Option<HeapId> {
     match value {
         Value::Ref(id) => match vm.heap.get(*id) {
             HeapData::Instance(instance) => Some(instance.class()),
+            HeapData::Exception(exc) => match exc.class() {
+                OwnedTypeRef::Class(class_id) => Some(class_id),
+                OwnedTypeRef::Native(_) => None,
+            },
             _ => None,
         },
         _ => None,
@@ -373,7 +399,14 @@ pub(crate) fn bind_descriptor(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Cal
     defer_drop!(owner, vm);
     let instance = match instance {
         Value::None => None,
-        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Instance(_) | HeapData::Class(_)) => Some(*id),
+        Value::Ref(id)
+            if matches!(
+                vm.heap.get(*id),
+                HeapData::Instance(_) | HeapData::Class(_) | HeapData::Exception(_)
+            ) =>
+        {
+            Some(*id)
+        }
         _ => return Err(ExcType::type_error("descriptor binding requires an instance or None")),
     };
     if let Value::Ref(owner) = owner

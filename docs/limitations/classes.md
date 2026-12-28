@@ -46,7 +46,8 @@ class and method decorators (including `property`, `classmethod`, and `staticmet
 `type()` constructor. The `__enter__`/`__exit__` divergences are in
 [with.md](with.md).
 
-Classes can inherit from other classes and from `object`, singly or with
+Classes can inherit from other classes, built-in exception types, `object`,
+and `type`, singly or with
 multiple bases. The MRO is CPython's C3 linearisation (`__mro__`, `mro()`,
 `__bases__`), and inherited methods, class variables and dunders resolve through
 it. `isinstance`, `issubclass`,
@@ -60,13 +61,14 @@ A plain function defined as `__class_getitem__` in the class body becomes a clas
 
 ## Inheritance
 
-- **Native bases are limited to `object` and `type`.** Subclassing a native type CPython
-    allows (`int`, `list`, `dict`, `Exception`, `ValueError`, `datetime.date`, a
+- **Native bases are limited to built-in exception types, `object`, and `type`.** Subclassing a native type CPython
+    allows (`int`, `list`, `dict`, `datetime.date`, a
     `namedtuple` class, a host class, ...) raises
-    `TypeError: Monty does not support subclassing 'int': classes can only inherit from classes defined in Python, object and type`.
+    `TypeError: Monty does not support subclassing 'int': classes can only inherit from classes defined in Python, built-in exception types, object and type`.
     Types CPython refuses (`bool`, `range`, ...) raise CPython's
-    `type 'bool' is not an acceptable base type`. In particular there are no
-    user-defined exception classes yet (see [exceptions.md](exceptions.md)).
+    `type 'bool' is not an acceptable base type`. Built-in exception types
+    can be subclassed (see [exceptions.md](exceptions.md)), subject to CPython's
+    instance layout conflict rules.
 - **`super` uses the actual type of its receiver.** Unlike CPython, it does not fall back to a receiver's overridden `__class__` attribute.
     Unbound `super` objects do not act as descriptors when stored on a class, and `super.__get__` is not exposed.
 - **Default class creation raises `NotImplementedError` for metaclasses that override `__init__` or `mro`.**
@@ -425,7 +427,7 @@ every construction request. Divergences:
 
 ## What does NOT exist for user code
 
-- Subclassing native types and exceptions (see "Inheritance" above).
+- Subclassing non-exception native types other than `object` and `type` (see "Inheritance" above).
 - `__slots__`.
 - Abstract base classes (`abc.ABC`, `@abstractmethod`).
 - **Classes are barely introspectable**: `__dict__` and `dir()` are
@@ -504,7 +506,7 @@ every construction request. Divergences:
     `__bases__`, `__mro__` and `mro()` work; the rest of what CPython's `object` carries (`__eq__`,
     `__getattribute__`, `__dict__`, ...) raises
     `AttributeError: type object 'object' has no attribute '...'`.
-- **`object.__setattr__` accepts only instances of sandbox-defined classes.**
+- **`object.__setattr__` accepts only instances of sandbox-defined classes and exceptions.**
     Anything else raises CPython's
     `AttributeError: '<type>' object has no attribute '<name>' and no __dict__ for setting new attributes` — including
     a class object, where CPython instead raises `TypeError: can't apply this __setattr__ to type object`.
@@ -532,7 +534,8 @@ of `AttributeError`, so `except AttributeError:` catches it, as in CPython's
     `<staticmethod(<function f at 0x...>)>`.
 - Metadata is only taken from a wrapped `def` or `lambda`: `staticmethod(len).__name__` raises `AttributeError`
     where CPython gives `'len'`, and `property(len).__doc__` is `None` where CPython gives `len`'s docstring.
-- Descriptor types cannot be subclassed, since sandbox classes can only inherit from other sandbox classes, `object` and `type`.
+- Descriptor types cannot be subclassed, since sandbox classes can only inherit from other sandbox classes,
+    built-in exception types, `object` and `type`.
 - Native operations that already run Python hooks synchronously, including dataclass comparison and repr,
     also require descriptor reads to finish synchronously.
     Data-descriptor setters in the synthesized dataclass initializer also cannot suspend; see [dataclasses.md](dataclasses.md).

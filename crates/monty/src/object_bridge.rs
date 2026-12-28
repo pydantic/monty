@@ -20,18 +20,18 @@ use crate::{
     builtins::Builtins,
     bytecode::VM,
     defer_drop,
-    exception_private::{PyException, RunError, RunResult, SimpleException},
+    exception_private::{PyException, RunError, RunResult, SimpleException, format_custom_exc_str},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
     intern::StringId,
     modules::dataclasses,
     types::{
-        Complex, HostClass, HostClassType, LongInt, Module, NamedTuple, OpenFile, Path, PyTrait, TimeZone, Tuple,
-        TupleVec, Type,
+        Complex, HostClass, HostClassType, LongInt, Module, NamedTuple, OpenFile, OwnedTypeRef, Path, PyTrait,
+        TimeZone, Tuple, TupleVec, Type,
         bytes::Bytes,
         date as date_type, datetime as datetime_type, decimal as decimal_type,
         decimal::py as py_decimal,
         dict::Dict,
-        instance::{class_defines, class_defines_not_none, class_name},
+        instance::{class_defines, class_defines_not_none, class_dunder, class_name},
         list::List,
         set::{FrozenSet, Set},
         time as time_type, timedelta as timedelta_type,
@@ -48,7 +48,7 @@ use crate::{
 pub(crate) trait MontyObjectExt: Sized {
     /// Exports a `Value` into its own arena, taking ownership of the `Value`
     /// and dropping it via `drop_with`. Fails only with a resource limit hit
-    /// during export, where a user `__repr__` can run (see [`GraphExporter::finish`]);
+    /// during export, where a user `__repr__` or `__str__` can run (see [`GraphExporter::finish`]);
     /// callers outside the run loop wrap it in [`VM::export_on_clock`].
     fn export(value: Value, vm: &mut VM<'_>) -> RunResult<Self>;
 
@@ -156,7 +156,7 @@ impl GraphExporter {
 
     /// The finished arena, releasing the pins on the memoized objects.
     ///
-    /// Propagates resource failures from copying buffers or running user `__repr__`,
+    /// Propagates resource failures from copying buffers or running user `__repr__` or `__str__`,
     /// so a resource limit ends the run rather than becoming a repr string.
     pub(crate) fn finish(self, vm: &mut VM<'_>) -> RunResult<MontyGraph> {
         self.pinned.drop_with(vm);
@@ -385,16 +385,23 @@ impl GraphExporter {
                 })
             }
             HeapReadOutput::Exception(exc) => {
-                let (exc_type, args_copy) = {
-                    let exc_ref = exc.get(vm.heap);
-                    let args = exc_ref.args.clone_with_heap(vm.heap);
-                    (exc_ref.exc_type(), args)
-                };
-                let args = args_copy;
+                let exc_type = exc.get(vm.heap).exc_type();
                 let arg = if self.error.is_some() {
                     None
+                } else if let OwnedTypeRef::Class(cid) = exc.get(vm.heap).class
+                    && class_dunder(cid, "__str__", vm).is_some()
+                {
+                    match format_custom_exc_str(exc.id(), vm) {
+                        Ok(s) => s,
+                        Err(err) => {
+                            // drop-lint: ignore drop std::option::Option<exception_private::RunError> -- self.error is None before first error
+                            self.error = Some(err);
+                            None
+                        }
+                    }
                 } else {
-                    match args.format_arg(exc_type, vm) {
+                    let args = exc.get(vm.heap).args.clone_with_heap(vm.heap);
+                    let res = match args.format_arg(exc_type, vm) {
                         Ok(s) => s,
                         Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => {
                             // drop-lint: ignore drop std::option::Option<exception_private::RunError> -- self.error is None before first error
@@ -405,9 +412,10 @@ impl GraphExporter {
                             exc.drop_with(vm);
                             Some("<exception str() failed>".to_owned())
                         }
-                    }
+                    };
+                    args.drop_with(vm);
+                    res
                 };
-                args.drop_with(vm);
                 MontyNode::Exception { exc_type, arg }
             }
             HeapReadOutput::HostClass(hc) => {

@@ -30,6 +30,7 @@ export interface NativeSourceRange {
 export interface NativeException {
   excType: string
   message: string
+  summary?: string
   /** Full Python traceback, rendered by the worker (monty's `MontyException`
    *  Display). Used verbatim; never re-rendered in TypeScript. */
   traceback: string
