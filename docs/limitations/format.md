@@ -46,7 +46,7 @@ modifiers. The divergences:
 
 ## Custom `__format__`
 
-When f-strings, `str.format()` or `format()` call a user-defined `__format__`, the method
+When f-strings, `str.format()`, `str.format_map()` or `format()` call a user-defined `__format__`, the method
 [cannot suspend](classes.md) on an external or OS call.
 
 If a class has no `__format__`, Monty applies the spec to `str(obj)`, so `f'{obj:>10}'` pads the string.
