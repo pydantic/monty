@@ -32,8 +32,8 @@ use crate::{
     modules::{asyncio, collections, csv, hashlib, itertools, pydantic},
     py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
-        ByteArray, Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone,
-        Tuple, TypeAdapter, builtin_descriptor, complex, date, datetime, decimal,
+        ByteArray, Bytes, Deque, Dict, ForwardRef, FrozenSet, List, MemoryView, Partial, Path, Random, Range, Set,
+        Slice, TimeZone, Tuple, TypeAdapter, builtin_descriptor, complex, date, datetime, decimal,
         io::{BytesIo, PyBytesIoImpl, PyStringIoImpl, StringIo},
         iter::IteratorMethods,
         long_int, numeric,
@@ -486,6 +486,8 @@ impl Type {
             Self::ByteArray => 182,
             Self::ByteArrayIterator => 183,
             Self::BufferError => 184,
+            Self::MemoryView => 185,
+            Self::MemoryViewIterator => 186,
         }
     }
 
@@ -1412,6 +1414,16 @@ native_types! {
         .sync_iterable()
         .attrs(IteratorMethods::TABLE),
     BufferError("BufferError", Exception).builtin().exc(ExcType::BufferError),
+    MemoryView("memoryview")
+        .attrs(<MemoryView as PyAttrs<'static>>::TABLE)
+        .class_getitem()
+        .builtin()
+        .sync_iterable()
+        .ctor(Constructor::Value(MemoryView::init)),
+    MemoryViewIterator("memory_iterator")
+        .iterator()
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
 }
 
 #[cfg(test)]
@@ -1545,6 +1557,7 @@ mod tests {
             }
         }
         assert_eq!(Type::callable_from_u8(17), Some(Type::ByteArray));
-        assert_eq!(Type::callable_from_u8(18), None);
+        assert_eq!(Type::callable_from_u8(18), Some(Type::MemoryView));
+        assert_eq!(Type::callable_from_u8(19), None);
     }
 }

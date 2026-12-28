@@ -4934,3 +4934,80 @@ fn suspended_generators_remain_charged_to_memory_limit() {
         child.shutdown();
     }
 }
+
+#[test]
+fn memoryview_aliases_share_the_source_allocation() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(8 * 1024 * 1024));
+    assert_eq!(
+        child.feed_complete(
+            "owner = bytearray(2_000_000)\nviews = [memoryview(owner)[::2] for i in range(1000)]\nlen(views)"
+        ),
+        MontyObject::int(1000)
+    );
+    assert_eq!(
+        child.feed_complete("views = None\nowner.append(1)\nlen(owner)"),
+        MontyObject::int(2_000_001)
+    );
+    child.shutdown();
+}
+
+#[test]
+fn memoryview_large_results_preserve_the_worker() {
+    for operation in ["view.tolist()", "view.hex()", "view.hex(':')"] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(8 * 1024 * 1024));
+        assert_eq!(
+            child.feed_complete("owner = bytearray(3_000_000)\nview = memoryview(owner)\nlen(view)"),
+            MontyObject::int(3_000_000)
+        );
+        let (_, event) = child.feed(operation);
+        assert_eq!(expect_error(event).exc_type, "MemoryError", "{operation}");
+        assert_eq!(
+            child.feed_complete("view.release()\nowner.append(1)\nlen(owner)"),
+            MontyObject::int(3_000_001)
+        );
+        child.shutdown();
+    }
+}
+
+#[test]
+fn memoryview_failed_copy_preserves_the_worker() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(8 * 1024 * 1024));
+    assert_eq!(
+        child.feed_complete("owner = bytearray(6_000_000)\nview = memoryview(owner)\nlen(view)"),
+        MontyObject::int(6_000_000)
+    );
+    let (_, event) = child.feed("view.hex(bytes(bytearray(b':')))");
+    assert_eq!(expect_error(event).exc_type, "MemoryError");
+    assert_eq!(
+        child.feed_complete("view.release()\nowner.clear()\nowner.append(1)\nlen(owner)"),
+        MontyObject::int(1)
+    );
+    child.shutdown();
+}
+
+#[test]
+fn memoryview_slice_assignment_preflights_temporary_copy() {
+    for rhs in [
+        "rhs = b'x' * (2 * 1024 * 1024)",
+        "rhs = bytearray(2 * 1024 * 1024)\nrhs[0] = 120",
+        "rhs = memoryview(b'x' * (2 * 1024 * 1024))",
+    ] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(7 * 1024 * 1024));
+        child.feed_complete(&format!(
+            "owner = bytearray(4 * 1024 * 1024)\nview = memoryview(owner)\n{rhs}"
+        ));
+        let (_, event) = child.feed("view[::2] = rhs");
+        assert_eq!(expect_error(event).exc_type, "MemoryError", "{rhs}");
+        assert_eq!(
+            child.feed_complete(
+                "assert owner[0] == 0\nview.release()\nowner.clear()\nowner.append(1)\nassert owner == b'\\x01'\n1 + 1"
+            ),
+            MontyObject::int(2),
+        );
+        child.shutdown();
+    }
+}

@@ -2843,6 +2843,8 @@ pub enum StaticStrings {
     RelativeTo,
     /// `sys.version_info.releaselevel` field.
     Releaselevel,
+    /// Release a memoryview.
+    Release,
     /// `os.path.relpath()` function.
     Relpath,
     /// `math.remainder()` function.
@@ -3294,6 +3296,10 @@ pub enum StaticStrings {
     TmZone,
     /// `int.to_bytes()` method.
     ToBytes,
+    /// Methods on memoryview.
+    Tobytes,
+    Tolist,
+    Toreadonly,
     /// `Decimal.to_eng_string()` / `Context.to_eng_string()`.
     ToEngString,
     /// `Decimal.to_integral()` / `Context.to_integral()`.

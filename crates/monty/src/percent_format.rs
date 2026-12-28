@@ -31,7 +31,8 @@ use crate::{
     resource_checks::{check_estimated_size, check_repeat_size},
     string_builder::{BytesBuilder, StringBuilder},
     types::{
-        Bytes, LongInt, PyTrait, Type, bytes::bytes_repr_fmt, long_int::check_bits_str_digits_limit, str::StringRepr,
+        Bytes, LongInt, MemoryView, PyTrait, Type, bytes::bytes_repr_fmt, long_int::check_bits_str_digits_limit,
+        str::StringRepr,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -271,6 +272,13 @@ impl Target for BytesTarget {
         argument: &FormatArgument,
         vm: &mut VM<'_>,
     ) -> RunResult<Text<Self>> {
+        if let Some(view) = value.get_as::<MemoryView>(vm.heap) {
+            let mut body = view.to_vec(vm)?;
+            if let Some(precision) = spec.precision {
+                body.truncate(precision);
+            }
+            return Ok(Text { len: body.len(), body });
+        }
         let bytes = value.as_buffer(vm).ok_or_else(|| {
             argument.error(
                 ExcType::TypeError,

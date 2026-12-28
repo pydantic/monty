@@ -192,8 +192,12 @@ A mutable slice permits content changes while Rust's borrow prevents resizing or
 Byte algorithms are shared with `bytes`; mutation methods retain the bytearray's identity.
 Shared algorithms allocate their result directly as bytes or bytearray, including split and partition pieces.
 `join` holds a scoped export of its separator during user iteration: aliases may change its contents but cannot resize it.
-Nested calls release their own exports on success or error; export counts are omitted from snapshots.
-Bytearray snapshots use named fields and still accept the original byte-string representation.
+Nested calls release their own exports on success or error. These transient counts are omitted from snapshots.
+Each `memoryview` holds a reference to its original buffer and describes its layout with an offset, length and stride.
+A view of a bytearray prevents resizing until the view is released or collected.
+A native call that borrows a view keeps that view from being released during callbacks.
+Sibling views can still be released independently.
+Snapshots preserve the live view count, so restoring a shared buffer keeps that restriction in place.
 Search methods convert bounds before exporting the receiver for a needle's `__index__` callback.
 `replace` exports mutable `old` and `new` arguments during count conversion; its receiver can still resize unless aliased
 by one of those arguments.

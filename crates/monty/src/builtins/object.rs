@@ -307,7 +307,7 @@ pub(crate) fn builtin_object_init_subclass(vm: &mut VM<'_>, args: ArgValues) -> 
             "{name}.__init_subclass__() takes no arguments ({given} given)"
         )))
     } else if has_kwargs {
-        Err(ExcType::type_error_no_kwargs(&format!("{name}.__init_subclass__")))
+        Err(ExcType::type_error_no_kwargs(format_args!("{name}.__init_subclass__")))
     } else {
         Ok(Value::None)
     }

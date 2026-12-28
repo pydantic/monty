@@ -11,6 +11,7 @@ complex
 str
 bytes
 bytearray
+memoryview
 bool
 slice
 tuple

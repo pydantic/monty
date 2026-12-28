@@ -309,7 +309,7 @@ pub(crate) fn bind_init_subclass(class: Value, hook: Value, heap: &Heap) -> Valu
 /// The types the `CallBuiltinType` opcode can name, indexed by operand.
 ///
 /// Append-only: the index is a bytecode operand persisted in dumps.
-const CALLABLE_TYPES: [Type; 18] = [
+const CALLABLE_TYPES: [Type; 19] = [
     Type::Bool,
     Type::Int,
     Type::Float,
@@ -328,6 +328,7 @@ const CALLABLE_TYPES: [Type; 18] = [
     Type::Map,
     Type::Filter,
     Type::ByteArray,
+    Type::MemoryView,
 ];
 
 /// `float(x=0.0, /)`: numeric coercion, then string or buffer parsing.
@@ -340,7 +341,7 @@ pub(crate) fn float_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         Ok(Value::Float(value))
     } else if let Some(text) = v.as_str(vm) {
         parse_f64_from_str(text).map(Value::Float)
-    } else if let Some(bytes) = v.as_buffer(vm) {
+    } else if let Some(bytes) = v.contiguous_buffer(vm)? {
         // Only str inputs allow Unicode digits and whitespace.
         match str::from_utf8(bytes).ok().filter(|s| s.is_ascii()).and_then(parse_f64) {
             Some(value) => Ok(Value::Float(value)),
@@ -480,13 +481,13 @@ fn int_convert(x: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
         Ok(value)
     } else if let Some(value) = x.py_index_impl_sync(vm)? {
         Ok(value)
+    } else if let Some(text) = x.as_str(vm) {
+        parse_int_from_str(text, 10, vm.heap)
+    } else if let Ok(Some(bytes)) = x.contiguous_buffer(vm) {
+        parse_int_from_bytes(bytes, 10, vm.heap)
     } else {
-        match x.py_value(vm) {
-            PyValue::Str(value) => parse_int_from_str(value.as_str(vm), 10, vm.heap),
-            PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(vm), 10, vm.heap),
-            PyValue::ByteArray(value) => parse_int_from_bytes(value.get(vm.heap).as_slice(), 10, vm.heap),
-            _ => Err(ExcType::type_error_int_conversion(&x.py_type_name(vm))),
-        }
+        // CPython treats a failed buffer request as an unsupported int argument.
+        Err(ExcType::type_error_int_conversion(&x.py_type_name(vm)))
     }
 }
 
