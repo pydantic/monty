@@ -13,6 +13,8 @@ mod legacy;
 mod method;
 mod options;
 
+use std::mem;
+
 pub(crate) use self::{
     field::DataclassField,
     legacy::{LEGACY_DUMP_VERSION, upgrade_legacy_classes},
@@ -274,11 +276,25 @@ fn decorate_class(cls: &Value, class_id: HeapId, options: DataclassOptions, vm: 
         unreachable!("the caller checked the class")
     };
     let fields = build_dataclass_fields(&class, annotations, vm)?;
-    // After the fields, as CPython rejects a bad field before a frozen mismatch.
+    // After collecting/validating own fields, as CPython checks frozen
+    // inheritance before `_init_fn` checks merged default ordering.
     if let Err(err) = check_frozen_inheritance(class.get(vm.heap), options, vm) {
-        fields.drop_with(vm);
+        for (_, value) in fields {
+            value.drop_with(vm);
+        }
         return Err(err);
     }
+    // CPython rejects the class outright rather than failing at construction.
+    if let Some((prev, field)) = first_non_default_after_default(&fields, vm) {
+        for (_, value) in fields {
+            value.drop_with(vm);
+        }
+        let (prev, field) = (vm.interns.get_str(prev), vm.interns.get_str(field));
+        return Err(ExcType::type_error(format!(
+            "non-default argument '{field}' follows default argument '{prev}'"
+        )));
+    }
+    let fields = allocate_fields_dict(vm, fields);
     let Value::Ref(fields_id) = fields else {
         unreachable!("the fields mapping is a dict")
     };
@@ -297,11 +313,17 @@ fn decorate_class(cls: &Value, class_id: HeapId, options: DataclassOptions, vm: 
 fn check_frozen_inheritance(class: &Class, options: DataclassOptions, vm: &VM<'_>) -> RunResult<()> {
     let base_params = class.ancestors().iter().filter_map(|ancestor| match ancestor {
         TypeRef::Class(id) => match vm.heap.get(*id) {
-            HeapData::Class(base) => base
-                .namespace()
-                .get_by_str("__dataclass_params__", vm.heap, vm.interns)
-                .and_then(|params| params.get_as::<DataclassParams>(vm.heap))
-                .map(DataclassParams::options),
+            HeapData::Class(base)
+                if base
+                    .namespace()
+                    .get_by_str("__dataclass_fields__", vm.heap, vm.interns)
+                    .is_some() =>
+            {
+                base.namespace()
+                    .get_by_str("__dataclass_params__", vm.heap, vm.interns)
+                    .and_then(|params| params.get_as::<DataclassParams>(vm.heap))
+                    .map(DataclassParams::options)
+            }
             _ => None,
         },
         TypeRef::Native(_) => None,
@@ -354,27 +376,87 @@ fn dataclass_annotations(cls: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
 /// unimplemented feature raises rather than producing a subtly wrong class
 /// (see `limitations/dataclasses.md`). The fields are guarded throughout, so a
 /// rejection releases the defaults already captured.
-fn build_dataclass_fields<'h>(class: &HeapRead<'h, Class>, annotations: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-    let fields = collect_annotated_fields(class, annotations, vm);
-    let mut guard = DropGuard::new(fields, vm);
-    let (fields, vm) = guard.as_parts();
-    // Field validation runs first, so a class CPython would reject reports
-    // CPython's own message and the Monty-only guards can only fire after.
-    validate_fields(vm, fields)?;
-    let (fields, vm) = guard.into_parts();
-    Ok(allocate_fields_dict(vm, fields))
+fn build_dataclass_fields<'h>(
+    class: &HeapRead<'h, Class>,
+    annotations: &Value,
+    vm: &mut VM<'h>,
+) -> RunResult<Vec<(StringId, Value)>> {
+    let own_fields = collect_annotated_fields(class, annotations, vm);
+    let mut guard = DropGuard::new(own_fields, vm);
+    let (own_fields, vm) = guard.as_parts();
+    // Validate the class's own fields first, so a class CPython would reject
+    // reports CPython's own message before frozen or order checks.
+    validate_fields(vm, own_fields)?;
+    let (own_fields, vm) = guard.into_parts();
+    Ok(merge_fields(class, own_fields, vm))
 }
 
-/// Builds `__dataclass_fields__` from the collected fields and their interned names.
-fn allocate_fields_dict(vm: &mut VM<'_>, fields: Vec<Value>) -> Value {
-    let mut attrs = Dict::with_capacity(fields.len());
-    let dict = vm.heap.protect_mut(&mut attrs);
-    for field_value in fields {
+/// Collects dataclass fields from ancestors in reverse MRO order, then applies
+/// `own_fields`, keeping an inherited field's position when redeclared.
+fn merge_fields<'h>(class: &HeapRead<'h, Class>, own_fields: Vec<Value>, vm: &mut VM<'h>) -> Vec<(StringId, Value)> {
+    let mut merged: Vec<(StringId, Value)> = Vec::new();
+    let ancestors: Vec<HeapId> = class
+        .get(vm.heap)
+        .ancestors()
+        .iter()
+        .rev()
+        .filter_map(|ancestor| match ancestor {
+            TypeRef::Class(id) => Some(*id),
+            TypeRef::Native(_) => None,
+        })
+        .collect();
+    for id in ancestors {
+        let HeapData::Class(base) = vm.heap.get(id) else {
+            continue;
+        };
+        let Some(Value::Ref(fields_id)) = base.namespace().get_by_str("__dataclass_fields__", vm.heap, vm.interns)
+        else {
+            continue;
+        };
+        let HeapData::Dict(base_fields) = vm.heap.get(*fields_id) else {
+            continue;
+        };
+        let entries: Vec<(StringId, HeapId)> = base_fields
+            .iter()
+            .filter_map(|(key, value)| match (key, value) {
+                (Value::InternString(name), Value::Ref(field_id)) if field_at_id(vm.heap, *field_id).is_some() => {
+                    Some((*name, *field_id))
+                }
+                _ => None,
+            })
+            .collect();
+        for (name, field_id) in entries {
+            vm.heap.inc_ref(field_id);
+            insert_or_replace_field(&mut merged, name, Value::Ref(field_id), vm);
+        }
+    }
+    for field_value in own_fields {
         let field_id = field_value.ref_id().expect("collection produces only heap fields");
         let name = field_at_id(vm.heap, field_id)
             .expect("collection produces only `Field`s")
             .name()
             .expect("collection adopts every field");
+        insert_or_replace_field(&mut merged, name, field_value, vm);
+    }
+    merged
+}
+
+/// Inserts `(name, value)` into `fields`, replacing an existing entry in place
+/// so redeclared fields keep their inherited position.
+fn insert_or_replace_field(fields: &mut Vec<(StringId, Value)>, name: StringId, value: Value, vm: &mut VM<'_>) {
+    if let Some((_, existing)) = fields.iter_mut().find(|(existing_name, _)| *existing_name == name) {
+        let old = mem::replace(existing, value);
+        old.drop_with(vm);
+    } else {
+        fields.push((name, value));
+    }
+}
+
+/// Builds `__dataclass_fields__` from the collected fields and their interned names.
+fn allocate_fields_dict(vm: &mut VM<'_>, fields: Vec<(StringId, Value)>) -> Value {
+    let mut attrs = Dict::with_capacity(fields.len());
+    let dict = vm.heap.protect_mut(&mut attrs);
+    for (name, field_value) in fields {
         // An aliased field can replace an earlier entry under its adopted name.
         let replaced = dict.set_interned_str(name, field_value, vm.heap, vm.interns);
         replaced.drop_with(vm);
@@ -769,13 +851,6 @@ fn validate_fields(vm: &mut VM<'_>, fields: &[Value]) -> RunResult<()> {
             }
         }
     }
-    // CPython rejects the class outright rather than failing at construction.
-    if let Some((prev, field)) = first_non_default_after_default(fields, vm) {
-        let (prev, field) = (vm.interns.get_str(prev), vm.interns.get_str(field));
-        return Err(ExcType::type_error(format!(
-            "non-default argument '{field}' follows default argument '{prev}'"
-        )));
-    }
     Ok(())
 }
 
@@ -795,17 +870,16 @@ fn read_field(field: &Value, vm: &VM<'_>) -> Option<(StringId, Option<Value>, Op
 ///
 /// A `default_factory` counts as a default, as it does in CPython's generated
 /// signature.
-fn first_non_default_after_default(fields: &[Value], vm: &VM<'_>) -> Option<(StringId, StringId)> {
+fn first_non_default_after_default(fields: &[(StringId, Value)], vm: &VM<'_>) -> Option<(StringId, StringId)> {
     let mut last_default = None;
-    fields.iter().find_map(|field| {
+    fields.iter().find_map(|(name, field)| {
         let field = field.get_as::<DataclassField>(vm.heap)?;
-        let name = field.name().expect("collection adopts every field");
         match (field.has_default(), last_default) {
             (true, _) => {
-                last_default = Some(name);
+                last_default = Some(*name);
                 None
             }
-            (false, Some(prev)) => Some((prev, name)),
+            (false, Some(prev)) => Some((prev, *name)),
             (false, None) => None,
         }
     })
