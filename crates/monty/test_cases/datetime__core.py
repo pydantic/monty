@@ -607,6 +607,85 @@ assert abs(datetime.timedelta(days=5)) == datetime.timedelta(days=5)
 assert datetime.timedelta(days=1) // 2 == datetime.timedelta(hours=12)
 assert datetime.timedelta(days=1) / 2 == datetime.timedelta(hours=12)
 assert datetime.timedelta(microseconds=3) / 2 == datetime.timedelta(microseconds=2)
+assert datetime.timedelta(days=1) * True == datetime.timedelta(days=1)
+assert datetime.timedelta(days=1) * False == datetime.timedelta(0)
+assert datetime.timedelta(days=1) / True == datetime.timedelta(days=1)
+assert datetime.timedelta(days=1) // True == datetime.timedelta(days=1)
+for compute in (
+    lambda: datetime.timedelta(days=1) / 0,
+    lambda: datetime.timedelta(days=1) // 0,
+    lambda: datetime.timedelta(days=1) / False,
+    lambda: datetime.timedelta(days=1) // False,
+):
+    try:
+        compute()
+        assert False, 'expected ZeroDivisionError'
+    except ZeroDivisionError as e:
+        assert str(e) == 'division by zero'
+
+# === timedelta with ints past i64 ===
+_us = datetime.timedelta(microseconds=1)
+_int64_max_us = datetime.timedelta(days=106751991, seconds=14454, microseconds=775807)
+assert _us * (2**63 - 1) == _int64_max_us
+assert _us * 2**63 == _int64_max_us + _us
+assert 2**63 * _us == _int64_max_us + _us
+assert _us * -(2**63) == -_int64_max_us - _us
+assert _us * -(2**63 + 1) == -_int64_max_us - 2 * _us
+assert _us * 86399999999999999999 == datetime.timedelta.max
+assert _us * -86399999913600000000 == datetime.timedelta.min
+assert datetime.timedelta(0) * 2**64 == datetime.timedelta(0)
+assert datetime.timedelta(0) * -(2**200) == datetime.timedelta(0)
+# `/` rounds half to even, so only a divisor within twice the microsecond total is not zero
+assert datetime.timedelta.max / 2**63 == datetime.timedelta(microseconds=9)
+assert datetime.timedelta.max / -(2**63) == datetime.timedelta(microseconds=-9)
+_even = _us * 2**64
+assert _even / 2**65 == datetime.timedelta(0)
+assert (_even + _us) / 2**65 == _us
+assert (_even * 3) / 2**65 == datetime.timedelta(microseconds=2)
+assert -_even / 2**65 == datetime.timedelta(0)
+assert datetime.timedelta.min / 2**64 == datetime.timedelta(microseconds=-5)
+# `//` floors, so opposite signs give -1 microsecond however large the divisor is
+assert datetime.timedelta.max // 2**64 == datetime.timedelta(microseconds=4)
+assert datetime.timedelta.min // 2**64 == datetime.timedelta(microseconds=-5)
+# both ends of i128, one past each, and far outside it
+for _big in (2**127 - 1, 2**127, 2**127 + 1, 2**200):
+    for _pos, _neg in [(_us, -_us), (datetime.timedelta.max, datetime.timedelta.min)]:
+        for _zero in (_pos / _big, _pos / -_big, _neg / _big, _neg / -_big, _pos // _big, _neg // -_big):
+            assert _zero == datetime.timedelta(0)
+        assert _pos // -_big == -_us
+        assert _neg // _big == -_us
+    assert datetime.timedelta(0) // -_big == datetime.timedelta(0)
+for compute, exc_type, message in [
+    (
+        lambda: _us * 86400000000000000000,
+        OverflowError,
+        'days=1000000000; must have magnitude <= 999999999',
+    ),
+    (lambda: datetime.timedelta(days=1) * 2**64, OverflowError, 'Python int too large to convert to C int'),
+    (lambda: _us * 2**127, OverflowError, 'Python int too large to convert to C int'),
+    (lambda: _us * -(2**127), OverflowError, 'Python int too large to convert to C int'),
+    (lambda: -(2**200) * _us, OverflowError, 'Python int too large to convert to C int'),
+    (
+        lambda: datetime.timedelta(days=1) % 2**64,
+        TypeError,
+        "unsupported operand type(s) for %: 'datetime.timedelta' and 'int'",
+    ),
+    (
+        lambda: 2**64 / datetime.timedelta(days=1),
+        TypeError,
+        "unsupported operand type(s) for /: 'int' and 'datetime.timedelta'",
+    ),
+    (
+        lambda: 2**64 // datetime.timedelta(days=1),
+        TypeError,
+        "unsupported operand type(s) for //: 'int' and 'datetime.timedelta'",
+    ),
+]:
+    try:
+        compute()
+        assert False, 'expected an exception'
+    except exc_type as e:
+        assert str(e) == message
 
 # === timedelta * float and timedelta / float ===
 # The microsecond total is scaled by the float's exact ratio and rounded half to even.
