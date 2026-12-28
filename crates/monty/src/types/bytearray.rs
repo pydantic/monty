@@ -135,7 +135,7 @@ fn collect_bytes(value: &Value, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
     if let Some(bytes) = value.as_buffer(vm) {
         return copy_buffer(bytes, vm.heap);
     }
-    // Only consume plain integers while borrowing the sequence. If an item needs
+    // Only consume integers and booleans while borrowing the sequence. If an item needs
     // __index__, restart with a live iterator so callbacks can mutate the source.
     if let Some(items) = SequenceItems::from_value(value, vm.heap) {
         let tracker = vm.heap.tracker();
@@ -144,6 +144,7 @@ fn collect_bytes(value: &Value, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
         for i in 0..items.len() {
             let Some(byte) = items.map_item(i, |item| match item {
                 Value::Int(n) => u8::try_from(*n).ok(),
+                Value::Bool(b) => Some(u8::from(*b)),
                 _ => None,
             }) else {
                 break;

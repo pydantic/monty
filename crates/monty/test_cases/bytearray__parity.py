@@ -41,6 +41,7 @@ assert bytearray(source) == b'ABC'
 assert len(source) == 3
 assert bytearray((0, 127, 255)) == b'\x00\x7f\xff'
 assert bytearray([True, False]) == b'\x01\x00'
+assert bytearray((65, True, 255, False)) == b'A\x01\xff\x00'
 
 a = bytearray(b'x')
 try:
