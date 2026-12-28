@@ -30,7 +30,7 @@ pub(crate) fn wrong_args<'h>(
         };
     }
     if keywords {
-        ExcType::type_error_no_kwargs(&format!("wrapper {method}"))
+        ExcType::type_error_no_kwargs(format_args!("wrapper {method}"))
     } else if expected == 2 {
         ExcType::type_error_arg_count(method, expected, count)
     } else {

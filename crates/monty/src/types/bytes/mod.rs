@@ -681,12 +681,12 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
 
     #[pystaticmethod(Maketrans)]
     fn maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        bytes_maketrans(args, vm)
+        bytes_maketrans("bytes.maketrans", args, vm)
     }
 
     #[pyclassmethod(Fromhex)]
     fn fromhex(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        bytes_fromhex(args, vm).map(|bytes| CallResult::Value(Bytes::allocate(bytes, vm.heap)))
+        bytes_fromhex("bytes.fromhex", args, vm).map(|bytes| CallResult::Value(Bytes::allocate(bytes, vm.heap)))
     }
 }
 
@@ -694,8 +694,8 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
 ///
 /// Creates bytes from a hexadecimal string. Whitespace is allowed between byte pairs,
 /// but not between the two digits of a byte.
-pub(super) fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
-    let hex_value = args.get_one_arg("bytes.fromhex", vm.heap)?;
+pub(super) fn bytes_fromhex(name: &'static str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
+    let hex_value = args.get_one_arg(name, vm.heap)?;
     defer_drop!(hex_value, vm);
 
     let input = hex_value
@@ -756,8 +756,8 @@ fn hex_digit_value(byte: u8) -> Option<u8> {
 }
 
 /// Build an immutable translation table.
-pub(super) fn bytes_maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let args = args.reject_kwargs("bytes.maketrans", vm.heap)?;
+pub(super) fn bytes_maketrans(name: &'static str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    let args = args.reject_kwargs(name, vm.heap)?;
     let (frm_val, to_val) = args.get_two_args("maketrans", vm.heap)?;
     defer_drop!(frm_val, vm);
     defer_drop!(to_val, vm);
