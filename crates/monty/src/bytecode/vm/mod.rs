@@ -2552,7 +2552,10 @@ impl<'h> VM<'h> {
             // only chance at the limit re-check every host turn ends with.
             return self.finish_host_turn(Err(uncaught_error));
         }
-        yield_if_parked!(self);
+        if self.current_frame.is_parked {
+            let exit = self.pending_futures_exit();
+            return self.finish_host_turn(exit);
+        }
         // Exception was caught, continue execution
         self.run_external()
     }
