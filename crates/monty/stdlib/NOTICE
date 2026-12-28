@@ -11,4 +11,6 @@ retains only the supported type aliases and class helpers, and avoids list slice
 assignment and namespace introspection. In operator, Monty accepts native ints in index and
 native sequences in concat and iconcat without looking up their dunder methods.
 In difflib, Monty replaces the lazy _colorize import with a theme that never
-colours unified_diff output. See patches/ for the source changes.
+colours unified_diff output. In collections, Monty keeps the re-exports
+backed by its native _collections module plus UserDict, UserList and UserString
+with the mixin methods they inherit from collections.abc. See patches/ for the source changes.
