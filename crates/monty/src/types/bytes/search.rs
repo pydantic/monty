@@ -126,6 +126,14 @@ pub(super) fn count_non_overlapping(
     needle: &[u8],
     tracker: &ResourceTracker,
 ) -> Result<usize, ResourceError> {
+    if let [byte] = needle {
+        let mut count = 0;
+        for chunk in haystack.chunks(SCAN_CHUNK) {
+            tracker.check_time()?;
+            count += bytecount::count(chunk, *byte);
+        }
+        return Ok(count);
+    }
     let Some(finder) = finder_for(needle, haystack) else {
         return Ok(0);
     };

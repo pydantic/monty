@@ -28,6 +28,36 @@ for method in ['constructor', 'extend', 'slice']:
         assert False
     assert it.i == 2 and a == b'x'
 
+
+# A callback in a mixed list can change the remaining input during iteration.
+class GrowSource:
+    def __index__(self):
+        source.append(67)
+        return 66
+
+
+source = [65, GrowSource()]
+assert bytearray(source) == b'ABC'
+assert len(source) == 3
+assert bytearray((0, 127, 255)) == b'\x00\x7f\xff'
+assert bytearray([True, False]) == b'\x01\x00'
+
+a = bytearray(b'x')
+try:
+    a.extend([65, 256, GrowSource()])
+except ValueError as exc:
+    assert str(exc) == 'byte must be in range(0, 256)'
+else:
+    assert False
+assert a == b'x' and len(source) == 3
+
+# Matches on both sides of the 64 KiB scan boundary, including a partial final chunk.
+for data in [b'a' * 65_535 + b'bb', bytearray(b'a' * 65_535 + b'bb')]:
+    assert data.count(b'b') == 2
+    assert data.count(98, 0, -1) == 1
+    assert data.count(b'bb') == 1
+    assert data.count(b'') == len(data) + 1
+
 for value in ['41 42', b'41 42', bytearray(b'41\t42')]:
     assert bytearray.fromhex(value) == b'AB'
     assert bytearray().fromhex(value) == b'AB'
