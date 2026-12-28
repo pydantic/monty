@@ -117,7 +117,7 @@ class ClassVarBase:
 
 @dataclass
 class ClassVarSub(ClassVarBase):
-    x: ClassVar[int] = 99
+    x: ClassVar[int] = 99  # pyright: ignore[reportIncompatibleVariableOverride]
 
 
 cvs = ClassVarSub()
@@ -130,8 +130,8 @@ assert ClassVarSub(5).y == 5
 
 @dataclass
 class ClassVarRemovesDefault(ClassVarBase):
-    x: ClassVar[int] = 99
-    y: ClassVar[int] = 100
+    x: ClassVar[int] = 99  # pyright: ignore[reportIncompatibleVariableOverride]
+    y: ClassVar[int] = 100  # pyright: ignore[reportIncompatibleVariableOverride]
     z: int = 0
 
 
@@ -181,7 +181,7 @@ assert repr(Base(1)) == 'Base(x=1, y=2)'
 # === Redeclaring with default_factory ===
 @dataclass
 class WithFactory(Base):
-    y: list[int] = field(default_factory=lambda: [1, 2])
+    y: list[int] = field(default_factory=lambda: [1, 2])  # pyright: ignore
 
 
 wf = WithFactory(5)
