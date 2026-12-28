@@ -97,7 +97,7 @@ Divergences:
 ## Runtime generic aliases
 
 Subscripting a builtin type builds a `types.GenericAlias`, but only for
-`list`, `tuple`, `dict`, `set`, `frozenset`, `slice`, `type`, `collections.deque`,
+`list`, `tuple`, `dict`, `set`, `frozenset`, `memoryview`, `slice`, `type`, `collections.deque`,
 `collections.defaultdict`, `collections.Counter`, `functools.partial`,
 `itertools.chain`, `re.Pattern` and `re.Match`.
 Every other builtin type raises

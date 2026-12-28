@@ -164,6 +164,8 @@ macro_rules! forward_py_value {
             Self::Str($value) => $body,
             Self::Bytes($value) => $body,
             Self::ByteArray($value) => $body,
+            Self::MemoryView($value) => $body,
+            Self::MemoryViewIterator($value) => $body,
             Self::List($value) => $body,
             Self::Deque($value) => $body,
             Self::ListIterator($value) => $body,

@@ -21,7 +21,7 @@ use crate::{
     resource_checks::{check_ascii, check_estimated_size, check_repeat_size, repeated_len, try_vec_with_capacity},
     string_builder::{BytesBuilder, StringBuilder},
     types::{
-        ByteArray, PyTrait, Slice, Tuple, Type,
+        ByteArray, MemoryView, PyTrait, Slice, Tuple, Type,
         bytearray::BufferExport,
         list::ListBuilder,
         sequence::SequenceItems,
@@ -54,7 +54,7 @@ pub(in crate::types) trait ByteSequence<'h> {
 
     /// Concatenation preserves the left operand's type and reserves exactly one result buffer.
     fn add(&self, other: &Value, vm: &VM<'h>) -> RunResult<Option<Value>> {
-        let Some(rhs) = other.as_buffer(vm) else {
+        let Some(rhs) = other.contiguous_buffer(vm)? else {
             return Ok(None);
         };
         let lhs = self.as_bytes(vm);
@@ -402,7 +402,7 @@ pub(in crate::types) trait ByteSequence<'h> {
             single = [byte_value(index, vm)?];
             &single[..]
         } else {
-            sub.as_buffer(vm).ok_or_else(|| {
+            sub.contiguous_buffer(vm)?.ok_or_else(|| {
                 ExcType::type_error(format_args!(
                     "argument should be integer or bytes-like object, not '{}'",
                     sub.py_type_name(vm)
@@ -486,7 +486,7 @@ pub(in crate::types) trait ByteSequence<'h> {
                 }
             }
             Ok(Value::Bool(false))
-        } else if let Some(candidate) = value.as_buffer(vm) {
+        } else if let Some(candidate) = value.contiguous_buffer(vm)? {
             Ok(Value::Bool(matches(candidate)))
         } else {
             Err(ExcType::type_error_affix_arg(name, "bytes", &value.py_type_name(vm)))
@@ -936,7 +936,11 @@ pub(in crate::types) trait ByteSequence<'h> {
         let (tail, vm) = pending.as_parts_mut();
         let mut index = 0;
         while let Some(item) = iterator.py_next(vm)? {
-            if matches!(Self::TYPE, Type::ByteArray) || tail.len() > 0 || item.get_as::<ByteArray>(vm.heap).is_some() {
+            if matches!(Self::TYPE, Type::ByteArray)
+                || tail.len() > 0
+                || item.get_as::<ByteArray>(vm.heap).is_some()
+                || item.get_as::<MemoryView>(vm.heap).is_some()
+            {
                 tail.push(item, vm.heap)?;
                 continue;
             }
@@ -962,7 +966,9 @@ pub(in crate::types) trait ByteSequence<'h> {
         for item in items {
             vm.heap.tracker().check_time_every(index)?;
             let bytes = item
-                .as_buffer(vm)
+                .contiguous_buffer(vm)
+                .ok()
+                .flatten()
                 .ok_or_else(|| ExcType::type_error_bytes_join_item(index, &item.py_type_name(vm)))?;
             if index > 0 {
                 output.push_slice(self.as_bytes(vm))?;
@@ -980,7 +986,9 @@ pub(in crate::types) trait ByteSequence<'h> {
         let buffer = |index| {
             tracker.check_time_every(index)?;
             items.map_item(index, |item| {
-                item.as_buffer(vm)
+                item.contiguous_buffer(vm)
+                    .ok()
+                    .flatten()
                     .ok_or_else(|| ExcType::type_error_bytes_join_item(index, &item.py_type_name(vm)))
             })
         };
@@ -1362,7 +1370,7 @@ fn extract_c_int_arg(value: &Value, vm: &mut VM<'_>) -> RunResult<i32> {
     i32::try_from(as_i64).map_err(|_| ExcType::overflow_c_int())
 }
 
-fn hex_data(bytes: &[u8], sep: Option<char>, bytes_per_sep: i64, vm: &VM<'_>) -> RunResult<Value> {
+pub(in crate::types) fn hex_data(bytes: &[u8], sep: Option<char>, bytes_per_sep: i64, vm: &VM<'_>) -> RunResult<Value> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let group = usize::try_from(bytes_per_sep.unsigned_abs()).unwrap_or(usize::MAX);
     let separators = if sep.is_some() && group != 0 && !bytes.is_empty() {
@@ -1398,7 +1406,7 @@ fn hex_data(bytes: &[u8], sep: Option<char>, bytes_per_sep: i64, vm: &VM<'_>) ->
 }
 
 /// Parses arguments for bytes.hex method.
-fn parse_bytes_hex_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Option<char>, i64)> {
+pub(in crate::types) fn parse_bytes_hex_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Option<char>, i64)> {
     let BytesHexArgs { sep, bytes_per_sep } = BytesHexArgs::from_args(args, vm)?;
     defer_drop!(sep, vm);
     defer_drop!(bytes_per_sep, vm);

@@ -29,8 +29,8 @@ use crate::{
     py_value::PyValue,
     string_builder::StringBuilder,
     types::{
-        ByteArray, Bytes, BytesIterator, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Tuple, Type,
-        TypeRef,
+        ByteArray, Bytes, BytesIterator, Complex, HeapStr, LazyHeapSet, LongInt, MemoryView, Property, PyTrait, Tuple,
+        Type, TypeRef,
         bytes::PyBytes,
         instance::{class_defines, instance_getattr, instance_str, subclass_overrides},
         long_int::{PyInt, bigint_divmod_tuple, bigint_eq_f64, bigint_eq_i64, i64_cmp_f64},
@@ -1851,9 +1851,18 @@ impl Value {
         }
     }
 
+    /// Borrows a contiguous buffer, preserving errors from released and strided views.
+    pub(crate) fn contiguous_buffer<'a>(&self, vm: &'a VM<'_>) -> Result<Option<&'a [u8]>, SimpleException> {
+        if let Some(view) = self.get_as::<MemoryView>(vm.heap) {
+            view.contiguous(vm).map(Some)
+        } else {
+            Ok(self.as_buffer(vm))
+        }
+    }
+
     /// Borrows a bytes-like argument or raises the buffer protocol's type error.
     pub(crate) fn try_as_buffer<'a>(&self, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
-        self.as_buffer(vm)
+        self.contiguous_buffer(vm)?
             .ok_or_else(|| ExcType::type_error_bytes_like(self.py_type_name(vm)))
     }
 

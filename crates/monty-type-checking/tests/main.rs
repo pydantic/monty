@@ -220,7 +220,7 @@ raise ImportCycleError()
 #[test]
 fn bytearray_construction_and_buffers() {
     let code = r"
-from typing import assert_type
+from typing import Any, assert_type
 from pathlib import Path
 import base64
 import binascii
@@ -238,7 +238,7 @@ assert_type(data.center(4, bytearray(b' ')), bytearray)
 assert_type(b'cat'.center(4, bytearray(b'c')), bytes)
 binary = re.search(b'a', data)
 assert binary is not None
-assert_type(binary.string, bytes | bytearray)
+assert_type(binary.string, bytes | bytearray | memoryview[Any])
 assert_type(binary.group(), bytes)
 text = re.search('a', 'abc')
 assert text is not None
@@ -1000,4 +1000,10 @@ PydanticSchemaGenerationError()
     main.py:5:1: error[missing-argument] No argument provided for required parameter `code` of `PydanticUserError.__init__`
     main.py:6:1: error[missing-argument] No argument provided for required parameter `message` of `PydanticSchemaGenerationError.__init__`
     ");
+}
+
+#[test]
+fn memoryview_builtin_types() {
+    let source = "from typing import Any, assert_type\na = bytearray(b'abc')\nv = memoryview(a)\nassert_type(v, memoryview[int])\nassert_type(v.tolist(), Any)\nv[0] = 65\nv.release()";
+    assert!(check(source, "main.py").is_none());
 }

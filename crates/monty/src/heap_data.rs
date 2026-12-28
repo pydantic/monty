@@ -46,6 +46,8 @@ macro_rules! heap_payloads {
             #[serde(rename = "B")]
             Bytes(inline $crate::types::Bytes),
             ByteArray(inline $crate::types::ByteArray),
+            MemoryView(boxed $crate::types::MemoryView),
+            MemoryViewIterator(inline $crate::types::MemoryViewIterator),
             #[serde(rename = "L")]
             List(inline $crate::types::List),
             /// `collections.deque` — a double-ended queue with an optional `maxlen`.
@@ -315,6 +317,8 @@ impl HeapData {
             // cannot close a cycle. Move one up if it gains a container-valued field.
             Self::Str(_)
             | Self::ByteArray(_)
+            | Self::MemoryView(_)
+            | Self::MemoryViewIterator(_)
             | Self::Bytes(_)
             | Self::Range(_)
             | Self::Slice(_)
@@ -384,6 +388,8 @@ impl HeapData {
             Self::Str(_) => Type::Str,
             Self::Bytes(_) => Type::Bytes,
             Self::ByteArray(_) => Type::ByteArray,
+            Self::MemoryView(_) => Type::MemoryView,
+            Self::MemoryViewIterator(_) => Type::MemoryViewIterator,
             Self::List(_) => Type::List,
             Self::Deque(_) => Type::Deque,
             Self::Tuple(_) | Self::NamedTuple(_) => Type::Tuple,

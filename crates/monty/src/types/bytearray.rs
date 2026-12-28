@@ -20,7 +20,7 @@ use crate::{
     py_value::PyValue,
     resource_checks::repeated_len,
     types::{
-        BytesIterator, LazyHeapSet, PyTrait, Slice, Type, TypeRef,
+        BytesIterator, LazyHeapSet, MemoryView, PyTrait, Slice, Type, TypeRef,
         bytes::{
             ByteSequence, byte_value, bytes_fromhex, bytes_maketrans, bytes_repr_fmt, collect_iterator, copy_buffer,
             encode_text, fill_repeated, try_bytes_from_size,
@@ -33,17 +33,58 @@ use crate::{
 
 /// A bytearray owns its buffer; heap capabilities keep scoped borrows valid across aliases.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(from = "DumpedByteArray")]
 pub(crate) struct ByteArray {
     #[serde(rename = "B", with = "serde_bytes")]
     bytes: Vec<u8>,
     // Exports last only for synchronous native calls and never survive a snapshot.
     #[serde(skip)]
     exports: usize,
+    /// Live memoryviews pin the buffer across snapshots.
+    #[serde(rename = "E", default, skip_serializing_if = "num_traits::Zero::is_zero")]
+    view_exports: usize,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum DumpedByteArray {
+    Fields {
+        #[serde(rename = "B", with = "serde_bytes")]
+        bytes: Vec<u8>,
+        #[serde(rename = "E", default)]
+        exports: usize,
+    },
+    ViewsTuple(#[serde(with = "serde_bytes")] Vec<u8>, usize),
+    Legacy(#[serde(with = "serde_bytes")] Vec<u8>),
+}
+
+impl From<DumpedByteArray> for ByteArray {
+    fn from(value: DumpedByteArray) -> Self {
+        match value {
+            DumpedByteArray::Fields { bytes, exports } | DumpedByteArray::ViewsTuple(bytes, exports) => Self {
+                bytes,
+                exports: 0,
+                view_exports: exports,
+            },
+            DumpedByteArray::Legacy(bytes) => Self::new(bytes),
+        }
+    }
 }
 
 impl ByteArray {
     pub(crate) fn new(bytes: Vec<u8>) -> Self {
-        Self { bytes, exports: 0 }
+        Self {
+            bytes,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn add_export(&mut self) {
+        self.view_exports += 1;
+    }
+
+    pub(crate) fn remove_export(&mut self) {
+        self.view_exports -= 1;
     }
 
     pub(crate) fn as_slice(&self) -> &[u8] {
@@ -114,7 +155,7 @@ impl ByteArray {
     }
 
     fn check_no_exports(&self) -> RunResult<()> {
-        if self.exports != 0 {
+        if self.exports != 0 || self.view_exports != 0 {
             return Err(ExcType::buffer_error_resize());
         }
         Ok(())
@@ -135,6 +176,9 @@ struct InitArgs {
 /// Copies bytes/bytearray buffers or collects a synchronous iterable of integer byte values.
 /// Finishes collection before the caller mutates its destination, including when both are aliases.
 fn collect_bytes(value: &Value, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
+    if let Some(view) = value.get_as::<MemoryView>(vm.heap) {
+        return view.to_vec(vm);
+    }
     if let Some(bytes) = value.as_buffer(vm) {
         return copy_buffer(bytes, vm.heap);
     }
@@ -147,12 +191,17 @@ impl HeapItem for ByteArray {
 }
 
 /// Keeps nested native exports active until each call returns or raises.
-pub(crate) struct BufferExport<'h>(HeapObjectRead<'h, ByteArray>);
+pub(crate) enum BufferExport<'h> {
+    ByteArray(HeapObjectRead<'h, ByteArray>),
+    View(HeapObjectRead<'h, MemoryView>),
+}
 
 impl<'h> DropWithContext<VM<'h>> for BufferExport<'h> {
     fn drop_with(self, vm: &mut VM<'h>) {
-        let Self(buffer) = self;
-        buffer.get_mut(vm.heap).exports -= 1;
+        match self {
+            Self::ByteArray(buffer) => buffer.get_mut(vm.heap).exports -= 1,
+            Self::View(view) => view.get_mut(vm.heap).exports -= 1,
+        }
     }
 }
 
@@ -164,13 +213,19 @@ impl Value {
     }
 }
 
-/// Pins mutable buffer storage across callbacks; immutable bytes need no export count.
+/// Prevent resizing a bytearray or releasing the specific view borrowed by a native call.
 pub(crate) fn export_buffer<'h>(id: HeapId, vm: &mut VM<'h>) -> Option<BufferExport<'h>> {
-    let HeapReadOutput::ByteArray(buffer) = vm.heap.read(id) else {
-        return None;
-    };
-    buffer.get_mut(vm.heap).exports += 1;
-    Some(BufferExport(buffer))
+    match vm.heap.read(id) {
+        HeapReadOutput::ByteArray(buffer) => {
+            buffer.get_mut(vm.heap).exports += 1;
+            Some(BufferExport::ByteArray(buffer))
+        }
+        HeapReadOutput::MemoryView(view) => {
+            view.get_mut(vm.heap).exports += 1;
+            Some(BufferExport::View(view))
+        }
+        _ => None,
+    }
 }
 
 impl<'h> HeapObjectRead<'h, ByteArray> {
@@ -353,7 +408,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
             return Err(ExcType::buffer_error_resize());
         }
 
-        let Some(bytes) = other.as_buffer(vm) else {
+        let Some(bytes) = other.contiguous_buffer(vm)? else {
             // Binary fallback would run a declining __radd__ twice.
             return Err(ExcType::type_error(format!(
                 "can't concat {} to bytearray",
@@ -535,10 +590,32 @@ mod tests {
     use super::ByteArray;
 
     #[test]
+    fn load_bytearray_dump_formats() {
+        // Bytearray-only dumps used a byte string, then a map. Early views used a tuple.
+        for (wire, exports) in [
+            (b"\x41x".as_slice(), 0),
+            (b"\xa1\x61B\x41x", 0),
+            (b"\x82\x41x\x02", 2),
+            (b"\xa2\x61B\x41x\x61E\x02", 2),
+        ] {
+            let restored: ByteArray = minicbor_serde::from_slice(wire).unwrap();
+            assert_eq!(restored.bytes, b"x");
+            assert_eq!(restored.view_exports, exports);
+            let expected = if exports == 0 {
+                b"\xa1\x61B\x41x".as_slice()
+            } else {
+                b"\xa2\x61B\x41x\x61E\x02"
+            };
+            assert_eq!(minicbor_serde::to_vec(&restored).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn dumps_use_named_fields_and_omit_transient_exports() {
         let value = ByteArray {
             bytes: b"abc".to_vec(),
             exports: 2,
+            view_exports: 0,
         };
         let bytes = minicbor_serde::to_vec(&value).unwrap();
         assert_eq!(bytes, b"\xa1\x61B\x43abc");

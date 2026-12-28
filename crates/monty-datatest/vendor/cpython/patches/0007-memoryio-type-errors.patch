@@ -1,6 +1,6 @@
 Type-check test_memoryio against the stdlib stubs.
 Under TYPE_CHECKING, base the mixins on TestCase with the fixture attributes their subclasses set.
-Suppress missing API diagnostics in methods excluded from Monty runtime execution (memoryview, pickle, gc, weakref, array, sys.getrefcount, test.support helpers and the CPython-only setstate APIs).
+Suppress missing API diagnostics in methods excluded from Monty runtime execution (pickle, gc, weakref, array, sys.getrefcount, test.support helpers and the CPython-only setstate APIs).
 
 --- a/test/test_io/test_memoryio.py
 +++ b/test/test_io/test_memoryio.py
@@ -87,54 +87,6 @@ Suppress missing API diagnostics in methods excluded from Monty runtime executio
          a = array.array('b', list(buf))
          memio = self.ioclass(a)
          self.assertEqual(memio.getvalue(), buf)
-@@ -595,7 +606,7 @@
-         class B:
-             def __buffer__(self, flags):
-                 memio.close()
--                return memoryview(b"A")
-+                return memoryview(b"A")  # ty: ignore[unresolved-reference]
- 
-         memio = self.ioclass()
-         self.assertRaises(ValueError, memio.write, B())
-@@ -608,7 +619,7 @@
-         class B:
-             def __buffer__(self, flags):
-                 memio.close()
--                return memoryview(b"A")
-+                return memoryview(b"A")  # ty: ignore[unresolved-reference]
- 
-         memio = self.ioclass()
-         self.assertRaises(ValueError, memio.writelines, [B()])
-@@ -618,7 +629,7 @@
-             buf = None
-             def __buffer__(self, flags):
-                 self.buf = memio.getbuffer()
--                return memoryview(b"A")
-+                return memoryview(b"A")  # ty: ignore[unresolved-reference]
- 
-         memio = self.ioclass()
-         self.assertRaises(BufferError, memio.write, B())
-@@ -628,7 +639,7 @@
-             buf = None
-             def __buffer__(self, flags):
-                 self.buf = memio.getbuffer()
--                return memoryview(b"A")
-+                return memoryview(b"A")  # ty: ignore[unresolved-reference]
- 
-         memio = self.ioclass()
-         self.assertRaises(BufferError, memio.writelines, [B()])
-@@ -641,9 +652,9 @@
-             def __buffer__(self, flags):
-                 self.count += 1
-                 if self.count == 1:
--                    return memoryview(b"AAA")
-+                    return memoryview(b"AAA")  # ty: ignore[unresolved-reference]
-                 else:
--                    return memoryview(b"BBBBBBBBB")
-+                    return memoryview(b"BBBBBBBBB")  # ty: ignore[unresolved-reference]
- 
-         memio = self.ioclass(b'0123456789')
-         memio.seek(2)
 @@ -678,7 +689,7 @@
          self.assertEqual(stream.getvalue(), data)
  

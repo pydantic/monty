@@ -11,7 +11,7 @@ use monty_macros::pyattrs;
 pub use monty_types::{bytes_repr, bytes_repr_fmt};
 use num_traits::ToPrimitive;
 pub(super) use search::contains_subsequence;
-pub(super) use sequence::{ByteSequence, byte_value, fill_repeated};
+pub(super) use sequence::{ByteSequence, byte_value, fill_repeated, hex_data, parse_bytes_hex_args};
 
 use super::{LazyHeapSet, PyTrait, Type, TypeRef};
 use crate::{
@@ -177,6 +177,9 @@ impl Bytes {
             (PyValue::Str(s), Some(encoding), errors) => {
                 let data = encode_text(s.as_str(vm), encoding, errors, vm)?;
                 return Ok(Some(Self::allocate(data, vm.heap)));
+            }
+            (PyValue::MemoryView(view), None, None) => {
+                return Ok(Some(Self::allocate(view.get(vm.heap).to_vec(vm)?, vm.heap)));
             }
             (PyValue::ByteArray(data), None, None) => {
                 let bytes = copy_buffer(data.get(vm.heap).as_slice(), vm.heap)?;
@@ -701,7 +704,7 @@ pub(super) fn bytes_fromhex(name: &'static str, args: ArgValues, vm: &mut VM<'_>
     let input = hex_value
         .as_str(vm)
         .map(str::as_bytes)
-        .or_else(|| hex_value.as_buffer(vm))
+        .or(hex_value.contiguous_buffer(vm)?)
         .ok_or_else(|| {
             ExcType::type_error(format!(
                 "fromhex() argument must be str or bytes-like, not {}",

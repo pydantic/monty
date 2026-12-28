@@ -112,3 +112,5 @@ MemberDescriptor 179
 GetSetDescriptor 180
 ByteArray 182
 ByteArrayIterator 183
+MemoryView 185
+MemoryViewIterator 186
