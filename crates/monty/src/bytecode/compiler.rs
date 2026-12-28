@@ -4007,21 +4007,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                     // Compile the expression
                     self.compile_expr(expr)?;
 
-                    // A debug expression (`{x=}`) defaults to `repr`, but ONLY
-                    // when it has neither an explicit conversion nor a format
-                    // spec. With a spec (`{x=:.3f}`) the spec applies to the
-                    // value directly (not to its repr string), matching CPython.
-                    let effective_conversion = if debug_prefix.is_some()
-                        && matches!(conversion, ConversionFlag::None)
-                        && format_spec.is_none()
-                    {
-                        ConversionFlag::Repr
-                    } else {
-                        *conversion
-                    };
-
-                    // Emit FormatValue with appropriate flags
-                    let flags = self.compile_format_value(effective_conversion, format_spec.as_ref())?;
+                    let flags = self.compile_format_value(*conversion, format_spec.as_ref())?;
                     self.code.emit_u8(Opcode::FormatValue, flags)?;
                     count += 1;
                 }

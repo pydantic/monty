@@ -29,8 +29,8 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
     See [class limitations](classes.md#inheritance).
 - Decorators on functions and classes
 - Native descriptors on [`complex`](complex.md#members) and [`decimal.Context`](decimal.md#contexts)
-- Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, all six rich comparison dunders, `__hash__`,
-    `__iter__`/`__next__`, `__contains__`, `__bool__`/`__len__`, `__index__`, `__int__`/`__float__`, `__abs__`,
+- Simple classes: instance methods, `__init__`, `__repr__`/`__str__`/`__format__`, all six rich comparison dunders,
+    `__hash__`, `__iter__`/`__next__`, `__contains__`, `__bool__`/`__len__`, `__index__`, `__int__`/`__float__`, `__abs__`,
     `__round__`, `__floor__`/`__ceil__`/`__trunc__`, `__call__`, `__class_getitem__`, `__getitem__`/`__setitem__`/`__delitem__`,
     unary `+`/`-`/`~`, binary arithmetic and reflected operators, class variables, nested classes, multiple inheritance,
     and `super()` including the zero-argument form (see [classes.md](classes.md#inheritance))

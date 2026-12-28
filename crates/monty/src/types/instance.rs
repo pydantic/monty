@@ -496,7 +496,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         let class_id = instance_class(self_id, vm);
         if let Some(field_names) = dataclasses::generated_fields(class_id, "__repr__", vm) {
             dataclasses::dataclass_repr_fmt(self_id, &field_names, f, vm, heap_ids)
-        } else if let Some(s) = instance_call_str_dunder(self_id, "__repr__", vm)? {
+        } else if let Some(s) = instance_call_str_dunder(self_id, "__repr__", None, vm)? {
             defer_drop!(s, vm);
             Ok(f.write_str(s.as_str(vm).expect("__repr__ result is validated"))?)
         } else {
@@ -766,28 +766,30 @@ pub(crate) fn instance_repr(self_id: HeapId, vm: &mut VM<'_>) -> RunResult<Value
 /// Produces `str(instance)`, dispatching to a user `__str__` if defined, else
 /// falling back to `repr` (which itself falls back to the default).
 pub(crate) fn instance_str(self_id: HeapId, vm: &mut VM<'_>) -> RunResult<Value> {
-    match instance_call_str_dunder(self_id, "__str__", vm)? {
+    match instance_call_str_dunder(self_id, "__str__", None, vm)? {
         Some(s) => Ok(s),
         None => instance_repr(self_id, vm),
     }
 }
 
-/// Calls a user-defined string dunder (`__repr__`/`__str__`) on the instance and
-/// validates that it returned a `str`.
-///
-/// Returns `Ok(None)` if the class does not define the dunder (caller uses the
-/// default). The method runs to completion synchronously via `evaluate_function`,
-/// so — unlike `__init__` — it cannot suspend on external/OS calls (see
-/// `limitations/classes.md`). Recursion (e.g. a `__repr__` that reprs `self`)
-/// re-enters the VM on the *Rust* stack; `evaluate_function`'s re-entry guard
-/// bounds it with a catchable `RecursionError` — lower than CPython's depth for
-/// deep-but-finite chains, a documented divergence (`limitations/classes.md`).
-fn instance_call_str_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-    let Some(result) = instance_call_dunder_sync(self_id, dunder, None, vm)? else {
+/// Calls the instance's `__format__` with the spec text, including an empty spec.
+pub(crate) fn instance_format(self_id: HeapId, spec: &str, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
+    let spec = Value::from_str(spec, vm.heap);
+    instance_call_str_dunder(self_id, "__format__", Some(spec), vm)
+}
+
+/// Calls `__repr__`, `__str__` or `__format__` synchronously and checks the result.
+/// A missing method leaves the default rendering to the caller.
+fn instance_call_str_dunder(
+    self_id: HeapId,
+    dunder: &'static str,
+    arg: Option<Value>,
+    vm: &mut VM<'_>,
+) -> RunResult<Option<Value>> {
+    let Some(result) = instance_call_dunder_sync(self_id, dunder, arg, vm)? else {
         return Ok(None);
     };
-    // CPython requires `__repr__`/`__str__` to return a `str`; reject any other
-    // type with the same TypeError, dropping the offending return value.
+
     if result.is_str(vm.heap) {
         Ok(Some(result))
     } else {

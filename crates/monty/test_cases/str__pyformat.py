@@ -158,6 +158,21 @@ assert '{{{}}}'.format('x') == '{x}'
 assert f'{{{"x"}}}' == '{x}'
 
 # === Custom objects ===
-# pyformat.info's last example, '{:open-the-pod-bay-doors}'.format(HAL9000()),
-# dispatches to a user-defined __format__. Monty has no general __format__
-# protocol (see limitations/format.md), so it is intentionally omitted.
+
+
+class HAL9000:
+    def __format__(self, spec):
+        if spec == 'open-the-pod-bay-doors':
+            return "I'm afraid I can't do that."
+        raise ValueError(spec)
+
+
+hal = HAL9000()
+assert '{:open-the-pod-bay-doors}'.format(hal) == "I'm afraid I can't do that."
+assert f'{hal:open-the-pod-bay-doors}' == "I'm afraid I can't do that."
+
+try:
+    format(hal, 'unknown')
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    assert str(exc) == 'unknown'

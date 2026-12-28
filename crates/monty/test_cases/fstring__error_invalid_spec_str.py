@@ -1,6 +1,2 @@
-# /// monty
-# xfail = ['cpython']
-# ///
-# invalid format specifier for string (detected at parse time)
 f'{"hello":abc}'
-# Raise=SyntaxError("Invalid format specifier 'abc'")
+# Raise=ValueError("Invalid format specifier 'abc' for object of type 'str'")

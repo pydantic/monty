@@ -1,7 +1,7 @@
 # Classes
 
 Sandboxed Python code in Monty can define simple classes. A `class`
-statement with instance methods, `__init__`, rich comparisons, `__repr__`/`__str__`,
+statement with instance methods, `__init__`, rich comparisons, `__repr__`/`__str__`/`__format__`,
 and class variables works. The class body has a real scope (like CPython's
 class-body code object), so class variables may be arbitrary expressions
 and may reference earlier class variables:
@@ -37,7 +37,7 @@ and function-attributes-become-methods), bound methods, class variables
 (arbitrary expressions, evaluated in a real suspendable class-body scope),
 nested class definitions,
 class and method decorators (including `property`, `classmethod`, and `staticmethod`),
-`__repr__`/`__str__`/`__enter__`/`__exit__`/`__hash__`, all six rich comparison dunders,
+`__repr__`/`__str__`/`__format__`/`__enter__`/`__exit__`/`__hash__`, all six rich comparison dunders,
 `__bool__`/`__len__`, `__call__`, `__getitem__`/`__setitem__`/`__delitem__`, unary `+`/`-`, and binary numeric operators
 (including `@`, `divmod()` and `pow()`) with their reflected forms,
 `obj.__class__`, `Foo.__name__`, `Foo.__qualname__`, `Foo.__module__`/`obj.__module__`, `Foo.__doc__`/`obj.__doc__`,
@@ -124,10 +124,9 @@ order and error wording, but with these divergences:
 - **Python-defined bound methods report `function`, not `method`.** `type(obj.method)` is
     `<class 'function'>` where CPython says `<class 'method'>`; Monty has no
     dedicated `method` type.
-- **`__repr__`/`__str__` cannot suspend**: they are run to completion
-    synchronously, so a `__repr__`/`__str__` that calls an external/OS function
-    raises rather than yielding to the host. `__init__` and regular methods
-    *can* suspend on external/OS calls.
+- **`__repr__`, `__str__` and `__format__` cannot suspend during conversion or formatting.**
+    An external or OS call raises instead of yielding to the host.
+    `__init__` and regular methods can suspend.
 - **Only a plain-function `__init__` can suspend.** When `__init__` is bound to
     something else (a builtin, another class, a bound method, ...), it is called
     with CPython's descriptor-binding semantics (no `self` prepended unless it is
@@ -163,7 +162,7 @@ order and error wording, but with these divergences:
     keep the original name while instances see the member. `Foo.__qualname__`
     defaults to the bare class name (not a dotted path for nested classes) unless
     `__qualname__` is bound in the class's own namespace.
-- **Recursive `__repr__` and `__str__` raise `RecursionError` sooner than in CPython.**
+- **Recursive `__repr__`, `__str__` and `__format__` raise `RecursionError` sooner than in CPython.**
     For example, Monty may reject a nested repr of a long linked list that CPython can render.
     The same fixed limit applies to synchronous callbacks (such as `sorted(key=...)`), arithmetic and subscript
     dunders, and chains of callable instances stored as class-level `__call__` members.
@@ -437,7 +436,7 @@ every construction request. Divergences:
     `...<N lines>...`), where CPython pins the individual decorator that raised.
     Every decorator in a stack reports that same location; only the callee frame
     identifies which one raised.
-- Dunder protocols not dispatched for user-defined instances include `__complex__`, `__format__`,
+- Dunder protocols not dispatched for user-defined instances include `__complex__`
     and all in-place arithmetic dunders (`__iadd__`, etc.).
     Augmented assignment falls back to binary arithmetic rather than calling an in-place dunder.
 - **Returning `bool` from `__int__` or `__index__` does not emit a `DeprecationWarning`.**

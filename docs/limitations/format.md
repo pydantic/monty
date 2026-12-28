@@ -46,15 +46,12 @@ modifiers. The divergences:
 
 ## Custom `__format__`
 
-f-strings, `str.format()` and `format()` dispatch to a type's `__format__`
-only for `date`, `datetime` and `time`, which interpret the spec as a
-`strftime` string (`f'{dt:%Y-%m-%d}'`, `'{:%Y-%m-%d}'.format(dt)` or
-`format(dt, '%Y-%m-%d')`); see
-[datetime.md](datetime.md). There is no general `__format__` protocol: user
-classes can't customise formatting (see [classes.md](classes.md)), and all
-other types use the builtin mini-language formatter. A format spec on a
-user-class instance is silently applied to `str(obj)` (`f'{obj:>10}'` pads),
-where CPython raises `TypeError: unsupported format string passed to Foo.__format__`.
+When f-strings, `str.format()`, `str.format_map()` or `format()` call a user-defined `__format__`, the method
+[cannot suspend](classes.md) on an external or OS call.
+
+If a class has no `__format__`, Monty applies the spec to `str(obj)`, so `f'{obj:>10}'` pads the string.
+CPython raises `TypeError: unsupported format string passed to Foo.__format__` for a non-empty spec.
+Monty does not expose `object.__format__` directly.
 
 ## The `n` type uses the C locale only
 
@@ -70,22 +67,6 @@ This can happen when a code point's category differs between [Unicode versions](
 
 ## Width / precision bounds
 
-- A `width` or `precision` whose decimal value overflows `usize` raises
-    `SyntaxError: Invalid format specifier '...': width or precision overflows usize` in a literal f-string spec.
-    Runtime specs, including `str.format()` and `format()`, raise `ValueError`
-    instead, with an additional `for object of type '...'` suffix.
-- Very large widths or precisions can exceed the session's [memory limit](../resource-limits.md#memory).
-
-## When spec errors are raised
-
-CPython validates a *static* (literal) f-string spec only when the f-string
-executes, so a malformed spec in dead code never raises. Monty validates
-literal f-string specs at **compile time** for the structurally-malformed cases:
-two or more trailing
-characters after the type field (`f'{1:kk}'`, `f'{1:10xyz}'`) and `usize`
-overflow, raising `SyntaxError` instead of CPython's runtime `ValueError`. The
-message text otherwise matches, minus CPython's `for object of type '...'`
-suffix, which needs the runtime value type. Specs whose error *is*
-value-type-dependent or only resolvable at format time (`Unknown format code 'k'`, the `Cannot specify …` grouping conflicts, and `Format specifier missing precision`) are deferred to runtime and raise the exact CPython `ValueError`,
-as do all dynamically-built specs (`f'{1:{spec}}'`) and all `str.format()`
-and `format()` specs.
+Monty parses widths and precisions as unsigned integers of the platform's pointer size.
+CPython uses the signed `Py_ssize_t` range.
+Very large widths or precisions can exceed the session's [memory limit](../resource-limits.md#memory).

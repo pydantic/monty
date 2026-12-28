@@ -75,8 +75,7 @@ pub enum FStringPart {
         /// Optional format specification (can contain nested interpolations)
         format_spec: Option<FormatSpec>,
         /// Debug prefix for `=` specifier (e.g., "a=" for f'{a=}', " a = " for f'{ a = }').
-        /// When present, this text is prepended to the output and repr conversion is used
-        /// by default (unless an explicit conversion is specified).
+        /// The parser sets the implicit repr conversion only for bare debug fields.
         debug_prefix: Option<StringId>,
     },
 }
@@ -103,9 +102,7 @@ pub enum FormatSpec {
     /// [`MAX_ENCODED_WIDTH`]/[`MAX_ENCODED_PRECISION`]) are emitted as
     /// `Dynamic` instead so the VM can re-parse them at runtime.
     Static(i64),
-    /// Dynamic format spec with nested f-string parts
-    ///
-    /// These must be evaluated at runtime, then parsed into a `ParsedFormatSpec`.
+    /// Nested fields or literal text that cannot be encoded losslessly.
     Dynamic(Vec<FStringPart>),
 }
 
@@ -325,13 +322,7 @@ pub struct ParsedFormatSpec {
     pub type_char: Option<TypeChar>,
 }
 
-/// Reason a [`ParsedFormatSpec`] couldn't be built from its source text.
-///
-/// Lets callers distinguish CPython-style invalid specs ([`Self::Malformed`])
-/// from specs whose width or precision exceeds [`usize`]
-/// ([`Self::NumberOverflow`]). The `Display` impl on [`ParseFormatSpecError`]
-/// turns each variant into a human-readable message; runtime callers append
-/// `" for object of type 'T'"` to mirror CPython's error style.
+/// Why a spec failed to parse. The VM adds the value type to errors that need it.
 #[derive(Debug, Clone)]
 pub enum ParseFormatSpecReason {
     /// Spec doesn't match the format mini-language grammar — what CPython
@@ -364,10 +355,7 @@ pub enum ParseFormatSpecReason {
 impl ParseFormatSpecReason {
     /// Whether CPython appends the formatted value's type to this error.
     pub(crate) fn needs_type_suffix(&self) -> bool {
-        matches!(
-            self,
-            Self::Malformed | Self::NumberOverflow | Self::UnknownFormatCode(_)
-        )
+        matches!(self, Self::Malformed | Self::UnknownFormatCode(_))
     }
 
     /// Builds the [`Self::GroupingConflict`] wording for an integer grouping
@@ -385,70 +373,11 @@ impl ParseFormatSpecReason {
     }
 }
 
-/// Error returned by [`ParsedFormatSpec::from_str`].
-///
-/// Holds the original spec text plus a [`ParseFormatSpecReason`] so the
-/// runtime and compile-time error wrappers can choose between
-/// CPython-matching messages and Monty-specific ones.
-#[derive(Debug, Clone)]
-pub struct ParseFormatSpecError {
-    /// The full spec text that failed to parse.
-    pub spec: String,
-    /// Why parsing failed.
-    pub reason: ParseFormatSpecReason,
-}
+impl FromStr for ParsedFormatSpec {
+    type Err = ParseFormatSpecReason;
 
-impl ParseFormatSpecError {
-    fn new(spec: &str, reason: ParseFormatSpecReason) -> Self {
-        Self {
-            spec: spec.to_owned(),
-            reason,
-        }
-    }
-
-    /// Whether this error should be deferred to the runtime (dynamic-spec) path
-    /// rather than raised as a compile-time `SyntaxError`.
-    ///
-    /// CPython raises these as *runtime* `ValueError`s whose exact wording is
-    /// value-type-dependent (`Unknown format code`) or otherwise only resolvable
-    /// at format time, so the compiler emits the literal spec for the VM to
-    /// re-parse and raise the matching error. Genuinely-malformed specs and
-    /// `usize` overflow stay compile-time errors (the latter is a deliberate,
-    /// documented divergence).
-    pub fn defer_to_runtime(&self) -> bool {
-        matches!(
-            self.reason,
-            ParseFormatSpecReason::MissingPrecision
-                | ParseFormatSpecReason::UnknownFormatCode(_)
-                | ParseFormatSpecReason::GroupingConflict(_)
-        )
-    }
-}
-
-impl fmt::Display for ParseFormatSpecError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.reason {
-            ParseFormatSpecReason::Malformed => write!(f, "Invalid format specifier '{}'", self.spec),
-            ParseFormatSpecReason::NumberOverflow => {
-                write!(
-                    f,
-                    "Invalid format specifier '{}': width or precision overflows usize",
-                    self.spec
-                )
-            }
-            ParseFormatSpecReason::MissingPrecision => f.write_str("Format specifier missing precision"),
-            ParseFormatSpecReason::UnknownFormatCode(c) => write!(f, "Unknown format code '{c}'"),
-            ParseFormatSpecReason::GroupingConflict(msg) => f.write_str(msg),
-        }
-    }
-}
-
-impl ParsedFormatSpec {
-    /// Parses a format specification string into its components.
-    ///
-    /// Runtime callers keep the reason separate from the borrowed source so a
-    /// failed parse does not duplicate a guest-sized format spec.
-    pub(crate) fn parse_runtime(spec: &str) -> Result<Self, ParseFormatSpecReason> {
+    // Keep the reason separate so a failed parse never copies a guest-sized spec.
+    fn from_str(spec: &str) -> Result<Self, Self::Err> {
         if spec.is_empty() {
             return Ok(Self {
                 fill: ' ',
@@ -622,14 +551,6 @@ impl ParsedFormatSpec {
     }
 }
 
-impl FromStr for ParsedFormatSpec {
-    type Err = ParseFormatSpecError;
-
-    fn from_str(spec: &str) -> Result<Self, Self::Err> {
-        Self::parse_runtime(spec).map_err(|reason| ParseFormatSpecError::new(spec, reason))
-    }
-}
-
 // ============================================================================
 // Format errors
 // ============================================================================
@@ -668,7 +589,7 @@ impl fmt::Display for FormatError {
 /// Returns a `ValueError` if the format type character is incompatible with the value type.
 pub fn format_with_spec(value: &Value, spec: &ParsedFormatSpec, vm: &mut VM<'_>) -> Result<String, RunError> {
     let value_type_ref = value.py_type(vm);
-    // A class instance formats like any other non-numeric object.
+    // Instances without `__format__` use the non-numeric fallback.
     let value_type = value_type_ref.native().unwrap_or(Type::Object);
 
     // Bool is an `int` subclass: every integer/float presentation applies to it
