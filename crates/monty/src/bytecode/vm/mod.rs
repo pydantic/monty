@@ -2544,7 +2544,10 @@ impl<'h> VM<'h> {
         }
         // Use the normal exception handling mechanism
         // handle_exception returns None if caught, Some(error) if not caught
-        if let Some(uncaught_error) = self.handle_exception(error) {
+        self.heap.tracker().on_execution_start();
+        let handle_result = self.handle_exception(error);
+        self.heap.tracker().on_execution_stop();
+        if let Some(uncaught_error) = handle_result {
             // The turn ends here without entering the run loop, so this is its
             // only chance at the limit re-check every host turn ends with.
             return self.finish_host_turn(Err(uncaught_error));
