@@ -662,6 +662,8 @@ for compute, message in [
 # === date.fromisoformat ===
 
 assert datetime.date.fromisoformat('2024-06-15') == datetime.date(2024, 6, 15)
+assert datetime.date.fromisoformat('20250102') == datetime.date(2025, 1, 2)
+assert datetime.date.fromisoformat('20240229') == datetime.date(2024, 2, 29)
 
 try:
     datetime.date.fromisoformat('not-a-date')
@@ -677,6 +679,7 @@ assert datetime.date.fromisoformat('0001-W01-1') == datetime.date(1, 1, 1)
 assert datetime.date.fromisoformat('9999-W52-5') == datetime.date(9999, 12, 31)
 
 for bad in [
+    '86400',
     '2021-W53-1',
     '2024-W00-1',
     '2024-W01-0',
@@ -698,9 +701,24 @@ try:
 except ValueError as e:
     assert str(e) == 'year must be in 1..9999, not 10000'
 
+# CPython and Monty report out-of-range components differently.
+for invalid_date in ['20230229', '00000000']:
+    try:
+        datetime.date.fromisoformat(invalid_date)
+        assert False, 'expected ValueError for an invalid calendar date'
+    except ValueError:
+        pass
+    try:
+        datetime.datetime.fromisoformat(invalid_date)
+        assert False, 'expected ValueError for an invalid calendar date'
+    except ValueError:
+        pass
+
 # === datetime.fromisoformat ===
 
 assert datetime.datetime.fromisoformat('2024-06-15') == datetime.datetime(2024, 6, 15, 0, 0)
+assert datetime.datetime.fromisoformat('20250102') == datetime.datetime(2025, 1, 2)
+assert datetime.datetime.fromisoformat('20240229') == datetime.datetime(2024, 2, 29)
 assert datetime.datetime.fromisoformat('2024-06-15T10:30:00') == datetime.datetime(2024, 6, 15, 10, 30)
 assert datetime.datetime.fromisoformat('2024-06-15 10:30:00') == datetime.datetime(2024, 6, 15, 10, 30)
 assert datetime.datetime.fromisoformat('2024-06-15T10:30') == datetime.datetime(2024, 6, 15, 10, 30)
@@ -718,7 +736,7 @@ assert datetime.datetime.fromisoformat('2024-W01-1 10:00:05+01:00') == datetime.
     2024, 1, 1, 10, 0, 5, tzinfo=datetime.timezone(datetime.timedelta(hours=1))
 )
 
-for bad in ['2024-W01x', '2024-W01-1x', '0000-W01-1']:
+for bad in ['86400', '2024-W01x', '2024-W01-1x', '0000-W01-1']:
     try:
         datetime.datetime.fromisoformat(bad)
         assert False, 'expected ValueError'

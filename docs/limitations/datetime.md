@@ -31,7 +31,7 @@ dates (`'2024-W01-1'`, `'2024-W01'`) as CPython does. Apart from those,
 all parse with [speedate](https://docs.rs/speedate), which accepts a
 narrower grammar than CPython 3.11+:
 
-- The compact forms are rejected (`time.fromisoformat('123005')`,
+- Compact forms that include a time are rejected (`time.fromisoformat('123005')`,
     `datetime.fromisoformat('20200101T123005')`).
 - A leading `T` is rejected (`time.fromisoformat('T12:30')`).
 - Sub-minute UTC offsets are rejected
