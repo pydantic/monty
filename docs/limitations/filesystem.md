@@ -1,3 +1,7 @@
+---
+description: "How files and paths work inside the Monty sandbox: POSIX virtual paths, mount modes, symlinks, write limits and other differences from CPython."
+---
+
 # Filesystem and sandbox boundary
 
 The sandbox has no default filesystem access. The host explicitly mounts

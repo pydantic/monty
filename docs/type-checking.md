@@ -1,3 +1,7 @@
+---
+description: "Type check Python code before it runs in the Monty sandbox with the bundled ty type checker, and declare the functions and values your host provides."
+---
+
 # Type Checking
 
 Monty supports modern Python type hints and bundles [ty](https://docs.astral.sh/ty/), Astral's type checker, in the same

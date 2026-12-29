@@ -1,3 +1,7 @@
+---
+description: "Compare Monty with Docker, Pyodide, starlark-rust, WASI and hosted sandboxes for running code written by an LLM: latency, security, setup and more."
+---
+
 # Comparison to Alternatives
 
 There are generally two responses when you show people Monty:

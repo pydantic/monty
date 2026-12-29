@@ -1,3 +1,7 @@
+---
+description: "What Python's typing module does in Monty: names you can import, lazily evaluated annotations, get_type_hints() and unions, with no runtime type checking."
+---
+
 # `typing` module
 
 `typing` exists so type-annotated code can `import` it without

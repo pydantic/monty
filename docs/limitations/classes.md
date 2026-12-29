@@ -1,3 +1,7 @@
+---
+description: "What Python classes can do in the Monty sandbox: methods, inheritance, class variables and dynamic creation, how they reach the host and what is missing."
+---
+
 # Classes
 
 Sandboxed Python code in Monty can define simple classes. A `class`

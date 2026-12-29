@@ -1,3 +1,7 @@
+---
+description: "How copy.copy() and copy.deepcopy() work in Monty: the reducer protocol is ignored, some types cannot be copied and copy.replace() is missing."
+---
+
 # `copy`
 
 ## Missing from the module

@@ -1,3 +1,7 @@
+---
+description: "Parse and write JSON in the Monty Python sandbox: how json.loads() and json.dumps() differ from CPython, and which arguments and classes are missing."
+---
+
 # `json` module
 
 Monty's `json` provides `loads`, `dumps`, `load`, `dump` and the

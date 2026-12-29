@@ -1,3 +1,7 @@
+---
+description: "Read and write CSV in the Monty Python sandbox: which readers, writers and dialects of the csv module work, what is missing and what differs from CPython."
+---
+
 # `csv` module
 
 ## Implemented

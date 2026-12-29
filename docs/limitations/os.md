@@ -1,3 +1,7 @@
+---
+description: "Which os and os.path functions Monty gives sandboxed Python code, how the host controls files and environment variables, and what is missing."
+---
+
 # `os` module
 
 The sandbox exposes a small, host-mediated subset of `os`. Filesystem

@@ -1,3 +1,7 @@
+---
+description: "Expose host objects and classes to code in the Monty sandbox with ClassInstance and ClassType, and choose which attributes and methods it can use."
+---
+
 # Host Objects
 
 [`ClassInstance`][pydantic_monty.ClassInstance] and [`ClassType`][pydantic_monty.ClassType] put a host object, or a host class, in front of the sandbox.

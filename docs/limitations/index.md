@@ -1,3 +1,7 @@
+---
+description: "Which parts of Python the Monty sandbox supports: language features, standard library modules and the places where it differs from CPython 3.15."
+---
+
 # Limitations
 
 Monty is a sandbox, not a Python implementation aiming for completeness.

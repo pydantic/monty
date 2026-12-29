@@ -1,3 +1,7 @@
+---
+description: "Define Python dataclasses inside the Monty sandbox: what the dataclasses module leaves out, how it differs from CPython and how host instances fit in."
+---
+
 # `dataclasses` module
 
 Native, in-sandbox `@dataclass`: sandboxed code can define its own dataclasses,

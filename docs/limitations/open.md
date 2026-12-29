@@ -1,3 +1,7 @@
+---
+description: "How Python's open() works in Monty: supported modes, arguments and file methods, no live host file descriptors, and other differences from CPython."
+---
+
 # `open()` and file objects
 
 Monty's `open()` builtin returns a file wrapper supporting a subset of

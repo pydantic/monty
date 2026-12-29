@@ -1,3 +1,7 @@
+---
+description: "How Python's io module works in Monty: StringIO, BytesIO and file classes, the abstract base classes that are missing, and differences from CPython."
+---
+
 # `io`
 
 As in CPython, `io` is split in two: the native `_io` provides `StringIO`, `BytesIO`, the file classes `open()`

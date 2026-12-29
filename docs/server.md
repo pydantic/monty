@@ -1,3 +1,7 @@
+---
+description: "Agent Sandboxes is Monty hosted in Pydantic Logfire: see how it differs from OSS Monty, how to get started and what data is sent to Logfire."
+---
+
 # Agent Sandboxes
 
 [Agent Sandboxes](https://pydantic.dev/logfire/agent-sandboxes) is Monty hosted in [Pydantic Logfire](https://pydantic.dev/logfire).

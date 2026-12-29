@@ -1,3 +1,7 @@
+---
+description: "Text codecs for str.encode() and bytes.decode() in Monty: UTF-8, ASCII, Latin-1, UTF-16 and UTF-32, error handlers and differences from CPython."
+---
+
 # `str.encode()` / `bytes.decode()`
 
 Monty implements a fixed, small set of text codecs rather than the full

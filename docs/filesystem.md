@@ -1,3 +1,7 @@
+---
+description: "Give code in the Monty sandbox access to files: mount host directories at virtual paths with MountDir, or answer filesystem calls with an os callback."
+---
+
 # Filesystem Access
 
 A Monty sandbox has no filesystem.

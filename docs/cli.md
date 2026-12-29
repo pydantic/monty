@@ -1,3 +1,7 @@
+---
+description: "Run Python files or an interactive REPL in the Monty sandbox from the command line, with flags for resource limits, mounts, the clock and entropy."
+---
+
 # Command Line
 
 The `monty` binary runs Python files and gives you an interactive REPL, with the same sandbox, resource limits and type

@@ -1,3 +1,7 @@
+---
+description: "How Monty isolates Python code written by an LLM: a language-level sandbox with no ambient authority, what that gives you and where it weakens."
+---
+
 # Security Model
 
 Monty is designed to run code that a language model wrote and nobody reviewed.

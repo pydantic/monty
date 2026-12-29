@@ -1,3 +1,7 @@
+---
+description: "Run sandboxed Python from JavaScript or TypeScript with Monty: install @pydantic/monty for Node.js or the browser, pass values in and set limits."
+---
+
 # Getting Started with JavaScript
 
 ## Installation

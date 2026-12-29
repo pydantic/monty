@@ -1,3 +1,7 @@
+---
+description: "How Python's match statement works in Monty: which sequence, mapping and class patterns it accepts, pattern size limits and differences from CPython."
+---
+
 # `match` statement (structural pattern matching)
 
 Monty implements PEP 634 `match` statements: value, singleton, capture, wildcard,

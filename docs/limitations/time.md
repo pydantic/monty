@@ -1,3 +1,7 @@
+---
+description: "How Python's time module works in Monty: clocks, sleep(), time zones, strftime() and strptime(), and how the host decides what sandboxed code sees."
+---
+
 # `time` module
 
 Monty implements the `time` module's clocks, `sleep()`, the conversion functions and the four zone constants

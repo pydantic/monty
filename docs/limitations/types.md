@@ -1,3 +1,7 @@
+---
+description: "Which names Monty leaves out of Python's types module, such as MethodType and SimpleNamespace, and how its class helpers differ from CPython."
+---
+
 # `types`
 
 The module does not provide `AsyncGeneratorType`, `CapsuleType`, `CellType`, `ClassMethodDescriptorType`,

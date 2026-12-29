@@ -1,3 +1,7 @@
+---
+description: "How iter() and iterators work in Monty: when iteration can pause for a host call, limits on two-argument iter() and other differences from CPython."
+---
+
 # `iter()` and iterators
 
 ## Suspension

@@ -1,3 +1,7 @@
+---
+description: "How Python's random module works in Monty: seeded generators match CPython 3.14, which functions are implemented and where entropy comes from."
+---
+
 # `random` module
 
 Monty's `random` uses CPython's MT19937 core, ported from `Modules/_randommodule.c`, with the method bodies of

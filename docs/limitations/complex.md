@@ -1,3 +1,7 @@
+---
+description: "How Python's complex type works in Monty: how construction, members, operators and hashing differ from CPython, and how values cross to the host."
+---
+
 # `complex`
 
 Monty implements the `complex` type: imaginary literals (`2j`), the `complex()` constructor including its string

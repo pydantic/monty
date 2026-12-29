@@ -1,3 +1,7 @@
+---
+description: "Limit the memory, execution time and recursion depth that Python code can use in the Monty sandbox, and see what the limits don't cover."
+---
+
 # Resource limits
 
 Set resource limits at checkout to bound how much memory or execution time sandboxed code can use.

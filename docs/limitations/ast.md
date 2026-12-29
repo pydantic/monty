@@ -1,3 +1,7 @@
+---
+description: "Monty supports only ast.literal_eval() from Python's ast module, and only for string input: see how its errors and syntax checks differ from CPython."
+---
+
 # `ast` module
 
 Monty exposes `ast.literal_eval(node_or_string)` for string input.

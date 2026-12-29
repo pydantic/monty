@@ -1,3 +1,7 @@
+---
+description: "Python's collections module in Monty: how deque, namedtuple, defaultdict and Counter differ from CPython, and which names, like OrderedDict, are missing."
+---
+
 # `collections` module
 
 `deque`, `namedtuple`, `defaultdict`, and `Counter` are implemented and

@@ -1,3 +1,7 @@
+---
+description: "How pathlib.Path works in the Monty sandbox: always a virtual POSIX path, which methods go through the host, and how glob(), rglob() and walk() differ."
+---
+
 # `pathlib` module
 
 Only one class is exported: `pathlib.Path`. It always represents a virtual

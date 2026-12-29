@@ -1,3 +1,7 @@
+---
+description: "Monty's errno module always uses Linux error numbers and names, whatever the host OS: see how its aliases and available names differ from CPython."
+---
+
 # errno
 
 Error numbers and available names always follow Linux's asm-generic errno definitions, regardless of the host OS.

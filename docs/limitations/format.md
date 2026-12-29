@@ -1,3 +1,7 @@
+---
+description: "How f-strings, str.format(), format() and % formatting work in Monty: the supported syntax, width and precision bounds, and differences from CPython."
+---
+
 # String formatting
 
 Monty implements CPython's format mini-language for f-string

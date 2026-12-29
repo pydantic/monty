@@ -1,3 +1,7 @@
+---
+description: "How Python's bisect module works in Monty: the search and insert functions available, the containers they accept and the differences from CPython."
+---
+
 # `bisect` module
 
 `bisect_left`, `bisect_right`, `insort_left`, `insort_right`, and the aliases `bisect` and `insort` are available.
