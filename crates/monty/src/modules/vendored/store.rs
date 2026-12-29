@@ -597,14 +597,14 @@ mod tests {
                 sources::SOURCES[idx].name()
             );
             assert!(
-                compiled.func_ids.start >= VENDORED_FUNCTION_ID_BASE as u16,
+                usize::from(compiled.func_ids.start) >= VENDORED_FUNCTION_ID_BASE,
                 "func_ids start out of range for {}",
                 sources::SOURCES[idx].name()
             );
             assert!(
                 compiled.referenced_strings.iter().all(|&raw| {
                     let id = StringId::from_index(raw);
-                    id.is_vendored() && raw <= VENDORED_STRING_ID_MAX as u16
+                    id.is_vendored() && usize::from(raw) <= VENDORED_STRING_ID_MAX
                 }),
                 "referenced_strings out of range for {}",
                 sources::SOURCES[idx].name()
