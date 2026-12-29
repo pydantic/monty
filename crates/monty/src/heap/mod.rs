@@ -179,8 +179,8 @@ impl<'a> HeapReader<'a> {
             if heap_entry.refcount.get() > 1 {
                 heap_entry.refcount.update(|r| r - 1);
 
-                let is_gc_tracked = ptr.data(self).is_gc_tracked();
-                if is_gc_tracked && heap_entry.color.get() != CcColor::Purple {
+                // An existing cycle candidate needs no further classification.
+                if heap_entry.color.get() != CcColor::Purple && ptr.data(self).is_gc_tracked() {
                     // The refcount survived — a newly unreachable cycle could
                     // now be hiding. Flag it as a candidate for the next `collect_cycles`.
                     heap_entry.color.set(CcColor::Purple);
