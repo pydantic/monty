@@ -4,6 +4,7 @@
 //! Each field is optional (None in Python), where None means "use the default for that field".
 
 use std::{
+    cmp::Ordering,
     collections::hash_map::DefaultHasher,
     fmt,
     fmt::Write,
@@ -16,6 +17,7 @@ use super::LazyHeapSet;
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
+    comparison::RichCompareOp,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::HashValue,
@@ -280,6 +282,29 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Slice> {
         let a = self.get(vm.heap);
         let b = other.get(vm.heap);
         Ok(Some(a.start == b.start && a.stop == b.stop && a.step == b.step))
+    }
+
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            return Ok(op.equality_result(self.py_eq_impl(other, vm)?));
+        }
+        let Some(other) = other.read_as::<Slice>(vm.heap) else {
+            return Ok(Value::NotImplemented);
+        };
+        let a = self.get(vm.heap);
+        let b = other.get(vm.heap);
+        for (lhs, rhs) in [(a.start, b.start), (a.stop, b.stop), (a.step, b.step)] {
+            match (lhs, rhs) {
+                (None, None) => {}
+                (Some(x), Some(y)) => match x.cmp(&y) {
+                    Ordering::Equal => {}
+                    ord => return Ok(op.apply(Some(ord))),
+                },
+                (None, Some(_)) => return Err(ExcType::type_error_ordering(op.symbol(), "NoneType", "int")),
+                (Some(_), None) => return Err(ExcType::type_error_ordering(op.symbol(), "int", "NoneType")),
+            }
+        }
+        Ok(op.apply(Some(Ordering::Equal)))
     }
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
