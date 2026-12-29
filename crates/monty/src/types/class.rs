@@ -92,25 +92,6 @@ fn next_lookup_cache_id() -> u64 {
     NEXT_LOOKUP_CACHE_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Counts writes to any class namespace, invalidating every cached class lookup.
-///
-/// One global counter rather than a tag per class: a write to a base must
-/// invalidate lookups cached on every subclass, and bases do not know their subclasses.
-static NAMESPACE_EPOCH: AtomicU64 = AtomicU64::new(0);
-
-/// The current [`NAMESPACE_EPOCH`]; a cached lookup is valid only while it is unchanged.
-pub(crate) fn namespace_epoch() -> u64 {
-    NAMESPACE_EPOCH.load(Ordering::Relaxed)
-}
-
-/// Invalidates cached class lookups after a class namespace write.
-///
-/// Runs after the write, since storing a key may run user `__eq__` code
-/// that fills the cache from the old contents.
-fn bump_namespace_epoch() {
-    NAMESPACE_EPOCH.fetch_add(1, Ordering::Relaxed);
-}
-
 impl Class {
     /// Creates a new class object with no explicit bases, so `object` is its only ancestor.
     #[must_use]
@@ -267,7 +248,7 @@ impl Class {
 
 impl<'h> HeapReadMut<'h, Class> {
     /// Borrows the inline namespace for reader-gated attribute mutation.
-    /// Every caller must call [`bump_namespace_epoch`] after writing.
+    /// Every caller with a VM must invalidate its class lookup cache after writing.
     fn namespace_mut(&self) -> BorrowedHeapReadMut<'_, 'h, Dict> {
         heap_read_ref_as_field_mut!(self, Class, namespace)
     }
@@ -305,7 +286,9 @@ impl<'h> HeapReadMut<'h, Class> {
             }
             _ => {
                 let result = self.namespace_mut().set(name, value, vm);
-                bump_namespace_epoch();
+                // After the write, since storing a key may run user `__eq__` code
+                // that fills the cache from the old contents.
+                vm.class_lookup_cache.invalidate();
                 result
             }
         }
@@ -313,6 +296,7 @@ impl<'h> HeapReadMut<'h, Class> {
 
     /// [`set_attr`](Self::set_attr) for a dump upgrade, which has no VM and
     /// cannot fail: see `HeapRead::<Dict>::set_interned_str`.
+    /// It runs before the session exists, so there is no lookup cache to invalidate.
     pub(crate) fn set_interned_attr(
         &self,
         name: StringId,
@@ -327,9 +311,7 @@ impl<'h> HeapReadMut<'h, Class> {
         if descriptor::may_be_data_descriptor(&value, heap) {
             self.get_mut(heap).data_descriptor_free = false;
         }
-        let previous = self.namespace_mut().set_interned_str(name, value, heap, interns);
-        bump_namespace_epoch();
-        previous
+        self.namespace_mut().set_interned_str(name, value, heap, interns)
     }
 
     /// Removes a class attribute, returning it for the caller to drop.
@@ -338,7 +320,7 @@ impl<'h> HeapReadMut<'h, Class> {
     /// bound for a factory-only field — CPython's decorator `delattr`s it.
     pub fn pop_attr(&self, name: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         let popped = self.namespace_mut().pop(name, vm);
-        bump_namespace_epoch();
+        vm.class_lookup_cache.invalidate();
         Ok(popped?.map(|(key, value)| {
             key.drop_with(vm);
             value

@@ -11,7 +11,7 @@ use crate::{
     bytecode::VM,
     heap::{HeapData, HeapId},
     intern::StringId,
-    types::{TypeRef, class::namespace_epoch},
+    types::TypeRef,
     value::Value,
 };
 
@@ -22,17 +22,27 @@ const SLOTS: usize = 256;
 /// name, or to a miss.
 ///
 /// Holds no references. A lookup cache id names one class and is never reused, and an
-/// entry is valid only while no class namespace has been written since it was stored,
-/// so on a hit the owner is still in the live class's MRO and still defines the name.
+/// entry is valid only while no class namespace in the session has been written since it
+/// was stored, so on a hit the owner is still in the live class's MRO and still defines the name.
+/// A write to a base must invalidate lookups cached on its subclasses, and bases do not know
+/// their subclasses, so any class write invalidates every entry (see [`Self::invalidate`]).
 /// Lives in the session's `ExecutionState`, so it outlives each turn's VM, and is never dumped.
 #[derive(Debug, Default)]
 pub(crate) struct ClassLookupCache {
     /// Allocated on first use, so runs without attribute lookups pay nothing.
     /// Cells let `&VM` lookups fill the cache.
     slots: OnceCell<Box<[Cell<Option<Slot>>]>>,
+    /// Counts class namespace writes in the session; an entry is valid only at the epoch it
+    /// was stored in. Per session, so other interpreters in the process never invalidate it.
+    epoch: Cell<u64>,
 }
 
 impl ClassLookupCache {
+    /// Invalidates every cached lookup, after a write to any class namespace in the session.
+    pub fn invalidate(&self) {
+        self.epoch.set(self.epoch.get() + 1);
+    }
+
     /// Looks up `name` through `class_id`'s MRO, as `Class::lookup` does.
     ///
     /// A hit costs one namespace probe for a found name and none for a missing one,
@@ -43,7 +53,7 @@ impl ClassLookupCache {
         };
         let name_str = vm.interns.get_str(name);
         let class_key = class.lookup_cache_id();
-        let epoch = namespace_epoch();
+        let epoch = self.epoch.get();
         let slot =
             &self.slots.get_or_init(|| (0..SLOTS).map(|_| Cell::new(None)).collect())[slot_index(class_key, name)];
         if let Some(hit) = slot.get()
