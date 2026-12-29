@@ -27,15 +27,18 @@ assert u.name('A') == 'LATIN CAPITAL LETTER A'
 assert u.name(NFC_E) == 'LATIN SMALL LETTER E WITH ACUTE'
 assert u.lookup('LATIN SMALL LETTER A') == 'a'
 assert u.lookup('GREEK SMALL LETTER ALPHA') == 'α'
+assert u.lookup('low line') == '_'
+assert u.lookup('NUL') == '\x00'
 assert u.name(UNNAMED, 'DEFAULT') == 'DEFAULT'
 
 # An unknown name raises KeyError whose single arg is the (unquoted) message;
 # str() of a KeyError repr-quotes it, matching CPython.
-try:
-    u.lookup('NOPE NOT A NAME')
-    assert False, 'expected lookup of an unknown name to raise'
-except KeyError as exc:
-    assert exc.args[0] == "undefined character name 'NOPE NOT A NAME'"
+for invalid_name in ('NOPE NOT A NAME', 'LOW_LINE', 'LOWLINE', 'LOW  LINE', 'LOW-LINE'):
+    try:
+        u.lookup(invalid_name)
+        assert False, f'expected KeyError for {invalid_name!r}'
+    except KeyError as exc:
+        assert exc.args[0] == f"undefined character name '{invalid_name}'"
 
 # === combining ===
 assert u.combining('a') == 0
