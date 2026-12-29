@@ -309,6 +309,9 @@ assert Path('κοσμος.csv').match('ΚΟΣΜΟΣ.*', case_sensitive=False) is
 assert Path('ΚΟΣΜΟΣ.csv').match('κοσμο[ς].*', case_sensitive=False) is True
 assert Path('ΚΟΣΜΟΣ.csv').match('κοσμο[!ς].*', case_sensitive=False) is False
 assert Path('ISPARTA.csv').match('ısparta.*', case_sensitive=False) is True
+assert Path('ısparta.csv').match('ISPARTA.*', case_sensitive=False) is True
+assert Path('é').match('[É-Ê]', case_sensitive=False) is True
+assert Path('ẞ').match('[ß]', case_sensitive=False) is True
 assert Path('ΚΟΣΜΟΣ.csv').match('κοσμος.*') is False
 assert Path('straße.csv').match('STRASSE.*', case_sensitive=False) is False
 
