@@ -80,6 +80,16 @@ assert s1.intersection([3, 2], {2, 4}) == {2}
 assert s1.intersection() == s1
 assert s1.intersection() is not s1
 
+# Stop once all members have matched. The next argument may be the very same iterator.
+shared = iter([1, 2, 2, 3])
+assert {1, 2}.intersection(shared, shared) == {2}
+
+# The matching object comes from the iterable, even when it compares equal to a member.
+assert next(iter({1}.intersection([True, 2]))) is True
+empty_it = iter([1, 2])
+assert set().intersection(empty_it) == set()
+assert list(empty_it) == []
+
 # === Difference ===
 s1 = set([1, 2, 3])
 s2 = set([2, 3, 4])
@@ -621,6 +631,13 @@ s = {1, 2, 3, 4}
 assert s.intersection_update([2, 3, 4], (3, 4, 5)) is None
 assert s == {3, 4}
 
+# A repeated match does not count twice, and an unused item need not be hashable.
+s = {1, 2}
+repeated = iter([1, 1, 2, []])
+s.intersection_update(repeated)
+assert s == {1, 2}
+assert list(repeated) == [[]]
+
 s = {1, 2, 3}
 assert s.symmetric_difference_update((2, 4)) is None
 assert s == {1, 3, 4}
@@ -751,6 +768,11 @@ assert s == {1, 2, 3}
 s = {1, 2, 3}
 s.intersection_update([1, 2], s)
 assert s == {1, 2}
+
+# An equal element from a later set can have a different type.
+s = {1}
+s.intersection_update([2, True], s)
+assert type(next(iter(s))) is int
 
 try:
     {1}.difference_update([[]])

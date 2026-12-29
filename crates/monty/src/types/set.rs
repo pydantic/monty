@@ -288,6 +288,10 @@ impl<'h> HeapRead<'h, SetStorage> {
 
     /// Method forms accept any iterable, whose owned snapshot must survive comparison callbacks.
     fn algebra_from_value(&self, other: Value, op: SetAlgebra, vm: &mut VM<'h>) -> RunResult<SetStorage> {
+        // A non-set intersection can finish without materializing the whole operand.
+        if matches!(op, SetAlgebra::Intersection) && borrow_set_storage(&other, vm.heap).is_none() {
+            return self.intersection_iterable(other, vm);
+        }
         let Set(other_storage) = Set::from_iterable_as(other, op.hash_role(), vm)?;
         defer_drop!(other_storage, vm);
         let other_storage = vm.heap.protect(other_storage);
@@ -307,10 +311,10 @@ impl<'h> HeapRead<'h, SetStorage> {
         let mut result_guard = DropGuard::new(first, vm);
         for other in others.by_ref() {
             let (result, vm) = result_guard.as_parts_mut();
-            let Set(other_storage) = Set::from_iterable_as(other, op.hash_role(), vm)?;
-            defer_drop!(other_storage, vm);
-            let other_storage = vm.heap.protect(other_storage);
             if matches!(op, SetAlgebra::Union | SetAlgebra::Difference) {
+                let Set(other_storage) = Set::from_iterable_as(other, op.hash_role(), vm)?;
+                defer_drop!(other_storage, vm);
+                let other_storage = vm.heap.protect(other_storage);
                 let iter = other_storage.iter(vm)?;
                 defer_drop_mut!(iter, vm);
                 while let Some((value, hash)) = iter.next_entry(vm)? {
@@ -321,7 +325,7 @@ impl<'h> HeapRead<'h, SetStorage> {
                     }
                 }
             } else {
-                let next = vm.heap.protect(&*result).algebra(&other_storage, op, vm)?;
+                let next = vm.heap.protect(&*result).algebra_from_value(other, op, vm)?;
                 mem::replace(result, next).drop_with(vm);
             }
         }
@@ -627,6 +631,29 @@ impl<'h> HeapRead<'h, SetStorage> {
             while let Some((value, hash)) = iter.next_entry(vm)? {
                 let value = value.clone_with_heap(vm.heap);
                 result.add_with_hash(value, hash, vm)?;
+            }
+        }
+        Ok(result_guard.into_inner())
+    }
+
+    /// Intersects with a non-set iterable, keeping the objects yielded by that iterable.
+    fn intersection_iterable(&self, other: Value, vm: &mut VM<'h>) -> RunResult<SetStorage> {
+        let iter = other.into_py_iter(vm)?.require_synchronous(vm)?;
+        defer_drop!(iter, vm);
+        let mut iter = iter.read(vm);
+        let mut result_guard = DropGuard::new(SetStorage::new(), vm);
+        let (result, vm) = result_guard.as_parts_mut();
+        while let Some(item) = iter.py_next(vm)? {
+            let mut item_guard = DropGuard::new(item, vm);
+            let (item, vm) = item_guard.as_parts();
+            let hash = hash_as(item, HashRole::Plain, vm)?;
+            if self.contains_with_hash(item, hash, vm)? {
+                let (item, vm) = item_guard.into_parts();
+                result.add_with_hash(item, hash, vm)?;
+                // CPython only checks after a match, so an empty receiver still consumes the iterator.
+                if result.len() >= self.get(vm.heap).len() {
+                    break;
+                }
             }
         }
         Ok(result_guard.into_inner())
@@ -2120,8 +2147,9 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
         }
         let result = this.storage().copy(vm)?;
         let mut result_guard = DropGuard::new(result, vm);
-        for other in others {
-            if other.ref_id() == Some(this.id()) {
+        for (index, other) in others.enumerate() {
+            // A later occurrence of the receiver can supply an equal but distinct object.
+            if index == 0 && other.ref_id() == Some(this.id()) {
                 other.drop_with(result_guard.ctx());
                 continue;
             }
