@@ -61,6 +61,28 @@ use crate::{
 /// dead slots to cost a scan; under this a walk crosses them for free.
 const COMPACT_MIN_SLOTS: usize = 8;
 
+/// Derives the hash that places an entry in `indices` from its Python hash.
+///
+/// `hashbrown` takes the bucket from the low bits and a 7-bit tag from the top ones of a `usize`.
+/// Ints hash to themselves and floats to their bits, so keys such as `i << 32` or `i + 0.5` agree on both.
+/// Entries keep the Python hash, so neither `hash()` nor dumps depend on this.
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the product is split into its two halves of 64 bits"
+)]
+fn bucket_hash(hash: u64) -> u64 {
+    // floor(2^64 / (16 + (sqrt(5) - 1) / 2)): consecutive ints advance by one or two buckets, which
+    // keeps them close together and leaves a gap about every 17 keys to end unsuccessful lookups.
+    const SCALE: i128 = 0x0F67_AADF_1708_41E4;
+    const TAG_MASK: u64 = 0x7F << (usize::BITS - 7);
+
+    let product = i128::from(hash.cast_signed()) * SCALE;
+    let bucket = hash.wrapping_add((product >> 64) as u64);
+    (bucket & !TAG_MASK) | ((product as u64) & TAG_MASK)
+}
+
 /// One entry of a Python hash table.
 ///
 /// `dict` stores a key and a value, `set` stores just the element, but both
@@ -357,7 +379,8 @@ impl<E: TableEntry> PyHashTable<E> {
         let index = self.entries.len();
         let hash = entry.hash();
         self.entries.push(entry);
-        self.indices.insert_unique(hash, index, |&i| self.entries[i].hash());
+        self.indices
+            .insert_unique(bucket_hash(hash), index, |&i| bucket_hash(self.entries[i].hash()));
     }
 
     /// Preflights the reallocation one [`push`](Self::push) would cause.
@@ -388,7 +411,7 @@ impl<E: TableEntry> PyHashTable<E> {
     fn tombstone_at(&mut self, slot: usize) -> E {
         debug_assert!(self.entries[slot].is_live(), "tombstoning a dead slot");
         let hash = self.entries[slot].hash();
-        if let Ok(bucket) = self.indices.find_entry(hash, |&i| i == slot) {
+        if let Ok(bucket) = self.indices.find_entry(bucket_hash(hash), |&i| i == slot) {
             bucket.remove();
         }
         mem::replace(&mut self.entries[slot], E::tombstone())
@@ -432,7 +455,8 @@ impl<E: TableEntry> PyHashTable<E> {
                 continue;
             }
             let hash = self.entries[index].hash();
-            self.indices.insert_unique(hash, index, |&i| self.entries[i].hash());
+            self.indices
+                .insert_unique(bucket_hash(hash), index, |&i| bucket_hash(self.entries[i].hash()));
         }
     }
 
@@ -486,7 +510,7 @@ impl<E: TableEntry> PyHashTable<E> {
     #[inline]
     fn probe(&self, hash: u64, mut matches: impl FnMut(usize, &E) -> bool) -> Option<usize> {
         self.indices
-            .find(hash, |&index| matches(index, &self.entries[index]))
+            .find(bucket_hash(hash), |&index| matches(index, &self.entries[index]))
             .copied()
     }
 }
@@ -620,8 +644,9 @@ where
             // Fresh copies have no tombstones, so appending needs no compaction check.
             let index = copy.entries.len();
             copy.entries.push(cloned);
-            copy.indices
-                .insert_unique(entry.hash(), index, |&i| copy.entries[i].hash());
+            copy.indices.insert_unique(bucket_hash(entry.hash()), index, |&i| {
+                bucket_hash(copy.entries[i].hash())
+            });
         },
     )?;
     Ok(guard.into_inner())
