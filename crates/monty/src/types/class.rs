@@ -16,7 +16,7 @@ use crate::{
     defer_drop,
     dump_upgrade::names::StoredNames,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    hash::{HashValue, identity_hash},
+    hash::{HashValue, hash_python_str, identity_hash},
     heap::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut,
         HeapReader, heap_read_ref_as_field_mut,
@@ -168,7 +168,20 @@ impl Class {
     /// in MRO order. Native ancestors carry no namespace, so they are skipped.
     #[must_use]
     pub(crate) fn lookup<'h>(&'h self, name: &str, heap: &'h Heap, interns: &Interns) -> Option<&'h Value> {
-        self.try_lookup(name, heap, interns, |_| Ok(()))
+        self.lookup_with_hash(name, hash_python_str(name).raw(), heap, interns)
+    }
+
+    /// [`lookup`](Self::lookup) with `name`'s Python string hash already computed,
+    /// such as an interned name's cached [`Interns::str_hash`].
+    #[must_use]
+    pub(crate) fn lookup_with_hash<'h>(
+        &'h self,
+        name: &str,
+        hash: u64,
+        heap: &'h Heap,
+        interns: &Interns,
+    ) -> Option<&'h Value> {
+        self.try_lookup_with_hash(name, hash, heap, interns, |_| Ok(()))
             .unwrap_or_else(|never: Infallible| match never {})
     }
 
@@ -192,16 +205,28 @@ impl Class {
         name: &str,
         heap: &'h Heap,
         interns: &Interns,
+        poll: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Option<&'h Value>, E> {
+        self.try_lookup_with_hash(name, hash_python_str(name).raw(), heap, interns, poll)
+    }
+
+    /// [`try_lookup`](Self::try_lookup) using `name`'s precomputed hash for every namespace it probes.
+    fn try_lookup_with_hash<'h, E>(
+        &'h self,
+        name: &str,
+        hash: u64,
+        heap: &'h Heap,
+        interns: &Interns,
         mut poll: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Option<&'h Value>, E> {
-        if let Some(value) = self.namespace.get_by_str(name, heap, interns) {
+        if let Some(value) = self.namespace.get_by_str_with_hash(name, hash, heap, interns) {
             return Ok(Some(value));
         }
         for (index, ancestor) in self.mro.iter().enumerate() {
             poll(index)?;
             if let TypeRef::Class(id) = ancestor
                 && let HeapData::Class(class) = heap.get(*id)
-                && let Some(value) = class.namespace.get_by_str(name, heap, interns)
+                && let Some(value) = class.namespace.get_by_str_with_hash(name, hash, heap, interns)
             {
                 return Ok(Some(value));
             }

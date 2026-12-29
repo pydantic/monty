@@ -14,6 +14,7 @@ use std::{
     fmt::Write,
     hash::{Hash, Hasher},
     mem,
+    sync::LazyLock,
 };
 
 use crate::{
@@ -21,14 +22,14 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    hash::{HashValue, identity_hash},
+    hash::{HashValue, hash_python_str, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::{Interns, StaticStrings, StringId},
     string_builder::StringBuilder,
     types::{
         LazyHeapSet, PyTrait, Type, TypeRef, descriptor,
         host_class::write_dataclass_repr,
-        instance::{class_dunder, class_name, instance_attr},
+        instance::{class_name, instance_attr},
         key_hash::plain_hash,
         py_trait::PyObjectIdentity,
     },
@@ -372,7 +373,15 @@ fn require_instance(this: &Value, qualname: &str, vm: &VM<'_>) -> RunResult<Heap
 /// of the matching kind — the test the VM's dunder paths make before taking
 /// the direct route.
 pub(crate) fn generated_method(class_id: HeapId, dunder: &str, vm: &VM<'_>) -> Option<HeapId> {
-    match class_dunder(class_id, dunder, vm) {
+    generated_method_with_hash(class_id, dunder, hash_python_str(dunder).raw(), vm)
+}
+
+/// [`generated_method`] with `dunder`'s Python string hash already computed.
+fn generated_method_with_hash(class_id: HeapId, dunder: &str, hash: u64, vm: &VM<'_>) -> Option<HeapId> {
+    let HeapData::Class(class) = vm.heap.get(class_id) else {
+        return None;
+    };
+    match class.lookup_with_hash(dunder, hash, vm.heap, vm.interns) {
         Some(Value::Ref(id)) => match vm.heap.get(*id) {
             HeapData::DataclassMethod(method) if <&'static str>::from(method.kind.dunder()) == dunder => Some(*id),
             _ => None,
@@ -397,10 +406,12 @@ pub(crate) fn is_generated_init(value: &Value, vm: &VM<'_>) -> bool {
 /// when the write may proceed: CPython's frozen `__setattr__`, which refuses
 /// every attribute, declared field or not.
 ///
-/// Every instance assignment passes through here, so it is one namespace lookup
-/// for a plain class.
+/// Every instance assignment passes through here, so it reuses a cached hash
+/// and costs one failed probe per namespace in the MRO for a plain class.
 pub(crate) fn frozen_assignment_error(class_id: HeapId, name: &Value, vm: &mut VM<'_>) -> Option<RunError> {
-    generated_method(class_id, "__setattr__", vm)?;
+    /// `"__setattr__"`'s Python string hash, which is the same in every process.
+    static SETATTR_HASH: LazyLock<u64> = LazyLock::new(|| hash_python_str("__setattr__").raw());
+    generated_method_with_hash(class_id, "__setattr__", *SETATTR_HASH, vm)?;
     Some(match frozen_field_error("assign to", name, vm) {
         Ok(error) | Err(error) => error,
     })
