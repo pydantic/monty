@@ -20,8 +20,7 @@ use crate::{
     frozen::FrozenFunctions,
     hash::{HashValue, hash_f64, hash_named, hash_one},
     heap::{
-        ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapObjectRead, HeapOperand, HeapPayload,
-        HeapReadOutput, HeapReader,
+        ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapObjectRead, HeapPayload, HeapReadOutput, HeapReader,
     },
     identity::Identity,
     intern::{BytesId, FunctionId, Interns, LongIntId, StaticStrings, StringId},
@@ -773,35 +772,7 @@ impl<C: ContainsHeap> DropWithContext<C> for Value {
     }
 }
 
-impl<'h> DropWithContext<VM<'h>> for HeapOperand<'h> {
-    fn drop_with(self, vm: &mut VM<'h>) {
-        self.drop_with(vm.heap);
-    }
-}
-
 impl Value {
-    /// Subscript a popped receiver and release it through the same slot.
-    pub(crate) fn into_getitem(self, key: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
-        if !matches!(self, Self::Ref(_)) {
-            return self.py_getitem(key, vm);
-        }
-        let operand = HeapOperand::new(self, vm.heap);
-        defer_drop!(operand, vm);
-        // Only a plain integer in bounds needs no conversion, slicing or user code.
-        if let Self::Int(index) = key
-            && let Ok(index) = usize::try_from(*index)
-        {
-            match operand.data(vm.heap) {
-                HeapData::List(list) if index < list.len() => return Ok(list.items().clone_item(index, vm.heap)),
-                HeapData::Tuple(tuple) if let Some(item) = tuple.as_slice().get(index) => {
-                    return Ok(item.clone_with_heap(vm.heap));
-                }
-                _ => {}
-            }
-        }
-        PyValue::from(operand.read(vm.heap)).subscript(key, vm)
-    }
-
     /// Allocates a heap payload and transfers its initial reference to the returned value.
     pub(crate) fn allocate<T: HeapPayload>(payload: T, heap: &Heap) -> Self {
         Self::Ref(heap.allocate(payload.into_heap_data()))

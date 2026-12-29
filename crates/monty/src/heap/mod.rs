@@ -157,29 +157,21 @@ impl<'a> HeapReader<'a> {
     /// Implements the candidate-enrollment side of Bacon–Rajan trial deletion: any
     /// GC-tracked entry whose refcount survives the decrement gets flagged
     /// [`Purple`](CcColor::Purple), so the next [`HeapReader::collect_cycles`]
-    /// can investigate it. Entries that drop to zero are freed immediately on the
-    /// existing fast path; if such an entry was Purple, the heap-wide
-    /// `purple_count` is rebalanced so it stays in sync with the actual number
-    /// of Purple entries.
+    /// can investigate it. The final release frees the entry immediately.
+    /// If it was purple, freeing it also decrements the heap-wide
+    /// `purple_count` so it stays in sync with the number of candidates.
     ///
     /// # Panics
     /// Panics if the value ID is invalid, the value has already been freed, or
     /// the refcount would reach zero while active `HeapRead` readers exist.
-    #[inline]
     pub fn dec_ref(&mut self, id: HeapId) {
-        self.dec_ref_at(id, self.read_ptr(id));
-    }
-
-    /// Only the last release needs the iterative destruction stack.
-    #[inline]
-    fn dec_ref_at(&mut self, id: HeapId, ptr: HeapPtr<'a>) {
+        let ptr = self.read_ptr(id);
         if !self.decrement_shared(ptr) {
             self.free_with_children(id, ptr);
         }
     }
 
     /// Returns false for the final reference, leaving it for the freeing path.
-    #[inline]
     fn decrement_shared(&mut self, ptr: HeapPtr<'a>) -> bool {
         let entry = ptr.entry(self);
         let count = entry.refcount.get();
@@ -187,17 +179,20 @@ impl<'a> HeapReader<'a> {
             return false;
         }
         entry.refcount.set(count - 1);
-        // Once enrolled, an object needn't be classified on each later release.
-        if entry.color.get() != CcColor::Purple && ptr.data(self).is_gc_tracked() {
+        let is_gc_tracked = ptr.data(self).is_gc_tracked();
+        if is_gc_tracked && entry.color.get() != CcColor::Purple {
+            // A newly unreachable cycle could be hiding. Flag it for the next collection.
             entry.color.set(CcColor::Purple);
             self.heap.purple_count += 1;
         }
         true
     }
 
-    /// Free iteratively, so a deep chain of uniquely owned children cannot overflow the stack.
+    /// Keep the iterative destruction stack off the shared release path.
     #[inline(never)]
     fn free_with_children(&mut self, id: HeapId, ptr: HeapPtr<'a>) {
+        // A fresh Vec costs nothing unless children are pushed. Pooling it on the heap
+        // added take/restore traffic to every release (CodSpeed, PR #536).
         let mut work_stack = Vec::new();
         self.free_one(id, ptr, &mut work_stack);
         while let Some(child) = work_stack.pop() {
@@ -584,41 +579,6 @@ macro_rules! define_heap_read_support {
 }
 
 crate::heap_data::heap_payloads!(define_heap_read_support);
-
-/// An owned operand and its stable slot, kept together for one VM operation.
-/// The operand keeps the slot live through callbacks, until the operation releases it.
-pub(crate) struct HeapOperand<'h> {
-    /// Owns the reference transferred from the VM stack.
-    id: HeapId,
-    ptr: HeapPtr<'h>,
-}
-
-impl<'h> HeapOperand<'h> {
-    /// Consumes a heap-backed value, retaining its reference until cleanup.
-    pub(crate) fn new(value: Value, heap: &HeapReader<'h>) -> Self {
-        let id = value.into_ref_id().expect("expected a heap operand");
-        Self {
-            id,
-            ptr: heap.read_ptr(id),
-        }
-    }
-
-    /// Borrows the payload for a non-reentrant operation.
-    pub(crate) fn data<'r>(&self, heap: &'r HeapReader<'h>) -> &'r HeapData {
-        self.ptr.data(heap)
-    }
-
-    /// Opens a guard for operations that can re-enter Python.
-    pub(crate) fn read(&self, heap: &HeapReader<'h>) -> HeapReadOutput<'h> {
-        self.ptr.read(self.id, heap)
-    }
-}
-
-impl<'h> DropWithContext<HeapReader<'h>> for HeapOperand<'h> {
-    fn drop_with(self, heap: &mut HeapReader<'h>) {
-        heap.dec_ref_at(self.id, self.ptr);
-    }
-}
 
 /// A newly allocated heap object with its initial owned reference.
 ///
@@ -1659,7 +1619,6 @@ impl Heap {
     ///
     /// # Panics
     /// Panics if the value ID is invalid or the value has already been freed.
-    #[inline]
     pub fn inc_ref(&self, id: HeapId) {
         let value = self.entries.get(id);
         value.refcount.update(|r| r + 1);
