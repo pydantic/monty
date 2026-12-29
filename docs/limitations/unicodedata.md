@@ -1,5 +1,5 @@
 ---
-description: "Which functions of Python's unicodedata module Monty implements, such as category, name and normalize, which are missing and the Unicode version it uses."
+description: "Which functions of Python's unicodedata module Monty implements, such as category, name and normalize, which are missing and the Unicode versions they use."
 ---
 
 # `unicodedata` module

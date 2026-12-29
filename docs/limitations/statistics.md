@@ -1,5 +1,5 @@
 ---
-description: "Which functions of Python's statistics module work in Monty, such as mean, median and stdev, which are missing, and why Decimal data is not supported."
+description: "Which functions of Python's statistics module work in Monty, such as mean, median and stdev, which are missing, and which ones reject Decimal data."
 ---
 
 # `statistics` module

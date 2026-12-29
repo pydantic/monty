@@ -1,5 +1,5 @@
 ---
-description: "Limits on Python comprehensions and generator expressions in Monty: unsupported unpacking, targets that must be names and other CPython differences."
+description: "Limits on Python comprehensions and generator expressions in Monty: no unpacking in the result, targets that must be names and other CPython differences."
 ---
 
 # Comprehensions and generator expressions

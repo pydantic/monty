@@ -1,5 +1,5 @@
 ---
-description: "Run Python files or an interactive REPL in the Monty sandbox from the command line, with flags for resource limits, mounts, the clock and entropy."
+description: "Run Python files or an interactive REPL in the Monty sandbox from the command line, with flags for resource limits, mounts and the working directory."
 ---
 
 # Command Line
