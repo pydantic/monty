@@ -156,3 +156,51 @@ assert b'hello'[::I64_MIN] == b'o'
 assert [0, 1, 2, 3, 4][::I64_MIN] == [4]
 assert (0, 1, 2, 3, 4)[::I64_MIN] == (4,)
 assert list(range(10)[::I64_MIN]) == [9]
+
+# === Slice ordering ===
+assert slice(1, 5) < slice(1, 6)
+assert slice(1, 5) <= slice(1, 5)
+assert slice(1, 5) <= slice(1, 6)
+assert not (slice(1, 5) < slice(1, 5)), 'equal slices should not satisfy <'
+assert slice(1, 5) > slice(1, 4)
+assert slice(1, 5) >= slice(1, 5)
+assert slice(1, 5) >= slice(1, 4)
+assert not (slice(1, 5) > slice(1, 5)), 'equal slices should not satisfy >'
+assert slice(1, 5, 1) < slice(1, 5, 2)
+assert slice(1, 5, 2) > slice(1, 5, 1)
+assert slice(1, 5, 1) <= slice(1, 5, 1)
+assert slice(1, 5, 1) >= slice(1, 5, 1)
+assert slice(None, 1) < slice(None, 2)
+assert slice(None, 1) <= slice(None, 1)
+assert slice(None, None, None) <= slice(None, None, None)
+assert slice(None, None, None) >= slice(None, None, None)
+assert not (slice(None, None, None) < slice(None, None, None)), 'equal None slices should not satisfy <'
+assert slice(1, None) < slice(2, None)
+assert slice(1, 2, None) > slice(0, 2, None)
+
+assert slice(0, None) < slice(1, 2)
+assert slice(1, 0, None) < slice(1, 1, 2)
+assert slice(-5, 1) < slice(-1, 1)
+assert slice(True, 2) < slice(1, 3)
+assert sorted([slice(2, 3), slice(1, 5), slice(1, 2)]) == [slice(1, 2), slice(1, 5), slice(2, 3)]
+
+for lhs, rhs, op_name, expected_msg in (
+    (slice(None, 1), slice(1, 2), '<', "'<' not supported between instances of 'NoneType' and 'int'"),
+    (slice(None, 1), slice(1, 2), '<=', "'<=' not supported between instances of 'NoneType' and 'int'"),
+    (slice(1, 2), slice(1, None), '>', "'>' not supported between instances of 'int' and 'NoneType'"),
+    (slice(1, 2), slice(1, None), '>=', "'>=' not supported between instances of 'int' and 'NoneType'"),
+    (slice(1, 2, None), slice(1, 2, 3), '<', "'<' not supported between instances of 'NoneType' and 'int'"),
+    (slice(1, 2), (1, 2), '<', "'<' not supported between instances of 'slice' and 'tuple'"),
+):
+    try:
+        if op_name == '<':
+            _ = lhs < rhs
+        elif op_name == '<=':
+            _ = lhs <= rhs
+        elif op_name == '>':
+            _ = lhs > rhs
+        else:
+            _ = lhs >= rhs
+        assert False, 'expected TypeError'
+    except TypeError as exc:
+        assert str(exc) == expected_msg
