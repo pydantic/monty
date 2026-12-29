@@ -708,6 +708,11 @@ for invalid_date in ['20230229', '00000000']:
         assert False, 'expected ValueError for an invalid calendar date'
     except ValueError:
         pass
+    try:
+        datetime.datetime.fromisoformat(invalid_date)
+        assert False, 'expected ValueError for an invalid calendar date'
+    except ValueError:
+        pass
 
 # === datetime.fromisoformat ===
 
