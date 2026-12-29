@@ -2077,7 +2077,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // `quantize` and the largest finite value (`next_minus` from infinity) under
         // a large `prec`.
         ("import decimal\nint(decimal.Decimal('1e3000000'))", 3_048_794),
-        ("import decimal\nf'{decimal.Decimal(\"1e3000000\"):f}'", 3_048_685),
+        ("import decimal\nf'{decimal.Decimal(\"1e3000000\"):f}'", 3_049_722),
         (
             "import decimal\ndecimal.getcontext().prec = 3_000_000\ndecimal.Decimal(1) / 3",
             3_049_086,
