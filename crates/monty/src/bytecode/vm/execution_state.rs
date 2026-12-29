@@ -1,6 +1,6 @@
 use std::{mem, sync::Arc};
 
-use super::{ModuleCache, lazy_import::LazyImports};
+use super::{ClassLookupCache, ModuleCache, lazy_import::LazyImports};
 use crate::{
     heap::{ContainsHeap, DropWithContext},
     types::SessionRandom,
@@ -19,6 +19,9 @@ pub(crate) struct ExecutionState {
     /// Imported file modules, including any whose body is still executing.
     pub(crate) modules: ModuleCache,
     pub(crate) lazy_imports: LazyImports,
+    /// Class attribute lookups, kept across turns so a resume after a host call starts warm.
+    /// Holds no references and is never dumped: a restored session starts empty.
+    pub(crate) class_lookup_cache: ClassLookupCache,
 }
 
 impl ExecutionState {
@@ -30,6 +33,7 @@ impl ExecutionState {
             random: SessionRandom::default(),
             modules: ModuleCache::default(),
             lazy_imports: LazyImports::default(),
+            class_lookup_cache: ClassLookupCache::default(),
         }
     }
 

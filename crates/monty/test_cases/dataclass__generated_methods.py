@@ -239,3 +239,23 @@ try:
     assert False, 'expected TypeError'
 except TypeError as e:
     assert str(e) == 'Cannot overwrite attribute __setattr__ in class OwnSetattr'
+
+
+# === A plain subclass of a frozen dataclass stays frozen on every write ===
+@dataclass(frozen=True)
+class FrozenBase:
+    a: int
+
+
+class FrozenChild(FrozenBase):
+    pass
+
+
+frozen_child = FrozenChild(1)
+for _ in range(3):
+    try:
+        frozen_child.a = 2
+        assert False, 'expected FrozenInstanceError'
+    except FrozenInstanceError as e:
+        assert str(e) == "cannot assign to field 'a'"
+assert frozen_child.a == 1

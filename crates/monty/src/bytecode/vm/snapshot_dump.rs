@@ -6,7 +6,8 @@ use std::sync::Arc;
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
 use super::{
-    CaughtException, ExecutionState, ModuleCache, Scheduler, SerializedFrame, VMSnapshot, lazy_import::LazyImports,
+    CaughtException, ClassLookupCache, ExecutionState, ModuleCache, Scheduler, SerializedFrame, VMSnapshot,
+    lazy_import::LazyImports,
 };
 use crate::{os_dispatch::PendingEffect, types::SessionRandom, value::Value};
 
@@ -85,6 +86,7 @@ impl From<DumpedExecution> for SuspendedExecution {
                 random: dump.random,
                 modules: dump.modules,
                 lazy_imports: dump.lazy_imports,
+                class_lookup_cache: ClassLookupCache::default(),
             },
             snapshot: VMSnapshot {
                 stack: dump.stack,

@@ -424,7 +424,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     }
 
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        if let Some(member) = descriptor::data_member(self.get(vm.heap).class(), name.as_str(vm), vm) {
+        if let Some(member) = descriptor::data_member_attr(self.get(vm.heap).class(), name, vm) {
             defer_drop!(member, vm);
             vm.heap.inc_ref(self.id());
             let object = Value::Ref(self.id());
@@ -611,7 +611,7 @@ impl HeapItem for Instance {
 
 /// Call the selected value, binding native methods without allocating a bound method.
 fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-    InstanceCallee::resolve(id, attr.as_str(vm), vm).call(id, attr, args, vm)
+    InstanceCallee::resolve(id, attr, vm).call(id, attr, args, vm)
 }
 
 /// What `obj.name(...)` on an instance calls, owning its member, so the caller can
@@ -628,9 +628,9 @@ pub(crate) enum InstanceCallee {
 }
 
 impl InstanceCallee {
-    /// Applies the shared read precedence to `name` on instance `id`.
-    pub(crate) fn resolve(id: HeapId, name: &str, vm: &VM<'_>) -> Self {
-        match descriptor::resolve_instance(id, name, vm) {
+    /// Applies the shared read precedence to `attr` on instance `id`.
+    pub(crate) fn resolve<'h>(id: HeapId, attr: &PyStr<'h>, vm: &VM<'h>) -> Self {
+        match descriptor::resolve_instance_attr(id, attr, vm) {
             descriptor::AttributeResolution::Getter(member) => Self::Getter(member.clone_with_heap(vm.heap)),
             descriptor::AttributeResolution::Method(member, receiver) => {
                 Self::Method(member.clone_with_heap(vm.heap), receiver)
@@ -693,7 +693,7 @@ pub(crate) fn resolve_attribute<'h>(
     for_call: bool,
     vm: &mut VM<'h>,
 ) -> RunResult<(Option<HeapId>, CallResult)> {
-    let result = match descriptor::resolve_instance(id, attr.as_str(vm), vm) {
+    let result = match descriptor::resolve_instance_attr(id, attr, vm) {
         descriptor::AttributeResolution::Method(member, receiver) if for_call => {
             return Ok((Some(receiver), CallResult::Value(member.clone_with_heap(vm.heap))));
         }
@@ -729,7 +729,7 @@ pub(crate) fn lookup_attribute_fast<'h>(object: &Value, attr: &PyStr<'h>, vm: &V
 
     match vm.heap.get(*id) {
         HeapData::HostClass(_) | HeapData::HostClassType(_) => FastAttributeLookupResult::HostLookup,
-        HeapData::Instance(_) => match descriptor::resolve_instance(*id, attr.as_str(vm), vm) {
+        HeapData::Instance(_) => match descriptor::resolve_instance_attr(*id, attr, vm) {
             descriptor::AttributeResolution::Getter(_) => FastAttributeLookupResult::Inconclusive,
             resolution => match resolution.into_value(vm) {
                 Some(value) => FastAttributeLookupResult::Found(value),

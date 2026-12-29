@@ -372,8 +372,13 @@ fn require_instance(this: &Value, qualname: &str, vm: &VM<'_>) -> RunResult<Heap
 /// of the matching kind — the test the VM's dunder paths make before taking
 /// the direct route.
 pub(crate) fn generated_method(class_id: HeapId, dunder: &str, vm: &VM<'_>) -> Option<HeapId> {
-    match class_dunder(class_id, dunder, vm) {
-        Some(Value::Ref(id)) => match vm.heap.get(*id) {
+    generated_member(class_dunder(class_id, dunder, vm)?, dunder, vm)
+}
+
+/// [`generated_method`] for a member the caller has already looked up.
+fn generated_member(member: &Value, dunder: &str, vm: &VM<'_>) -> Option<HeapId> {
+    match member {
+        Value::Ref(id) => match vm.heap.get(*id) {
             HeapData::DataclassMethod(method) if <&'static str>::from(method.kind.dunder()) == dunder => Some(*id),
             _ => None,
         },
@@ -397,10 +402,12 @@ pub(crate) fn is_generated_init(value: &Value, vm: &VM<'_>) -> bool {
 /// when the write may proceed: CPython's frozen `__setattr__`, which refuses
 /// every attribute, declared field or not.
 ///
-/// Every instance assignment passes through here, so it is one namespace lookup
-/// for a plain class.
+/// Every instance assignment passes through here, so `__setattr__` is looked up
+/// through the class lookup cache rather than walking the MRO.
 pub(crate) fn frozen_assignment_error(class_id: HeapId, name: &Value, vm: &mut VM<'_>) -> Option<RunError> {
-    generated_method(class_id, "__setattr__", vm)?;
+    let setattr = vm.interns.intern_static(StaticStrings::DunderSetattr);
+    let member = vm.class_lookup_cache.lookup(class_id, setattr, vm)?;
+    generated_member(member, "__setattr__", vm)?;
     Some(match frozen_field_error("assign to", name, vm) {
         Ok(error) | Err(error) => error,
     })

@@ -1,4 +1,10 @@
-use std::{cell::OnceCell, convert::Infallible, fmt::Write, iter::once};
+use std::{
+    cell::OnceCell,
+    convert::Infallible,
+    fmt::Write,
+    iter::once,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use monty_types::MontyUuid;
 use smallvec::smallvec;
@@ -69,6 +75,21 @@ pub(crate) struct Class {
     /// User-defined members remain candidates because their types can acquire setter/deleter hooks.
     #[serde(default)]
     data_descriptor_free: bool,
+    /// Process-unique id that keys the VM's `ClassLookupCache`, drawn on first use.
+    /// Not dumped: a restored class draws a fresh id.
+    #[serde(skip)]
+    lookup_cache_id: OnceCell<u64>,
+}
+
+/// Source of [`Class::lookup_cache_id`] values.
+static NEXT_LOOKUP_CACHE_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Draws an id no other class, past or present, has held in this process.
+///
+/// Uniqueness lets the class lookup cache hold raw ids without refcounts: a freed
+/// class's id can never match a live one, unlike its reusable `HeapId`.
+fn next_lookup_cache_id() -> u64 {
+    NEXT_LOOKUP_CACHE_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Class {
@@ -109,7 +130,14 @@ impl Class {
             uuid: None,
             descriptor_free,
             data_descriptor_free,
+            lookup_cache_id: OnceCell::new(),
         }
+    }
+
+    /// This class's `ClassLookupCache` key.
+    #[must_use]
+    pub(crate) fn lookup_cache_id(&self) -> u64 {
+        *self.lookup_cache_id.get_or_init(next_lookup_cache_id)
     }
 
     /// No stored member can require descriptor-hook dispatch without a namespace write.
@@ -220,6 +248,7 @@ impl Class {
 
 impl<'h> HeapReadMut<'h, Class> {
     /// Borrows the inline namespace for reader-gated attribute mutation.
+    /// Every caller with a VM must invalidate its class lookup cache after writing.
     fn namespace_mut(&self) -> BorrowedHeapReadMut<'_, 'h, Dict> {
         heap_read_ref_as_field_mut!(self, Class, namespace)
     }
@@ -255,12 +284,19 @@ impl<'h> HeapReadMut<'h, Class> {
                     "can only assign string to {class_name}.__qualname__, not '{value_type}'"
                 )))
             }
-            _ => self.namespace_mut().set(name, value, vm),
+            _ => {
+                let result = self.namespace_mut().set(name, value, vm);
+                // After the write, since storing a key may run user `__eq__` code
+                // that fills the cache from the old contents.
+                vm.class_lookup_cache.invalidate();
+                result
+            }
         }
     }
 
     /// [`set_attr`](Self::set_attr) for a dump upgrade, which has no VM and
     /// cannot fail: see `HeapRead::<Dict>::set_interned_str`.
+    /// It runs before the session exists, so there is no lookup cache to invalidate.
     pub(crate) fn set_interned_attr(
         &self,
         name: StringId,
@@ -283,7 +319,9 @@ impl<'h> HeapReadMut<'h, Class> {
     /// Only `@dataclass` needs this, to clear the `field()` object a class body
     /// bound for a factory-only field — CPython's decorator `delattr`s it.
     pub fn pop_attr(&self, name: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Ok(self.namespace_mut().pop(name, vm)?.map(|(key, value)| {
+        let popped = self.namespace_mut().pop(name, vm);
+        vm.class_lookup_cache.invalidate();
+        Ok(popped?.map(|(key, value)| {
             key.drop_with(vm);
             value
         }))
