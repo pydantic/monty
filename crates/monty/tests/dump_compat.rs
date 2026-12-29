@@ -912,6 +912,39 @@ assert next(spent, None) is None
     restored.feed_run(checks, vec![], PrintWriter::Disabled).unwrap();
 }
 
+/// A bounded cache links its entries in order of use, but dumps that order as stamps.
+#[test]
+fn lru_cache_order_survives_a_dump() {
+    let mut repl = MontyRepl::new("cache.py", ResourceTracker::default(), CompileOptions::default());
+    let setup = r"
+import functools
+
+calls = []
+
+
+@functools.lru_cache(maxsize=3)
+def cached(n):
+    calls.append(n)
+    return n
+
+
+for n in [1, 2, 3, 4, 2]:
+    cached(n)
+";
+    repl.feed_run(setup, vec![], PrintWriter::Disabled).unwrap();
+    let bytes = dump("cache.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    let checks = r"
+assert cached.cache_info() == (1, 4, 3, 3)
+for n in [5, 4, 2, 6, 5, 4]:
+    cached(n)
+assert calls == [1, 2, 3, 4, 5, 6, 5, 4]
+";
+    restored.feed_run(checks, vec![], PrintWriter::Disabled).unwrap();
+}
+
 /// Dict and set entries persist their hash, so the hash of every kind of key
 /// without a heap identity is part of the dump contract: a change here needs a
 /// `DUMP_VERSION` bump.

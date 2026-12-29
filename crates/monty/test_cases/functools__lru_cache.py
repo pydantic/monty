@@ -182,6 +182,30 @@ for n in range(3, 40):
 assert turnover_calls == list(range(40))
 assert turnover.cache_info() == (74, 40, 3, 3)
 
+# Hits and misses in a pseudo-random order evict exactly what a simple list of keys would.
+for maxsize in [1, 2, 4]:
+    model_calls = []
+    modelled = functools.lru_cache(maxsize)(model_calls.append)
+    recent = []
+    expected = []
+    x = 1
+    for step in range(500):
+        x = x * 1103515245 % 2147483647
+        key = x % 7
+        if key in recent:
+            recent.remove(key)
+        else:
+            expected.append(key)
+            if len(recent) == maxsize:
+                recent.pop(0)
+        recent.append(key)
+        modelled(key)
+        if step == 250:
+            modelled.cache_clear()
+            recent.clear()
+    assert model_calls == expected
+    assert modelled.cache_info().currsize == maxsize
+
 # `maxsize=0` caches nothing; a negative size means the same
 zero_calls = []
 

@@ -50,7 +50,7 @@ use crate::{
     exception_private::{RunError, RunResult},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapReader},
     identity::Identity,
-    resource_checks::check_entry_table_growth,
+    resource_checks::{check_entry_table_growth, hash_table_growth},
     types::dict::{eq_is_native, probe_native_eq},
     value::Value,
 };
@@ -280,6 +280,41 @@ impl<E: TableEntry> PyHashTable<E> {
         mem::replace(old, entry)
     }
 
+    /// Overwrites the live entry at `index` with one for a different key, returning the old one.
+    ///
+    /// For a table whose entries refer to each other by index: the slot stays, only its bucket moves.
+    /// As with [`push`](Self::push), the new key must be absent.
+    pub(crate) fn replace_key(&mut self, index: usize, entry: E) -> E {
+        debug_assert!(entry.is_live(), "replace_key takes a live entry");
+        let old = self.tombstone_at(index);
+        self.entries[index] = entry;
+        self.insert_bucket(index);
+        old
+    }
+
+    /// Preflights the reallocation one [`replace_key`](Self::replace_key) would cause.
+    /// The entry vector does not grow, but moving a bucket can still grow the bucket table.
+    pub(crate) fn check_replace_key(&self, tracker: &ResourceTracker) -> Result<(), ResourceError> {
+        tracker.check_pending_allocation(hash_table_growth(
+            self.indices.len(),
+            self.indices.capacity(),
+            self.indices.allocation_size(),
+        ))
+    }
+
+    /// The live entry at `index`, for links stored as [`Slot::index`].
+    /// Only [`compact`](Self::compact) renumbers entries, so an index lasts while nothing is removed.
+    pub(crate) fn at(&self, index: usize) -> &E {
+        self.get_live(index).expect("a stored index names a live entry")
+    }
+
+    /// Mutable [`at`](Self::at). The entry must keep probing the same.
+    pub(crate) fn at_mut(&mut self, index: usize) -> &mut E {
+        let entry = &mut self.entries[index];
+        debug_assert!(entry.is_live(), "a stored index names a live entry");
+        entry
+    }
+
     /// The entry a probe found, for rewriting in place.
     ///
     /// The entry must keep probing the same, since its bucket stays where it
@@ -355,9 +390,8 @@ impl<E: TableEntry> PyHashTable<E> {
             self.compact();
         }
         let index = self.entries.len();
-        let hash = entry.hash();
         self.entries.push(entry);
-        self.indices.insert_unique(hash, index, |&i| self.entries[i].hash());
+        self.insert_bucket(index);
     }
 
     /// Preflights the reallocation one [`push`](Self::push) would cause.
@@ -431,9 +465,15 @@ impl<E: TableEntry> PyHashTable<E> {
             if !self.entries[index].is_live() {
                 continue;
             }
-            let hash = self.entries[index].hash();
-            self.indices.insert_unique(hash, index, |&i| self.entries[i].hash());
+            self.insert_bucket(index);
         }
+    }
+
+    /// Adds the bucket of the live entry at `index`, which must not have one.
+    #[inline]
+    fn insert_bucket(&mut self, index: usize) {
+        let hash = self.entries[index].hash();
+        self.indices.insert_unique(hash, index, |&i| self.entries[i].hash());
     }
 
     /// Finds the live entry cached under `hash` that `matches` accepts.
@@ -504,6 +544,13 @@ const PROBE_SLOT_LIVE: &str = "a probe slot is used before the table next change
 #[must_use]
 #[derive(Debug)]
 pub(crate) struct Slot(usize);
+
+impl Slot {
+    /// The entry's index, for a table that never compacts. See [`PyHashTable::at`].
+    pub(crate) fn index(&self) -> usize {
+        self.0
+    }
+}
 
 /// The live entries of a table, in insertion order. See [`PyHashTable::live`].
 pub(crate) struct Live<'a, E> {
