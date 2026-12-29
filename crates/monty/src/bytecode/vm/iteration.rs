@@ -98,7 +98,7 @@ impl VM<'_> {
 /// Creates the shared frozen function. Dependencies are constants rather than locals, so inserting
 /// it underneath an installed callee never moves the callee's locals or any pending constructor result.
 pub(crate) fn compile_iteration_catcher(interns: &mut CompileInterns<'_>) -> RunResult<FunctionId> {
-    let index = check_function_count_u16(interns.functions_len(), CodeRange::default())
+    let index = check_function_count_u16(interns.functions_len(), CodeRange::default(), interns.is_vendored())
         .map_err(|err| err.into_run_error(""))?;
     let name = Identifier::new(interns.intern("__monty_for_iter"), CodeRange::default());
     interns.push_function(Function::new(

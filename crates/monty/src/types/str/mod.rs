@@ -139,7 +139,7 @@ impl<'h> PyStr<'h> {
     /// Matches a parameter name, retaining the fast path for two interned strings.
     pub(crate) fn matches(&self, target: StringId, vm: &VM<'h>) -> bool {
         match self {
-            Self::Interned(id) => *id == target,
+            Self::Interned(id) => vm.interns.str_id_eq(*id, target),
             Self::Inline(text) => text.as_bytes() == vm.interns.get_str(target).as_bytes(),
             Self::Heap(_) => self.as_str(vm) == vm.interns.get_str(target),
         }

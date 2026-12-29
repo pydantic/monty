@@ -1020,7 +1020,10 @@ impl<'h> VM<'h> {
         // order[j] is the keyword index that fills parameter `pos_count + j`.
         let mut order: SmallVec<[Option<usize>; 8]> = smallvec![None; kw_names.len()];
         for (k, &name) in kw_names.iter().enumerate() {
-            let slot = func.signature.keyword_slot(name)?.checked_sub(pos_count)?;
+            let slot = func
+                .signature
+                .keyword_slot(name, self.interns)?
+                .checked_sub(pos_count)?;
             let entry = order.get_mut(slot)?;
             if entry.replace(k).is_some() {
                 return None;

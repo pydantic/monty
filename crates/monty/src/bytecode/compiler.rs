@@ -34,7 +34,10 @@ use crate::{
     frozen::FrozenFunctions,
     fstring::{ConversionFlag, FStringPart, FormatSpec},
     function::{Function, LazyImportSpec},
-    intern::{CompileInterns, FunctionId, StaticStrings, StringId},
+    intern::{
+        CompileInterns, FunctionId, MAX_SESSION_FUNCTIONS, SESSION_BYTECODE_STRING_LIMIT, StaticStrings, StringId,
+        VENDORED_FUNCTION_ID_BASE, VENDORED_STRING_ID_MAX,
+    },
     name_map::NameMap,
     namespace::NamespaceId,
     parse::{CodeRange, ExceptHandler, Try, syntax_error_in_snippet},
@@ -211,20 +214,37 @@ fn collection_too_large(count: usize, position: CodeRange) -> CompileError {
     )
 }
 
-/// Checks that an index in the interner's function table fits the `u16` bytecode operand.
-/// Nested definitions and frozen functions created at runtime share that table.
-pub(super) fn check_function_count_u16(func_id: usize, position: CodeRange) -> Result<u16, CompileError> {
-    u16::try_from(func_id).map_err(|_| too_many_functions(func_id, position))
+/// Checks that an index in the interner's function table fits the active target's
+/// `u16` range: `0x0000..=0x7FFF` for session compilations, `0x8000..=0xFFFF` for vendored.
+pub(super) fn check_function_count_u16(
+    func_id: usize,
+    position: CodeRange,
+    is_vendored: bool,
+) -> Result<u16, CompileError> {
+    let valid = if is_vendored {
+        func_id >= VENDORED_FUNCTION_ID_BASE && u16::try_from(func_id).is_ok()
+    } else {
+        func_id < MAX_SESSION_FUNCTIONS
+    };
+    if valid {
+        Ok(u16::try_from(func_id).expect("checked u16 range"))
+    } else {
+        Err(too_many_functions(func_id, position, is_vendored))
+    }
 }
 
 #[cold]
 #[inline(never)]
-fn too_many_functions(func_id: usize, position: CodeRange) -> CompileError {
+fn too_many_functions(func_id: usize, position: CodeRange, is_vendored: bool) -> CompileError {
+    let max = if is_vendored {
+        usize::from(u16::MAX) - VENDORED_FUNCTION_ID_BASE + 1
+    } else {
+        MAX_SESSION_FUNCTIONS
+    };
     CompileError::new(
         format!(
-            "module defines too many functions/lambdas ({}); maximum is {}",
+            "module defines too many functions/lambdas ({}); maximum is {max}",
             func_id + 1,
-            u16::MAX
         ),
         position,
     )
@@ -232,12 +252,16 @@ fn too_many_functions(func_id: usize, position: CodeRange) -> CompileError {
 
 /// Converts a `StringId` (intern pool index) into the `u16` operand used by
 /// every name-bearing opcode (`LoadAttr`, `StoreAttr`, `LoadGlobal`,
-/// `CallFunctionKw` keyword names, etc.). Called inline at every emission
-/// site — overflow only happens when the intern pool exceeded `u16::MAX`
-/// during parse/prepare, so the error construction is `#[cold]` and the
-/// success path inlines to a single `as u16`.
+/// `CallFunctionKw` keyword names, etc.). Session IDs skip `0x8000..=0xFFFF`
+/// onto `0x1_0000..`, so checking `<= VENDORED_STRING_ID_MAX` rejects both
+/// session overflow and the `0xFFFF` sentinel.
 fn check_name_index_u16(name_id: StringId, position: CodeRange) -> Result<u16, CompileError> {
-    u16::try_from(name_id.index()).map_err(|_| name_index_too_large(position))
+    let idx = name_id.index();
+    if idx <= VENDORED_STRING_ID_MAX {
+        Ok(u16::try_from(idx).expect("checked <= VENDORED_STRING_ID_MAX"))
+    } else {
+        Err(name_index_too_large(position))
+    }
 }
 
 #[cold]
@@ -245,8 +269,7 @@ fn check_name_index_u16(name_id: StringId, position: CodeRange) -> Result<u16, C
 fn name_index_too_large(position: CodeRange) -> CompileError {
     CompileError::new(
         format!(
-            "module has too many distinct names; the bytecode format supports up to {} interned strings",
-            usize::from(u16::MAX) + 1,
+            "module has too many distinct names; the bytecode format supports up to {SESSION_BYTECODE_STRING_LIMIT} session-interned strings",
         ),
         position,
     )
@@ -1039,7 +1062,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         for default_expr in &func_def.default_exprs {
             self.compile_expr(default_expr)?;
         }
-        let func_id_u16 = check_function_count_u16(func_id, func_pos)?;
+        let func_id_u16 = check_function_count_u16(func_id, func_pos, self.interns.is_vendored())?;
 
         // 4. Emit MakeFunction or MakeClosure (if has free vars)
         if func_def.free_var_enclosing_slots.is_empty() {
@@ -1096,6 +1119,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         Ok(FunctionId::from_index(check_function_count_u16(
             func_id,
             annotate.name.position,
+            self.interns.is_vendored(),
         )?))
     }
 
@@ -1346,8 +1370,10 @@ impl<'a, 'i> Compiler<'a, 'i> {
         let id = self.interns.push_function(function);
 
         self.code.set_location(position, None);
-        self.code
-            .emit_u16(Opcode::LoadLazyImport, check_function_count_u16(id, position)?)?;
+        self.code.emit_u16(
+            Opcode::LoadLazyImport,
+            check_function_count_u16(id, position, self.interns.is_vendored())?,
+        )?;
         self.compile_store(binding)
         // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> -- The resolver's constant pool is empty even on error.
     }

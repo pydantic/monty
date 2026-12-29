@@ -43,12 +43,12 @@ pub(crate) struct FileModule {
     /// through it, so attribute reads and writes go here and stay visible to them.
     namespace: HeapId,
     /// The virtual path the module was read from, for its repr.
-    origin: String,
+    origin: ModuleName,
 }
 
-/// A module's name: interned for a bundled module, owned text for a host or
-/// file one, since the VM cannot intern at runtime. Untagged so a bundled name
-/// still dumps as the bare interned id it always has.
+/// A module's name: interned for bundled and vendored stdlib modules, owned text
+/// for host and non-vendored file modules, since the VM cannot intern at runtime.
+/// Untagged so an interned name still dumps as the bare interned id it always has.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub(crate) enum ModuleName {
@@ -86,7 +86,23 @@ impl Module {
             name: ModuleName::Owned(name),
             attrs: Dict::new(),
             id: None,
-            file: Some(FileModule { namespace, origin }),
+            file: Some(FileModule {
+                namespace,
+                origin: ModuleName::Owned(origin),
+            }),
+        }
+    }
+
+    /// Creates a vendored stdlib module using pre-interned `name` and `origin` IDs.
+    pub fn vendored(name: StringId, namespace: HeapId, origin: StringId) -> Self {
+        Self {
+            name: ModuleName::Interned(name),
+            attrs: Dict::new(),
+            id: None,
+            file: Some(FileModule {
+                namespace,
+                origin: ModuleName::Interned(origin),
+            }),
         }
     }
 
@@ -116,7 +132,7 @@ impl Module {
     /// both quoted as `repr()` quotes a string.
     pub fn repr(&self, interns: &Interns) -> String {
         let name = StringRepr(self.name_str(interns));
-        match self.origin() {
+        match self.origin(interns) {
             Some(origin) => format!("<module {name} from {}>", StringRepr(origin)),
             None => format!("<module {name}>"),
         }
@@ -128,8 +144,11 @@ impl Module {
     }
 
     /// The virtual path a file module was read from.
-    pub fn origin(&self) -> Option<&str> {
-        self.file.as_ref().map(|file| file.origin.as_str())
+    pub fn origin<'a>(&'a self, interns: &'a Interns) -> Option<&'a str> {
+        self.file.as_ref().map(|file| match &file.origin {
+            ModuleName::Interned(id) => interns.get_str(*id),
+            ModuleName::Owned(s) => s.as_str(),
+        })
     }
 
     /// The host identity of the module; `None` for a bundled module.

@@ -8,7 +8,11 @@ use super::{
     compiler::CompileError,
     op::{Opcode, Operand},
 };
-use crate::{intern::StringId, parse::CodeRange, value::Value};
+use crate::{
+    intern::{SESSION_BYTECODE_STRING_LIMIT, StringId, VENDORED_STRING_ID_MAX},
+    parse::CodeRange,
+    value::Value,
+};
 
 /// Builder for emitting bytecode during compilation.
 ///
@@ -357,7 +361,7 @@ impl CodeBuilder {
     /// Used by the comprehension compiler at sites where static analysis
     /// proves the target is read before its `for` clause assigns it.
     pub fn emit_raise_unbound_local(&mut self, name_id: StringId) -> Result<(), CompileError> {
-        let name_idx = u16::try_from(name_id.index()).map_err(|_| self.name_id_too_large())?;
+        let name_idx = self.check_name_index(name_id)?;
         self.emit_with_operand(Opcode::RaiseUnboundLocal, Operand::U16(name_idx))
     }
 
@@ -384,7 +388,7 @@ impl CodeBuilder {
     /// of looking up global names from a function's local_names array (global slots
     /// and local slots use different namespaces).
     pub fn emit_load_global_callable(&mut self, slot: u16, name_id: StringId) -> Result<(), CompileError> {
-        let name_id_u16 = u16::try_from(name_id.index()).map_err(|_| self.name_id_too_large())?;
+        let name_id_u16 = self.check_name_index(name_id)?;
         self.emit_with_operand(Opcode::LoadGlobalCallable, Operand::U16U16(slot, name_id_u16))
     }
 
@@ -392,8 +396,21 @@ impl CodeBuilder {
     /// name and `NAME_*` flags; the name is encoded for the same reason as in
     /// [`emit_load_global_callable`](Self::emit_load_global_callable).
     pub fn emit_name_op(&mut self, op: Opcode, slot: u16, name_id: StringId, flags: u8) -> Result<(), CompileError> {
-        let name_id_u16 = u16::try_from(name_id.index()).map_err(|_| self.name_id_too_large())?;
+        let name_id_u16 = self.check_name_index(name_id)?;
         self.emit_with_operand(op, Operand::U16U16U8(slot, name_id_u16, flags))
+    }
+
+    /// Validates that a `StringId` fits the `u16` name operand without colliding
+    /// with the `0xFFFF` unknown-caller sentinel. Session IDs skip `0x8000..=0xFFFF`
+    /// onto `0x1_0000..`, so checking `<= VENDORED_STRING_ID_MAX` rejects session overflow too.
+    #[inline]
+    fn check_name_index(&self, name_id: StringId) -> Result<u16, CompileError> {
+        let idx = name_id.index();
+        if idx <= VENDORED_STRING_ID_MAX {
+            Ok(u16::try_from(idx).expect("checked <= VENDORED_STRING_ID_MAX"))
+        } else {
+            Err(self.name_id_too_large())
+        }
     }
 
     /// Emits `StoreLocal`, using wide variant for slots > 255.
@@ -618,16 +635,15 @@ impl CodeBuilder {
     /// `u16` operand of a name-bearing opcode. Used by emit helpers that
     /// inline the name id directly (e.g. `LoadGlobalCallable`).
     ///
-    /// The count is `u16::MAX + 1` (`65 536`) because a `u16` operand can
-    /// address indices `0..=u16::MAX`, so the format can name that many
-    /// distinct interned strings before overflowing.
+    /// Session-local bytecode strings occupy `129..0x8000` (`SESSION_BYTECODE_STRING_LIMIT`
+    /// entries); `0x8000..=0xFFFE` is reserved for vendored stdlib strings and `0xFFFF`
+    /// is the `DictMerge` unknown-caller sentinel.
     #[cold]
     #[inline(never)]
     fn name_id_too_large(&self) -> CompileError {
         CompileError::new(
             format!(
-                "module has too many distinct names; the bytecode format supports up to {} interned strings",
-                usize::from(u16::MAX) + 1,
+                "module has too many distinct names; the bytecode format supports up to {SESSION_BYTECODE_STRING_LIMIT} session-interned strings",
             ),
             self.current_location.unwrap_or_default(),
         )

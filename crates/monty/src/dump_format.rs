@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize, de::Error as _};
 use crate::{
     dump_upgrade,
     heap::Heap,
-    intern::Interns,
+    intern::{Interns, MAX_SESSION_FUNCTIONS, SESSION_BYTECODE_STRING_LIMIT},
     repl::{MontyRepl, ReplProgress},
     run_progress::RunProgress,
 };
@@ -65,8 +65,10 @@ const MAGIC: &[u8; 6] = b"MONTY\0";
 /// private native helper contracts need compatibility handling or a bump. Compatible
 /// source-body changes do not require one; restored sessions retain their captured code.
 /// Older releases reject dumps with newer versions, and this build rejects dumps
-/// below [`MIN_SUPPORTED_DUMP_VERSION`].
-pub const DUMP_VERSION: u16 = 19;
+/// below [`MIN_SUPPORTED_DUMP_VERSION`]. Legacy dumps (`v13..=v19`) are also
+/// rejected if their intern tables exceed the session `u16` range reserved for
+/// vendored stdlib modules.
+pub const DUMP_VERSION: u16 = 20;
 
 /// The oldest dump version this build loads. `Dump::load` runs `dump_upgrade`
 /// over an older dump, rebuilding what the newer versions changed.
@@ -189,6 +191,14 @@ impl Dump {
                 if version < DUMP_VERSION
                     && let Some((heap, interns)) = value.state.heap_and_interns()
                 {
+                    if version <= 19
+                        && (interns.strings_len() > SESSION_BYTECODE_STRING_LIMIT
+                            || interns.functions_len() > MAX_SESSION_FUNCTIONS)
+                    {
+                        return Err(DumpError::Payload(DumpDecodeError::custom(
+                            "legacy dump exceeds the session u16 string/function range reserved for vendored stdlib",
+                        )));
+                    }
                     dump_upgrade::upgrade(version, heap, interns);
                 }
                 Ok(value)
@@ -197,7 +207,7 @@ impl Dump {
                     "trailing bytes after the payload",
                 )))
             }
-            // drop-lint: ignore drop dump_format::Dump — TODO: triage refcount finding.
+            // drop-lint: ignore 2 drop dump_format::Dump — TODO: triage refcount finding.
         }
     }
 }

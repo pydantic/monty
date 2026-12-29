@@ -32,7 +32,7 @@ use crate::{
     intern::{StaticStrings, StringId},
     modules::{
         StandardLib,
-        vendored::{VENDORED_PREFIX, VendoredSource},
+        vendored::{CompiledVendoredModule, VENDORED_PREFIX, VendoredSource, VendoredStore},
     },
     os_dispatch::PendingEffect,
     prepare::SnippetNames,
@@ -288,9 +288,14 @@ impl VM<'_> {
             }
             self.heap.inc_ref(id);
             Ok(CallResult::Value(Value::Ref(id)))
-        } else if let Some(vendored) = VendoredSource::find(&name) {
-            // TODO(#1275): compile vendored modules once rather than in every session.
-            self.run_file_module(&name, &vendored.path(), &Arc::from(vendored.source()), lazy_child)?;
+        } else if let Some((module_index, vendored)) = VendoredSource::find_with_index(&name) {
+            if self.interns.uses_shared_vendored() {
+                self.run_vendored_module(module_index, vendored, lazy_child)?;
+            } else {
+                // Restored session carries captured vendored IDs in 0x8000..; compile any
+                // newly imported vendored module into session-local 0x0000..0x7FFF to avoid collisions.
+                self.run_file_module(&name, &vendored.path(), &Arc::from(vendored.source()), lazy_child)?;
+            }
             Ok(CallResult::FramePushed)
         } else if !SANDBOX_MODULE_NAMES.contains(&name.as_str())
             && let Some(dirs) = search_path(self)
@@ -475,6 +480,70 @@ impl VM<'_> {
         }
     }
 
+    /// Runs a vendored stdlib module from the process-wide `VendoredStore`, avoiding
+    /// per-session source copies, compilation, and `Interns` page allocations.
+    fn run_vendored_module(
+        &mut self,
+        module_index: usize,
+        vendored: &'static VendoredSource,
+        lazy_child: bool,
+    ) -> RunResult<()> {
+        let compiled = VendoredStore::get_or_compile(module_index);
+        let namespace = self.vendored_module_namespace(compiled);
+        let module = Module::vendored(compiled.name_id, namespace, compiled.path_id);
+        let module_id = self.heap.allocate(HeapData::Module(Box::new(module)));
+        self.modules.insert_static_file(vendored.name(), module_id, self.heap);
+        self.may_have_unfinished_imports = true;
+        self.push(Value::Ref(module_id));
+
+        self.heap.inc_ref(namespace);
+        let frame_namespace = Box::new(FrameNamespace::Snippet {
+            globals: FrameGlobals::Dict(namespace),
+            locals: None,
+            globals_first: false,
+            missing: MissingNames::Raise,
+        });
+        match self.push_snippet_frame(compiled.init_func_id, None, frame_namespace) {
+            Ok(()) => {
+                self.interns.record_vendored_module(module_index);
+                self.modules.set_source(vendored.name(), compiled.filename_id);
+                let frame = self.current_frame_mut();
+                frame.is_initializer = true;
+                if lazy_child {
+                    frame.result = FrameResult::LazySubmodule;
+                }
+                Ok(())
+            }
+            Err(err) => {
+                self.forget_failed_module();
+                self.pop().drop_with(self);
+                Err(err)
+            }
+        }
+    }
+
+    /// Builds a vendored module's globals dict using pre-interned `StringId`s and exact capacity.
+    fn vendored_module_namespace(&mut self, compiled: &'static CompiledVendoredModule) -> HeapId {
+        let mut dict = Dict::with_capacity(if compiled.package_dir_id.is_some() { 4 } else { 3 });
+        let keys = compiled.dunder_keys;
+        for (key, value) in [
+            (keys.name, Value::InternString(compiled.name_id)),
+            (keys.file, Value::InternString(compiled.path_id)),
+            (keys.package, Value::InternString(compiled.package_id)),
+        ] {
+            dict.set_without_growth_check(Value::InternString(key), value, self)
+                // drop-lint: ignore drop std::option::Option<value::Value> -- fresh dict has no duplicate keys.
+                .expect("module dunder keys are interned strings, so hashing cannot fail");
+        }
+        if let Some(dir_id) = compiled.package_dir_id {
+            let path_list = List::allocate(vec![Value::InternString(dir_id)], self.heap);
+            dict.set_without_growth_check(Value::InternString(keys.path), path_list, self)
+                // drop-lint: ignore drop std::option::Option<value::Value> -- fresh dict has no duplicate keys.
+                .expect("module dunder keys are interned strings, so hashing cannot fail");
+        }
+        self.heap.allocate(HeapData::Dict(dict))
+    }
+
     /// A new module's globals: `__name__`, `__file__`, `__package__`, and
     /// `__path__` for a package, which a `path` ending in `/__init__.py` is.
     /// Returns an owned reference.
@@ -518,7 +587,7 @@ impl VM<'_> {
             .get_by_str("__path__", self.heap, self.interns)
             .map(|path| self.search_path(path));
         let name = module.name_str(self.interns);
-        let origin = module.origin().unwrap_or_default();
+        let origin = module.origin(self.interns).unwrap_or_default();
         Some(FileParent {
             initializing: self.modules.is_initializing(name, id),
             vendored: origin.starts_with(VENDORED_PREFIX),

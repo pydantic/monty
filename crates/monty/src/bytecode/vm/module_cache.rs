@@ -1,6 +1,6 @@
 //! The session's native, vendored and file modules. Host modules are not cached.
 
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use super::VM;
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
 /// File modules are cached before their body runs, so circular imports see the partial
 /// module. A failed import removes the entry so the next import retries.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
-pub(crate) struct ModuleCache(BTreeMap<String, CachedModule>);
+pub(crate) struct ModuleCache(BTreeMap<Cow<'static, str>, CachedModule>);
 
 /// A cached module, and whether its body is still running.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -52,7 +52,7 @@ impl VM<'_> {
         for (index, (name, entry)) in vm.modules.0.iter().enumerate() {
             vm.heap.tracker().check_memory_time_every(index)?;
             vm.heap.inc_ref(entry.module);
-            pairs.push((Value::from_str(name.as_str(), vm.heap), Value::Ref(entry.module)));
+            pairs.push((Value::from_str(name.as_ref(), vm.heap), Value::Ref(entry.module)));
         }
         if let Some(id) = os_path {
             vm.heap.inc_ref(id);
@@ -94,15 +94,20 @@ impl ModuleCache {
 
     /// Caches a fully initialized native module, taking a reference to it.
     pub fn insert_native(&mut self, name: &str, module: HeapId, heap: &mut impl ContainsHeap) {
-        self.insert(name.to_owned(), module, false, heap);
+        self.insert(Cow::Owned(name.to_owned()), module, false, heap);
     }
 
     /// Caches a file module before its body runs, taking a reference to it.
     pub fn insert_file(&mut self, name: String, module: HeapId, heap: &mut impl ContainsHeap) {
-        self.insert(name, module, true, heap);
+        self.insert(Cow::Owned(name), module, true, heap);
     }
 
-    fn insert(&mut self, name: String, module: HeapId, initializing: bool, heap: &mut impl ContainsHeap) {
+    /// Caches a vendored file module under its static name without allocating a `String` key.
+    pub fn insert_static_file(&mut self, name: &'static str, module: HeapId, heap: &mut impl ContainsHeap) {
+        self.insert(Cow::Borrowed(name), module, true, heap);
+    }
+
+    fn insert(&mut self, name: Cow<'static, str>, module: HeapId, initializing: bool, heap: &mut impl ContainsHeap) {
         heap.heap().inc_ref(module);
         let cached = CachedModule {
             module,

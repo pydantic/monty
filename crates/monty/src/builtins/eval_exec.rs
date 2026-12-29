@@ -16,7 +16,7 @@ use crate::{
     expressions::{Identifier, Node},
     function::Function,
     heap::{DropGuard, HeapData, HeapId},
-    intern::{CompileInterns, FunctionId, StaticStrings},
+    intern::{CompileInterns, FunctionId, MAX_SESSION_FUNCTIONS, StaticStrings},
     name_map::NameMap,
     parse::{
         CodeRange, ParseError, ParsedModule, parse_expression_with_interner, parse_module_with_filename_id,
@@ -364,17 +364,18 @@ fn compile_snippet<'h>(
         code,
     );
     let index = overlay.functions_len();
-    let func_id = u16::try_from(index).map(FunctionId::from_index).map_err(|_| {
-        SimpleException::new_msg(
+    if index >= MAX_SESSION_FUNCTIONS {
+        return Err(SimpleException::new_msg(
             ExcType::SyntaxError,
-            format!("session defines too many functions; maximum is {}", u16::MAX),
+            format!("session defines too many functions; maximum is {MAX_SESSION_FUNCTIONS}"),
         )
-    })?;
+        .into());
+    }
+    let func_id = FunctionId::from_index(u16::try_from(index).expect("checked session function limit"));
 
     overlay.push_function(function);
     Ok((func_id, overlay))
     // drop-lint: ignore drop function::Function — TODO: triage refcount finding.
-    // drop-lint: ignore drop intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
 }
 
 /// The snippet's text: a string or a buffer decoded as UTF-8.

@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
-    cell::OnceCell,
     fmt::{self, Write},
+    sync::OnceLock,
 };
 
 use crate::{
@@ -111,7 +111,7 @@ pub(crate) struct Function {
     /// an older binary's derivation logic is structurally impossible rather
     /// than merely checked.
     #[serde(skip)]
-    exact_positional_call: OnceCell<Option<ExactPositionalCall>>,
+    exact_positional_call: OnceLock<Option<ExactPositionalCall>>,
     /// The compiled `__annotate__(format)` of an annotated `def` (PEP 649), run
     /// for `f.__annotations__` and `typing.get_type_hints()`; `None` when unannotated.
     #[serde(rename = "T", default, skip_serializing_if = "Option::is_none")]
@@ -170,7 +170,7 @@ impl Function {
             defaults_count,
             is_async,
             is_generator: false,
-            exact_positional_call: OnceCell::new(),
+            exact_positional_call: OnceLock::new(),
             annotate: None,
             qualname_prefix: None,
             doc: None,

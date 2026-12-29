@@ -2,10 +2,13 @@
 //!
 //! `scripts/vendor_stdlib.py` copies the files listed in `crates/monty/stdlib/vendor.toml` from a pinned CPython
 //! release, applies `crates/monty/stdlib/patches/`, and generates [`sources`]. An import finds these after the
-//! native modules and before the host, and runs them like a module from a file: compiled per session, cached by
-//! name, with no OS call.
+//! native modules and before the host, compiles them lazily once per process into [`VendoredStore`], and caches
+//! each session's module instance by name, with no OS call.
 
 mod sources;
+mod store;
+
+pub(crate) use store::{CompiledVendoredModule, VendoredCompileState, VendoredStore};
 
 /// A vendored module's source, embedded in the binary.
 pub(crate) struct VendoredSource {
@@ -18,8 +21,27 @@ pub(crate) struct VendoredSource {
 
 impl VendoredSource {
     /// The vendored module called `name`, if there is one.
+    #[expect(dead_code, reason = "kept for callers that do not need the index")]
     pub(crate) fn find(name: &str) -> Option<&'static Self> {
         sources::SOURCES.iter().find(|vendored| vendored.name == name)
+    }
+
+    /// The vendored module called `name` and its index in `sources::SOURCES`.
+    pub(crate) fn find_with_index(name: &str) -> Option<(usize, &'static Self)> {
+        sources::SOURCES
+            .iter()
+            .enumerate()
+            .find(|(_, vendored)| vendored.name == name)
+    }
+
+    /// The vendored module at `index` in `sources::SOURCES`.
+    pub(crate) fn by_index(index: usize) -> Option<&'static Self> {
+        sources::SOURCES.get(index)
+    }
+
+    /// The dotted module name, e.g. `colorsys` or `pkg.sub`.
+    pub(crate) fn name(&self) -> &'static str {
+        self.name
     }
 
     /// The module's `__file__`, which also names it in tracebacks; it is not a path in the sandbox's filesystem.
