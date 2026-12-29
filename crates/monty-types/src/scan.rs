@@ -967,6 +967,15 @@ pub struct SegmentPattern {
     case_sensitive: bool,
 }
 
+/// A compiled range or the uppercase spelling of a case-insensitive class member.
+#[derive(Debug, Clone, PartialEq)]
+enum ClassItem {
+    Range(char, char),
+    Single(char),
+    /// Store the lowercase character if its uppercase spelling needs multiple code points.
+    Expanded(char),
+}
+
 /// A compiled `fnmatch` element.
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
@@ -977,7 +986,7 @@ enum Token {
     /// `*`: any run of characters (consecutive stars collapse).
     Star,
     /// `[...]`: one character in (or, negated, not in) the items.
-    Class { negated: bool, items: Vec<(char, char)> },
+    Class { negated: bool, items: Vec<ClassItem> },
 }
 
 impl SegmentPattern {
@@ -1000,7 +1009,7 @@ impl SegmentPattern {
                 }
                 '?' => tokens.push(Token::Any),
                 '[' if !unterminated => {
-                    if let Some((token, end)) = parse_class(&chars, i) {
+                    if let Some((token, end)) = parse_class(&chars, i, case_sensitive) {
                         tokens.push(token);
                         i = end;
                     } else {
@@ -1047,30 +1056,48 @@ impl SegmentPattern {
     }
 
     /// Whether a single-character token accepts `c`.
-    ///
-    /// Case-insensitively, `re.IGNORECASE` compares lowercased characters and
-    /// folds a class's ranges both ways, so the variants tried are `c`, its
-    /// lowercase, that lowercase's uppercase (`K` → `k` → `K`, for `[A-Z]`) and
-    /// its uppercase's lowercase (`ſ` → `S` → `s`, for `[a-z]`).
     fn token_matches(&self, token: &Token, c: char) -> bool {
-        let variants = if self.case_sensitive {
-            [c, c, c, c]
-        } else {
-            let lower = simple_lower(c);
-            [c, lower, simple_upper(lower), simple_lower(simple_upper(c))]
-        };
         match token {
-            Token::Char(expected) => variants
-                .iter()
-                .any(|v| *v == *expected || (!self.case_sensitive && simple_lower(*expected) == simple_lower(*v))),
+            Token::Char(expected) => self.literal_matches(*expected, c),
             Token::Any => true,
             Token::Star => false,
             Token::Class { negated, items } => {
-                let hit = variants
-                    .iter()
-                    .any(|v| items.iter().any(|(low, high)| (*low..=*high).contains(v)));
+                if self.case_sensitive {
+                    // In sensitive classes even single characters are stored as ranges.
+                    let hit = items
+                        .iter()
+                        .any(|item| matches!(item, ClassItem::Range(low, high) if (*low..=*high).contains(&c)));
+                    return hit != *negated;
+                }
+
+                // Fold the input once for all literal members. Only ranges need the
+                // one-character variants as well: K → k → K and ſ → S → s.
+                let lower = simple_lower(c);
+                let folded = lower.to_uppercase();
+                let single = if folded.len() == 1 { folded.clone().next() } else { None };
+                let upper = single.unwrap_or(lower);
+                let upper_c = if c == lower { upper } else { simple_upper(c) };
+                let variants = [c, lower, upper, simple_lower(upper_c)];
+                let hit = items.iter().any(|item| match item {
+                    ClassItem::Single(key) => Some(*key) == single,
+                    ClassItem::Range(low, high) => variants.iter().any(|v| (*low..=*high).contains(v)),
+                    ClassItem::Expanded(key) => single.is_none() && key.to_uppercase().eq(folded.clone()),
+                });
                 hit != *negated
             }
+        }
+    }
+
+    /// CPython's `re.IGNORECASE` also equates lowercase letters with the same uppercase
+    /// spelling (see `re._casefix`), e.g. both `ς` and `σ` uppercase to `Σ`. Compare one
+    /// character at a time so that `ß` still cannot consume two input characters.
+    fn literal_matches(&self, expected: char, c: char) -> bool {
+        if self.case_sensitive {
+            expected == c
+        } else if expected.is_ascii() && c.is_ascii() {
+            expected.eq_ignore_ascii_case(&c)
+        } else {
+            expected == c || simple_lower(expected).to_uppercase().eq(simple_lower(c).to_uppercase())
         }
     }
 }
@@ -1081,7 +1108,7 @@ impl SegmentPattern {
 /// A leading `!` negates and a `]` straight after `[` or `[!` is literal. Each
 /// `a-b` is a range — reversed ranges match nothing — and a `-` that cannot
 /// start one is literal, which reproduces `fnmatch`'s chunking.
-fn parse_class(chars: &[char], start: usize) -> Option<(Token, usize)> {
+fn parse_class(chars: &[char], start: usize, case_sensitive: bool) -> Option<(Token, usize)> {
     let mut end = start;
     if chars.get(end) == Some(&'!') {
         end += 1;
@@ -1100,13 +1127,29 @@ fn parse_class(chars: &[char], start: usize) -> Option<(Token, usize)> {
         body => (false, body),
     };
     let mut items = Vec::new();
+    let mut add = |low: char, high: char| {
+        let item = if case_sensitive || low != high {
+            ClassItem::Range(low, high)
+        } else if low.is_ascii() {
+            ClassItem::Single(low.to_ascii_uppercase())
+        } else {
+            let lower = simple_lower(low);
+            let mut chars = lower.to_uppercase();
+            if chars.len() == 1 {
+                ClassItem::Single(chars.next().unwrap_or(low))
+            } else {
+                ClassItem::Expanded(lower)
+            }
+        };
+        items.push(item);
+    };
     let mut k = 0;
     while let Some(&c) = body.get(k) {
         if let (Some('-'), Some(&high)) = (body.get(k + 1), body.get(k + 2)) {
-            items.push((c, high));
+            add(c, high);
             k += 3;
         } else {
-            items.push((c, c));
+            add(c, c);
             k += 1;
         }
     }

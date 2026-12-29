@@ -303,6 +303,15 @@ assert Path('a/b.PY').match('*.py', case_sensitive=False) is True
 assert Path('a/b.PY').match('*.py', case_sensitive=0) is True
 assert Path('a/b.PY').match('*.py', case_sensitive=1) is False
 
+# Unicode ignore-case matching is symmetric, including final sigma and dotless i.
+assert Path('ΚΟΣΜΟΣ.csv').match('κοσμος.*', case_sensitive=False) is True
+assert Path('κοσμος.csv').match('ΚΟΣΜΟΣ.*', case_sensitive=False) is True
+assert Path('ΚΟΣΜΟΣ.csv').match('κοσμο[ς].*', case_sensitive=False) is True
+assert Path('ΚΟΣΜΟΣ.csv').match('κοσμο[!ς].*', case_sensitive=False) is False
+assert Path('ISPARTA.csv').match('ısparta.*', case_sensitive=False) is True
+assert Path('ΚΟΣΜΟΣ.csv').match('κοσμος.*') is False
+assert Path('straße.csv').match('STRASSE.*', case_sensitive=False) is False
+
 # match error cases
 try:
     Path('a').match('')

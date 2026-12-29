@@ -46,6 +46,9 @@ Any other argument raises `TypeError: expected string, not <type>`, where CPytho
 `relative_to`, `is_relative_to` and `match` accept `str`, `Path` and `os.DirEntry`,
 but do not invoke `__fspath__` on user-defined classes (see [os.md](os.md)).
 
+With `case_sensitive=False`, `match()` can miss Unicode case variants inside character ranges.
+For example, `Path('σ').match('[α-ς]', case_sensitive=False)` returns `False` where CPython returns `True`.
+
 The `/` operator works in both directions (`Path("a") / "b"`,
 `Path("a") / Path("b")`, `"a" / Path("b")`).
 Paths also support rich ordering (`<`, `<=`, `>`, `>=`).
