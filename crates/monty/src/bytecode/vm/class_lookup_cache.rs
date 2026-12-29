@@ -1,4 +1,4 @@
-//! A global cache of class attribute lookups, keyed by class and name.
+//! A per-session cache of class attribute lookups, keyed by class and name.
 //!
 //! Reading, writing or calling `obj.name` on an instance otherwise hashes the name into
 //! each namespace along the class's MRO, every time. This is the same scheme as CPython's
@@ -24,7 +24,7 @@ const SLOTS: usize = 256;
 /// Holds no references. A lookup cache id names one class and is never reused, and an
 /// entry is valid only while no class namespace has been written since it was stored,
 /// so on a hit the owner is still in the live class's MRO and still defines the name.
-/// Lives on the VM and is never dumped.
+/// Lives in the session's `ExecutionState`, so it outlives each turn's VM, and is never dumped.
 #[derive(Debug, Default)]
 pub(crate) struct ClassLookupCache {
     /// Allocated on first use, so runs without attribute lookups pay nothing.

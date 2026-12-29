@@ -353,6 +353,36 @@ fn inherited_lookup_survives_dump_restore() {
     assert_eq!(output, MontyObject::int(14));
 }
 
+#[test]
+fn inherited_override_is_seen_across_feeds_and_dump_restore() {
+    // The class lookup cache outlives each turn, and an entry records which class in the MRO
+    // defines a name. A lookup warmed in one feed must not survive a later override that moves
+    // the name to a nearer class, before or after a dump round trip.
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    let feed = |repl: &mut MontyRepl, code: &str| repl.feed_run(code, vec![], PrintWriter::Stdout).unwrap();
+    feed(
+        &mut repl,
+        "class Base:\n    def f(self):\n        return 1\nclass Mid(Base): pass\nclass Leaf(Mid): pass\no = Leaf()\nwarm = [o.f() for _ in range(3)]",
+    );
+    assert_eq!(feed(&mut repl, "o.f()"), MontyObject::int(1));
+    assert_eq!(feed(&mut repl, "Leaf.f = lambda self: 2\no.f()"), MontyObject::int(2));
+
+    let bytes = dump("test.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session");
+    };
+    assert_eq!(
+        feed(&mut restored, "del Leaf.f\n[o.f() for _ in range(3)][-1]"),
+        MontyObject::int(1)
+    );
+    assert_eq!(
+        feed(&mut restored, "Mid.f = lambda self: 3\no.f()"),
+        MontyObject::int(3)
+    );
+    // The original session is unaffected by the restored one.
+    assert_eq!(feed(&mut repl, "o.f()"), MontyObject::int(2));
+}
+
 fn resume_inherited_initializer(round_trip: bool) {
     let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
     let progress = repl

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize, Serializer, de::IgnoredAny, ser::SerializeSt
 
 use super::{CompileOptions, Executor, Interns, MontyRepl, NameMap, OsPolicy, ReplResolveFutures, ReplSnapshot};
 use crate::{
-    bytecode::{ExecutionState, LazyImports, ModuleCache, SnapshotDumpRef, SuspendedExecution},
+    bytecode::{ClassLookupCache, ExecutionState, LazyImports, ModuleCache, SnapshotDumpRef, SuspendedExecution},
     heap::TrackedHeap,
     types::SessionRandom,
     value::Value,
@@ -71,6 +71,7 @@ impl From<DumpedRepl> for MontyRepl {
             random,
             modules,
             lazy_imports,
+            class_lookup_cache: ClassLookupCache::default(),
         })
     }
 }

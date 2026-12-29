@@ -902,8 +902,8 @@ pub struct VM<'h> {
     namespace_scratch: Vec<Value>,
 
     /// Attribute lookups through user classes' MROs, keyed by class and name.
-    /// Holds no references, so it needs no cleanup and is never dumped.
-    pub(crate) class_lookup_cache: ClassLookupCache,
+    /// Borrowed from the session's [`ExecutionState`], so it stays warm across turns.
+    pub(crate) class_lookup_cache: &'h ClassLookupCache,
     /// Remaining native stack budget for `evaluate_function`, partials and callable-instance dispatch.
     /// Not serialized: nested runs cannot suspend, and callable wrappers release their
     /// charge before returning a suspending `CallResult`. Checked by [`Self::snapshot`].
@@ -967,7 +967,7 @@ impl<'h> VM<'h> {
             list_iteration_steps: 0,
             frozen_frame_depth: 0,
             namespace_scratch: Vec::new(),
-            class_lookup_cache: ClassLookupCache::default(),
+            class_lookup_cache: &state.class_lookup_cache,
             run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
             re_pattern_cache: RePatternCache::default(),
             random: &mut state.random,
@@ -1050,7 +1050,7 @@ impl<'h> VM<'h> {
             list_iteration_steps: 0,
             frozen_frame_depth: current_frozen_depth,
             namespace_scratch: Vec::new(),
-            class_lookup_cache: ClassLookupCache::default(),
+            class_lookup_cache: &state.class_lookup_cache,
             // Always default value at a restore boundary — see the `run_reentry_depth` field doc.
             run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
             re_pattern_cache: RePatternCache::default(),

@@ -533,15 +533,9 @@ pub(crate) fn discard_call(function: Value, args: TupleVec, vm: &mut VM<'_>) -> 
 
 /// Descriptor writes use a continuation because Python ignores a setter's return value.
 ///
-/// `in_statement` is true for `obj.name = value`, whose `StoreAttr` drops the setter's result
-/// itself, so a plain function setter can be called directly (see [`call_setter_direct`]).
-pub(crate) fn set_attr<'h>(
-    object: &Value,
-    name: &PyStr<'h>,
-    value: Value,
-    in_statement: bool,
-    vm: &mut VM<'h>,
-) -> RunResult<CallResult> {
+/// `obj.name = value` on an instance takes [`store_instance_attr`] instead, which calls a plain
+/// function setter directly since `StoreAttr` drops its result itself.
+pub(crate) fn set_attr<'h>(object: &Value, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<CallResult> {
     defer_drop!(value, vm);
     if let Some(class) = descriptor_class(object, vm) {
         let key = name.clone_value(vm.heap);
@@ -554,12 +548,7 @@ pub(crate) fn set_attr<'h>(
         && let Some(member) = data_member_attr(class, name, vm)
     {
         defer_drop!(member, vm);
-        let value = value.clone_with_heap(vm.heap);
-        return if in_statement {
-            call_setter_direct(member, object, value, vm)
-        } else {
-            mutate(member, object, Some(value), vm)
-        };
+        return mutate(member, object, Some(value.clone_with_heap(vm.heap)), vm);
     }
     object.py_set_attr(name, value.clone_with_heap(vm.heap), vm)?;
     Ok(CallResult::Value(Value::None))
