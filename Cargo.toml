@@ -87,6 +87,8 @@ ruff_python_ast = "0.0.23"
 ruff_python_codegen = "0.0.23"
 ruff_source_file = "0.0.23"
 ruff_text_size = "0.0.23"
+# Match ruff_python_parser so the runtime and parser share the Unicode name tables.
+ruff_unicode_names2 = "=0.0.23"
 ruff_db = { version = "0.0.23", features = ["serde"] }
 ty_python_semantic = "0.0.23"
 ty_python_core = "0.0.23"

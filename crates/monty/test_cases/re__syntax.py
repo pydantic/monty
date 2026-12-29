@@ -68,6 +68,8 @@ except ValueError as e:
 
 # === Named characters ===
 assert re.findall('\\N{LATIN SMALL LETTER A}', 'abc') == ['a']
+assert re.findall('\\N{low line}', 'a_b') == ['_']
+assert pattern_error('\\N{LOW_LINE}') == "undefined character name 'LOW_LINE' at position 0"
 assert re.findall('[\\N{EM DASH}b]', 'a—b') == ['—', 'b']
 assert re.sub('\\N{EM DASH}', '-', 'a—b') == 'a-b'
 assert pattern_error('\\N') == 'missing { at position 2'
