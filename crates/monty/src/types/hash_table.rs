@@ -394,14 +394,16 @@ impl<E: TableEntry> PyHashTable<E> {
         mem::replace(&mut self.entries[slot], E::tombstone())
     }
 
-    /// Tombstones and returns the last live entry, if any.
+    /// Removes and returns the last live entry, if any.
     ///
-    /// The tail in iteration order, which is what `set.pop` and `dict.popitem`
-    /// take. Tombstones after it are left where they are; the next `push`
-    /// clears them if they have accumulated.
+    /// The tail in iteration order, which is what `set.pop` and `dict.popitem` take.
+    /// Its slot and any tombstones after it are truncated, so that the next call does not scan them
+    /// again. No live slot moves; CPython's `popitem` lowers `dk_nentries` in the same way.
     pub(crate) fn pop_last(&mut self) -> Option<E> {
         let slot = self.entries.iter().rposition(E::is_live)?;
-        Some(self.tombstone_at(slot))
+        let entry = self.tombstone_at(slot);
+        self.entries.truncate(slot);
+        Some(entry)
     }
 
     /// Takes every live entry out, leaving the table empty.
