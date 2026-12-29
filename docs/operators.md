@@ -1,3 +1,7 @@
+---
+description: "How Monty evaluates multiplication in Python: which operand's method it tries first, when __rmul__ runs and how repeating a sequence is handled."
+---
+
 # Python operators
 
 ## Multiplication dispatch

@@ -1,3 +1,7 @@
+---
+description: "Where print() output goes in the Monty sandbox: the host callback that receives it, the supported arguments, chunk boundaries and output size caps."
+---
+
 # `print()`
 
 Output to `sys.stdout` or `sys.stderr` goes to the host via a print callback (`vm.print_writer`). The

@@ -1,3 +1,7 @@
+---
+description: "Which defects in Monty are security vulnerabilities and which are bugs: the trust boundaries, what your application must handle and how reports are scored."
+---
+
 # Monty threat model
 
 This document sets out which defects in Monty are security vulnerabilities.

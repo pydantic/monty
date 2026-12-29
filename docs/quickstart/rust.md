@@ -1,3 +1,7 @@
+---
+description: "Run sandboxed Python from Rust with Monty: use monty-pool workers for untrusted code or the in-process interpreter, with limits and host functions."
+---
+
 # Getting Started with Rust
 
 ## Installation

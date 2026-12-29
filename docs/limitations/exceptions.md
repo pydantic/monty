@@ -1,3 +1,7 @@
+---
+description: "Which Python exception classes Monty implements, why sandboxed code can't define new ones, and how attributes and tracebacks differ from CPython."
+---
+
 # Exceptions
 
 Monty implements a fixed set of exception classes, listed below. Sandboxed

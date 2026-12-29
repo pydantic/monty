@@ -1,3 +1,7 @@
+---
+description: "Which Python syntax the Monty parser rejects, such as async with and except*, how imports and function objects differ, and the limits on source size."
+---
+
 # Python language / parser
 
 Monty parses Python source with Ruff's parser but rejects several constructs

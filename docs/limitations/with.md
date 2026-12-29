@@ -1,3 +1,7 @@
+---
+description: "How Python's with statement works in Monty: how context managers and nesting differ from CPython, and no support for async with or contextlib."
+---
+
 # `with` statement (context managers)
 
 User-defined `__enter__` and `__exit__` may suspend on host calls, unlike `__repr__` and `__str__`

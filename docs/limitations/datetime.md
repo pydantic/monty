@@ -1,3 +1,7 @@
+---
+description: "How Python's datetime module works in Monty: the five classes it provides, reading the clock, parsing and formatting, and the differences from CPython."
+---
+
 # `datetime` module
 
 Provides five classes: `date`, `datetime`, `time`, `timedelta`,

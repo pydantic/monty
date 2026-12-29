@@ -1,3 +1,7 @@
+---
+description: "Let code in the Monty sandbox call functions on your host: pass them in external_lookup, raise errors, run async calls and import host modules."
+---
+
 # Host Functions
 
 Host functions are one of three ways sandboxed code reaches anything outside the sandbox.

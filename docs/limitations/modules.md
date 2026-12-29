@@ -1,3 +1,7 @@
+---
+description: "Which Python standard library modules the Monty sandbox provides, which notable ones are missing, and how imports reach host modules and files."
+---
+
 # Standard library modules
 
 Monty provides a fixed set of stdlib modules, plus its own `pydantic` (see [pydantic.md](pydantic.md)),

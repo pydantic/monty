@@ -1,3 +1,7 @@
+---
+description: "What Python generators support in Monty: yield, yield from and send() work, while throw() and close() are missing, plus other differences from CPython."
+---
+
 # Generators
 
 Generator functions and expressions, `yield`, `yield from`, `send()` and `StopIteration.value` are supported.

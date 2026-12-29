@@ -1,3 +1,7 @@
+---
+description: "How eval(), exec() and locals() work in the Monty Python sandbox: arguments, namespaces, errors, type checking and resource use compared with CPython."
+---
+
 # eval(), exec() and locals()
 
 `eval(source, /, globals=None, locals=None)` and `exec(source, /, globals=None, locals=None, *, closure=None)` compile

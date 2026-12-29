@@ -1,3 +1,7 @@
+---
+description: "What happens to values that cross between Monty and its host: copies and identity, lossy outputs, type hints, conversion failures and message size."
+---
+
 # Values crossing the host boundary
 
 Passing values between Monty and a host is not equivalent to calling another function in CPython.

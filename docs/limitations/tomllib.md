@@ -1,3 +1,7 @@
+---
+description: "Parse TOML in the Monty Python sandbox: how tomllib.loads() and tomllib.load() differ from CPython, including parse_float and error messages."
+---
+
 # `tomllib` module
 
 ## `tomllib.loads(s, /)`

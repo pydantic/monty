@@ -1,3 +1,7 @@
+---
+description: "Monty implements reduce, partial, lru_cache and cache from Python's functools: see which functions are missing and how caching differs from CPython."
+---
+
 # `functools` module
 
 Monty implements a small subset of `functools`.

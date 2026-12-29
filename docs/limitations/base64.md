@@ -1,3 +1,7 @@
+---
+description: "Which functions of Python's base64 module Monty implements, from base16 and base32 to base85 and ascii85, what is missing and which inputs they accept."
+---
+
 # `base64` module
 
 The base64, base32, base16, base85 and ascii85 codecs plus the MIME helpers

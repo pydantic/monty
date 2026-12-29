@@ -1,3 +1,7 @@
+---
+description: "Monty implements all of Python's itertools: see the few differences from CPython, and how infinite iterators interact with built-ins and resource limits."
+---
+
 # `itertools` module
 
 Monty implements the whole of `itertools`, matching CPython 3.14 for

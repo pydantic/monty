@@ -1,3 +1,7 @@
+---
+description: "How assert works in the Monty Python sandbox: most failed asserts raise an AssertionError with a pytest-style message showing the values, unlike CPython."
+---
+
 # `assert`
 
 Monty deliberately diverges from CPython on `assert` failure messages: a

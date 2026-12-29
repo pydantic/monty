@@ -1,3 +1,7 @@
+---
+description: "How named tuples work in Monty: where they come from, such as collections.namedtuple and the host, and the ways they differ from CPython."
+---
+
 # Named tuples
 
 Named tuples can be constructed with `collections.namedtuple` (see

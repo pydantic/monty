@@ -1,3 +1,7 @@
+---
+description: "Validate data inside the Monty sandbox with its built-in subset of Pydantic: TypeAdapter and ValidationError, the supported type hints and what is missing."
+---
+
 # `pydantic` module
 
 Monty bundles a native subset of [pydantic](https://docs.pydantic.dev/) 2.14.4: `TypeAdapter`

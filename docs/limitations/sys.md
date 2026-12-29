@@ -1,3 +1,7 @@
+---
+description: "Which attributes of Python's sys module Monty exposes to sandboxed code, such as version and argv, what each one returns and what is missing."
+---
+
 # `sys` module
 
 The module exposes only the attributes listed below; every other `sys.*`

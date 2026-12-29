@@ -1,3 +1,7 @@
+---
+description: "Which asyncio functions work in the Monty Python sandbox, how tasks, gather, wait and sleep are scheduled, and where async code differs from CPython."
+---
+
 # `asyncio` module and `async` / `await`
 
 `async def` functions can suspend on `await`, and the host drives long-running

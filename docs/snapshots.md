@@ -1,3 +1,7 @@
+---
+description: "Pause Python code mid-execution in Monty, save the interpreter to bytes, and resume it later in another process or on another machine with snapshots."
+---
+
 # Snapshots
 
 Monty can pause mid-execution, serialize the whole interpreter to bytes, and resume it later — in another process, or on

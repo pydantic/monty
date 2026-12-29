@@ -1,3 +1,7 @@
+---
+description: "How Python's fnmatch module works in Monty: matching is always case-sensitive, path separators are left alone and regex engine limits apply."
+---
+
 # `fnmatch` module
 
 `fnmatch()`, `filter()` and `filterfalse()` are case-sensitive and never normalise separators.

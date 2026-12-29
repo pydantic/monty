@@ -1,3 +1,7 @@
+---
+description: "Python's hashlib in Monty: every guaranteed algorithm works without OpenSSL, scrypt() and file_digest() are missing, and a few details differ from CPython."
+---
+
 # `hashlib` module
 
 Every algorithm in `hashlib.algorithms_guaranteed` is implemented, with no OpenSSL behind it, and a hash object is

@@ -1,3 +1,7 @@
+---
+description: "Run sandboxed Python code from Python with Monty: install pydantic-monty, run a first snippet, pass values in, capture output and handle errors."
+---
+
 # Getting Started with Python
 
 ## Installation

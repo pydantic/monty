@@ -1,3 +1,7 @@
+---
+description: "Which functions of Python's statistics module work in Monty, such as mean, median and stdev, which are missing, and which reject Decimal or Fraction data."
+---
+
 # `statistics` module
 
 `mean`, `fmean`, `median`, `median_low`, `median_high`, `mode`, `multimode`, `pstdev`, `pvariance`, `stdev`, `variance`,

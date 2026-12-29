@@ -1,3 +1,7 @@
+---
+description: "How Python's decimal module works in Monty: contexts, the Decimal type, formatting and JSON, and the places where it differs from CPython."
+---
+
 # `decimal` module
 
 Monty's `decimal` is a port of CPython's pure-Python `_pydecimal` with the behaviour of the C `_decimal`

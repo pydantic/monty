@@ -1,3 +1,7 @@
+---
+description: "How regular expressions work in Monty: the re functions, flags and match objects it supports, and how its Rust regex engine differs from CPython's."
+---
+
 # `re` module
 
 Monty's `re` module is backed by the Rust `fancy-regex` crate, not

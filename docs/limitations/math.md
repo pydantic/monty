@@ -1,3 +1,7 @@
+---
+description: "Every function Monty implements from Python's math module, from rounding and logarithms to trigonometry, with notes on the differences from CPython."
+---
+
 # `math` module
 
 Behaviour matches CPython 3.14 for the implemented set, apart from the notes

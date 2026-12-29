@@ -1,3 +1,7 @@
+---
+description: "Python built-in functions and types available in the Monty sandbox, the ones that are not implemented, and how the rest differ from CPython."
+---
+
 # Built-in functions
 
 Monty implements a subset of CPython's builtins. Referencing any name not

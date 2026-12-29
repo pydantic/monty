@@ -1,3 +1,7 @@
+---
+description: "Examples of running LLM-written Python in Monty: Code Mode in Pydantic AI, a SQL playground, expense analysis, browser control and spreadsheets."
+---
+
 # Examples
 
 ## Code Mode in Pydantic AI
