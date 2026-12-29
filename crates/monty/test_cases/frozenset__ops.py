@@ -180,6 +180,11 @@ assert frozenset({1, 2, 3}).intersection([1, 2], (2,)) == frozenset({2})
 assert frozenset({1, 2, 3}).difference([1], [2]) == frozenset({3})
 assert type(frozenset({1}).union([2], [3])) is frozenset
 
+# A later iterator only needs to cover the result so far.
+tail = iter([2, 9])
+assert frozenset({1, 2}).intersection({2}, tail) == frozenset({2})
+assert list(tail) == [9]
+
 # with no arguments they return a new frozenset, unlike copy()
 fs = frozenset({1, 2})
 for result in [fs.union(), fs.intersection(), fs.difference()]:
