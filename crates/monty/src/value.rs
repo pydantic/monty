@@ -702,6 +702,19 @@ impl<'h> PyTrait<'h> for Value {
     }
 
     fn py_getitem(&self, key: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
+        // An in-bounds integer read cannot call Python, so a short heap borrow suffices.
+        if let Self::Ref(id) = self
+            && let Self::Int(index) = key
+            && let Ok(index) = usize::try_from(*index)
+        {
+            match vm.heap.get(*id) {
+                HeapData::List(list) if index < list.len() => return Ok(list.items().clone_item(index, vm.heap)),
+                HeapData::Tuple(tuple) if let Some(item) = tuple.as_slice().get(index) => {
+                    return Ok(item.clone_with_heap(vm.heap));
+                }
+                _ => {}
+            }
+        }
         self.py_value(vm).subscript(key, vm)
     }
 
