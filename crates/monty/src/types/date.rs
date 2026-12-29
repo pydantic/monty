@@ -260,11 +260,20 @@ pub(crate) fn date_from_ordinal(ordinal: i32) -> RunResult<Date> {
     Ok(Date(date))
 }
 
+/// Parse a calendar date without speedate's fallback to Unix timestamps.
+pub(super) fn parse_iso_calendar_date(bytes: &[u8]) -> Option<speedate::Date> {
+    if let [y1, y2, y3, y4, m1, m2, d1, d2] = *bytes {
+        // Expand YYYYMMDD so the same parser validates both forms.
+        let extended = [y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2];
+        speedate::Date::parse_bytes_rfc3339(&extended).ok()
+    } else {
+        speedate::Date::parse_bytes_rfc3339(bytes).ok()
+    }
+}
+
 /// Parses an ISO 8601 date string into a `Date`.
-///
-/// Uses speedate for Python-compatible ISO 8601 parsing.
 fn parse_iso_date(s: &str) -> Option<Date> {
-    let parsed = speedate::Date::parse_bytes(s.as_bytes()).ok()?;
+    let parsed = parse_iso_calendar_date(s.as_bytes())?;
     // drop-lint: allow Result::ok RunError -- TODO: triage
     from_ymd(i32::from(parsed.year), i32::from(parsed.month), i32::from(parsed.day)).ok()
 }

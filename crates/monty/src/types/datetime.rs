@@ -697,7 +697,7 @@ fn parse_iso_datetime(s: &str, heap: &mut HeapReader<'_>) -> Option<DateTime> {
         .ok()
     } else {
         // Date-only input: parse as date, default time to midnight
-        let d = speedate::Date::parse_bytes(bytes).ok()?;
+        let d = date::parse_iso_calendar_date(bytes)?;
         // drop-lint: allow Result::ok RunError -- TODO: triage RunError discard
         from_components(
             i32::from(d.year),
