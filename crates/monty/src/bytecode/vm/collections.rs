@@ -465,7 +465,7 @@ impl VM<'_> {
         defer_drop!(value, this);
 
         // Push built-in sequence items onto the stack without a temporary vector.
-        if let Some(items) = SequenceItems::from_value(value, this.heap) {
+        if let Some(items) = SequenceItems::from_value(value, this.runtime.heap) {
             if items.len() != count {
                 return Err(ExcType::unpack_size_error(count, items.len()));
             }
@@ -474,9 +474,9 @@ impl VM<'_> {
                 this.heap
                     .tracker()
                     .check_allocation(capacity.saturating_mul(VALUE_SIZE))?;
-                this.stack.reserve_exact(count);
+                this.runtime.stack.reserve_exact(count);
             }
-            this.stack.extend(items.cloned(this.heap).rev());
+            this.runtime.stack.extend(items.cloned(this.runtime.heap).rev());
             return Ok(());
         }
         let items = unpack_exact(value, count, this)?;

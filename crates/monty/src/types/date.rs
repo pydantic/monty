@@ -811,8 +811,8 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
 
     #[pyclassmethod(Fromisoformat)]
     fn fromisoformat(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        let heap = &mut *vm.heap;
-        let interns = vm.interns;
+        let heap = &mut *vm.runtime.heap;
+        let interns = vm.runtime.interns;
         let value = args
             .reject_kwargs("date.fromisoformat", heap)?
             .get_one_arg("date.fromisoformat", heap)?;

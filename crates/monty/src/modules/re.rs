@@ -677,10 +677,10 @@ fn resolve_pattern(pattern: Value, flags: Value, vm: &mut VM<'_>) -> RunResult<R
         }
     };
     match pattern {
-        PatternArg::Source(pattern) => Ok(ResolvedPattern::Cached(vm.re_pattern_cache.get_or_compile(
+        PatternArg::Source(pattern) => Ok(ResolvedPattern::Cached(vm.runtime.re_pattern_cache.get_or_compile(
             pattern,
             flags.get(),
-            vm.heap.tracker(),
+            vm.runtime.heap.tracker(),
         )?)),
         PatternArg::Compiled(value) => {
             if flags.get() == 0 {

@@ -937,9 +937,9 @@ pub(crate) fn apply_open_name(
     if let Some(parsed) = parsed
         && let Some(file) = value.read_as::<OpenFile>(vm.heap)
     {
-        let file = file.get_mut(vm.heap);
+        let file = file.get_mut(vm.runtime.heap);
         if !file.path.is_empty() && !file.path.starts_with('/') {
-            file.path = posix_join(vm.cwd, &file.path);
+            file.path = posix_join(vm.runtime.cwd, &file.path);
         }
         file.name = Some(name);
         file.newline = parsed;

@@ -62,7 +62,7 @@ impl LoadTaskError {
 impl<'h> VM<'h> {
     /// Allows eager host resolution only for an immediate await with no competing work.
     pub(crate) fn allow_eager_await(&self) -> bool {
-        let next = self.current_frame.bytecode.get(self.current_frame.ip);
+        let next = self.cursor.frame.bytecode.get(self.cursor.frame.ip);
         next == Some(&(Opcode::Await as u8)) && self.scheduler.can_await_eagerly()
     }
 
@@ -109,7 +109,7 @@ impl<'h> VM<'h> {
                             // Re-run this `Await` once the ready tasks have stepped.
                             drop(wait);
                             this.push(awaitable.clone_with_heap(this));
-                            this.current_frame.ip -= 1;
+                            this.cursor.frame.ip -= 1;
                             return this.yield_to_ready_tasks();
                         }
                         this.await_wait_future(&wait, Awaiter::Task(task_id))?
@@ -120,7 +120,7 @@ impl<'h> VM<'h> {
                 match poll {
                     Poll::Ready(value) => Ok(AwaitResult::ValueReady(value)),
                     Poll::Pending => {
-                        this.scheduler.block_current_on(heap_id, this.heap);
+                        this.runtime.scheduler.block_current_on(heap_id, this.runtime.heap);
                         this.switch_or_yield()
                     }
                 }
@@ -294,8 +294,9 @@ impl<'h> VM<'h> {
                     // returns `Ok(None)`).
                     if coro.get(self.heap).state != CoroutineState::New
                         || self
+                            .runtime
                             .scheduler
-                            .spawn_gather_child(self.heap, item_id, gather_id)
+                            .spawn_gather_child(self.runtime.heap, item_id, gather_id)
                             .is_none()
                     {
                         return Err(ExcType::cannot_reuse_already_awaited_coroutine());
@@ -438,7 +439,7 @@ impl<'h> VM<'h> {
     ) -> Result<Poll<Value>, RunError> {
         let mut awaiter_guard = DropGuard::new(awaiter, self);
         let this = awaiter_guard.ctx();
-        match &fut.get(this.heap).state {
+        match &fut.get(this.runtime.heap).state {
             ExternalFutureState::Resolved(value) => {
                 let value = value.clone_with_heap(this);
                 Ok(Poll::Ready(value))
@@ -447,7 +448,7 @@ impl<'h> VM<'h> {
             ExternalFutureState::Pending { awaiter: Some(_) } => Err(ExcType::cannot_reuse_already_awaited_future()),
             ExternalFutureState::Pending { awaiter: None } => {
                 let awaiter = awaiter_guard.into_inner();
-                fut.get_mut(self.heap).state = ExternalFutureState::Pending { awaiter: Some(awaiter) };
+                fut.get_mut(self.runtime.heap).state = ExternalFutureState::Pending { awaiter: Some(awaiter) };
                 Ok(Poll::Pending)
             }
         }
@@ -460,7 +461,9 @@ impl<'h> VM<'h> {
 
     /// Spawns the task behind a Python-visible `asyncio.Task` handle.
     pub(crate) fn spawn_python_task(&mut self, coroutine_id: HeapId, handle: HeapId) -> Option<TaskId> {
-        self.scheduler.spawn_python_task(self.heap, coroutine_id, handle)
+        self.runtime
+            .scheduler
+            .spawn_python_task(self.runtime.heap, coroutine_id, handle)
     }
 
     /// Drives a `create_task(wait(...))` handle.
@@ -538,13 +541,13 @@ impl<'h> VM<'h> {
     /// reported as done even with `timeout=0`.
     fn take_wait_turn(&mut self, wait: &HeapObjectRead<'h, WaitFuture>) -> RunResult<bool> {
         self.begin_wait(wait)?;
-        let WaitFutureState::Pending(pending) = &mut wait.get_mut(self.heap).state else {
+        let WaitFutureState::Pending(pending) = &mut wait.get_mut(self.runtime.heap).state else {
             unreachable!("begin_wait leaves a pending wait future")
         };
         let yields = pending.turns_given < WAIT_TURNS;
         if yields {
             pending.turns_given += 1;
-            pending.retry_owner = self.scheduler.current_task_id();
+            pending.retry_owner = self.runtime.scheduler.current_task_id();
         }
         Ok(yields)
     }
@@ -558,7 +561,7 @@ impl<'h> VM<'h> {
     /// does for a coroutine another task is awaiting.
     fn begin_wait(&mut self, wait: &HeapObjectRead<'h, WaitFuture>) -> RunResult<()> {
         let current = self.scheduler.current_task_id();
-        match &wait.get(self.heap).state {
+        match &wait.get(self.runtime.heap).state {
             WaitFutureState::Consumed => return Err(ExcType::cannot_reuse_already_awaited_coroutine()),
             WaitFutureState::Pending(pending) => {
                 return if pending.awaiter.is_none() && current.is_some() && pending.retry_owner == current {
@@ -570,7 +573,7 @@ impl<'h> VM<'h> {
             WaitFutureState::Unawaited(_) => {}
         }
         let WaitFutureState::Unawaited(unawaited) =
-            mem::replace(&mut wait.get_mut(self.heap).state, WaitFutureState::Consumed)
+            mem::replace(&mut wait.get_mut(self.runtime.heap).state, WaitFutureState::Consumed)
         else {
             unreachable!("the wait was unawaited a moment ago")
         };
@@ -995,7 +998,7 @@ impl<'h> VM<'h> {
         coro.get_mut(self.heap).state = CoroutineState::Completed;
         drop(coro);
 
-        self.scheduler.cancel_task(task_id, self.heap);
+        self.runtime.scheduler.cancel_task(task_id, self.runtime.heap);
 
         let delivery = if let Some(awaiter) = awaiter {
             self.deliver_awaiter_success(awaiter, result)
@@ -1045,7 +1048,7 @@ impl<'h> VM<'h> {
 
         let awaiter = self.scheduler.get_task_mut(task_id).take_delivery_awaiter();
         self.cleanup_current_task();
-        self.scheduler.cancel_task(task_id, self.heap);
+        self.runtime.scheduler.cancel_task(task_id, self.runtime.heap);
         if let Some(awaiter) = awaiter {
             self.deliver_awaiter_failure(awaiter, error)
         } else {
@@ -1093,7 +1096,7 @@ impl<'h> VM<'h> {
             })
             .collect();
         // The namespace moves across so the frame left behind releases nothing.
-        let current = &mut self.current_frame;
+        let current = &mut self.cursor.frame;
         frames.push(SerializedTaskFrame {
             function_id: current.function_id,
             ip: current.ip,
@@ -1115,14 +1118,14 @@ impl<'h> VM<'h> {
         self.frozen_frame_depth -= frozen_frame_depth(frames.iter().map(|f| f.function_id), self.interns);
 
         // Save VM state into the task
-        let task = self.scheduler.get_task_mut(task_id);
+        let task = self.runtime.scheduler.get_task_mut(task_id);
         // drop-lint: ignore drop std::vec::Vec<bytecode::vm::scheduler::SerializedTaskFrame> — TODO: triage refcount finding.
         task.frames = frames;
         // drop-lint: ignore drop std::vec::Vec<value::Value> — TODO: triage refcount finding.
-        task.stack = mem::take(&mut self.stack);
+        task.stack = mem::take(&mut self.runtime.stack);
         // drop-lint: ignore drop std::vec::Vec<bytecode::vm::exceptions::CaughtException> — TODO: triage refcount finding.
-        task.exception_stack = mem::take(&mut self.exception_stack);
-        task.instruction_ip = self.instruction_ip;
+        task.exception_stack = mem::take(&mut self.runtime.exception_stack);
+        task.instruction_ip = self.cursor.instruction_ip;
     }
 
     /// Activates a task whose queue entry was removed, taking its resume result exactly once.
@@ -1190,7 +1193,7 @@ impl<'h> VM<'h> {
             self.stack = stack;
             // drop-lint: ignore drop std::vec::Vec<bytecode::vm::exceptions::CaughtException> — TODO: triage refcount finding.
             self.exception_stack = exception_stack;
-            self.instruction_ip = instruction_ip;
+            self.cursor.instruction_ip = instruction_ip;
 
             // Reconstruct the suspended callers and current frame.
             let mut frames: Vec<_> = frames
@@ -1216,7 +1219,7 @@ impl<'h> VM<'h> {
                     }
                 })
                 .collect();
-            self.current_frame = frames.pop().expect("task context contains no active frame");
+            self.cursor.frame = frames.pop().expect("task context contains no active frame");
             self.suspended_frames = frames;
         } else if let Some(coro_id) = coroutine_id {
             // The previous task's frames are already saved. A reused coroutine
@@ -1283,7 +1286,7 @@ impl<'h> VM<'h> {
 
         let exc_stack_base = self.exception_stack.len();
         let namespace = function_namespace(globals, &*self.heap);
-        self.current_frame = CallFrame::new_function(
+        self.cursor.frame = CallFrame::new_function(
             code,
             stack_base,
             locals_count,
@@ -1430,13 +1433,13 @@ impl<'h> VM<'h> {
             return None;
         }
 
-        let task_is_current = self.scheduler.current_task_id() == Some(task_id) && !self.current_frame.is_parked;
+        let task_is_current = self.scheduler.current_task_id() == Some(task_id) && !self.cursor.frame.is_parked;
         if task_is_current {
             self.stack.push(value);
         } else {
             self.scheduler.get_task_mut(task_id).stack.push(value);
         }
-        self.scheduler.make_ready(task_id, Ok(()), self.heap);
+        self.runtime.scheduler.make_ready(task_id, Ok(()), self.runtime.heap);
         Some(task_id)
     }
 
@@ -1444,14 +1447,14 @@ impl<'h> VM<'h> {
     /// empty list when the task already settled. The task keeps its own clone;
     /// the caller still owns `value`.
     fn record_task_success(&mut self, handle: HeapId, value: &Value) -> Vec<Awaiter> {
-        let HeapReadOutput::Task(task) = self.heap.read(handle) else {
+        let HeapReadOutput::Task(task) = self.runtime.heap.read(handle) else {
             panic!("record_task_success: handle is not a Task")
         };
-        if !matches!(task.get(self.heap).state, TaskFutureState::Pending) {
+        if !matches!(task.get(self.runtime.heap).state, TaskFutureState::Pending) {
             return Vec::new();
         }
-        let value = value.clone_with_heap(self.heap);
-        let task = task.get_mut(self.heap);
+        let value = value.clone_with_heap(self.runtime.heap);
+        let task = task.get_mut(self.runtime.heap);
         task.state = TaskFutureState::Completed(value);
         mem::take(&mut task.awaiters)
     }
@@ -1459,13 +1462,13 @@ impl<'h> VM<'h> {
     /// Stores `error` on the heap task `handle` and returns its waiters, or an
     /// empty list when the task already settled.
     fn record_task_failure(&mut self, handle: HeapId, error: &RunError) -> Vec<Awaiter> {
-        let HeapReadOutput::Task(task) = self.heap.read(handle) else {
+        let HeapReadOutput::Task(task) = self.runtime.heap.read(handle) else {
             panic!("record_task_failure: handle is not a Task")
         };
-        if !matches!(task.get(self.heap).state, TaskFutureState::Pending) {
+        if !matches!(task.get(self.runtime.heap).state, TaskFutureState::Pending) {
             return Vec::new();
         }
-        let task = task.get_mut(self.heap);
+        let task = task.get_mut(self.runtime.heap);
         task.state = TaskFutureState::Failed(error.clone());
         mem::take(&mut task.awaiters)
     }
@@ -1544,7 +1547,7 @@ impl<'h> VM<'h> {
                         if !this.scheduler.is_blocked(target) {
                             break;
                         }
-                        this.scheduler.make_ready(target, Err(error), this.heap);
+                        this.runtime.scheduler.make_ready(target, Err(error), this.runtime.heap);
                         first.get_or_insert(target);
                         break;
                     }
@@ -1669,7 +1672,9 @@ impl<'h> VM<'h> {
                 call_id,
                 sleep_result,
             ))));
-        self.scheduler.add_pending_external(call_id, future_id, self.heap);
+        self.runtime
+            .scheduler
+            .add_pending_external(call_id, future_id, self.runtime.heap);
         Value::Ref(future_id)
     }
 
@@ -1713,7 +1718,7 @@ impl<'h> VM<'h> {
     /// suspension the user sees.
     pub fn abort(&mut self, exc: MontyException) -> RunResult<FrameExit> {
         let main = TaskId::default();
-        if self.current_frame.is_parked && self.scheduler.main_task().is_some_and(|task| !task.frames.is_empty()) {
+        if self.cursor.frame.is_parked && self.scheduler.main_task().is_some_and(|task| !task.frames.is_empty()) {
             self.scheduler.set_current_task(Some(main));
             self.load_or_init_task(main).map_err(LoadTaskError::into_inner)?;
         }

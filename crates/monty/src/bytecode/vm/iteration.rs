@@ -34,12 +34,12 @@ impl VM<'_> {
             Ok(id) => id,
             Err(error) => {
                 if pushed {
-                    let call_site = vm.current_frame.call_offset.expect("advancement has a caller");
+                    let call_site = vm.cursor.frame.call_offset.expect("advancement has a caller");
                     vm.pop_frame();
-                    vm.instruction_ip = call_site as usize;
+                    vm.cursor.instruction_ip = call_site as usize;
                     // A constructor may have placed its pending instance below the callee's locals.
-                    for value in vm.stack.drain(stack_base..) {
-                        value.drop_with(vm.heap);
+                    for value in vm.runtime.stack.drain(stack_base..) {
+                        value.drop_with(vm.runtime.heap);
                     }
                 }
                 return Err(error);
@@ -47,8 +47,8 @@ impl VM<'_> {
         };
         let (call_site, exception_stack_base) = if pushed {
             (
-                vm.current_frame.call_offset.replace(0),
-                vm.current_frame.exception_stack_base(),
+                vm.cursor.frame.call_offset.replace(0),
+                vm.cursor.frame.exception_stack_base(),
             )
         } else {
             (vm.current_offset(), vm.exception_stack.len())
@@ -66,7 +66,7 @@ impl VM<'_> {
             vm.suspended_frames.push(catcher);
         } else {
             vm.push_admitted_frame(catcher);
-            vm.instruction_ip = 0;
+            vm.cursor.instruction_ip = 0;
         }
         Ok(guard.into_inner())
     }
@@ -75,12 +75,12 @@ impl VM<'_> {
     /// which expects neither an iterator nor a result at the exit target.
     pub(crate) fn end_for_iter(&mut self, args: ArgValues) -> RunResult<CallResult> {
         args.check_zero_args("end_for_iter", self.heap)?;
-        if self.current_frame.function_id.is_none()
-            || self.current_frame.function_id != self.interns.frozen_function(FrozenFunction::ForIter)
+        if self.cursor.frame.function_id.is_none()
+            || self.cursor.frame.function_id != self.interns.frozen_function(FrozenFunction::ForIter)
         {
             return Err(RunError::internal("end_for_iter outside the iteration catcher"));
         }
-        let site = self.current_frame.call_offset.expect("iteration catcher has a caller") as usize;
+        let site = self.cursor.frame.call_offset.expect("iteration catcher has a caller") as usize;
         self.pop_frame();
         let frame = self.current_frame_mut();
         debug_assert_eq!(frame.bytecode[site], Opcode::ForIter as u8);

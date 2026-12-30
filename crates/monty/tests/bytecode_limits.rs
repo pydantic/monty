@@ -99,6 +99,26 @@ fn assert_syntax_error(result: Result<MontyRun, MontyException>, expected_msg: &
 mod local_variable_limits {
     use super::*;
 
+    /// A wide load can raise after decoding its slot. Overwriting a reference
+    /// in the same slot must resume at the next opcode after dropping the list.
+    #[test]
+    fn wide_local_fallback_resumes_after_operand() {
+        let mut code = generate_many_locals(257);
+        code.truncate(code.find("    return").unwrap());
+        code.push_str(
+            r"    del v256
+    try:
+        return v256
+    except UnboundLocalError:
+        v256 = [1]
+    v256 = 41
+    return v256 + 1
+f()",
+        );
+        let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+        assert_eq!(run.run_no_limits(vec![]).unwrap(), MontyObject::int(42));
+    }
+
     #[test]
     fn delete_wide_local() {
         let mut code = generate_many_locals(257);

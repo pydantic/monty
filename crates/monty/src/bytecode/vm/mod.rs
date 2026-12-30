@@ -27,10 +27,16 @@ mod module_finder;
 mod namespace;
 mod pattern;
 mod recursion;
+mod runtime;
 mod scheduler;
 mod snapshot_dump;
 
-use std::{hint::cold_path, mem, sync::Arc};
+use std::{
+    hint::cold_path,
+    mem,
+    ops::{Deref, DerefMut},
+    sync::Arc,
+};
 
 pub(crate) use attr::PendingLookupEffect;
 pub(crate) use call::CallResult;
@@ -106,7 +112,7 @@ enum AwaitResult {
 /// [`VM::pending_futures_exit`] returns surviving tasks' pending calls.
 macro_rules! yield_if_parked {
     ($self:expr) => {
-        if $self.current_frame.is_parked {
+        if $self.cursor.frame.is_parked {
             return $self.pending_futures_exit();
         }
     };
@@ -182,6 +188,7 @@ macro_rules! handle_call_result {
                     Ok(Some(exit)) => return Ok(exit),
                     Err(err) => catch!($self, err),
                 },
+            // drop-lint: ignore drop bytecode::vm::call::CallResult -- Value moves to the stack, both frame markers are empty, and suspend_call_result consumes every other variant.
             },
             Err(err) => catch!($self, err),
         }
@@ -777,12 +784,99 @@ impl VMSnapshot {
 // Virtual Machine
 // ============================================================================
 
-/// The bytecode virtual machine.
-///
-/// Executes compiled bytecode using a stack-based execution model.
-/// The instruction pointer (IP) lives in each `CallFrame`, not here,
-/// to avoid sync bugs on call/return.
+/// Execution context shared by dispatch and any Python calls it makes.
 pub struct VM<'h> {
+    cursor: Cursor<'h>,
+    pub(crate) runtime: Runtime<'h>,
+}
+
+/// The active frame owns the resume offset. The site identifies the opcode that may fail or suspend.
+struct Cursor<'h> {
+    frame: CallFrame<'h>,
+    instruction_ip: usize,
+    /// Shared across nested runs. A restored VM starts a fresh interval.
+    dispatch_countdown: u8,
+}
+
+/// Exclusive access to the active position during a run of simple instructions.
+/// The full VM cannot be borrowed until this guard restores the position.
+/// The site and next offset differ when an operand has already been consumed.
+struct Dispatch<'a, 'h> {
+    saved: &'a mut Cursor<'h>,
+    bytes: &'h [u8],
+    base: usize,
+    ip: usize,
+    site: usize,
+    countdown: u8,
+}
+
+impl Drop for Dispatch<'_, '_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.saved.frame.ip = self.ip;
+        self.saved.instruction_ip = self.site;
+        self.saved.dispatch_countdown = self.countdown;
+    }
+}
+
+impl<'a, 'h> Dispatch<'a, 'h> {
+    #[inline]
+    fn new(saved: &'a mut Cursor<'h>) -> Self {
+        Self {
+            bytes: saved.frame.bytecode,
+            base: saved.frame.stack_base(),
+            ip: saved.frame.ip,
+            site: saved.instruction_ip,
+            countdown: saved.dispatch_countdown,
+            saved,
+        }
+    }
+
+    #[inline]
+    fn byte(&mut self) -> u8 {
+        let value = self.bytes[self.ip];
+        self.ip += 1;
+        value
+    }
+
+    #[inline]
+    fn word(&mut self) -> u16 {
+        u16::from_le_bytes([self.byte(), self.byte()])
+    }
+
+    /// Applies a relative jump from the end of its operand.
+    #[inline]
+    fn jump(&mut self) {
+        let offset = self.word().cast_signed();
+        self.ip = self
+            .ip
+            .checked_add_signed(isize::from(offset))
+            .expect("jump outside bytecode");
+    }
+
+    /// Handles a boolean condition. Other operands require the full truth protocol.
+    #[inline]
+    fn branch(&mut self, stack: &mut Vec<Value>, op: Opcode) -> bool {
+        let n = stack.len();
+        let Value::Bool(truth) = stack[n - 1] else {
+            return false;
+        };
+        let taken = truth == matches!(op, Opcode::JumpIfTrue | Opcode::JumpIfTrueOrPop);
+        if !taken || matches!(op, Opcode::JumpIfTrue | Opcode::JumpIfFalse) {
+            // drop-lint: allow Vec::truncate value::Value -- The branch consumed a boolean.
+            stack.truncate(n - 1);
+        }
+        if taken {
+            self.jump();
+        } else {
+            self.ip += 2;
+        }
+        true
+    }
+}
+
+/// Data accessible to handlers that cannot change the active instruction or re-enter dispatch.
+pub struct Runtime<'h> {
     /// Operand stack — locals and operands interleaved per frame.
     ///
     /// Each function frame's locals occupy `stack[frame.stack_base..frame.stack_base + frame.locals_count]`,
@@ -796,9 +890,6 @@ pub struct VM<'h> {
     /// Separated from the stack because globals persist across function calls
     /// and are accessed via dedicated opcodes.
     pub(crate) globals: &'h mut Vec<Value>,
-
-    /// Frame currently executing, or a placeholder while no task is active.
-    current_frame: CallFrame<'h>,
 
     /// Caller frames suspended below `current_frame`.
     suspended_frames: Vec<CallFrame<'h>>,
@@ -823,15 +914,6 @@ pub struct VM<'h> {
     /// When exiting via `ClearException`, the top is popped. This allows nested
     /// except handlers to restore the outer exception context.
     exception_stack: Vec<CaughtException>,
-
-    /// IP of the instruction being executed (for exception table lookup).
-    ///
-    /// Updated at the start of each instruction before operands are fetched.
-    /// This allows us to find the correct exception handler when an error occurs.
-    instruction_ip: usize,
-
-    /// Wraps every 256 instructions across nested `run()` calls. Not snapshotted.
-    dispatch_countdown: u8,
 
     /// Scheduler for task management and call ID allocation.
     ///
@@ -900,7 +982,7 @@ pub struct VM<'h> {
     namespace_scratch: Vec<Value>,
     /// Remaining native stack budget for `evaluate_function`, partials and callable-instance dispatch.
     /// Not serialized: nested runs cannot suspend, and callable wrappers release their
-    /// charge before returning a suspending `CallResult`. Checked by [`Self::snapshot`].
+    /// charge before returning a suspending `CallResult`. Checked by [`VM::snapshot`].
     run_reentry_depth: u8,
 
     /// Per-run cache of compiled patterns for module-level `re.*` calls. Not
@@ -925,6 +1007,20 @@ pub struct VM<'h> {
     may_have_unfinished_imports: bool,
 }
 
+// Keep runtime fields directly available to existing protocol implementations.
+impl<'h> Deref for VM<'h> {
+    type Target = Runtime<'h>;
+    fn deref(&self) -> &Self::Target {
+        &self.runtime
+    }
+}
+
+impl DerefMut for VM<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.runtime
+    }
+}
+
 impl<'h> VM<'h> {
     /// Creates a new VM ready to run `program`'s module code.
     ///
@@ -939,36 +1035,40 @@ impl<'h> VM<'h> {
     ) -> Self {
         let SessionTables { global_names, interns } = tables;
         Self {
-            stack: Vec::with_capacity(64),
-            globals: &mut state.globals,
-            current_frame: CallFrame::new_module(&program.module_code, 0),
-            suspended_frames: Vec::with_capacity(16),
-            heap,
-            interns,
-            global_names,
-            print_writer,
-            exception_stack: Vec::new(),
-            instruction_ip: 0,
-            dispatch_countdown: 0,
-            scheduler: Scheduler::new(),
-            ext_function_load_ip: None, // Set by LoadGlobalCallable
-            module_code: &program.module_code,
-            json_string_cache: JsonStringCache::default(),
-            pending_effect: None,
-            pending_lookup_effect: None,
-            recursion_depth: 0,
-            capped_recursion_depth: 0,
-            list_iteration_steps: 0,
-            frozen_frame_depth: 0,
-            namespace_scratch: Vec::new(),
-            run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
-            re_pattern_cache: RePatternCache::default(),
-            random: &mut state.random,
-            modules: &mut state.modules,
-            lazy_imports: &mut state.lazy_imports,
-            cwd: &mut state.cwd,
-            env: program.vm_env(),
-            may_have_unfinished_imports: false,
+            cursor: Cursor {
+                frame: CallFrame::new_module(&program.module_code, 0),
+                instruction_ip: 0,
+                dispatch_countdown: 0,
+            },
+            runtime: Runtime {
+                stack: Vec::with_capacity(64),
+                globals: &mut state.globals,
+                suspended_frames: Vec::with_capacity(16),
+                heap,
+                interns,
+                global_names,
+                print_writer,
+                exception_stack: Vec::new(),
+                scheduler: Scheduler::new(),
+                ext_function_load_ip: None, // Set by LoadGlobalCallable
+                module_code: &program.module_code,
+                json_string_cache: JsonStringCache::default(),
+                pending_effect: None,
+                pending_lookup_effect: None,
+                recursion_depth: 0,
+                capped_recursion_depth: 0,
+                list_iteration_steps: 0,
+                frozen_frame_depth: 0,
+                namespace_scratch: Vec::new(),
+                run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
+                re_pattern_cache: RePatternCache::default(),
+                random: &mut state.random,
+                modules: &mut state.modules,
+                lazy_imports: &mut state.lazy_imports,
+                cwd: &mut state.cwd,
+                env: program.vm_env(),
+                may_have_unfinished_imports: false,
+            },
         }
     }
 
@@ -1019,39 +1119,42 @@ impl<'h> VM<'h> {
             .pop()
             .unwrap_or_else(|| CallFrame::new_parked(&program.module_code));
 
-        // drop-lint: ignore transfer std::option::Option<os_dispatch::PendingEffect> — TODO: triage refcount finding.
         Self {
-            stack: snapshot.stack,
-            globals: &mut state.globals,
-            current_frame,
-            suspended_frames: frames,
-            heap,
-            interns,
-            global_names,
-            print_writer,
-            exception_stack: snapshot.exception_stack,
-            instruction_ip: snapshot.instruction_ip,
-            dispatch_countdown: 0,
-            scheduler: snapshot.scheduler,
-            module_code: &program.module_code,
-            ext_function_load_ip: None,
-            json_string_cache: JsonStringCache::default(),
-            pending_effect: snapshot.pending_effect,
-            pending_lookup_effect: snapshot.pending_lookup_effect,
-            recursion_depth: current_frame_depth,
-            capped_recursion_depth: 0,
-            list_iteration_steps: 0,
-            frozen_frame_depth: current_frozen_depth,
-            namespace_scratch: Vec::new(),
-            // Always default value at a restore boundary — see the `run_reentry_depth` field doc.
-            run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
-            re_pattern_cache: RePatternCache::default(),
-            random: &mut state.random,
-            modules: &mut state.modules,
-            lazy_imports: &mut state.lazy_imports,
-            cwd: &mut state.cwd,
-            env: program.vm_env(),
-            may_have_unfinished_imports: true,
+            cursor: Cursor {
+                frame: current_frame,
+                instruction_ip: snapshot.instruction_ip,
+                dispatch_countdown: 0,
+            },
+            runtime: Runtime {
+                stack: snapshot.stack,
+                globals: &mut state.globals,
+                suspended_frames: frames,
+                heap,
+                interns,
+                global_names,
+                print_writer,
+                exception_stack: snapshot.exception_stack,
+                scheduler: snapshot.scheduler,
+                module_code: &program.module_code,
+                ext_function_load_ip: None,
+                json_string_cache: JsonStringCache::default(),
+                pending_effect: snapshot.pending_effect,
+                pending_lookup_effect: snapshot.pending_lookup_effect,
+                recursion_depth: current_frame_depth,
+                capped_recursion_depth: 0,
+                list_iteration_steps: 0,
+                frozen_frame_depth: current_frozen_depth,
+                namespace_scratch: Vec::new(),
+                // Always default value at a restore boundary — see the `run_reentry_depth` field doc.
+                run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
+                re_pattern_cache: RePatternCache::default(),
+                random: &mut state.random,
+                modules: &mut state.modules,
+                lazy_imports: &mut state.lazy_imports,
+                cwd: &mut state.cwd,
+                env: program.vm_env(),
+                may_have_unfinished_imports: true,
+            },
         }
     }
 
@@ -1068,13 +1171,13 @@ impl<'h> VM<'h> {
             "VM snapshotted while inside a nested native re-entry"
         );
         debug_assert!(
-            !self.current_frame.is_parked || self.suspended_frames.is_empty(),
+            !self.cursor.frame.is_parked || self.suspended_frames.is_empty(),
             "parked frame has suspended callers"
         );
 
         // Drop cached JSON strings before consuming the VM — they are not
         // included in the snapshot and their refcounts must be decremented.
-        self.json_string_cache.drop_all(self.heap);
+        self.runtime.json_string_cache.drop_all(self.runtime.heap);
 
         // An unfinished import must keep its cache entry while its frame is suspended.
         self.may_have_unfinished_imports = false;
@@ -1082,17 +1185,18 @@ impl<'h> VM<'h> {
             // Move values directly — no clone, no refcount increment needed
             // (the VM owned them, now the snapshot owns them)
             stack: mem::take(&mut self.stack),
-            frames: if self.current_frame.is_parked {
+            frames: if self.cursor.frame.is_parked {
                 Vec::new()
             } else {
-                self.suspended_frames
+                self.runtime
+                    .suspended_frames
                     .iter_mut()
-                    .chain([&mut self.current_frame])
+                    .chain([&mut self.cursor.frame])
                     .map(CallFrame::serialize)
                     .collect()
             },
             exception_stack: mem::take(&mut self.exception_stack),
-            instruction_ip: self.instruction_ip,
+            instruction_ip: self.cursor.instruction_ip,
             scheduler: mem::take(&mut self.scheduler),
             pending_effect: self.pending_effect.take(),
             pending_lookup_effect: self.pending_lookup_effect.take(),
@@ -1104,7 +1208,7 @@ impl<'h> VM<'h> {
     /// Used by `NameLookup` resolution to determine which stack region to cache
     /// resolved values into when the lookup originated from a function scope.
     pub fn current_stack_base(&self) -> usize {
-        self.current_frame.stack_base()
+        self.cursor.frame.stack_base()
     }
 
     /// Rejects NUL-byte and empty paths, then joins the rest to cwd before yielding an OS call.
@@ -1316,8 +1420,7 @@ impl<'h> VM<'h> {
     /// `resume_with_resolved_futures`) so the execution clock is accounted;
     /// only VM-internal re-entry calls this raw loop.
     ///
-    /// The current frame is stored separately from its suspended callers, so
-    /// dispatch updates its authoritative instruction pointer directly.
+    /// Simple instructions borrow the active position and use only the runtime.
     fn run(&mut self) -> Result<FrameExit, RunError> {
         // Limits cannot change mid-run (`set_max_feed_duration` needs `&mut` at the host boundary).
         let check_limits = self.heap.tracker().has_memory_time_limit();
@@ -1325,96 +1428,188 @@ impl<'h> VM<'h> {
         // variant skips the poll — and the clock read behind it — entirely.
         let poll_print = self.print_writer.wants_poll();
 
+        // Fast paths keep the borrow across dispatches. A general handler releases
+        // it, then we start again from the frame selected by that handler.
+        let mut cursor = Dispatch::new(&mut self.cursor);
         loop {
-            self.dispatch_countdown = self.dispatch_countdown.wrapping_sub(1);
-            if self.dispatch_countdown == 0 {
-                // A nested run may not have dispatched an opcode in this frame yet.
-                self.instruction_ip = self.current_frame.ip;
+            cursor.countdown = cursor.countdown.wrapping_sub(1);
+            if cursor.countdown == 0 {
+                cursor.site = cursor.ip;
+                drop(cursor);
                 try_catch!(self, self.dispatch_checkpoint(check_limits, poll_print));
+                cursor = Dispatch::new(&mut self.cursor);
             }
 
-            // Track instruction IP for exception table lookup
-            self.instruction_ip = self.current_frame.ip;
-
-            // Fetch the opcode and advance the authoritative frame IP.
-            let opcode = {
-                let byte = self.current_frame.bytecode[self.current_frame.ip];
-                self.current_frame.ip += 1;
-                Opcode::from_repr(byte).expect("invalid opcode in bytecode")
-            };
-
+            cursor.site = cursor.ip;
+            let opcode = Opcode::from_repr(cursor.byte()).expect("invalid opcode in bytecode");
             match opcode {
                 // ============================================================
                 // Stack Operations
                 // ============================================================
                 Opcode::Pop => {
+                    if self.runtime.pop_immediate() {
+                        continue;
+                    }
+                    drop(cursor);
                     let value = self.pop();
                     value.drop_with(self);
                 }
                 Opcode::Dup => {
+                    if self.runtime.dup_immediate(1) {
+                        continue;
+                    }
+                    drop(cursor);
                     let value = self.peek().clone_with_heap(self);
                     self.push(value);
                 }
                 Opcode::Dup2 => {
-                    let len = self.stack.len();
-                    let first = self.stack[len - 2].clone_with_heap(self);
-                    let second = self.stack[len - 1].clone_with_heap(self);
+                    if self.runtime.dup_immediate(2) {
+                        continue;
+                    }
+                    drop(cursor);
+                    let len = self.runtime.stack.len();
+                    let first = self.runtime.stack[len - 2].clone_with_heap(self);
+                    let second = self.runtime.stack[len - 1].clone_with_heap(self);
                     self.push(first);
                     self.push(second);
                 }
                 Opcode::Rot2 => {
                     // Swap top two: [a, b] → [b, a]
-                    let len = self.stack.len();
-                    self.stack.swap(len - 1, len - 2);
+                    let len = self.runtime.stack.len();
+                    self.runtime.stack.swap(len - 1, len - 2);
+                    continue;
                 }
                 Opcode::Rot3 => {
                     // Rotate top three: [a, b, c] → [c, a, b]
                     // Uses in-place rotation without cloning
-                    let len = self.stack.len();
+                    let len = self.runtime.stack.len();
                     // Move c out, then shift a→b→c, then put c at a's position
                     // Equivalent to: [..rest, a, b, c] → [..rest, c, a, b]
-                    self.stack[len - 3..].rotate_right(1);
+                    self.runtime.stack[len - 3..].rotate_right(1);
+                    continue;
                 }
                 // Constants & Literals
                 Opcode::LoadConst => {
-                    let idx = self.current_frame.fetch_u16();
-                    let value = self.current_frame.code.constant(idx);
+                    if self.runtime.stack.len() < self.runtime.stack.capacity() {
+                        let idx = cursor.word();
+                        self.runtime
+                            .stack
+                            .push(cursor.saved.frame.code.constant(idx).copy_immediate());
+                        continue;
+                    }
+                    drop(cursor);
+                    let idx = self.cursor.frame.fetch_u16();
+                    let value = self.cursor.frame.code.constant(idx);
                     self.push(value.clone_with_heap(self));
                 }
-                Opcode::LoadNone => self.push(Value::None),
-                Opcode::LoadTrue => self.push(Value::Bool(true)),
-                Opcode::LoadFalse => self.push(Value::Bool(false)),
+                Opcode::LoadNone => {
+                    if self.runtime.stack.len() < self.runtime.stack.capacity() {
+                        self.runtime.stack.push(Value::None);
+                        continue;
+                    }
+                    drop(cursor);
+                    self.push(Value::None);
+                }
+                Opcode::LoadTrue => {
+                    if self.runtime.stack.len() < self.runtime.stack.capacity() {
+                        self.runtime.stack.push(Value::Bool(true));
+                        continue;
+                    }
+                    drop(cursor);
+                    self.push(Value::Bool(true));
+                }
+                Opcode::LoadFalse => {
+                    if self.runtime.stack.len() < self.runtime.stack.capacity() {
+                        self.runtime.stack.push(Value::Bool(false));
+                        continue;
+                    }
+                    drop(cursor);
+                    self.push(Value::Bool(false));
+                }
                 Opcode::BuildCell => {
+                    drop(cursor);
                     self.push(Value::allocate(CellValue(Value::Undefined), self.heap));
                 }
                 Opcode::LoadSmallInt => {
-                    let n = self.current_frame.fetch_i8();
+                    if self.runtime.stack.len() < self.runtime.stack.capacity() {
+                        self.runtime
+                            .stack
+                            .push(Value::Int(i64::from(cursor.byte().cast_signed())));
+                        continue;
+                    }
+                    drop(cursor);
+                    let n = self.cursor.frame.fetch_i8();
                     self.push(Value::Int(i64::from(n)));
                 }
                 // Variables - Specialized Local Loads (no operand)
-                Opcode::LoadLocal0 => try_catch!(self, self.load_local(0)),
-                Opcode::LoadLocal1 => try_catch!(self, self.load_local(1)),
-                Opcode::LoadLocal2 => try_catch!(self, self.load_local(2)),
-                Opcode::LoadLocal3 => try_catch!(self, self.load_local(3)),
+                Opcode::LoadLocal0 => {
+                    let slot = 0;
+                    if self.runtime.try_load_local(cursor.base, slot) {
+                        continue;
+                    }
+                    drop(cursor);
+                    try_catch!(self, self.load_local(slot));
+                }
+                Opcode::LoadLocal1 => {
+                    let slot = 1;
+                    if self.runtime.try_load_local(cursor.base, slot) {
+                        continue;
+                    }
+                    drop(cursor);
+                    try_catch!(self, self.load_local(slot));
+                }
+                Opcode::LoadLocal2 => {
+                    let slot = 2;
+                    if self.runtime.try_load_local(cursor.base, slot) {
+                        continue;
+                    }
+                    drop(cursor);
+                    try_catch!(self, self.load_local(slot));
+                }
+                Opcode::LoadLocal3 => {
+                    let slot = 3;
+                    if self.runtime.try_load_local(cursor.base, slot) {
+                        continue;
+                    }
+                    drop(cursor);
+                    try_catch!(self, self.load_local(slot));
+                }
                 // Variables - General Local Operations
                 Opcode::LoadLocal => {
-                    let slot = u16::from(self.current_frame.fetch_u8());
+                    let slot = u16::from(cursor.byte());
+                    if self.runtime.try_load_local(cursor.base, slot) {
+                        continue;
+                    }
+                    drop(cursor);
                     try_catch!(self, self.load_local(slot));
                 }
                 Opcode::LoadLocalW => {
-                    let slot = self.current_frame.fetch_u16();
+                    let slot = cursor.word();
+                    if self.runtime.try_load_local(cursor.base, slot) {
+                        continue;
+                    }
+                    drop(cursor);
                     try_catch!(self, self.load_local(slot));
                 }
                 Opcode::StoreLocal => {
-                    let slot = u16::from(self.current_frame.fetch_u8());
+                    let slot = u16::from(cursor.byte());
+                    if self.runtime.try_store_local(cursor.base, slot) {
+                        continue;
+                    }
+                    drop(cursor);
                     self.store_local(slot);
                 }
                 Opcode::StoreLocalW => {
-                    let slot = self.current_frame.fetch_u16();
+                    let slot = cursor.word();
+                    if self.runtime.try_store_local(cursor.base, slot) {
+                        continue;
+                    }
+                    drop(cursor);
                     self.store_local(slot);
                 }
                 Opcode::LiftToTop => {
-                    let n = self.current_frame.fetch_u8();
+                    drop(cursor);
+                    let n = self.cursor.frame.fetch_u8();
                     // Move the item at TOS - n to TOS, shifting items in
                     // between down by one. Single `rotate_left(1)` on the
                     // affected slice does exactly that.
@@ -1423,7 +1618,8 @@ impl<'h> VM<'h> {
                     self.stack[src_idx..].rotate_left(1);
                 }
                 Opcode::SelectMetaclass => {
-                    let keywords = usize::from(self.current_frame.fetch_u8());
+                    drop(cursor);
+                    let keywords = usize::from(self.cursor.frame.fetch_u8());
                     let bases = self.stack.len() - keywords - 2;
                     match type_::prepare_metaclass(self.peek(), &self.stack[bases], self) {
                         Ok(winner) => {
@@ -1437,199 +1633,383 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::SinkTop => {
-                    let n = usize::from(self.current_frame.fetch_u8());
+                    drop(cursor);
+                    let n = usize::from(self.cursor.frame.fetch_u8());
                     // Move TOS beneath the n items below it: one rotation of the
                     // affected slice, the mirror image of `LiftToTop`.
                     let len = self.stack.len();
                     self.stack[len - 1 - n..].rotate_right(1);
                 }
                 Opcode::RaiseUnboundLocal => {
-                    let name_idx = self.current_frame.fetch_u16();
+                    drop(cursor);
+                    let name_idx = self.cursor.frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
                     catch!(self, self.unbound_local_error(0, Some(name_id)));
                 }
                 Opcode::DeleteLocal => {
-                    let slot = u16::from(self.current_frame.fetch_u8());
+                    drop(cursor);
+                    let slot = u16::from(self.cursor.frame.fetch_u8());
                     try_catch!(self, self.delete_local(slot, false));
                 }
                 Opcode::DeleteLocalW => {
-                    let (slot, class_scope) = self.current_frame.fetch_u16_u8();
+                    drop(cursor);
+                    let (slot, class_scope) = self.cursor.frame.fetch_u16_u8();
                     try_catch!(self, self.delete_local(slot, class_scope != 0));
                 }
                 Opcode::DeleteGlobal => {
-                    let slot = self.current_frame.fetch_u16();
+                    drop(cursor);
+                    let slot = self.cursor.frame.fetch_u16();
                     try_catch!(self, self.delete_global(slot));
                 }
                 // Variables - runtime name resolution (eval/exec snippets)
                 Opcode::LoadName => {
-                    let (slot, name_idx, flags) = self.current_frame.fetch_u16_u16_u8();
+                    drop(cursor);
+                    let (slot, name_idx, flags) = self.cursor.frame.fetch_u16_u16_u8();
                     handle_load_result!(self, self.load_name(slot, StringId::from_index(name_idx), flags));
                 }
                 Opcode::StoreName => {
-                    let (slot, name_idx, flags) = self.current_frame.fetch_u16_u16_u8();
+                    drop(cursor);
+                    let (slot, name_idx, flags) = self.cursor.frame.fetch_u16_u16_u8();
                     try_catch!(self, self.store_name(slot, StringId::from_index(name_idx), flags));
                 }
                 Opcode::DeleteName => {
-                    let (slot, name_idx, flags) = self.current_frame.fetch_u16_u16_u8();
+                    drop(cursor);
+                    let (slot, name_idx, flags) = self.cursor.frame.fetch_u16_u16_u8();
                     try_catch!(self, self.delete_name(slot, StringId::from_index(name_idx), flags));
                 }
                 // Variables - Global Operations
                 Opcode::LoadGlobal => {
-                    let slot = self.current_frame.fetch_u16();
+                    drop(cursor);
+                    let slot = self.cursor.frame.fetch_u16();
                     handle_load_result!(self, self.load_global(slot));
                 }
                 Opcode::LoadGlobalCallable => {
-                    let (slot, name_idx) = self.current_frame.fetch_u16_u16();
+                    drop(cursor);
+                    let (slot, name_idx) = self.cursor.frame.fetch_u16_u16();
                     let name_id = StringId::from_index(name_idx);
                     try_catch!(self, self.load_global_callable(slot, name_id));
                 }
                 Opcode::StoreGlobal => {
-                    let slot = self.current_frame.fetch_u16();
+                    drop(cursor);
+                    let slot = self.cursor.frame.fetch_u16();
                     self.store_global(slot);
                 }
                 // Variables - Cell Operations (closures)
                 Opcode::LoadCell => {
-                    let slot = self.current_frame.fetch_u16();
+                    drop(cursor);
+                    let slot = self.cursor.frame.fetch_u16();
                     try_catch!(self, self.load_cell(slot));
                 }
                 Opcode::StoreCell => {
-                    let slot = self.current_frame.fetch_u16();
+                    drop(cursor);
+                    let slot = self.cursor.frame.fetch_u16();
                     self.store_cell(slot);
                 }
                 Opcode::DeleteCell => {
-                    let slot = self.current_frame.fetch_u16();
+                    drop(cursor);
+                    let slot = self.cursor.frame.fetch_u16();
                     try_catch!(self, self.delete_cell(slot));
                 }
                 // Binary Operations - route through exception handling for tracebacks
-                Opcode::BinaryAdd => try_catch!(self, self.binary_add()),
-                Opcode::BinarySub => try_catch!(self, self.binary_sub()),
-                Opcode::BinaryMul => try_catch!(self, self.binary_mult()),
-                Opcode::BinaryDiv => try_catch!(self, self.binary_div()),
-                Opcode::BinaryFloorDiv => try_catch!(self, self.binary_floordiv()),
-                Opcode::BinaryMod => try_catch!(self, self.binary_mod()),
-                Opcode::BinaryPow => try_catch!(self, self.binary_pow()),
+                Opcode::BinaryAdd => {
+                    if self.runtime.arithmetic(i64::checked_add, |a, b| a + b) {
+                        continue;
+                    }
+                    drop(cursor);
+                    try_catch!(self, self.binary_add());
+                }
+                Opcode::BinarySub => {
+                    if self.runtime.arithmetic(i64::checked_sub, |a, b| a - b) {
+                        continue;
+                    }
+                    drop(cursor);
+                    try_catch!(self, self.binary_sub());
+                }
+                Opcode::BinaryMul => {
+                    if self.runtime.arithmetic(i64::checked_mul, |a, b| a * b) {
+                        continue;
+                    }
+                    drop(cursor);
+                    try_catch!(self, self.binary_mult());
+                }
+                Opcode::BinaryDiv => {
+                    drop(cursor);
+                    try_catch!(self, self.binary_div());
+                }
+                Opcode::BinaryFloorDiv => {
+                    drop(cursor);
+                    try_catch!(self, self.binary_floordiv());
+                }
+                Opcode::BinaryMod => {
+                    drop(cursor);
+                    try_catch!(self, self.binary_mod());
+                }
+                Opcode::BinaryPow => {
+                    drop(cursor);
+                    try_catch!(self, self.binary_pow());
+                }
                 // Bitwise operations - only work on integers
-                Opcode::BinaryAnd => try_catch!(self, self.binary_and()),
-                Opcode::BinaryOr => try_catch!(self, self.binary_or()),
-                Opcode::BinaryXor => try_catch!(self, self.binary_xor()),
+                Opcode::BinaryAnd => {
+                    drop(cursor);
+                    try_catch!(self, self.binary_and());
+                }
+                Opcode::BinaryOr => {
+                    drop(cursor);
+                    try_catch!(self, self.binary_or());
+                }
+                Opcode::BinaryXor => {
+                    drop(cursor);
+                    try_catch!(self, self.binary_xor());
+                }
                 Opcode::BinaryLShift => {
+                    drop(cursor);
                     try_catch!(self, self.binary_lshift());
                 }
                 Opcode::BinaryRShift => {
+                    drop(cursor);
                     try_catch!(self, self.binary_rshift());
                 }
-                Opcode::BinaryMatMul => try_catch!(self, self.binary_matmul()),
+                Opcode::BinaryMatMul => {
+                    drop(cursor);
+                    try_catch!(self, self.binary_matmul());
+                }
                 // Comparison Operations
-                Opcode::CompareEq => try_catch!(self, self.compare_eq()),
-                Opcode::CompareNe => handle_call_result!(self, self.compare_ne()),
-                Opcode::CompareLt => try_catch!(self, self.compare_lt()),
-                Opcode::CompareLe => try_catch!(self, self.compare_le()),
-                Opcode::CompareGt => try_catch!(self, self.compare_gt()),
-                Opcode::CompareGe => try_catch!(self, self.compare_ge()),
-                Opcode::CompareIs => try_catch!(self, self.compare_is()),
-                Opcode::CompareIsNot => try_catch!(self, self.compare_is_not()),
-                Opcode::CompareIn => handle_call_result!(self, self.compare_membership(false)),
-                Opcode::CompareNotIn => handle_call_result!(self, self.compare_membership(true)),
+                Opcode::CompareEq => {
+                    if self.runtime.compare(opcode) {
+                        continue;
+                    }
+                    drop(cursor);
+                    try_catch!(self, self.compare_eq());
+                }
+                Opcode::CompareNe => {
+                    if self.runtime.compare(opcode) {
+                        continue;
+                    }
+                    drop(cursor);
+                    handle_call_result!(self, self.compare_ne());
+                }
+                Opcode::CompareLt => {
+                    if self.runtime.compare(opcode) {
+                        continue;
+                    }
+                    drop(cursor);
+                    try_catch!(self, self.compare_lt());
+                }
+                Opcode::CompareLe => {
+                    if self.runtime.compare(opcode) {
+                        continue;
+                    }
+                    drop(cursor);
+                    try_catch!(self, self.compare_le());
+                }
+                Opcode::CompareGt => {
+                    if self.runtime.compare(opcode) {
+                        continue;
+                    }
+                    drop(cursor);
+                    try_catch!(self, self.compare_gt());
+                }
+                Opcode::CompareGe => {
+                    if self.runtime.compare(opcode) {
+                        continue;
+                    }
+                    drop(cursor);
+                    try_catch!(self, self.compare_ge());
+                }
+                Opcode::CompareIs => {
+                    drop(cursor);
+                    try_catch!(self, self.compare_is());
+                }
+                Opcode::CompareIsNot => {
+                    drop(cursor);
+                    try_catch!(self, self.compare_is_not());
+                }
+                Opcode::CompareIn => {
+                    drop(cursor);
+                    handle_call_result!(self, self.compare_membership(false));
+                }
+                Opcode::CompareNotIn => {
+                    drop(cursor);
+                    handle_call_result!(self, self.compare_membership(true));
+                }
                 // Unary Operations
                 Opcode::ToBool => {
+                    if matches!(self.runtime.stack.last(), Some(Value::Bool(_))) {
+                        continue;
+                    }
+                    drop(cursor);
                     let value = self.pop();
                     let result = value.py_bool(self);
                     value.drop_with(self);
                     handle_call_result!(self, result);
                 }
                 Opcode::UnaryNot => {
-                    let value = match self.peek_truth_sync() {
-                        Ok(value) => value,
-                        Err(error) => {
-                            catch!(self, error);
-                            continue;
+                    if let Some(Value::Bool(truth)) = self.runtime.stack.last_mut() {
+                        *truth = !*truth;
+                        continue;
+                    }
+                    drop(cursor);
+                    match self.peek_truth_sync() {
+                        Ok(value) => {
+                            self.pop().drop_with(self);
+                            self.push(Value::Bool(!value));
                         }
-                    };
-                    self.pop().drop_with(self);
-                    self.push(Value::Bool(!value));
+                        Err(error) => catch!(self, error),
+                    }
                 }
-                Opcode::UnaryNeg => try_catch!(self, self.unary_neg()),
-                Opcode::UnaryPos => try_catch!(self, self.unary_pos()),
-                Opcode::UnaryInvert => try_catch!(self, self.unary_invert()),
+                Opcode::UnaryNeg => {
+                    drop(cursor);
+                    try_catch!(self, self.unary_neg());
+                }
+                Opcode::UnaryPos => {
+                    drop(cursor);
+                    try_catch!(self, self.unary_pos());
+                }
+                Opcode::UnaryInvert => {
+                    drop(cursor);
+                    try_catch!(self, self.unary_invert());
+                }
                 // `+=`, `-=`, `*=`, `&=`, `|=`, and `^=` try mutation before binary fallback.
-                Opcode::InplaceAdd => try_catch!(self, self.inplace_add()),
-                Opcode::InplaceSub => try_catch!(self, self.inplace_sub()),
-                Opcode::InplaceMul => try_catch!(self, self.inplace_mult()),
-                Opcode::InplaceDiv => try_catch!(self, self.binary_div()),
-                Opcode::InplaceFloorDiv => try_catch!(self, self.binary_floordiv()),
-                Opcode::InplaceMod => try_catch!(self, self.binary_mod()),
-                Opcode::InplacePow => try_catch!(self, self.binary_pow()),
-                Opcode::InplaceAnd => try_catch!(self, self.inplace_and()),
-                Opcode::InplaceOr => try_catch!(self, self.inplace_or()),
-                Opcode::InplaceXor => try_catch!(self, self.inplace_xor()),
-                Opcode::InplaceLShift => try_catch!(self, self.binary_lshift()),
-                Opcode::InplaceRShift => try_catch!(self, self.binary_rshift()),
+                Opcode::InplaceAdd => {
+                    if self.runtime.arithmetic(i64::checked_add, |a, b| a + b) {
+                        continue;
+                    }
+                    drop(cursor);
+                    try_catch!(self, self.inplace_add());
+                }
+                Opcode::InplaceSub => {
+                    if self.runtime.arithmetic(i64::checked_sub, |a, b| a - b) {
+                        continue;
+                    }
+                    drop(cursor);
+                    try_catch!(self, self.inplace_sub());
+                }
+                Opcode::InplaceMul => {
+                    if self.runtime.arithmetic(i64::checked_mul, |a, b| a * b) {
+                        continue;
+                    }
+                    drop(cursor);
+                    try_catch!(self, self.inplace_mult());
+                }
+                Opcode::InplaceDiv => {
+                    drop(cursor);
+                    try_catch!(self, self.binary_div());
+                }
+                Opcode::InplaceFloorDiv => {
+                    drop(cursor);
+                    try_catch!(self, self.binary_floordiv());
+                }
+                Opcode::InplaceMod => {
+                    drop(cursor);
+                    try_catch!(self, self.binary_mod());
+                }
+                Opcode::InplacePow => {
+                    drop(cursor);
+                    try_catch!(self, self.binary_pow());
+                }
+                Opcode::InplaceAnd => {
+                    drop(cursor);
+                    try_catch!(self, self.inplace_and());
+                }
+                Opcode::InplaceOr => {
+                    drop(cursor);
+                    try_catch!(self, self.inplace_or());
+                }
+                Opcode::InplaceXor => {
+                    drop(cursor);
+                    try_catch!(self, self.inplace_xor());
+                }
+                Opcode::InplaceLShift => {
+                    drop(cursor);
+                    try_catch!(self, self.binary_lshift());
+                }
+                Opcode::InplaceRShift => {
+                    drop(cursor);
+                    try_catch!(self, self.binary_rshift());
+                }
                 // Collection Building - route through exception handling
                 Opcode::BuildList => {
-                    let count = self.current_frame.fetch_u16() as usize;
+                    drop(cursor);
+                    let count = self.cursor.frame.fetch_u16() as usize;
                     self.build_list(count);
                 }
                 Opcode::BuildTuple => {
-                    let count = self.current_frame.fetch_u16() as usize;
+                    drop(cursor);
+                    let count = self.cursor.frame.fetch_u16() as usize;
                     self.build_tuple(count);
                 }
                 Opcode::BuildDict => {
-                    let count = self.current_frame.fetch_u16() as usize;
+                    drop(cursor);
+                    let count = self.cursor.frame.fetch_u16() as usize;
                     try_catch!(self, self.build_dict(count));
                 }
                 Opcode::BuildSet => {
-                    let count = self.current_frame.fetch_u16() as usize;
+                    drop(cursor);
+                    let count = self.cursor.frame.fetch_u16() as usize;
                     try_catch!(self, self.build_set(count));
                 }
                 Opcode::FormatValue => {
-                    let flags = self.current_frame.fetch_u8();
+                    drop(cursor);
+                    let flags = self.cursor.frame.fetch_u8();
                     try_catch!(self, self.format_value(flags));
                 }
                 Opcode::BuildFString => {
-                    let count = self.current_frame.fetch_u16() as usize;
+                    drop(cursor);
+                    let count = self.cursor.frame.fetch_u16() as usize;
                     try_catch!(self, self.build_fstring(count));
                 }
                 Opcode::BuildSlice => {
+                    drop(cursor);
                     try_catch!(self, self.build_slice());
                 }
                 Opcode::ListExtend => {
+                    drop(cursor);
                     try_catch!(self, self.list_extend());
                 }
                 Opcode::ListToTuple => {
+                    drop(cursor);
                     try_catch!(self, self.list_to_tuple());
                 }
                 Opcode::DictMerge => {
-                    let func_name_id = self.current_frame.fetch_u16();
+                    drop(cursor);
+                    let func_name_id = self.cursor.frame.fetch_u16();
                     try_catch!(self, self.dict_merge(func_name_id));
                 }
                 Opcode::MethodDictMerge => {
-                    let func_name_id = self.current_frame.fetch_u16();
+                    drop(cursor);
+                    let func_name_id = self.cursor.frame.fetch_u16();
                     try_catch!(self, self.method_dict_merge(func_name_id));
                 }
                 // PEP 448 literal building
                 Opcode::DictUpdate => {
-                    let depth = self.current_frame.fetch_u8() as usize;
+                    drop(cursor);
+                    let depth = self.cursor.frame.fetch_u8() as usize;
                     try_catch!(self, self.dict_update(depth));
                 }
                 Opcode::SetExtend => {
-                    let depth = self.current_frame.fetch_u8() as usize;
+                    drop(cursor);
+                    let depth = self.cursor.frame.fetch_u8() as usize;
                     try_catch!(self, self.set_extend(depth));
                 }
                 // Comprehension Building - append/add/set items during iteration
                 Opcode::ListAppend => {
-                    let depth = self.current_frame.fetch_u8() as usize;
+                    drop(cursor);
+                    let depth = self.cursor.frame.fetch_u8() as usize;
                     try_catch!(self, self.list_append(depth));
                 }
                 Opcode::SetAdd => {
-                    let depth = self.current_frame.fetch_u8() as usize;
+                    drop(cursor);
+                    let depth = self.cursor.frame.fetch_u8() as usize;
                     try_catch!(self, self.set_add(depth));
                 }
                 Opcode::DictSetItem => {
-                    let depth = self.current_frame.fetch_u8() as usize;
+                    drop(cursor);
+                    let depth = self.cursor.frame.fetch_u8() as usize;
                     try_catch!(self, self.dict_set_item(depth));
                 }
                 // Subscript & Attribute - route through exception handling
                 Opcode::BinarySubscr => {
+                    drop(cursor);
                     let index = self.pop();
                     let obj = self.pop();
                     let result = obj.py_getitem(&index, self);
@@ -1641,6 +2021,7 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::StoreSubscr => {
+                    drop(cursor);
                     // Stack order: value, obj, index (TOS)
                     let index = self.pop();
                     let mut obj = self.pop();
@@ -1652,6 +2033,7 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::DeleteSubscr => {
+                    drop(cursor);
                     let index = self.pop();
                     let obj = self.pop();
                     let result = obj.py_delitem(index, self);
@@ -1659,7 +2041,8 @@ impl<'h> VM<'h> {
                     try_catch!(self, result);
                 }
                 Opcode::PrepareCallAttr => {
-                    let name = StringId::from_index(self.current_frame.fetch_u16());
+                    drop(cursor);
+                    let name = StringId::from_index(self.cursor.frame.fetch_u16());
                     // The fast path saves the target directly. Dynamic lookup can start a getter
                     // frame or suspend for the host, so finish lookup before running argument code.
                     if !self.try_prepare_call_attr(name) {
@@ -1667,29 +2050,34 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::LoadAttr => {
-                    let name_idx = self.current_frame.fetch_u16();
+                    drop(cursor);
+                    let name_idx = self.cursor.frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
                     handle_call_result!(self, self.load_attr(name_id));
                 }
                 Opcode::LoadSubmodule => {
-                    let (name_idx, path_idx) = self.current_frame.fetch_u16_u16();
+                    drop(cursor);
+                    let (name_idx, path_idx) = self.cursor.frame.fetch_u16_u16();
                     let path_id = StringId::from_index(path_idx);
                     // the module a following `LoadAttrImport` names in its `ImportError`
-                    self.current_frame.import_from_module = Some(path_id);
+                    self.cursor.frame.import_from_module = Some(path_id);
                     handle_call_result!(self, self.load_submodule(StringId::from_index(name_idx), path_id));
                 }
                 Opcode::LoadAttrImport => {
-                    let name_idx = self.current_frame.fetch_u16();
+                    drop(cursor);
+                    let name_idx = self.cursor.frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
                     // the compiler emits this only after the statement's `LoadModule`
                     let module_id = self
-                        .current_frame
+                        .cursor
+                        .frame
                         .import_from_module
                         .expect("LoadAttrImport runs after its LoadModule set the frame's module");
                     handle_call_result!(self, self.load_attr_import(name_id, module_id));
                 }
                 Opcode::StoreAttr => {
-                    let name_idx = self.current_frame.fetch_u16();
+                    drop(cursor);
+                    let name_idx = self.cursor.frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
                     match self.store_attr(name_id) {
                         Ok(CallResult::Value(value)) => value.drop_with(self),
@@ -1701,13 +2089,17 @@ impl<'h> VM<'h> {
                         Err(error) => catch!(self, error),
                     }
                 }
-                // Control Flow - use self.current_frame.ip directly for jumps
+                // Control Flow
                 Opcode::Jump => {
-                    let offset = self.current_frame.fetch_i16();
-                    jump_relative!(self.current_frame.ip, offset);
+                    cursor.jump();
+                    continue;
                 }
                 Opcode::JumpIfTrue | Opcode::JumpIfFalse | Opcode::JumpIfTrueOrPop | Opcode::JumpIfFalseOrPop => {
-                    let offset = self.current_frame.fetch_i16();
+                    if cursor.branch(&mut self.runtime.stack, opcode) {
+                        continue;
+                    }
+                    drop(cursor);
+                    let offset = self.cursor.frame.fetch_i16();
                     match self.peek_truth_sync() {
                         Ok(truth) => {
                             let jump = truth == matches!(opcode, Opcode::JumpIfTrue | Opcode::JumpIfTrueOrPop);
@@ -1715,7 +2107,7 @@ impl<'h> VM<'h> {
                                 self.pop().drop_with(self);
                             }
                             if jump {
-                                jump_relative!(self.current_frame.ip, offset);
+                                jump_relative!(self.cursor.frame.ip, offset);
                             }
                         }
                         Err(error) => catch!(self, error),
@@ -1723,11 +2115,13 @@ impl<'h> VM<'h> {
                 }
                 // Iteration - route through exception handling
                 Opcode::GetIter => {
+                    drop(cursor);
                     let value = self.pop();
                     handle_call_result!(self, value.into_py_iter(self));
                 }
                 Opcode::ForIter => {
-                    let offset = self.current_frame.fetch_i16();
+                    drop(cursor);
+                    let offset = self.cursor.frame.fetch_i16();
                     let Value::Ref(heap_id) = *self.peek() else {
                         return Err(RunError::internal("ForIter: expected iterator ref on stack"));
                     };
@@ -1735,56 +2129,64 @@ impl<'h> VM<'h> {
                     let result = PyValue::from_heap(heap_id, self.heap).py_next(self);
                     match result {
                         Ok(Some(CallResult::Value(item))) => self.push(item),
-                        Ok(Some(call)) => handle_call_result!(self, self.catch_deferred_iteration(call, stack_base)),
+                        Ok(Some(call)) => {
+                            handle_call_result!(self, self.catch_deferred_iteration(call, stack_base));
+                        }
                         Err(error) if !error.is_stop_iteration() => catch!(self, error),
                         Ok(None) => {
                             self.pop().drop_with(self);
-                            jump_relative!(self.current_frame.ip, offset);
+                            jump_relative!(self.cursor.frame.ip, offset);
                         }
                         Err(error) => {
                             error.drop_with(self);
                             self.pop().drop_with(self);
-                            jump_relative!(self.current_frame.ip, offset);
+                            jump_relative!(self.cursor.frame.ip, offset);
                         }
                     }
                     // drop-lint: ignore drop bytecode::vm::call::CallResult -- Value's item is pushed; every other call moves into catch_deferred_iteration.
                 }
                 // Function Calls
                 Opcode::CallFunction => {
-                    let arg_count = self.current_frame.fetch_u8() as usize;
+                    drop(cursor);
+                    let arg_count = self.cursor.frame.fetch_u8() as usize;
                     handle_call_result!(self, self.exec_call_function(arg_count));
                 }
                 Opcode::CallBuiltinFunction => {
-                    let (builtin_id, arg_count) = self.current_frame.fetch_u8_u8();
+                    drop(cursor);
+                    let (builtin_id, arg_count) = self.cursor.frame.fetch_u8_u8();
                     let result = self.exec_call_builtin_function(builtin_id, arg_count as usize);
                     handle_call_result!(self, result);
                 }
                 Opcode::CallBuiltinType => {
-                    let (type_id, arg_count) = self.current_frame.fetch_u8_u8();
+                    drop(cursor);
+                    let (type_id, arg_count) = self.cursor.frame.fetch_u8_u8();
                     let arg_count = arg_count as usize;
 
                     handle_call_result!(self, self.exec_call_builtin_type(type_id, arg_count));
                 }
                 Opcode::CallFunctionKw => {
+                    drop(cursor);
                     // Fetch operands: pos_count, kw_count, then kw_count name indices
-                    let (pos_count, kw_count) = self.current_frame.fetch_u8_u8();
+                    let (pos_count, kw_count) = self.cursor.frame.fetch_u8_u8();
                     let (pos_count, kw_count) = (pos_count as usize, kw_count as usize);
 
                     handle_call_result!(self, self.exec_call_function_kw(pos_count, kw_count));
                 }
                 Opcode::CallAttr => {
+                    drop(cursor);
                     // CallAttr: u16 name_id, u8 arg_count
                     // Stack: [obj, arg1, arg2, ..., argN] -> [result]
-                    let (name_idx, arg_count) = self.current_frame.fetch_u16_u8();
+                    let (name_idx, arg_count) = self.cursor.frame.fetch_u16_u8();
                     let name_id = StringId::from_index(name_idx);
                     let arg_count = arg_count as usize;
 
                     handle_call_result!(self, self.exec_call_attr(name_id, arg_count));
                 }
                 Opcode::CallAttrKw | Opcode::CallPreparedAttr => {
+                    drop(cursor);
                     // CallAttrKw: u16 name_id, u8 pos_count, u8 kw_count, then kw_count u16 name indices
                     // Stack: [obj, pos_args..., kw_values...] -> [result]
-                    let (name_idx, pos_count, kw_count) = self.current_frame.fetch_u16_u8_u8();
+                    let (name_idx, pos_count, kw_count) = self.cursor.frame.fetch_u16_u8_u8();
                     let name_id = StringId::from_index(name_idx);
                     let (pos_count, kw_count) = (pos_count as usize, kw_count as usize);
 
@@ -1794,13 +2196,15 @@ impl<'h> VM<'h> {
                     );
                 }
                 Opcode::CallFunctionExtended => {
-                    let flags = self.current_frame.fetch_u8();
+                    drop(cursor);
+                    let flags = self.cursor.frame.fetch_u8();
                     let has_kwargs = (flags & 0x01) != 0;
 
                     handle_call_result!(self, self.exec_call_function_extended(has_kwargs));
                 }
                 Opcode::CallAttrExtended | Opcode::CallPreparedAttrExtended => {
-                    let (name_idx, flags) = self.current_frame.fetch_u16_u8();
+                    drop(cursor);
+                    let (name_idx, flags) = self.cursor.frame.fetch_u16_u8();
                     let name_id = StringId::from_index(name_idx);
                     let has_kwargs = (flags & 0x01) != 0;
 
@@ -1811,13 +2215,15 @@ impl<'h> VM<'h> {
                 }
                 // Function Definition
                 Opcode::MakeFunction => {
-                    let (func_idx, defaults_count) = self.current_frame.fetch_u16_u8();
+                    drop(cursor);
+                    let (func_idx, defaults_count) = self.cursor.frame.fetch_u16_u8();
                     let func_id = FunctionId::from_index(func_idx);
                     let defaults_count = defaults_count as usize;
 
                     // A function defined under an explicit globals dict carries it.
                     let globals = self
-                        .current_frame
+                        .cursor
+                        .frame
                         .namespace
                         .as_deref()
                         .and_then(FrameNamespace::dict_globals);
@@ -1843,7 +2249,8 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::MakeClosure => {
-                    let (func_idx, defaults_count, cell_count) = self.current_frame.fetch_u16_u8_u8();
+                    drop(cursor);
+                    let (func_idx, defaults_count, cell_count) = self.cursor.frame.fetch_u16_u8_u8();
                     let func_id = FunctionId::from_index(func_idx);
                     let (defaults_count, cell_count) = (defaults_count as usize, cell_count as usize);
 
@@ -1876,7 +2283,8 @@ impl<'h> VM<'h> {
                     // Pop default values from stack (drain maintains order: first pushed = first in vec)
                     let defaults = self.pop_n(defaults_count);
                     let globals = self
-                        .current_frame
+                        .cursor
+                        .frame
                         .namespace
                         .as_deref()
                         .and_then(FrameNamespace::dict_globals);
@@ -1897,6 +2305,7 @@ impl<'h> VM<'h> {
                 }
                 // Exception Handling
                 Opcode::Raise => {
+                    drop(cursor);
                     let exc = self.pop();
                     let error = self.make_exception(&exc, true); // is_raise=true, hide caret
                     // Re-raise an instance as-is so `raise e` preserves `e`'s
@@ -1915,7 +2324,8 @@ impl<'h> VM<'h> {
                     yield_if_parked!(self);
                 }
                 Opcode::Assert => {
-                    let flags = self.current_frame.fetch_u8();
+                    drop(cursor);
+                    let flags = self.cursor.frame.fetch_u8();
                     let cmp_op =
                         decode_assert_flags(flags & !ASSERT_CHECKED).expect("invalid assert flags in bytecode");
                     if flags & ASSERT_CHECKED == 0 {
@@ -1925,12 +2335,14 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::AssertFailed => {
+                    drop(cursor);
                     let cmp_op =
-                        decode_assert_flags(self.current_frame.fetch_u8()).expect("invalid assert flags in bytecode");
+                        decode_assert_flags(self.cursor.frame.fetch_u8()).expect("invalid assert flags in bytecode");
                     let error = self.assert_failed_msg(cmp_op);
                     catch!(self, error);
                 }
                 Opcode::RaiseFrom => {
+                    drop(cursor);
                     let cause = self.pop();
                     let exc = self.pop();
                     if let Some(result) = self.raise_with_cause(exc, cause) {
@@ -1939,6 +2351,7 @@ impl<'h> VM<'h> {
                     yield_if_parked!(self);
                 }
                 Opcode::Reraise => {
+                    drop(cursor);
                     // Clone rather than pop: a locally caught bare raise must
                     // preserve its enclosing handler's active exception.
                     let (error, raised) = self.reraise_exception();
@@ -1948,6 +2361,7 @@ impl<'h> VM<'h> {
                     yield_if_parked!(self);
                 }
                 Opcode::ClearException => {
+                    drop(cursor);
                     // Pop the current exception from the stack
                     // This restores the previous exception context (if any)
                     if let Some(exc) = self.exception_stack.pop() {
@@ -1955,6 +2369,7 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::CheckExcMatch => {
+                    drop(cursor);
                     // Stack: [exception, exc_type] -> [exception, bool]
                     let exc_type = self.pop();
                     let exception = self.peek();
@@ -1972,7 +2387,8 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::Yield => {
-                    let mode = self.current_frame.fetch_u8();
+                    drop(cursor);
+                    let mode = self.cursor.frame.fetch_u8();
                     let exit = if mode == YIELD_FROM {
                         match self.yield_from() {
                             Ok(exit) => exit,
@@ -1989,10 +2405,11 @@ impl<'h> VM<'h> {
                     }
                 }
                 // Return
-                Opcode::ReturnValue => {
+                Opcode::ReturnValue => 'handled: {
+                    drop(cursor);
                     let value = self.pop();
-                    if !self.current_frame.generator.is_plain() {
-                        if self.current_frame.generator.is_generator() {
+                    if !self.cursor.frame.generator.is_plain() {
+                        if self.cursor.frame.generator.is_generator() {
                             if let Some(error) = self.return_from_generator(value) {
                                 return Err(error);
                             }
@@ -2004,7 +2421,7 @@ impl<'h> VM<'h> {
                                 Err(error) => catch!(self, error),
                             }
                         }
-                        continue;
+                        break 'handled;
                     }
                     if self.suspended_frames.is_empty() {
                         // Last frame - check if this is main task or spawned task
@@ -2028,7 +2445,7 @@ impl<'h> VM<'h> {
                             }
                             Err(e) => catch!(self, e),
                         }
-                        continue;
+                        break 'handled;
                     }
                     // Read the initializer flag before popping the frame.
                     let result = self.current_frame().result;
@@ -2038,7 +2455,7 @@ impl<'h> VM<'h> {
                     {
                         value.drop_with(self);
                         catch!(self, err);
-                        continue;
+                        break 'handled;
                     }
                     // Pop current frame; `stop` requests returning to the host
                     // (e.g. `evaluate_function`).
@@ -2062,7 +2479,7 @@ impl<'h> VM<'h> {
                                 return Err(err);
                             }
                             catch!(self, err);
-                            continue;
+                            break 'handled;
                         }
                         // `__init__` returned None — discard it. The instance was
                         // pushed onto the caller's stack before this frame ran and
@@ -2105,6 +2522,7 @@ impl<'h> VM<'h> {
                 }
                 // Async/Await
                 Opcode::Await => {
+                    drop(cursor);
                     let result = self.exec_get_awaitable(true);
                     match result {
                         Ok(AwaitResult::ValueReady(value)) => {
@@ -2122,20 +2540,24 @@ impl<'h> VM<'h> {
                 }
                 // Unpacking - route through exception handling
                 Opcode::UnpackSequence => {
-                    let count = self.current_frame.fetch_u8() as usize;
+                    drop(cursor);
+                    let count = self.cursor.frame.fetch_u8() as usize;
                     try_catch!(self, self.unpack_sequence(count));
                 }
                 Opcode::UnpackEx => {
-                    let (before, after) = self.current_frame.fetch_u8_u8();
+                    drop(cursor);
+                    let (before, after) = self.cursor.frame.fetch_u8_u8();
                     try_catch!(self, self.unpack_ex(before as usize, after as usize));
                 }
                 // Pattern matching
                 Opcode::MatchShape => {
-                    let (length, flags) = self.current_frame.fetch_u16_u8();
+                    drop(cursor);
+                    let (length, flags) = self.cursor.frame.fetch_u16_u8();
                     try_catch!(self, self.match_shape(length, flags));
                 }
                 Opcode::MatchKeys => {
-                    let mode = self.current_frame.fetch_u8();
+                    drop(cursor);
+                    let mode = self.cursor.frame.fetch_u8();
                     if mode == MATCH_KEYS_REST {
                         try_catch!(self, self.match_keys_rest());
                     } else {
@@ -2143,15 +2565,18 @@ impl<'h> VM<'h> {
                     }
                 }
                 Opcode::MatchClass => {
-                    let nargs = usize::from(self.current_frame.fetch_u8());
+                    drop(cursor);
+                    let nargs = usize::from(self.cursor.frame.fetch_u8());
                     try_catch!(self, self.match_class(nargs));
                 }
                 Opcode::MatchAttr => {
-                    let index = usize::from(self.current_frame.fetch_u8());
+                    drop(cursor);
+                    let index = usize::from(self.cursor.frame.fetch_u8());
                     handle_call_result!(self, self.match_attr(index));
                 }
                 Opcode::ImportStar => {
-                    let mode = self.current_frame.fetch_u8();
+                    drop(cursor);
+                    let mode = self.cursor.frame.fetch_u8();
                     if mode == IMPORT_STAR_BIND {
                         try_catch!(self, self.import_star_bind());
                     } else {
@@ -2160,30 +2585,37 @@ impl<'h> VM<'h> {
                 }
                 // Special
                 Opcode::Nop => {
+                    drop(cursor);
                     // No operation
                 }
                 // Module Operations
                 Opcode::LoadLazyImport => {
-                    let id = self.current_frame.fetch_u16();
+                    drop(cursor);
+                    let id = self.cursor.frame.fetch_u16();
                     try_catch!(self, self.load_lazy_import(FunctionId::from_index(id)));
                 }
                 Opcode::LoadModule => {
-                    let module_id = self.current_frame.fetch_u16();
+                    drop(cursor);
+                    let module_id = self.cursor.frame.fetch_u16();
                     // for the `LoadAttrImport`s of a `from ... import`; harmless for a bare `import`
-                    self.current_frame.import_from_module = Some(StringId::from_index(module_id));
+                    self.cursor.frame.import_from_module = Some(StringId::from_index(module_id));
                     handle_call_result!(self, self.load_module(module_id));
                 }
                 // Context Managers
                 Opcode::BeforeWith => {
+                    drop(cursor);
                     handle_call_result!(self, self.exec_before_with());
                 }
                 Opcode::WithExit => {
+                    drop(cursor);
                     handle_call_result!(self, self.exec_with_exit());
                 }
                 Opcode::WithExceptStart => {
+                    drop(cursor);
                     handle_call_result!(self, self.exec_with_except_start());
                 }
             }
+            cursor = Dispatch::new(&mut self.cursor);
         }
     }
 
@@ -2222,7 +2654,7 @@ impl<'h> VM<'h> {
             Some(id)
         } else {
             let id = module.create(self);
-            self.modules.insert_native(key, id, self.heap);
+            self.runtime.modules.insert_native(key, id, self.runtime.heap);
             Some(id)
         }
     }
@@ -2456,7 +2888,7 @@ impl<'h> VM<'h> {
     /// raising `NameError` for auto-injected `ExtFunction` values, so the traceback
     /// points to the name reference rather than the call expression.
     pub fn set_instruction_ip(&mut self, ip: usize) {
-        self.instruction_ip = ip;
+        self.cursor.instruction_ip = ip;
     }
 
     /// Resumes execution after an external call raised an exception.
@@ -2604,18 +3036,18 @@ impl<'h> VM<'h> {
     /// Returns the frame currently executing, or the parked placeholder.
     #[inline]
     pub(crate) fn current_frame(&self) -> &CallFrame<'h> {
-        &self.current_frame
+        &self.cursor.frame
     }
 
     /// Returns mutable access to the current frame.
     #[inline]
     pub(super) fn current_frame_mut(&mut self) -> &mut CallFrame<'h> {
-        &mut self.current_frame
+        &mut self.cursor.frame
     }
 
     /// Pushes a frame, releasing its state if the recursion limit rejects it.
     pub(super) fn push_frame(&mut self, frame: CallFrame<'h>) -> RunResult<()> {
-        if !self.current_frame.is_parked
+        if !self.cursor.frame.is_parked
             && let Err(e) = self.incr_recursion()
         {
             self.cleanup_frame_state(frame);
@@ -2627,7 +3059,7 @@ impl<'h> VM<'h> {
 
     /// Installs a frame after any required recursion reservation.
     fn push_admitted_frame(&mut self, frame: CallFrame<'h>) {
-        let caller = mem::replace(&mut self.current_frame, frame);
+        let caller = mem::replace(&mut self.cursor.frame, frame);
         self.suspended_frames.push(caller);
     }
 
@@ -2641,16 +3073,16 @@ impl<'h> VM<'h> {
     pub(super) fn pop_frame(&mut self) -> bool {
         let is_frozen = self.current_frame_is_frozen();
         let caller = self.suspended_frames.pop().expect("cannot pop the root frame");
-        let frame = mem::replace(&mut self.current_frame, caller);
+        let frame = mem::replace(&mut self.cursor.frame, caller);
         let should_return = frame.should_return;
         self.cleanup_frame_state(frame);
         // Sync instruction_ip to the restored caller so exception table lookups
         // target the correct frame after returning from a nested run() call.
-        self.instruction_ip = self.current_frame.ip;
+        self.cursor.instruction_ip = self.cursor.frame.ip;
         if is_frozen {
             debug_assert!(self.frozen_frame_depth > 0, "frozen frame must own a depth reservation");
             self.frozen_frame_depth -= 1;
-        } else if !self.current_frame.is_parked {
+        } else if !self.cursor.frame.is_parked {
             self.decr_recursion();
         }
         should_return
@@ -2662,14 +3094,16 @@ impl<'h> VM<'h> {
         // Clean up frame's stack region (locals + operand stack, which now
         // includes any in-flight comprehension variables — the operand-stack
         // drain naturally covers them).
-        self.stack
+        self.runtime
+            .stack
             .drain(frame.stack_base()..)
-            .for_each(|value| value.drop_with(&mut *self.heap));
+            .for_each(|value| value.drop_with(&mut *self.runtime.heap));
         // An exception unwinding out of a handler leaves that handler's entry
         // behind; a later raise in the caller must not see it as being handled.
-        self.exception_stack
+        self.runtime
+            .exception_stack
             .drain(frame.exception_stack_base()..)
-            .drop_with(self.heap);
+            .drop_with(self.runtime.heap);
         // Almost every frame has no namespace; skip the release call for those.
         if let Some(namespace) = frame.namespace {
             namespace.drop_with(self.heap);
@@ -2683,15 +3117,15 @@ impl<'h> VM<'h> {
     /// Drops the current task's operand and exception stacks and discards its frames.
     /// Leaves a parked frame until another task is activated, or the VM is dropped.
     pub(super) fn cleanup_current_task(&mut self) {
-        self.stack.drain(..).drop_with(self.heap);
-        self.exception_stack.drain(..).drop_with(self.heap);
-        for frame in self.suspended_frames.drain(..) {
-            frame.namespace.drop_with(self.heap);
-            frame.generator.drop_with(self.heap);
+        self.runtime.stack.drain(..).drop_with(self.runtime.heap);
+        self.runtime.exception_stack.drain(..).drop_with(self.runtime.heap);
+        for frame in self.runtime.suspended_frames.drain(..) {
+            frame.namespace.drop_with(self.runtime.heap);
+            frame.generator.drop_with(self.runtime.heap);
         }
-        self.current_frame.namespace.take().drop_with(self.heap);
-        mem::take(&mut self.current_frame.generator).drop_with(self.heap);
-        self.current_frame.park(self.module_code);
+        self.cursor.frame.namespace.take().drop_with(self.heap);
+        mem::take(&mut self.cursor.frame.generator).drop_with(self.heap);
+        self.cursor.frame.park(self.module_code);
         self.frozen_frame_depth = 0;
     }
 
@@ -2728,7 +3162,7 @@ impl<'h> VM<'h> {
     #[cfg(feature = "ref-count-return")]
     pub(crate) fn __finalize_tasks_for_tests(&mut self) {
         self.cleanup_current_task();
-        self.scheduler.cleanup(self.heap);
+        self.runtime.scheduler.cleanup(self.runtime.heap);
     }
 
     /// Returns surviving tasks' pending calls when every task is blocked
@@ -2748,9 +3182,10 @@ impl<'h> VM<'h> {
 
     /// Returns the source position for the instruction currently executing.
     pub(super) fn current_position(&self) -> CodeRange {
-        self.current_frame
+        self.cursor
+            .frame
             .code
-            .location_for_offset(self.instruction_ip)
+            .location_for_offset(self.cursor.instruction_ip)
             .map_or_default(LocationEntry::range)
     }
 
@@ -2759,9 +3194,9 @@ impl<'h> VM<'h> {
     /// `instruction_ip` still names the suspending opcode; its location entry
     /// gives the byte range, so this reads no source.
     pub(crate) fn suspension_position(&self) -> SourceRange {
-        let frame = &self.current_frame;
+        let frame = &self.cursor.frame;
         // A synthetic continuation has no source of its own: a direct host call belongs to its caller.
-        self.code_position(frame.code, self.instruction_ip)
+        self.code_position(frame.code, self.cursor.instruction_ip)
             .or_else(|| self.code_position(self.suspended_frames.last()?.code, frame.call_offset? as usize))
             .unwrap_or_else(SourceRange::unknown)
     }
@@ -2772,7 +3207,7 @@ impl<'h> VM<'h> {
     /// blocked main task may be the loaded context, or parked in the scheduler
     /// with its frames saved while a spawned task ran last.
     pub(crate) fn main_task_position(&self) -> SourceRange {
-        if self.is_main_task() && !self.current_frame.is_parked {
+        if self.is_main_task() && !self.cursor.frame.is_parked {
             self.suspension_position()
         } else {
             // `save_task_context` pushes the executing frame last.
@@ -2807,10 +3242,10 @@ impl<'h> VM<'h> {
     /// no location-table scan, so it is affordable on every call. Out-of-range
     /// offsets (an invariant violation) degrade to `None` rather than panic.
     pub(super) fn current_offset(&self) -> Option<u32> {
-        if self.current_frame.is_parked {
+        if self.cursor.frame.is_parked {
             None
         } else {
-            u32::try_from(self.instruction_ip).ok()
+            u32::try_from(self.cursor.instruction_ip).ok()
         }
     }
 
@@ -2818,7 +3253,8 @@ impl<'h> VM<'h> {
     /// [`CodeRange`] against the current frame's code, during traceback unwind
     /// once the failing frame has been popped so the current frame is the caller.
     pub(super) fn resolve_offset(&self, offset: u32) -> CodeRange {
-        self.current_frame
+        self.cursor
+            .frame
             .code
             .location_for_offset(offset as usize)
             .map_or_default(LocationEntry::range)
@@ -2834,7 +3270,7 @@ impl<'h> VM<'h> {
     /// `LoadLocal*` slot is registered as assigned by the compiler, so an undefined
     /// value can only mean access-before-assignment.
     fn load_local(&mut self, slot: u16) -> RunResult<()> {
-        let index = self.current_frame.stack_base() + usize::from(slot);
+        let index = self.cursor.frame.stack_base() + usize::from(slot);
         match self.stack[index] {
             Value::Ref(id) => {
                 self.stack.reserve(1);
@@ -2845,7 +3281,7 @@ impl<'h> VM<'h> {
             Value::Float(value) => self.push(Value::Float(value)),
             Value::Undefined => {
                 cold_path();
-                let name = self.current_frame.code.local_name(slot);
+                let name = self.cursor.frame.code.local_name(slot);
                 return Err(self.unbound_local_error(slot, name));
             }
             ref value => self.push(value.copy_immediate()),
@@ -2877,8 +3313,11 @@ impl<'h> VM<'h> {
                 return Ok(());
             }
             // Save the load instruction's IP so NameError tracebacks point to the name
-            self.ext_function_load_ip = Some(self.instruction_ip);
-            let function = self.heap.get_ext_function(self.interns.get_str(name_id), false);
+            self.ext_function_load_ip = Some(self.cursor.instruction_ip);
+            let function = self
+                .runtime
+                .heap
+                .get_ext_function(self.runtime.interns.get_str(name_id), false);
             self.push(function);
             Ok(())
         } else {
@@ -2954,17 +3393,17 @@ impl<'h> VM<'h> {
     /// Pops the top of stack and stores it in a local variable.
     fn store_local(&mut self, slot: u16) {
         let value = self.pop();
-        let index = self.current_frame.stack_base() + slot as usize;
+        let index = self.cursor.frame.stack_base() + slot as usize;
         let old_value = mem::replace(&mut self.stack[index], value);
         old_value.drop_with(self);
     }
 
     /// Unbinds a function local or a class namespace entry.
     fn delete_local(&mut self, slot: u16, class_scope: bool) -> RunResult<()> {
-        let index = self.current_frame.stack_base() + usize::from(slot);
+        let index = self.cursor.frame.stack_base() + usize::from(slot);
         let old_value = mem::replace(&mut self.stack[index], Value::Undefined);
         if matches!(old_value, Value::Undefined) {
-            let name = self.current_frame.code.local_name(slot);
+            let name = self.cursor.frame.code.local_name(slot);
             Err(if class_scope {
                 self.name_error(slot, name)
             } else {
@@ -3052,7 +3491,7 @@ impl<'h> VM<'h> {
 
     /// Reads the current value of the first positional parameter, including `Undefined`.
     pub(crate) fn frame_first_positional(&self) -> Option<&Value> {
-        let func = self.interns.get_function(self.current_frame.function_id?);
+        let func = self.interns.get_function(self.cursor.frame.function_id?);
         func.signature.has_positional_param().then(|| {
             let cell_slot = func
                 .cell_var_slots
@@ -3062,14 +3501,14 @@ impl<'h> VM<'h> {
             if let Some(slot) = cell_slot {
                 self.local_cell_value(slot.as_u16())
             } else {
-                &self.stack[self.current_frame.stack_base()]
+                &self.stack[self.cursor.frame.stack_base()]
             }
         })
     }
 
     /// Reads a captured free variable, not a local of the same name.
     pub(crate) fn frame_free_var(&self, name: &str) -> Option<&Value> {
-        let func = self.interns.get_function(self.current_frame.function_id?);
+        let func = self.interns.get_function(self.cursor.frame.function_id?);
         let slot = func.free_var_slots.iter().map(|slot| slot.as_u16()).find(|&slot| {
             func.code
                 .local_name(slot)
@@ -3111,7 +3550,7 @@ impl<'h> VM<'h> {
     ///
     /// Cell variables are stored as `Value::Ref(cell_id)` in the frame's locals region.
     fn cell_id_from_local(&self, slot: u16) -> HeapId {
-        match &self.stack[self.current_frame.stack_base() + slot as usize] {
+        match &self.stack[self.cursor.frame.stack_base() + slot as usize] {
             Value::Ref(cell_id) => *cell_id,
             other => panic!("LoadCell/StoreCell: expected cell reference in local slot {slot}, found {other:?}"),
         }
@@ -3176,7 +3615,7 @@ impl<'h> VM<'h> {
 
     /// Builds the error for an unbound cell based on whether this frame owns it.
     fn unbound_cell_error(&self, slot: u16) -> RunError {
-        let name = self.current_frame.code.local_name(slot);
+        let name = self.cursor.frame.code.local_name(slot);
         if self.is_free_var_slot(slot) {
             self.free_var_error(name)
         } else {
@@ -3208,10 +3647,10 @@ impl Drop for VM<'_> {
         release_pending_effect(self.pending_effect.take(), self.heap);
         self.pending_lookup_effect.take().drop_with(self.heap);
         self.cleanup_current_task();
-        self.scheduler.cleanup(self.heap);
+        self.runtime.scheduler.cleanup(self.runtime.heap);
         if self.may_have_unfinished_imports {
-            self.modules.remove_unfinished(self.heap);
+            self.runtime.modules.remove_unfinished(self.runtime.heap);
         }
-        self.json_string_cache.drop_all(self.heap);
+        self.runtime.json_string_cache.drop_all(self.runtime.heap);
     }
 }

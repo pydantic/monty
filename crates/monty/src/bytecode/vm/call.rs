@@ -136,9 +136,9 @@ impl CallResult {
         if matches!(self, Self::FramePushed) {
             if let Err(error) = vm.enter_run_reentry() {
                 // Dispatch already installed this frame, but it has not executed an instruction.
-                let instruction_ip = vm.instruction_ip;
+                let instruction_ip = vm.cursor.instruction_ip;
                 vm.pop_frame();
-                vm.instruction_ip = instruction_ip;
+                vm.cursor.instruction_ip = instruction_ip;
                 return Err(error.into());
             }
             let mut guard = RunReentryGuard::new(vm);
@@ -267,7 +267,7 @@ impl<'h> VM<'h> {
     pub(super) fn exec_call_function_kw(&mut self, pos_count: usize, kw_count: usize) -> Result<CallResult, RunError> {
         // The keyword names follow the instruction inline; read them all before choosing a path.
         let kw_names: SmallVec<[StringId; 8]> = (0..kw_count)
-            .map(|_| StringId::from_index(self.current_frame.fetch_u16()))
+            .map(|_| StringId::from_index(self.cursor.frame.fetch_u16()))
             .collect();
         let callable_index = self.stack.len() - kw_count - pos_count - 1;
         if let Value::DefFunction(func_id) = self.stack[callable_index]
@@ -529,7 +529,7 @@ impl<'h> VM<'h> {
         // Build kwargs directly as Vec<(StringId, Value)>
         let mut kwargs_inline = Vec::with_capacity(kw_count);
         for value in kw_values {
-            let kw_name_id = StringId::from_index(self.current_frame.fetch_u16());
+            let kw_name_id = StringId::from_index(self.cursor.frame.fetch_u16());
             kwargs_inline.push((kw_name_id, value));
         }
 
