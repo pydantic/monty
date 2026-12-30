@@ -1,4 +1,13 @@
 //! Fast paths that use the stack, globals and heap without observing the instruction position.
+//!
+//! For helpers returning `bool`, `true` means the instruction is complete, even when its
+//! Python result is false. On failure, leave the operands and their reference counts intact
+//! for the VM handler. If dispatch already decoded an operand, pass it to the handler. Dropping
+//! the cursor saves the next unread byte, so fetching the operand again would skip bytecode.
+//!
+//! Growing the stack is safe while dispatch holds the cursor. The cursor stores the frame's
+//! stack base as an index, so reallocation cannot invalidate it. The capacity checks in
+//! `try_load_local` and `dup_immediate` keep those paths allocation-free.
 
 use std::cmp::Ordering;
 
@@ -14,16 +23,6 @@ use crate::{
 pub(super) fn rotate(stack: &mut [Value], count: usize) {
     let start = stack.len() - count;
     stack[start..].rotate_right(1);
-}
-
-/// Leaves the operand unread for the VM if pushing would grow the stack.
-#[inline]
-pub(super) fn push_if_space(stack: &mut Vec<Value>, value: impl FnOnce() -> Value) -> bool {
-    if stack.len() == stack.capacity() {
-        return false;
-    }
-    stack.push(value());
-    true
 }
 
 /// Loads a bound local when the stack has space.
@@ -63,7 +62,9 @@ pub(super) fn try_load_global(stack: &mut Vec<Value>, value: &Value, heap: &Heap
     if matches!(value, Value::Undefined | Value::LazyImport(_)) {
         return false;
     }
-    push_if_space(stack, || value.clone_with_heap(heap))
+
+    stack.push(value.clone_with_heap(heap));
+    true
 }
 
 /// Leave both operands untouched when the old binding needs heap cleanup.
@@ -159,7 +160,8 @@ pub(super) fn mul(stack: &mut Vec<Value>) -> bool {
     arithmetic(stack, i64::checked_mul, |a, b| a * b)
 }
 
-/// Overflow leaves the original integers for the general arbitrary-precision path.
+/// Handles immediate integers and floats, including mixed pairs. Integer overflow leaves
+/// the original operands for the VM's arbitrary-precision arithmetic.
 #[inline]
 fn arithmetic(
     stack: &mut Vec<Value>,
@@ -183,7 +185,8 @@ fn arithmetic(
     true
 }
 
-/// Compares two immediate numbers without invoking Python.
+/// Compares immediate integers and floats. Mixed pairs need an exact comparison because
+/// rounding a large integer to a float could make unequal values compare equal.
 #[inline]
 pub(super) fn compare(stack: &mut Vec<Value>, op: Opcode) -> bool {
     let n = stack.len();

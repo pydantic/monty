@@ -203,8 +203,8 @@ impl<'h> VM<'h> {
         name: StringId,
     ) -> RunResult<Option<CallResult>> {
         let binding = LazyBinding::Attribute(name);
-        if self.cursor.frame.bytecode.get(self.cursor.instruction_ip) == Some(&(Opcode::LoadAttrImport as u8))
-            && is_resolving(&self.cursor.frame, resolver, binding, Some(dict))
+        if self.dispatch.frame.bytecode.get(self.dispatch.instruction_ip) == Some(&(Opcode::LoadAttrImport as u8))
+            && is_resolving(&self.dispatch.frame, resolver, binding, Some(dict))
         {
             // The resolver for `lazy from . import child` sees its own binding. Treat it as
             // missing so `LoadAttrImport` can fall back to importing the actual submodule.
@@ -364,7 +364,7 @@ impl<'h> VM<'h> {
         if self
             .suspended_frames
             .iter()
-            .chain(iter::once(&self.cursor.frame))
+            .chain(iter::once(&self.dispatch.frame))
             .any(|frame| is_resolving(frame, resolver, binding, dict))
         {
             let name = self.interns.get_str(function.name.name_id);
@@ -389,7 +389,7 @@ impl<'h> VM<'h> {
 
     /// Installs the imported value only if code run during the import did not rebind the name.
     pub(super) fn finish_lazy_import(&mut self, binding: LazyBinding, value: &Value) -> RunResult<()> {
-        let resolver = self.cursor.frame.function_id.expect("lazy import has a resolver");
+        let resolver = self.dispatch.frame.function_id.expect("lazy import has a resolver");
         if let Some(spec) = self.interns.get_function(resolver).lazy_import.as_deref() {
             if spec.binds_root {
                 self.check_lazy_root(spec, value)?;
@@ -407,7 +407,7 @@ impl<'h> VM<'h> {
             }
             LazyBinding::Name(name) | LazyBinding::Attribute(name) => {
                 let Some(id) = self
-                    .cursor
+                    .dispatch
                     .frame
                     .namespace
                     .as_deref()

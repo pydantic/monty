@@ -186,7 +186,7 @@ impl VM<'_> {
     /// component unless `__path__` is set. Slot globals (the main script) have none.
     fn frame_package(&self) -> RunResult<&str> {
         let globals = self
-            .cursor
+            .dispatch
             .frame
             .namespace
             .as_deref()
