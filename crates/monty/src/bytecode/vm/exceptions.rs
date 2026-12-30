@@ -560,8 +560,8 @@ impl VM<'_> {
                 let kind = entry.kind();
 
                 // Unwind stack to target depth (drop excess values)
-                for value in this.runtime.stack.drain(target_stack_depth..).rev() {
-                    value.drop_with(this.runtime.heap);
+                for value in this.stack.drain(target_stack_depth..).rev() {
+                    value.drop_with(this.heap);
                 }
 
                 // Drop exceptions from bypassed handlers so a later bare

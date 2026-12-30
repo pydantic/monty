@@ -420,9 +420,7 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
 
     fn py_mod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         match self {
-            Self::Interned(id) => {
-                percent_format_bytes(&*vm.runtime.heap.protect(vm.runtime.interns.get_bytes(*id)), other, vm)
-            }
+            Self::Interned(id) => percent_format_bytes(&*vm.heap.protect(vm.interns.get_bytes(*id)), other, vm),
             Self::Heap(bytes) => {
                 let template = heap_read_ref_as_field!(bytes, Bytes, 0);
                 percent_format_bytes(&template.as_slice(), other, vm)

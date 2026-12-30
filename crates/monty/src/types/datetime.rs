@@ -1491,8 +1491,8 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
 
     #[pyclassmethod(Strptime)]
     fn strptime(_name: StaticStrings, _class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        let heap = &mut *vm.runtime.heap;
-        let interns = vm.runtime.interns;
+        let heap = &mut *vm.heap;
+        let interns = vm.interns;
         let (date_string_val, format_val) = args.get_two_args("datetime.strptime", heap)?;
 
         let date_string = date::extract_str_arg(&date_string_val, "strptime", heap, interns);
@@ -1507,7 +1507,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
             second,
             offset_seconds,
             ..
-        } = strptime::parse(&date_string, &fmt, vm.runtime.env.os_policy, heap.tracker())?;
+        } = strptime::parse(&date_string, &fmt, vm.env.os_policy, heap.tracker())?;
 
         if !year_in_python_range(naive.date().year()) {
             return Err(SimpleException::new_msg(ExcType::ValueError, "year is out of range").into());
@@ -1532,8 +1532,8 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
 
     #[pyclassmethod(Fromisoformat)]
     fn fromisoformat(_name: StaticStrings, _class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        let heap = &mut *vm.runtime.heap;
-        let interns = vm.runtime.interns;
+        let heap = &mut *vm.heap;
+        let interns = vm.interns;
         let value = args
             .reject_kwargs("datetime.fromisoformat", heap)?
             .get_one_arg("datetime.fromisoformat", heap)?;

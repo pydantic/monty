@@ -38,8 +38,8 @@ impl VM<'_> {
                     vm.pop_frame();
                     vm.cursor.instruction_ip = call_site as usize;
                     // A constructor may have placed its pending instance below the callee's locals.
-                    for value in vm.runtime.stack.drain(stack_base..) {
-                        value.drop_with(vm.runtime.heap);
+                    for value in vm.stack.drain(stack_base..) {
+                        value.drop_with(vm.heap);
                     }
                 }
                 return Err(error);

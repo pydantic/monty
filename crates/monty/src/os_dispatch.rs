@@ -693,20 +693,12 @@ pub(crate) fn build_path_os_call(
         StaticStrings::Resolve => path_only!("resolve", Resolve),
         StaticStrings::Absolute => path_only!("absolute", Absolute),
         StaticStrings::Rmdir => path_only!("rmdir", Rmdir),
-        StaticStrings::WriteText => OsFunctionCall::WriteText(extract_str_data(
-            "write_text",
-            path,
-            args,
-            vm.runtime.heap,
-            vm.runtime.interns,
-        )?),
-        StaticStrings::AppendText => OsFunctionCall::AppendText(extract_str_data(
-            "append_text",
-            path,
-            args,
-            vm.runtime.heap,
-            vm.runtime.interns,
-        )?),
+        StaticStrings::WriteText => {
+            OsFunctionCall::WriteText(extract_str_data("write_text", path, args, vm.heap, vm.interns)?)
+        }
+        StaticStrings::AppendText => {
+            OsFunctionCall::AppendText(extract_str_data("append_text", path, args, vm.heap, vm.interns)?)
+        }
         StaticStrings::WriteBytes => OsFunctionCall::WriteBytes(extract_bytes_data("write_bytes", path, args, vm)?),
         StaticStrings::AppendBytes => OsFunctionCall::AppendBytes(extract_bytes_data("append_bytes", path, args, vm)?),
         StaticStrings::Mkdir => OsFunctionCall::Mkdir(extract_mkdir_args(path, args, vm)?),

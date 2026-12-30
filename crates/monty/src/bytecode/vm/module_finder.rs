@@ -304,10 +304,10 @@ impl VM<'_> {
 
     /// Takes the armed `import` call, if the paused OS call is one.
     pub(crate) fn take_pending_import(&mut self) -> Option<PendingImport> {
-        match self.runtime.pending_effect.take() {
+        match self.pending_effect.take() {
             Some(PendingEffect::Import(pending)) => Some(pending),
             other => {
-                self.runtime.pending_effect = other;
+                self.pending_effect = other;
                 None
             }
         }
@@ -429,7 +429,7 @@ impl VM<'_> {
     pub(super) fn forget_failed_module(&mut self) -> bool {
         match self.file_module_on_stack() {
             Some((module, name)) => {
-                self.runtime.modules.remove_failed(&name, module, self.runtime.heap);
+                self.modules.remove_failed(&name, module, self.heap);
                 true
             }
             None => false,
@@ -443,9 +443,7 @@ impl VM<'_> {
         let namespace = self.module_namespace(name, path);
         let module = Module::file(name.to_owned(), namespace, path.to_owned());
         let module_id = self.heap.allocate(HeapData::Module(Box::new(module)));
-        self.runtime
-            .modules
-            .insert_file(name.to_owned(), module_id, self.runtime.heap);
+        self.modules.insert_file(name.to_owned(), module_id, self.heap);
         self.may_have_unfinished_imports = true;
         self.push(Value::Ref(module_id));
 
@@ -461,9 +459,8 @@ impl VM<'_> {
         let kind = SnippetSource::File { path };
         match compile_and_push(kind, source, SnippetNames::NameOverDict, frame_namespace, self) {
             Ok(function) => {
-                self.runtime
-                    .modules
-                    .set_source(name, self.runtime.interns.get_function(function).name.position.filename);
+                self.modules
+                    .set_source(name, self.interns.get_function(function).name.position.filename);
                 let frame = self.current_frame_mut();
                 frame.is_initializer = true;
                 if lazy_child {

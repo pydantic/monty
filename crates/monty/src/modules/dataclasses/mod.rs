@@ -376,7 +376,7 @@ fn allocate_fields_dict(vm: &mut VM<'_>, fields: Vec<Value>) -> Value {
             .name()
             .expect("collection adopts every field");
         // An aliased field can replace an earlier entry under its adopted name.
-        let replaced = dict.set_interned_str(name, field_value, vm.runtime.heap, vm.runtime.interns);
+        let replaced = dict.set_interned_str(name, field_value, vm.heap, vm.interns);
         replaced.drop_with(vm);
     }
     Value::allocate(attrs, vm.heap)

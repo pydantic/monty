@@ -154,9 +154,7 @@ impl VM<'_> {
                     .global_names
                     .ensure_slot(name_id, CodeRange::default())
                     .expect("slot capacity checked above");
-                this.runtime
-                    .globals
-                    .resize_with(this.runtime.global_names.len(), || Value::Undefined);
+                this.globals.resize_with(this.global_names.len(), || Value::Undefined);
                 this.set_global_slot(slot.as_u16(), value);
                 Ok(())
             }

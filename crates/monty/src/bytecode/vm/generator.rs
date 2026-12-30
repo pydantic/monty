@@ -422,7 +422,7 @@ impl VM<'_> {
             let HeapReadOutput::Generator(generator) = self.heap.read(running.0) else {
                 unreachable!("a running generator frame owns its generator")
             };
-            let generator = generator.get_mut(self.runtime.heap);
+            let generator = generator.get_mut(self.heap);
             let GeneratorState::Running {
                 mut stack,
                 mut exceptions,
@@ -431,8 +431,8 @@ impl VM<'_> {
                 unreachable!("a generator frame's generator is running")
                 // drop-lint: ignore drop bytecode::vm::generator::GeneratorState — TODO: triage refcount finding.
             };
-            stack.extend(self.runtime.stack.drain(frame.stack_base()..));
-            exceptions.extend(self.runtime.exception_stack.drain(frame.exception_stack_base()..));
+            stack.extend(self.stack.drain(frame.stack_base()..));
+            exceptions.extend(self.exception_stack.drain(frame.exception_stack_base()..));
             generator.state = GeneratorState::Suspended(SavedFrame {
                 ip: frame.ip,
                 locals_count: frame.locals_count,

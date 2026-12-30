@@ -22,21 +22,16 @@ pub(crate) use iteration::compile_iteration_catcher;
 mod lazy_import;
 use lazy_import::LazyBinding;
 pub(crate) use lazy_import::LazyImports;
+mod fast;
 mod module_cache;
 mod module_finder;
 mod namespace;
 mod pattern;
 mod recursion;
-mod runtime;
 mod scheduler;
 mod snapshot_dump;
 
-use std::{
-    hint::cold_path,
-    mem,
-    ops::{Deref, DerefMut},
-    sync::Arc,
-};
+use std::{hint::cold_path, mem, sync::Arc};
 
 pub(crate) use attr::PendingLookupEffect;
 pub(crate) use call::CallResult;
@@ -787,96 +782,7 @@ impl VMSnapshot {
 /// Execution context shared by dispatch and any Python calls it makes.
 pub struct VM<'h> {
     cursor: Cursor<'h>,
-    pub(crate) runtime: Runtime<'h>,
-}
 
-/// The active frame owns the resume offset. The site identifies the opcode that may fail or suspend.
-struct Cursor<'h> {
-    frame: CallFrame<'h>,
-    instruction_ip: usize,
-    /// Shared across nested runs. A restored VM starts a fresh interval.
-    dispatch_countdown: u8,
-}
-
-/// Exclusive access to the active position during a run of simple instructions.
-/// The full VM cannot be borrowed until this guard restores the position.
-/// The site and next offset differ when an operand has already been consumed.
-struct Dispatch<'a, 'h> {
-    saved: &'a mut Cursor<'h>,
-    bytes: &'h [u8],
-    base: usize,
-    ip: usize,
-    site: usize,
-    countdown: u8,
-}
-
-impl Drop for Dispatch<'_, '_> {
-    #[inline]
-    fn drop(&mut self) {
-        self.saved.frame.ip = self.ip;
-        self.saved.instruction_ip = self.site;
-        self.saved.dispatch_countdown = self.countdown;
-    }
-}
-
-impl<'a, 'h> Dispatch<'a, 'h> {
-    #[inline]
-    fn new(saved: &'a mut Cursor<'h>) -> Self {
-        Self {
-            bytes: saved.frame.bytecode,
-            base: saved.frame.stack_base(),
-            ip: saved.frame.ip,
-            site: saved.instruction_ip,
-            countdown: saved.dispatch_countdown,
-            saved,
-        }
-    }
-
-    #[inline]
-    fn byte(&mut self) -> u8 {
-        let value = self.bytes[self.ip];
-        self.ip += 1;
-        value
-    }
-
-    #[inline]
-    fn word(&mut self) -> u16 {
-        u16::from_le_bytes([self.byte(), self.byte()])
-    }
-
-    /// Applies a relative jump from the end of its operand.
-    #[inline]
-    fn jump(&mut self) {
-        let offset = self.word().cast_signed();
-        self.ip = self
-            .ip
-            .checked_add_signed(isize::from(offset))
-            .expect("jump outside bytecode");
-    }
-
-    /// Handles a boolean condition. Other operands require the full truth protocol.
-    #[inline]
-    fn branch(&mut self, stack: &mut Vec<Value>, op: Opcode) -> bool {
-        let n = stack.len();
-        let Value::Bool(truth) = stack[n - 1] else {
-            return false;
-        };
-        let taken = truth == matches!(op, Opcode::JumpIfTrue | Opcode::JumpIfTrueOrPop);
-        if !taken || matches!(op, Opcode::JumpIfTrue | Opcode::JumpIfFalse) {
-            // drop-lint: allow Vec::truncate value::Value -- The branch consumed a boolean.
-            stack.truncate(n - 1);
-        }
-        if taken {
-            self.jump();
-        } else {
-            self.ip += 2;
-        }
-        true
-    }
-}
-
-/// Data accessible to handlers that cannot change the active instruction or re-enter dispatch.
-pub struct Runtime<'h> {
     /// Operand stack — locals and operands interleaved per frame.
     ///
     /// Each function frame's locals occupy `stack[frame.stack_base..frame.stack_base + frame.locals_count]`,
@@ -891,7 +797,7 @@ pub struct Runtime<'h> {
     /// and are accessed via dedicated opcodes.
     pub(crate) globals: &'h mut Vec<Value>,
 
-    /// Caller frames suspended below `current_frame`.
+    /// Caller frames suspended below the active frame.
     suspended_frames: Vec<CallFrame<'h>>,
 
     /// Heap for reference-counted objects.
@@ -1007,17 +913,88 @@ pub struct Runtime<'h> {
     may_have_unfinished_imports: bool,
 }
 
-// Keep runtime fields directly available to existing protocol implementations.
-impl<'h> Deref for VM<'h> {
-    type Target = Runtime<'h>;
-    fn deref(&self) -> &Self::Target {
-        &self.runtime
+/// The active frame owns the resume offset. The site identifies the opcode that may fail or suspend.
+struct Cursor<'h> {
+    frame: CallFrame<'h>,
+    instruction_ip: usize,
+    /// Shared across nested runs. A restored VM starts a fresh interval.
+    dispatch_countdown: u8,
+}
+
+/// Exclusive access to the active position during a run of simple instructions.
+/// The full VM cannot be borrowed until this guard restores the position.
+/// The site and next offset differ when an operand has already been consumed.
+struct Dispatch<'a, 'h> {
+    saved: &'a mut Cursor<'h>,
+    bytes: &'h [u8],
+    base: usize,
+    ip: usize,
+    site: usize,
+    countdown: u8,
+}
+
+impl Drop for Dispatch<'_, '_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.saved.frame.ip = self.ip;
+        self.saved.instruction_ip = self.site;
+        self.saved.dispatch_countdown = self.countdown;
     }
 }
 
-impl DerefMut for VM<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.runtime
+impl<'a, 'h> Dispatch<'a, 'h> {
+    #[inline]
+    fn new(saved: &'a mut Cursor<'h>) -> Self {
+        Self {
+            bytes: saved.frame.bytecode,
+            base: saved.frame.stack_base(),
+            ip: saved.frame.ip,
+            site: saved.instruction_ip,
+            countdown: saved.dispatch_countdown,
+            saved,
+        }
+    }
+
+    #[inline]
+    fn byte(&mut self) -> u8 {
+        let value = self.bytes[self.ip];
+        self.ip += 1;
+        value
+    }
+
+    #[inline]
+    fn word(&mut self) -> u16 {
+        u16::from_le_bytes([self.byte(), self.byte()])
+    }
+
+    /// Applies a relative jump from the end of its operand.
+    #[inline]
+    fn jump(&mut self) {
+        let offset = self.word().cast_signed();
+        self.ip = self
+            .ip
+            .checked_add_signed(isize::from(offset))
+            .expect("jump outside bytecode");
+    }
+
+    /// Handles a boolean condition. Other operands require the full truth protocol.
+    #[inline]
+    fn branch(&mut self, stack: &mut Vec<Value>, op: Opcode) -> bool {
+        let n = stack.len();
+        let Value::Bool(truth) = stack[n - 1] else {
+            return false;
+        };
+        let taken = truth == matches!(op, Opcode::JumpIfTrue | Opcode::JumpIfTrueOrPop);
+        if !taken || matches!(op, Opcode::JumpIfTrue | Opcode::JumpIfFalse) {
+            // drop-lint: allow Vec::truncate value::Value -- The branch consumed a boolean.
+            stack.truncate(n - 1);
+        }
+        if taken {
+            self.jump();
+        } else {
+            self.ip += 2;
+        }
+        true
     }
 }
 
@@ -1040,35 +1017,33 @@ impl<'h> VM<'h> {
                 instruction_ip: 0,
                 dispatch_countdown: 0,
             },
-            runtime: Runtime {
-                stack: Vec::with_capacity(64),
-                globals: &mut state.globals,
-                suspended_frames: Vec::with_capacity(16),
-                heap,
-                interns,
-                global_names,
-                print_writer,
-                exception_stack: Vec::new(),
-                scheduler: Scheduler::new(),
-                ext_function_load_ip: None, // Set by LoadGlobalCallable
-                module_code: &program.module_code,
-                json_string_cache: JsonStringCache::default(),
-                pending_effect: None,
-                pending_lookup_effect: None,
-                recursion_depth: 0,
-                capped_recursion_depth: 0,
-                list_iteration_steps: 0,
-                frozen_frame_depth: 0,
-                namespace_scratch: Vec::new(),
-                run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
-                re_pattern_cache: RePatternCache::default(),
-                random: &mut state.random,
-                modules: &mut state.modules,
-                lazy_imports: &mut state.lazy_imports,
-                cwd: &mut state.cwd,
-                env: program.vm_env(),
-                may_have_unfinished_imports: false,
-            },
+            stack: Vec::with_capacity(64),
+            globals: &mut state.globals,
+            suspended_frames: Vec::with_capacity(16),
+            heap,
+            interns,
+            global_names,
+            print_writer,
+            exception_stack: Vec::new(),
+            scheduler: Scheduler::new(),
+            ext_function_load_ip: None, // Set by LoadGlobalCallable
+            module_code: &program.module_code,
+            json_string_cache: JsonStringCache::default(),
+            pending_effect: None,
+            pending_lookup_effect: None,
+            recursion_depth: 0,
+            capped_recursion_depth: 0,
+            list_iteration_steps: 0,
+            frozen_frame_depth: 0,
+            namespace_scratch: Vec::new(),
+            run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
+            re_pattern_cache: RePatternCache::default(),
+            random: &mut state.random,
+            modules: &mut state.modules,
+            lazy_imports: &mut state.lazy_imports,
+            cwd: &mut state.cwd,
+            env: program.vm_env(),
+            may_have_unfinished_imports: false,
         }
     }
 
@@ -1125,36 +1100,34 @@ impl<'h> VM<'h> {
                 instruction_ip: snapshot.instruction_ip,
                 dispatch_countdown: 0,
             },
-            runtime: Runtime {
-                stack: snapshot.stack,
-                globals: &mut state.globals,
-                suspended_frames: frames,
-                heap,
-                interns,
-                global_names,
-                print_writer,
-                exception_stack: snapshot.exception_stack,
-                scheduler: snapshot.scheduler,
-                module_code: &program.module_code,
-                ext_function_load_ip: None,
-                json_string_cache: JsonStringCache::default(),
-                pending_effect: snapshot.pending_effect,
-                pending_lookup_effect: snapshot.pending_lookup_effect,
-                recursion_depth: current_frame_depth,
-                capped_recursion_depth: 0,
-                list_iteration_steps: 0,
-                frozen_frame_depth: current_frozen_depth,
-                namespace_scratch: Vec::new(),
-                // Always default value at a restore boundary — see the `run_reentry_depth` field doc.
-                run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
-                re_pattern_cache: RePatternCache::default(),
-                random: &mut state.random,
-                modules: &mut state.modules,
-                lazy_imports: &mut state.lazy_imports,
-                cwd: &mut state.cwd,
-                env: program.vm_env(),
-                may_have_unfinished_imports: true,
-            },
+            stack: snapshot.stack,
+            globals: &mut state.globals,
+            suspended_frames: frames,
+            heap,
+            interns,
+            global_names,
+            print_writer,
+            exception_stack: snapshot.exception_stack,
+            scheduler: snapshot.scheduler,
+            module_code: &program.module_code,
+            ext_function_load_ip: None,
+            json_string_cache: JsonStringCache::default(),
+            pending_effect: snapshot.pending_effect,
+            pending_lookup_effect: snapshot.pending_lookup_effect,
+            recursion_depth: current_frame_depth,
+            capped_recursion_depth: 0,
+            list_iteration_steps: 0,
+            frozen_frame_depth: current_frozen_depth,
+            namespace_scratch: Vec::new(),
+            // Always default value at a restore boundary — see the `run_reentry_depth` field doc.
+            run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
+            re_pattern_cache: RePatternCache::default(),
+            random: &mut state.random,
+            modules: &mut state.modules,
+            lazy_imports: &mut state.lazy_imports,
+            cwd: &mut state.cwd,
+            env: program.vm_env(),
+            may_have_unfinished_imports: true,
         }
     }
 
@@ -1177,7 +1150,7 @@ impl<'h> VM<'h> {
 
         // Drop cached JSON strings before consuming the VM — they are not
         // included in the snapshot and their refcounts must be decremented.
-        self.runtime.json_string_cache.drop_all(self.runtime.heap);
+        self.json_string_cache.drop_all(self.heap);
 
         // An unfinished import must keep its cache entry while its frame is suspended.
         self.may_have_unfinished_imports = false;
@@ -1188,8 +1161,7 @@ impl<'h> VM<'h> {
             frames: if self.cursor.frame.is_parked {
                 Vec::new()
             } else {
-                self.runtime
-                    .suspended_frames
+                self.suspended_frames
                     .iter_mut()
                     .chain([&mut self.cursor.frame])
                     .map(CallFrame::serialize)
@@ -1420,7 +1392,7 @@ impl<'h> VM<'h> {
     /// `resume_with_resolved_futures`) so the execution clock is accounted;
     /// only VM-internal re-entry calls this raw loop.
     ///
-    /// Simple instructions borrow the active position and use only the runtime.
+    /// Fast handlers borrow the cursor separately from the operand stack and heap.
     fn run(&mut self) -> Result<FrameExit, RunError> {
         // Limits cannot change mid-run (`set_max_feed_duration` needs `&mut` at the host boundary).
         let check_limits = self.heap.tracker().has_memory_time_limit();
@@ -1447,7 +1419,7 @@ impl<'h> VM<'h> {
                 // Stack Operations
                 // ============================================================
                 Opcode::Pop => {
-                    if self.runtime.pop_immediate() {
+                    if fast::pop_immediate(&mut self.stack) {
                         continue;
                     }
                     drop(cursor);
@@ -1455,7 +1427,7 @@ impl<'h> VM<'h> {
                     value.drop_with(self);
                 }
                 Opcode::Dup => {
-                    if self.runtime.dup_immediate(1) {
+                    if fast::dup_immediate(&mut self.stack, 1) {
                         continue;
                     }
                     drop(cursor);
@@ -1463,38 +1435,36 @@ impl<'h> VM<'h> {
                     self.push(value);
                 }
                 Opcode::Dup2 => {
-                    if self.runtime.dup_immediate(2) {
+                    if fast::dup_immediate(&mut self.stack, 2) {
                         continue;
                     }
                     drop(cursor);
-                    let len = self.runtime.stack.len();
-                    let first = self.runtime.stack[len - 2].clone_with_heap(self);
-                    let second = self.runtime.stack[len - 1].clone_with_heap(self);
+                    let len = self.stack.len();
+                    let first = self.stack[len - 2].clone_with_heap(self);
+                    let second = self.stack[len - 1].clone_with_heap(self);
                     self.push(first);
                     self.push(second);
                 }
                 Opcode::Rot2 => {
                     // Swap top two: [a, b] → [b, a]
-                    let len = self.runtime.stack.len();
-                    self.runtime.stack.swap(len - 1, len - 2);
+                    let len = self.stack.len();
+                    self.stack.swap(len - 1, len - 2);
                     continue;
                 }
                 Opcode::Rot3 => {
                     // Rotate top three: [a, b, c] → [c, a, b]
                     // Uses in-place rotation without cloning
-                    let len = self.runtime.stack.len();
+                    let len = self.stack.len();
                     // Move c out, then shift a→b→c, then put c at a's position
                     // Equivalent to: [..rest, a, b, c] → [..rest, c, a, b]
-                    self.runtime.stack[len - 3..].rotate_right(1);
+                    self.stack[len - 3..].rotate_right(1);
                     continue;
                 }
                 // Constants & Literals
                 Opcode::LoadConst => {
-                    if self.runtime.stack.len() < self.runtime.stack.capacity() {
+                    if self.stack.len() < self.stack.capacity() {
                         let idx = cursor.word();
-                        self.runtime
-                            .stack
-                            .push(cursor.saved.frame.code.constant(idx).copy_immediate());
+                        self.stack.push(cursor.saved.frame.code.constant(idx).copy_immediate());
                         continue;
                     }
                     drop(cursor);
@@ -1503,24 +1473,24 @@ impl<'h> VM<'h> {
                     self.push(value.clone_with_heap(self));
                 }
                 Opcode::LoadNone => {
-                    if self.runtime.stack.len() < self.runtime.stack.capacity() {
-                        self.runtime.stack.push(Value::None);
+                    if self.stack.len() < self.stack.capacity() {
+                        self.stack.push(Value::None);
                         continue;
                     }
                     drop(cursor);
                     self.push(Value::None);
                 }
                 Opcode::LoadTrue => {
-                    if self.runtime.stack.len() < self.runtime.stack.capacity() {
-                        self.runtime.stack.push(Value::Bool(true));
+                    if self.stack.len() < self.stack.capacity() {
+                        self.stack.push(Value::Bool(true));
                         continue;
                     }
                     drop(cursor);
                     self.push(Value::Bool(true));
                 }
                 Opcode::LoadFalse => {
-                    if self.runtime.stack.len() < self.runtime.stack.capacity() {
-                        self.runtime.stack.push(Value::Bool(false));
+                    if self.stack.len() < self.stack.capacity() {
+                        self.stack.push(Value::Bool(false));
                         continue;
                     }
                     drop(cursor);
@@ -1531,10 +1501,8 @@ impl<'h> VM<'h> {
                     self.push(Value::allocate(CellValue(Value::Undefined), self.heap));
                 }
                 Opcode::LoadSmallInt => {
-                    if self.runtime.stack.len() < self.runtime.stack.capacity() {
-                        self.runtime
-                            .stack
-                            .push(Value::Int(i64::from(cursor.byte().cast_signed())));
+                    if self.stack.len() < self.stack.capacity() {
+                        self.stack.push(Value::Int(i64::from(cursor.byte().cast_signed())));
                         continue;
                     }
                     drop(cursor);
@@ -1544,7 +1512,7 @@ impl<'h> VM<'h> {
                 // Variables - Specialized Local Loads (no operand)
                 Opcode::LoadLocal0 => {
                     let slot = 0;
-                    if self.runtime.try_load_local(cursor.base, slot) {
+                    if fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.base, slot) {
                         continue;
                     }
                     drop(cursor);
@@ -1552,7 +1520,7 @@ impl<'h> VM<'h> {
                 }
                 Opcode::LoadLocal1 => {
                     let slot = 1;
-                    if self.runtime.try_load_local(cursor.base, slot) {
+                    if fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.base, slot) {
                         continue;
                     }
                     drop(cursor);
@@ -1560,7 +1528,7 @@ impl<'h> VM<'h> {
                 }
                 Opcode::LoadLocal2 => {
                     let slot = 2;
-                    if self.runtime.try_load_local(cursor.base, slot) {
+                    if fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.base, slot) {
                         continue;
                     }
                     drop(cursor);
@@ -1568,7 +1536,7 @@ impl<'h> VM<'h> {
                 }
                 Opcode::LoadLocal3 => {
                     let slot = 3;
-                    if self.runtime.try_load_local(cursor.base, slot) {
+                    if fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.base, slot) {
                         continue;
                     }
                     drop(cursor);
@@ -1577,7 +1545,7 @@ impl<'h> VM<'h> {
                 // Variables - General Local Operations
                 Opcode::LoadLocal => {
                     let slot = u16::from(cursor.byte());
-                    if self.runtime.try_load_local(cursor.base, slot) {
+                    if fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.base, slot) {
                         continue;
                     }
                     drop(cursor);
@@ -1585,7 +1553,7 @@ impl<'h> VM<'h> {
                 }
                 Opcode::LoadLocalW => {
                     let slot = cursor.word();
-                    if self.runtime.try_load_local(cursor.base, slot) {
+                    if fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.base, slot) {
                         continue;
                     }
                     drop(cursor);
@@ -1593,7 +1561,7 @@ impl<'h> VM<'h> {
                 }
                 Opcode::StoreLocal => {
                     let slot = u16::from(cursor.byte());
-                    if self.runtime.try_store_local(cursor.base, slot) {
+                    if fast::try_store_local(&mut self.stack, cursor.base, slot) {
                         continue;
                     }
                     drop(cursor);
@@ -1601,7 +1569,7 @@ impl<'h> VM<'h> {
                 }
                 Opcode::StoreLocalW => {
                     let slot = cursor.word();
-                    if self.runtime.try_store_local(cursor.base, slot) {
+                    if fast::try_store_local(&mut self.stack, cursor.base, slot) {
                         continue;
                     }
                     drop(cursor);
@@ -1712,21 +1680,21 @@ impl<'h> VM<'h> {
                 }
                 // Binary Operations - route through exception handling for tracebacks
                 Opcode::BinaryAdd => {
-                    if self.runtime.arithmetic(i64::checked_add, |a, b| a + b) {
+                    if fast::arithmetic(&mut self.stack, i64::checked_add, |a, b| a + b) {
                         continue;
                     }
                     drop(cursor);
                     try_catch!(self, self.binary_add());
                 }
                 Opcode::BinarySub => {
-                    if self.runtime.arithmetic(i64::checked_sub, |a, b| a - b) {
+                    if fast::arithmetic(&mut self.stack, i64::checked_sub, |a, b| a - b) {
                         continue;
                     }
                     drop(cursor);
                     try_catch!(self, self.binary_sub());
                 }
                 Opcode::BinaryMul => {
-                    if self.runtime.arithmetic(i64::checked_mul, |a, b| a * b) {
+                    if fast::arithmetic(&mut self.stack, i64::checked_mul, |a, b| a * b) {
                         continue;
                     }
                     drop(cursor);
@@ -1775,42 +1743,42 @@ impl<'h> VM<'h> {
                 }
                 // Comparison Operations
                 Opcode::CompareEq => {
-                    if self.runtime.compare(opcode) {
+                    if fast::compare(&mut self.stack, opcode) {
                         continue;
                     }
                     drop(cursor);
                     try_catch!(self, self.compare_eq());
                 }
                 Opcode::CompareNe => {
-                    if self.runtime.compare(opcode) {
+                    if fast::compare(&mut self.stack, opcode) {
                         continue;
                     }
                     drop(cursor);
                     handle_call_result!(self, self.compare_ne());
                 }
                 Opcode::CompareLt => {
-                    if self.runtime.compare(opcode) {
+                    if fast::compare(&mut self.stack, opcode) {
                         continue;
                     }
                     drop(cursor);
                     try_catch!(self, self.compare_lt());
                 }
                 Opcode::CompareLe => {
-                    if self.runtime.compare(opcode) {
+                    if fast::compare(&mut self.stack, opcode) {
                         continue;
                     }
                     drop(cursor);
                     try_catch!(self, self.compare_le());
                 }
                 Opcode::CompareGt => {
-                    if self.runtime.compare(opcode) {
+                    if fast::compare(&mut self.stack, opcode) {
                         continue;
                     }
                     drop(cursor);
                     try_catch!(self, self.compare_gt());
                 }
                 Opcode::CompareGe => {
-                    if self.runtime.compare(opcode) {
+                    if fast::compare(&mut self.stack, opcode) {
                         continue;
                     }
                     drop(cursor);
@@ -1834,7 +1802,7 @@ impl<'h> VM<'h> {
                 }
                 // Unary Operations
                 Opcode::ToBool => {
-                    if matches!(self.runtime.stack.last(), Some(Value::Bool(_))) {
+                    if matches!(self.stack.last(), Some(Value::Bool(_))) {
                         continue;
                     }
                     drop(cursor);
@@ -1844,7 +1812,7 @@ impl<'h> VM<'h> {
                     handle_call_result!(self, result);
                 }
                 Opcode::UnaryNot => {
-                    if let Some(Value::Bool(truth)) = self.runtime.stack.last_mut() {
+                    if let Some(Value::Bool(truth)) = self.stack.last_mut() {
                         *truth = !*truth;
                         continue;
                     }
@@ -1871,21 +1839,21 @@ impl<'h> VM<'h> {
                 }
                 // `+=`, `-=`, `*=`, `&=`, `|=`, and `^=` try mutation before binary fallback.
                 Opcode::InplaceAdd => {
-                    if self.runtime.arithmetic(i64::checked_add, |a, b| a + b) {
+                    if fast::arithmetic(&mut self.stack, i64::checked_add, |a, b| a + b) {
                         continue;
                     }
                     drop(cursor);
                     try_catch!(self, self.inplace_add());
                 }
                 Opcode::InplaceSub => {
-                    if self.runtime.arithmetic(i64::checked_sub, |a, b| a - b) {
+                    if fast::arithmetic(&mut self.stack, i64::checked_sub, |a, b| a - b) {
                         continue;
                     }
                     drop(cursor);
                     try_catch!(self, self.inplace_sub());
                 }
                 Opcode::InplaceMul => {
-                    if self.runtime.arithmetic(i64::checked_mul, |a, b| a * b) {
+                    if fast::arithmetic(&mut self.stack, i64::checked_mul, |a, b| a * b) {
                         continue;
                     }
                     drop(cursor);
@@ -2095,7 +2063,7 @@ impl<'h> VM<'h> {
                     continue;
                 }
                 Opcode::JumpIfTrue | Opcode::JumpIfFalse | Opcode::JumpIfTrueOrPop | Opcode::JumpIfFalseOrPop => {
-                    if cursor.branch(&mut self.runtime.stack, opcode) {
+                    if cursor.branch(&mut self.stack, opcode) {
                         continue;
                     }
                     drop(cursor);
@@ -2654,7 +2622,7 @@ impl<'h> VM<'h> {
             Some(id)
         } else {
             let id = module.create(self);
-            self.runtime.modules.insert_native(key, id, self.runtime.heap);
+            self.modules.insert_native(key, id, self.heap);
             Some(id)
         }
     }
@@ -3094,16 +3062,14 @@ impl<'h> VM<'h> {
         // Clean up frame's stack region (locals + operand stack, which now
         // includes any in-flight comprehension variables — the operand-stack
         // drain naturally covers them).
-        self.runtime
-            .stack
+        self.stack
             .drain(frame.stack_base()..)
-            .for_each(|value| value.drop_with(&mut *self.runtime.heap));
+            .for_each(|value| value.drop_with(&mut *self.heap));
         // An exception unwinding out of a handler leaves that handler's entry
         // behind; a later raise in the caller must not see it as being handled.
-        self.runtime
-            .exception_stack
+        self.exception_stack
             .drain(frame.exception_stack_base()..)
-            .drop_with(self.runtime.heap);
+            .drop_with(self.heap);
         // Almost every frame has no namespace; skip the release call for those.
         if let Some(namespace) = frame.namespace {
             namespace.drop_with(self.heap);
@@ -3117,11 +3083,11 @@ impl<'h> VM<'h> {
     /// Drops the current task's operand and exception stacks and discards its frames.
     /// Leaves a parked frame until another task is activated, or the VM is dropped.
     pub(super) fn cleanup_current_task(&mut self) {
-        self.runtime.stack.drain(..).drop_with(self.runtime.heap);
-        self.runtime.exception_stack.drain(..).drop_with(self.runtime.heap);
-        for frame in self.runtime.suspended_frames.drain(..) {
-            frame.namespace.drop_with(self.runtime.heap);
-            frame.generator.drop_with(self.runtime.heap);
+        self.stack.drain(..).drop_with(self.heap);
+        self.exception_stack.drain(..).drop_with(self.heap);
+        for frame in self.suspended_frames.drain(..) {
+            frame.namespace.drop_with(self.heap);
+            frame.generator.drop_with(self.heap);
         }
         self.cursor.frame.namespace.take().drop_with(self.heap);
         mem::take(&mut self.cursor.frame.generator).drop_with(self.heap);
@@ -3162,7 +3128,7 @@ impl<'h> VM<'h> {
     #[cfg(feature = "ref-count-return")]
     pub(crate) fn __finalize_tasks_for_tests(&mut self) {
         self.cleanup_current_task();
-        self.runtime.scheduler.cleanup(self.runtime.heap);
+        self.scheduler.cleanup(self.heap);
     }
 
     /// Returns surviving tasks' pending calls when every task is blocked
@@ -3314,10 +3280,7 @@ impl<'h> VM<'h> {
             }
             // Save the load instruction's IP so NameError tracebacks point to the name
             self.ext_function_load_ip = Some(self.cursor.instruction_ip);
-            let function = self
-                .runtime
-                .heap
-                .get_ext_function(self.runtime.interns.get_str(name_id), false);
+            let function = self.heap.get_ext_function(self.interns.get_str(name_id), false);
             self.push(function);
             Ok(())
         } else {
@@ -3647,10 +3610,10 @@ impl Drop for VM<'_> {
         release_pending_effect(self.pending_effect.take(), self.heap);
         self.pending_lookup_effect.take().drop_with(self.heap);
         self.cleanup_current_task();
-        self.runtime.scheduler.cleanup(self.runtime.heap);
+        self.scheduler.cleanup(self.heap);
         if self.may_have_unfinished_imports {
-            self.runtime.modules.remove_unfinished(self.runtime.heap);
+            self.modules.remove_unfinished(self.heap);
         }
-        self.runtime.json_string_cache.drop_all(self.runtime.heap);
+        self.json_string_cache.drop_all(self.heap);
     }
 }

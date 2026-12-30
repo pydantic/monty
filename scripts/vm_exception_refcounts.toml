@@ -49,5 +49,5 @@ storage_calls = [
 [aggregate_storage]
 # Frame cleanup releases the namespace and generator role.
 'bytecode::vm::CallFrame' = { __struct__ = ['namespace', 'generator'] }
-# VM teardown releases the runtime's live slots or transfers them to a snapshot.
-'bytecode::vm::Runtime' = { __struct__ = ['stack', 'exception_stack', 'json_string_cache', 'pending_lookup_effect', 'pending_effect'] }
+# The VM owns these slots until teardown or transfer to a snapshot.
+'bytecode::vm::VM' = { __struct__ = ['stack', 'exception_stack', 'json_string_cache', 'pending_lookup_effect', 'pending_effect'] }
