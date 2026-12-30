@@ -5,6 +5,23 @@ use std::cmp::Ordering;
 use super::Opcode;
 use crate::{heap::Heap, types::long_int::i64_cmp_f64, value::Value};
 
+/// Rotates the top operands, moving the last item to the bottom of the group.
+#[inline]
+pub(super) fn rotate(stack: &mut [Value], count: usize) {
+    let start = stack.len() - count;
+    stack[start..].rotate_right(1);
+}
+
+/// Leaves the operand unread for the VM if pushing would grow the stack.
+#[inline]
+pub(super) fn push_if_space(stack: &mut Vec<Value>, value: impl FnOnce() -> Value) -> bool {
+    if stack.len() == stack.capacity() {
+        return false;
+    }
+    stack.push(value());
+    true
+}
+
 /// Loads a bound local when the stack has space.
 #[inline]
 pub(super) fn try_load_local(stack: &mut Vec<Value>, heap: &Heap, base: usize, slot: u16) -> bool {
@@ -61,9 +78,67 @@ pub(super) fn dup_immediate(stack: &mut Vec<Value>, count: usize) -> bool {
     true
 }
 
+/// Reads a boolean without invoking Python's truth protocol.
+#[inline]
+pub(super) fn top_bool(stack: &[Value]) -> Option<bool> {
+    match stack.last() {
+        Some(Value::Bool(truth)) => Some(*truth),
+        _ => None,
+    }
+}
+
+/// Negates a boolean in place.
+#[inline]
+pub(super) fn not_bool(stack: &mut [Value]) -> bool {
+    if let Some(Value::Bool(truth)) = stack.last_mut() {
+        *truth = !*truth;
+        true
+    } else {
+        false
+    }
+}
+
+/// Applies the stack effect of a boolean branch and returns whether to jump.
+/// Other values need the full truth protocol and stay on the stack.
+#[inline]
+pub(super) fn branch_bool(stack: &mut Vec<Value>, op: Opcode) -> Option<bool> {
+    let (taken, pop) = branch_effect(op, top_bool(stack)?);
+    if pop {
+        // drop-lint: allow Vec::truncate value::Value -- The discarded operand is a boolean.
+        stack.truncate(stack.len() - 1);
+    }
+    Some(taken)
+}
+
+/// Returns whether to jump and whether to pop. Only taken short-circuit jumps keep the operand.
+#[inline]
+pub(super) fn branch_effect(op: Opcode, truth: bool) -> (bool, bool) {
+    let taken = truth == matches!(op, Opcode::JumpIfTrue | Opcode::JumpIfTrueOrPop);
+    let pop = !taken || matches!(op, Opcode::JumpIfTrue | Opcode::JumpIfFalse);
+    (taken, pop)
+}
+
+/// Adds two immediate numbers.
+#[inline]
+pub(super) fn add(stack: &mut Vec<Value>) -> bool {
+    arithmetic(stack, i64::checked_add, |a, b| a + b)
+}
+
+/// Subtracts two immediate numbers.
+#[inline]
+pub(super) fn sub(stack: &mut Vec<Value>) -> bool {
+    arithmetic(stack, i64::checked_sub, |a, b| a - b)
+}
+
+/// Multiplies two immediate numbers.
+#[inline]
+pub(super) fn mul(stack: &mut Vec<Value>) -> bool {
+    arithmetic(stack, i64::checked_mul, |a, b| a * b)
+}
+
 /// Overflow leaves the original integers for the general arbitrary-precision path.
 #[inline]
-pub(super) fn arithmetic(
+fn arithmetic(
     stack: &mut Vec<Value>,
     int: impl FnOnce(i64, i64) -> Option<i64>,
     float: impl FnOnce(f64, f64) -> f64,

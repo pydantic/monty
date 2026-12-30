@@ -183,7 +183,6 @@ macro_rules! handle_call_result {
                     Ok(Some(exit)) => return Ok(exit),
                     Err(err) => catch!($self, err),
                 },
-            // drop-lint: ignore drop bytecode::vm::call::CallResult -- Value moves to the stack, both frame markers are empty, and suspend_call_result consumes every other variant.
             },
             Err(err) => catch!($self, err),
         }
@@ -967,34 +966,15 @@ impl<'a, 'h> Dispatch<'a, 'h> {
         u16::from_le_bytes([self.byte(), self.byte()])
     }
 
-    /// Applies a relative jump from the end of its operand.
+    /// Consumes the relative offset, applying it only for a taken jump.
     #[inline]
-    fn jump(&mut self) {
-        let offset = self.word().cast_signed();
-        self.ip = self
-            .ip
-            .checked_add_signed(isize::from(offset))
-            .expect("jump outside bytecode");
-    }
-
-    /// Handles a boolean condition. Other operands require the full truth protocol.
-    #[inline]
-    fn branch(&mut self, stack: &mut Vec<Value>, op: Opcode) -> bool {
-        let n = stack.len();
-        let Value::Bool(truth) = stack[n - 1] else {
-            return false;
-        };
-        let taken = truth == matches!(op, Opcode::JumpIfTrue | Opcode::JumpIfTrueOrPop);
-        if !taken || matches!(op, Opcode::JumpIfTrue | Opcode::JumpIfFalse) {
-            // drop-lint: allow Vec::truncate value::Value -- The branch consumed a boolean.
-            stack.truncate(n - 1);
-        }
+    fn jump_if(&mut self, taken: bool) {
         if taken {
-            self.jump();
+            let offset = self.word().cast_signed();
+            jump_relative!(self.ip, offset);
         } else {
             self.ip += 2;
         }
-        true
     }
 }
 
@@ -1446,25 +1426,19 @@ impl<'h> VM<'h> {
                     self.push(second);
                 }
                 Opcode::Rot2 => {
-                    // Swap top two: [a, b] → [b, a]
-                    let len = self.stack.len();
-                    self.stack.swap(len - 1, len - 2);
+                    fast::rotate(&mut self.stack, 2);
                     continue;
                 }
                 Opcode::Rot3 => {
-                    // Rotate top three: [a, b, c] → [c, a, b]
-                    // Uses in-place rotation without cloning
-                    let len = self.stack.len();
-                    // Move c out, then shift a→b→c, then put c at a's position
-                    // Equivalent to: [..rest, a, b, c] → [..rest, c, a, b]
-                    self.stack[len - 3..].rotate_right(1);
+                    fast::rotate(&mut self.stack, 3);
                     continue;
                 }
                 // Constants & Literals
                 Opcode::LoadConst => {
-                    if self.stack.len() < self.stack.capacity() {
+                    if fast::push_if_space(&mut self.stack, || {
                         let idx = cursor.word();
-                        self.stack.push(cursor.saved.frame.code.constant(idx).copy_immediate());
+                        cursor.saved.frame.code.constant(idx).copy_immediate()
+                    }) {
                         continue;
                     }
                     drop(cursor);
@@ -1473,24 +1447,21 @@ impl<'h> VM<'h> {
                     self.push(value.clone_with_heap(self));
                 }
                 Opcode::LoadNone => {
-                    if self.stack.len() < self.stack.capacity() {
-                        self.stack.push(Value::None);
+                    if fast::push_if_space(&mut self.stack, || Value::None) {
                         continue;
                     }
                     drop(cursor);
                     self.push(Value::None);
                 }
                 Opcode::LoadTrue => {
-                    if self.stack.len() < self.stack.capacity() {
-                        self.stack.push(Value::Bool(true));
+                    if fast::push_if_space(&mut self.stack, || Value::Bool(true)) {
                         continue;
                     }
                     drop(cursor);
                     self.push(Value::Bool(true));
                 }
                 Opcode::LoadFalse => {
-                    if self.stack.len() < self.stack.capacity() {
-                        self.stack.push(Value::Bool(false));
+                    if fast::push_if_space(&mut self.stack, || Value::Bool(false)) {
                         continue;
                     }
                     drop(cursor);
@@ -1501,8 +1472,7 @@ impl<'h> VM<'h> {
                     self.push(Value::allocate(CellValue(Value::Undefined), self.heap));
                 }
                 Opcode::LoadSmallInt => {
-                    if self.stack.len() < self.stack.capacity() {
-                        self.stack.push(Value::Int(i64::from(cursor.byte().cast_signed())));
+                    if fast::push_if_space(&mut self.stack, || Value::Int(i64::from(cursor.byte().cast_signed()))) {
                         continue;
                     }
                     drop(cursor);
@@ -1680,21 +1650,21 @@ impl<'h> VM<'h> {
                 }
                 // Binary Operations - route through exception handling for tracebacks
                 Opcode::BinaryAdd => {
-                    if fast::arithmetic(&mut self.stack, i64::checked_add, |a, b| a + b) {
+                    if fast::add(&mut self.stack) {
                         continue;
                     }
                     drop(cursor);
                     try_catch!(self, self.binary_add());
                 }
                 Opcode::BinarySub => {
-                    if fast::arithmetic(&mut self.stack, i64::checked_sub, |a, b| a - b) {
+                    if fast::sub(&mut self.stack) {
                         continue;
                     }
                     drop(cursor);
                     try_catch!(self, self.binary_sub());
                 }
                 Opcode::BinaryMul => {
-                    if fast::arithmetic(&mut self.stack, i64::checked_mul, |a, b| a * b) {
+                    if fast::mul(&mut self.stack) {
                         continue;
                     }
                     drop(cursor);
@@ -1802,7 +1772,7 @@ impl<'h> VM<'h> {
                 }
                 // Unary Operations
                 Opcode::ToBool => {
-                    if matches!(self.stack.last(), Some(Value::Bool(_))) {
+                    if fast::top_bool(&self.stack).is_some() {
                         continue;
                     }
                     drop(cursor);
@@ -1812,8 +1782,7 @@ impl<'h> VM<'h> {
                     handle_call_result!(self, result);
                 }
                 Opcode::UnaryNot => {
-                    if let Some(Value::Bool(truth)) = self.stack.last_mut() {
-                        *truth = !*truth;
+                    if fast::not_bool(&mut self.stack) {
                         continue;
                     }
                     drop(cursor);
@@ -1839,21 +1808,21 @@ impl<'h> VM<'h> {
                 }
                 // `+=`, `-=`, `*=`, `&=`, `|=`, and `^=` try mutation before binary fallback.
                 Opcode::InplaceAdd => {
-                    if fast::arithmetic(&mut self.stack, i64::checked_add, |a, b| a + b) {
+                    if fast::add(&mut self.stack) {
                         continue;
                     }
                     drop(cursor);
                     try_catch!(self, self.inplace_add());
                 }
                 Opcode::InplaceSub => {
-                    if fast::arithmetic(&mut self.stack, i64::checked_sub, |a, b| a - b) {
+                    if fast::sub(&mut self.stack) {
                         continue;
                     }
                     drop(cursor);
                     try_catch!(self, self.inplace_sub());
                 }
                 Opcode::InplaceMul => {
-                    if fast::arithmetic(&mut self.stack, i64::checked_mul, |a, b| a * b) {
+                    if fast::mul(&mut self.stack) {
                         continue;
                     }
                     drop(cursor);
@@ -2059,19 +2028,20 @@ impl<'h> VM<'h> {
                 }
                 // Control Flow
                 Opcode::Jump => {
-                    cursor.jump();
+                    cursor.jump_if(true);
                     continue;
                 }
                 Opcode::JumpIfTrue | Opcode::JumpIfFalse | Opcode::JumpIfTrueOrPop | Opcode::JumpIfFalseOrPop => {
-                    if cursor.branch(&mut self.stack, opcode) {
+                    if let Some(taken) = fast::branch_bool(&mut self.stack, opcode) {
+                        cursor.jump_if(taken);
                         continue;
                     }
                     drop(cursor);
                     let offset = self.cursor.frame.fetch_i16();
                     match self.peek_truth_sync() {
                         Ok(truth) => {
-                            let jump = truth == matches!(opcode, Opcode::JumpIfTrue | Opcode::JumpIfTrueOrPop);
-                            if !jump || matches!(opcode, Opcode::JumpIfTrue | Opcode::JumpIfFalse) {
+                            let (jump, pop) = fast::branch_effect(opcode, truth);
+                            if pop {
                                 self.pop().drop_with(self);
                             }
                             if jump {
