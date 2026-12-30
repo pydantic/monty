@@ -3,6 +3,8 @@
 //! and UTF-8 validation (one big string), mixed values (row dicts), and shared
 //! references (a DAG of small lists).
 
+use std::cell::LazyCell;
+
 #[cfg(feature = "codspeed")]
 use codspeed_criterion_compat::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
 #[cfg(not(feature = "codspeed"))]
@@ -24,18 +26,24 @@ fn decode_benchmark(c: &mut Criterion) {
     let mut group = c.benchmark_group("decode_frame");
     // large frames take up to ~1s per iteration: keep sampling small
     group.sample_size(10);
-    let payloads = [64 * KIB, 4 * MIB, 64 * MIB, 192 * MIB]
-        .map(|size| ("str", size, str_frame(size)))
-        .into_iter()
-        .chain([64 * KIB, 4 * MIB, 64 * MIB].map(|size| ("rows", size, rows_frame(size))))
-        // a dag level amplifies ~15x on decode, so 64 MiB would exceed `DEFAULT_MAX_DECODE_BYTES`
-        .chain([64 * KIB, 4 * MIB, 32 * MIB].map(|size| ("dag", size, dag_frame(size))));
-    for (shape, size, frame) in payloads {
-        group.throughput(Throughput::Bytes(frame.len() as u64));
-        group.bench_with_input(BenchmarkId::new(shape, size_label(size)), &frame, |bench, frame| {
-            bench.iter_with_large_drop(|| decode_frame::<pb::WorkerEvent>(black_box(frame)).unwrap());
-        });
-    }
+    let mut bench_frames = |shape: &str, sizes: &[usize], build: fn(usize) -> Vec<u8>| {
+        for &size in sizes {
+            // CodSpeed starts a process per case and filters inside bench_function.
+            // Only Criterion needs the encoded length up front to report throughput.
+            let frame = LazyCell::new(|| build(size));
+            if !cfg!(codspeed) {
+                group.throughput(Throughput::Bytes(frame.len() as u64));
+            }
+            group.bench_function(BenchmarkId::new(shape, size_label(size)), |bench| {
+                let frame = frame.as_slice();
+                bench.iter_with_large_drop(|| decode_frame::<pb::WorkerEvent>(black_box(frame)).unwrap());
+            });
+        }
+    };
+    bench_frames("str", &[64 * KIB, 4 * MIB, 64 * MIB, 192 * MIB], str_frame);
+    bench_frames("rows", &[64 * KIB, 4 * MIB, 64 * MIB], rows_frame);
+    // A DAG level amplifies ~15x on decode, so 64 MiB would exceed DEFAULT_MAX_DECODE_BYTES.
+    bench_frames("dag", &[64 * KIB, 4 * MIB, 32 * MIB], dag_frame);
     group.finish();
 }
 
