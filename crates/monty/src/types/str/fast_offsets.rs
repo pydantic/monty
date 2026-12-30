@@ -294,6 +294,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "too slow under miri and exercises no unsafe code")]
     fn every_boundary_in_long_mixed_width_strings() {
         for text in ["abcdefgé".repeat(512), "aé中🐍".repeat(1024)] {
             let offsets = boundaries(&text);
@@ -342,6 +343,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "too slow under miri and exercises no unsafe code")]
     fn implicit_endpoints_avoid_distant_scans() {
         let text = "é中🐍".repeat(40_000);
         let offsets = boundaries(&text);
