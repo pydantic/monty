@@ -22,7 +22,7 @@ use crate::{
 pub(super) enum FastPath {
     /// The VM must complete the operation with the original operands.
     Fallback,
-    /// The instruction is complete, even when its Python result is `False`.
+    /// The instruction is complete.
     Handled,
 }
 
@@ -33,12 +33,14 @@ pub(super) fn rotate(stack: &mut [Value], count: usize) {
     stack[start..].rotate_right(1);
 }
 
-/// Loads a bound local when the stack has space.
+/// Loads any bound local, including a heap reference, into a spare stack slot.
+/// The VM grows a full stack or raises `UnboundLocalError` for an unbound local.
 #[inline]
 pub(super) fn try_load_local(stack: &mut Vec<Value>, heap: &Heap, base: usize, slot: u16) -> FastPath {
     if stack.len() == stack.capacity() {
         return FastPath::Fallback;
     }
+
     let value = match stack[base + usize::from(slot)] {
         Value::Undefined => return FastPath::Fallback,
         Value::Ref(id) => {
@@ -51,22 +53,25 @@ pub(super) fn try_load_local(stack: &mut Vec<Value>, heap: &Heap, base: usize, s
     FastPath::Handled
 }
 
-/// Replaces a local unless the previous value requires heap cleanup.
+/// Moves any value into the local unless the VM must release the previous reference.
 #[inline]
 pub(super) fn try_store_local(stack: &mut Vec<Value>, base: usize, slot: u16) -> FastPath {
     let index = base + usize::from(slot);
     if matches!(stack[index], Value::Ref(_)) {
         return FastPath::Fallback;
     }
+
     let value = stack.pop().expect("stack underflow");
     // drop-lint: ignore drop value::Value — The displaced local is immediate.
     stack[index] = value;
     FastPath::Handled
 }
 
-/// Undefined names and lazy imports need the VM to resolve the binding.
+/// Copies an already resolved global, including a heap reference.
 #[inline]
 pub(super) fn try_load_global(stack: &mut Vec<Value>, value: &Value, heap: &HeapReader<'_>) -> FastPath {
+    // An undefined slot can still resolve to a builtin, a name like `__name__` or a host binding.
+    // A lazy import holds a resolver that the VM must run before pushing the value.
     if matches!(value, Value::Undefined | Value::LazyImport(_)) {
         return FastPath::Fallback;
     }
@@ -75,42 +80,46 @@ pub(super) fn try_load_global(stack: &mut Vec<Value>, value: &Value, heap: &Heap
     FastPath::Handled
 }
 
-/// Leave both operands untouched when the old binding needs heap cleanup.
+/// Stores any value unless the VM must release a reference held by the old binding.
 #[inline]
 pub(super) fn try_store_global(stack: &mut Vec<Value>, binding: &mut Value) -> FastPath {
     if matches!(binding, Value::Ref(_)) {
         return FastPath::Fallback;
     }
+
     *binding = stack.pop().expect("stack underflow");
     FastPath::Handled
 }
 
-/// Pops an operand that needs no heap cleanup.
+/// Discards an immediate value. Popping a reference can free the object and its children.
 #[inline]
 pub(super) fn pop_immediate(stack: &mut Vec<Value>) -> FastPath {
     let n = stack.len();
     if matches!(stack[n - 1], Value::Ref(_)) {
         return FastPath::Fallback;
     }
+
     // drop-lint: allow Vec::truncate value::Value -- The discarded operand is immediate.
     stack.truncate(n - 1);
     FastPath::Handled
 }
 
-/// Duplicates immediate operands when the stack has room.
+/// Copies immediate operands into spare slots. The VM handles stack growth and
+/// increments reference counts if any operand is a heap reference.
 #[inline]
 pub(super) fn dup_immediate(stack: &mut Vec<Value>, count: usize) -> FastPath {
     let n = stack.len();
     if stack.capacity() - n < count || stack[n - count..].iter().any(|v| matches!(v, Value::Ref(_))) {
         return FastPath::Fallback;
     }
+
     for i in n - count..n {
         stack.push(stack[i].copy_immediate());
     }
     FastPath::Handled
 }
 
-/// A boolean is already the result of its own truth conversion.
+/// A boolean is already converted. Other values may invoke `__bool__` or `__len__`.
 #[inline]
 pub(super) fn to_bool(stack: &[Value]) -> FastPath {
     match stack.last() {
@@ -119,7 +128,7 @@ pub(super) fn to_bool(stack: &[Value]) -> FastPath {
     }
 }
 
-/// Negates a boolean in place.
+/// Negates a boolean in place. Older bytecode can still require truth conversion here.
 #[inline]
 pub(super) fn not_bool(stack: &mut [Value]) -> FastPath {
     if let Some(Value::Bool(truth)) = stack.last_mut() {
@@ -130,8 +139,8 @@ pub(super) fn not_bool(stack: &mut [Value]) -> FastPath {
     }
 }
 
-/// Applies the stack effect of a boolean branch and returns whether to jump.
-/// Other values need the full truth protocol and stay on the stack.
+/// For a boolean, applies the stack effect and returns `Some(taken)`.
+/// Other operands stay on the stack for the VM's truth test and return `None`.
 #[inline]
 pub(super) fn branch_bool(stack: &mut Vec<Value>, op: Opcode) -> Option<bool> {
     let Value::Bool(truth) = stack.last()? else {
@@ -172,8 +181,8 @@ pub(super) fn mul(stack: &mut Vec<Value>) -> FastPath {
     arithmetic(stack, i64::checked_mul, |a, b| a * b)
 }
 
-/// Handles immediate integers and floats, including mixed pairs. Integer overflow leaves
-/// the original operands for the VM's arbitrary-precision arithmetic.
+/// Handles immediate integers and floats, including mixed pairs. The VM handles
+/// integer overflow with arbitrary precision and dispatches operators for other types.
 #[inline]
 fn arithmetic(
     stack: &mut Vec<Value>,
@@ -197,8 +206,9 @@ fn arithmetic(
     FastPath::Handled
 }
 
-/// Compares immediate integers and floats. Mixed pairs need an exact comparison because
-/// rounding a large integer to a float could make unequal values compare equal.
+/// Compares immediate integers and floats. Other types may define their own comparisons.
+/// Mixed pairs need an exact comparison because rounding a large integer to a float
+/// could make unequal values compare equal.
 #[inline]
 pub(super) fn compare(stack: &mut Vec<Value>, op: Opcode) -> FastPath {
     let n = stack.len();
