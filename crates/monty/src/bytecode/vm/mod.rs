@@ -1373,8 +1373,8 @@ impl<'h> VM<'h> {
     /// # Dispatch, Fast and Slow
     ///
     /// Stack-only operations and direct heap reads can keep the instruction cursor live.
-    /// In `fast_or_slow!`, the fast arm runs first. It returns true when the instruction
-    /// is complete, or false to leave the operands for the slow arm.
+    /// In `fast_or_slow!`, the fast arm runs first. Only `FastPath::Fallback` passes
+    /// the original operands to the slow arm.
     ///
     /// Use `slow!` when a handler needs the full VM, for example to run Python code,
     /// resolve a name or release a heap reference.
@@ -1407,8 +1407,9 @@ impl<'h> VM<'h> {
             // release inside the failure branch so fast instructions retain the borrow.
             macro_rules! fast_or_slow {
                 (fast => $fast:expr, slow => $fallback:expr $(,)?) => {
-                    if !$fast {
-                        slow!($fallback);
+                    match $fast {
+                        fast::FastPath::Handled => {}
+                        fast::FastPath::Fallback => slow!($fallback),
                     }
                 };
             }
@@ -1675,7 +1676,7 @@ impl<'h> VM<'h> {
                     Opcode::CompareNotIn => slow!(handle_call_result!(self, self.compare_membership(true))),
                     // Unary Operations
                     Opcode::ToBool => fast_or_slow! {
-                        fast => fast::top_bool(&self.stack).is_some(),
+                        fast => fast::to_bool(&self.stack),
                         slow => {
                             let value = self.pop();
                             let result = value.py_bool(self);
