@@ -2464,6 +2464,8 @@ pub enum StaticStrings {
     Mkdir,
     /// `time.mktime()` function.
     Mktime,
+    /// `pow(mod=...)` keyword argument.
+    Mod,
     /// `file.mode` attribute and the `open(mode=...)` kwarg.
     Mode,
     /// `math.modf()` function.
