@@ -1617,8 +1617,11 @@ impl<'h> VM<'h> {
                 }
                 // Variables - Global Operations
                 Opcode::LoadGlobal => {
+                    let slot = cursor.word();
+                    if fast::try_load_global(&mut self.stack, &self.globals[usize::from(slot)], self.heap) {
+                        continue;
+                    }
                     drop(cursor);
-                    let slot = self.cursor.frame.fetch_u16();
                     handle_load_result!(self, self.load_global(slot));
                 }
                 Opcode::LoadGlobalCallable => {
@@ -1628,8 +1631,11 @@ impl<'h> VM<'h> {
                     try_catch!(self, self.load_global_callable(slot, name_id));
                 }
                 Opcode::StoreGlobal => {
+                    let slot = cursor.word();
+                    if fast::try_store_global(&mut self.stack, &mut self.globals[usize::from(slot)]) {
+                        continue;
+                    }
                     drop(cursor);
-                    let slot = self.cursor.frame.fetch_u16();
                     self.store_global(slot);
                 }
                 // Variables - Cell Operations (closures)

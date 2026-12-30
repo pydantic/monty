@@ -1,9 +1,13 @@
-//! Fast paths that may access the operand stack and heap but cannot observe the instruction position.
+//! Fast paths that use the stack, globals and heap without observing the instruction position.
 
 use std::cmp::Ordering;
 
 use super::Opcode;
-use crate::{heap::Heap, types::long_int::i64_cmp_f64, value::Value};
+use crate::{
+    heap::{Heap, HeapReader},
+    types::long_int::i64_cmp_f64,
+    value::Value,
+};
 
 /// Rotates the top operands, moving the last item to the bottom of the group.
 #[inline]
@@ -50,6 +54,25 @@ pub(super) fn try_store_local(stack: &mut Vec<Value>, base: usize, slot: u16) ->
     let value = stack.pop().expect("stack underflow");
     // drop-lint: ignore drop value::Value — The displaced local is immediate.
     stack[index] = value;
+    true
+}
+
+/// Undefined names and lazy imports need the VM to resolve the binding.
+#[inline]
+pub(super) fn try_load_global(stack: &mut Vec<Value>, value: &Value, heap: &HeapReader<'_>) -> bool {
+    if matches!(value, Value::Undefined | Value::LazyImport(_)) {
+        return false;
+    }
+    push_if_space(stack, || value.clone_with_heap(heap))
+}
+
+/// Leave both operands untouched when the old binding needs heap cleanup.
+#[inline]
+pub(super) fn try_store_global(stack: &mut Vec<Value>, binding: &mut Value) -> bool {
+    if matches!(binding, Value::Ref(_)) {
+        return false;
+    }
+    *binding = stack.pop().expect("stack underflow");
     true
 }
 
