@@ -35,6 +35,12 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
         defer_drop!(member, vm);
         return descriptor::mutate(member, object, None, vm);
     }
+    if let Value::Ref(id) = object
+        && let HeapData::NamedTuple(named) = vm.heap.get(*id)
+        && let Some(error) = named.field_write_error(attr.as_str(vm), "delete", vm.heap, vm.interns)
+    {
+        return Err(deletion_error(error));
+    }
     let key = attr.clone_value(vm.heap);
     defer_drop!(key, vm);
     let removed = match object {

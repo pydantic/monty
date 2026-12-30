@@ -100,3 +100,16 @@ assert vi * 0 == (), 'repetition by zero'
 # the values one level deeper than a namedtuple's (which returns them flat).
 assert vi.__getnewargs__() == (t,), '__getnewargs__ wraps the values in a 1-tuple'
 assert len(vi.__getnewargs__()) == 1, '__getnewargs__ has exactly one element'
+
+# === Writing to a structseq field ===
+try:
+    vi.major = 9
+    assert False, 'expected assigning a structseq field to raise'
+except AttributeError as e:
+    assert str(e) == 'readonly attribute', f'structseq assignment message: {e}'
+
+try:
+    del vi.major
+    assert False, 'expected deleting a structseq field to raise'
+except AttributeError as e:
+    assert str(e) == 'readonly attribute', f'structseq del message: {e}'

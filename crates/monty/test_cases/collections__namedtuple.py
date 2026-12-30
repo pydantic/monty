@@ -484,3 +484,38 @@ try:
     assert False, 'expected an unorderable element pair to raise'
 except TypeError:
     pass
+
+# === Writing to a field ===
+RW = namedtuple('RW', 'x y')
+rw = RW(1, 2)
+try:
+    rw.x = 3
+    assert False, 'expected assigning a field to raise'
+except AttributeError as e:
+    assert str(e) == "can't set attribute", f'field assignment message: {e}'
+
+try:
+    setattr(rw, 'y', 3)
+    assert False, 'expected setattr on a field to raise'
+except AttributeError as e:
+    assert str(e) == "can't set attribute", f'field setattr message: {e}'
+
+try:
+    del rw.x
+    assert False, 'expected deleting a field to raise'
+except AttributeError as e:
+    assert str(e) == "can't delete attribute", f'field del message: {e}'
+
+try:
+    delattr(rw, 'y')
+    assert False, 'expected delattr on a field to raise'
+except AttributeError as e:
+    assert str(e) == "can't delete attribute", f'field delattr message: {e}'
+
+try:
+    rw.z = 3
+    assert False, 'expected assigning an unknown name to raise'
+except AttributeError as e:
+    assert str(e) == "'RW' object has no attribute 'z' and no __dict__ for setting new attributes", f'unknown: {e}'
+
+assert rw == (1, 2), 'failed writes leave the tuple unchanged'

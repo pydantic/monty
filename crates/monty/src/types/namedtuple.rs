@@ -35,7 +35,7 @@ use crate::{
     comparison::RichCompareOp,
     defer_drop, defer_drop_mut,
     dump_upgrade::names::StoredNames,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::{HashValue, identity_hash},
     heap::{
         DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput,
@@ -181,6 +181,18 @@ impl NamedTuple {
     #[must_use]
     pub fn field_names(&self) -> &[EitherStr] {
         &self.field_names
+    }
+
+    /// The error for assigning or deleting `name` (`verb` is `"set"` or `"delete"`),
+    /// or `None` when it is not a field. A `collections.namedtuple` field and a
+    /// structseq member are different descriptors in CPython, each with its own message.
+    pub(crate) fn field_write_error(&self, name: &str, verb: &str, heap: &Heap, interns: &Interns) -> Option<RunError> {
+        self.get_by_name(name, heap, interns)?;
+        Some(if self.class_id.is_some() {
+            SimpleException::new_msg(ExcType::AttributeError, format!("can't {verb} attribute")).into()
+        } else {
+            ExcType::attribute_error_readonly()
+        })
     }
 
     /// Returns a reference to the underlying items vector.
@@ -605,6 +617,15 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
 
         f.write_char(')')?;
         Ok(())
+    }
+
+    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        value.drop_with(vm);
+        let name = name.as_str(vm);
+        Err(self
+            .get(vm.heap)
+            .field_write_error(name, "set", vm.heap, vm.interns)
+            .unwrap_or_else(|| ExcType::attribute_error_no_setattr(&self.py_type_name(vm), name)))
     }
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
