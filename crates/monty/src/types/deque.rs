@@ -511,7 +511,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
         if op.is_equality() {
             return Ok(op.equality_result(self.py_eq_impl(other, vm)?));
         }
-        let Some(HeapReadOutput::Deque(other)) = other.read_heap(vm) else {
+        let Some(other) = other.read_as::<Deque>(vm.heap) else {
             return Ok(Value::NotImplemented);
         };
         vm.heap.tracker().check_time()?;

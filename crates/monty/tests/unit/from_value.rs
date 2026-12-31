@@ -6,7 +6,7 @@ use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     bytecode::VM,
     defer_drop,
-    heap::{HeapData, TrackedHeap},
+    heap::TrackedHeap,
     intern::{CompileInterns, Interns},
     py_attrs::AttrDef,
     run::{Program, SessionTables},
@@ -180,10 +180,7 @@ fn i32_conversions() {
             panic!("expected WrongType");
         }
 
-        let id = vm
-            .heap
-            .allocate(HeapData::LongInt(LongInt::new(BigInt::from(i64::MAX) + 1)));
-        let val = Value::Ref(id);
+        let val = Value::allocate(LongInt::new(BigInt::from(i64::MAX) + 1), vm.heap);
         assert!(matches!(i32::from_value(val, vm), Err(FromValueFail::Raise(_))));
 
         let type_err = i32::type_error("str").into_python_exception(vm.interns, |_| None);
@@ -208,10 +205,7 @@ fn i64_conversions() {
             panic!("expected WrongType");
         }
 
-        let id = vm
-            .heap
-            .allocate(HeapData::LongInt(LongInt::new(BigInt::from(i64::MAX) + 1)));
-        let val = Value::Ref(id);
+        let val = Value::allocate(LongInt::new(BigInt::from(i64::MAX) + 1), vm.heap);
         assert!(matches!(i64::from_value(val, vm), Err(FromValueFail::Raise(_))));
 
         let type_err = i64::type_error("str").into_python_exception(vm.interns, |_| None);
@@ -236,10 +230,7 @@ fn isize_conversions() {
             panic!("expected WrongType");
         }
 
-        let id = vm
-            .heap
-            .allocate(HeapData::LongInt(LongInt::new(BigInt::from(i64::MAX) + 1)));
-        let val = Value::Ref(id);
+        let val = Value::allocate(LongInt::new(BigInt::from(i64::MAX) + 1), vm.heap);
         assert!(matches!(isize::from_value(val, vm), Err(FromValueFail::Raise(_))));
 
         let type_err = isize::type_error("str").into_python_exception(vm.interns, |_| None);
@@ -271,22 +262,15 @@ fn u64_conversions() {
         }
 
         // Negative BigInt
-        let id = vm.heap.allocate(HeapData::LongInt(LongInt::new(BigInt::from(-100))));
-        let val = Value::Ref(id);
+        let val = Value::allocate(LongInt::new(BigInt::from(-100)), vm.heap);
         assert!(matches!(u64::from_value(val, vm), Err(FromValueFail::Raise(_))));
 
         // Positive BigInt within u64
-        let id = vm
-            .heap
-            .allocate(HeapData::LongInt(LongInt::new(BigInt::from(u64::MAX))));
-        let val = Value::Ref(id);
+        let val = Value::allocate(LongInt::new(BigInt::from(u64::MAX)), vm.heap);
         assert_eq!(u64::from_value(val, vm).unwrap(), u64::MAX);
 
         // BigInt overflow
-        let id = vm
-            .heap
-            .allocate(HeapData::LongInt(LongInt::new(BigInt::from(u64::MAX) + 1)));
-        let val = Value::Ref(id);
+        let val = Value::allocate(LongInt::new(BigInt::from(u64::MAX) + 1), vm.heap);
         assert!(matches!(u64::from_value(val, vm), Err(FromValueFail::Raise(_))));
 
         let type_err = u64::type_error("str").into_python_exception(vm.interns, |_| None);

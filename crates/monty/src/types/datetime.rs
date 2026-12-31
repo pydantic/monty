@@ -1049,7 +1049,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DateTime> {
         if op.is_equality() {
             return Ok(op.equality_result(self.py_eq_impl(other, vm)?));
         }
-        let Some(HeapReadOutput::DateTime(other)) = other.read_heap(vm) else {
+        let Some(other) = other.read_as::<DateTime>(vm.heap) else {
             return Ok(Value::NotImplemented);
         };
         let a = self.get(vm.heap);

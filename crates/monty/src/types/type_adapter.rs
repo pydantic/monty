@@ -109,7 +109,7 @@ impl TypeAdapter {
             title,
             hint,
         };
-        Ok(Value::Ref(vm.heap.allocate(HeapData::TypeAdapter(Box::new(adapter)))))
+        Ok(Value::allocate(adapter, vm.heap))
     }
 
     /// Invokes `on_child` for every heap id the adapter owns (GC trace hook).
@@ -197,7 +197,7 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
             title: Arc::clone(&this.title),
             hint: this.hint.clone_with_heap(vm.heap),
         };
-        Ok(Value::Ref(vm.heap.allocate(HeapData::TypeAdapter(Box::new(adapter)))))
+        Ok(Value::allocate(adapter, vm.heap))
     }
 }
 

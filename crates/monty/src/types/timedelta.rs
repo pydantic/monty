@@ -447,7 +447,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
     }
 
     fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
-        if let Some(HeapReadOutput::TimeDelta(other)) = other.read_heap(vm) {
+        if let Some(other) = other.read_as::<TimeDelta>(vm.heap) {
             Ok(op.apply(Some(
                 total_microseconds(self.get(vm.heap)).cmp(&total_microseconds(other.get(vm.heap))),
             )))

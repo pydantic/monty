@@ -362,7 +362,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
     }
 
     fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
-        if let Some(HeapReadOutput::Date(other)) = other.read_heap(vm) {
+        if let Some(other) = other.read_as::<Date>(vm.heap) {
             Ok(op.apply(self.get(vm.heap).partial_cmp(other.get(vm.heap))))
         } else {
             Ok(Value::NotImplemented)

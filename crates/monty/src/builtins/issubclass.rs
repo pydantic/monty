@@ -5,7 +5,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{HeapData, HeapRead, HeapReadOutput},
+    heap::{HeapData, HeapRead},
     types::{Tuple, TypeRef},
     value::Value,
 };
@@ -36,7 +36,7 @@ pub fn builtin_issubclass(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
 /// `cls` is checked, so `issubclass(1, ())` is `False`.
 pub(crate) fn issubclass_check(cls: &Value, classinfo: &Value, vm: &mut VM<'_>) -> RunResult<bool> {
     match classinfo {
-        Value::Ref(id) if let HeapReadOutput::Tuple(tuple) = vm.heap.read(*id) => {
+        value if let Some(tuple) = value.read_as::<Tuple>(vm.heap) => {
             // A tuple can hold itself many times over, so walking nested
             // tuples is exponential in their depth: bound it by time.
             vm.heap.tracker().check_time()?;

@@ -503,7 +503,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Time> {
         if op.is_equality() {
             return Ok(op.equality_result(self.py_eq_impl(other, vm)?));
         }
-        let Some(HeapReadOutput::Time(other)) = other.read_heap(vm) else {
+        let Some(other) = other.read_as::<Time>(vm.heap) else {
             return Ok(Value::NotImplemented);
         };
         let (a, b) = (self.get(vm.heap), other.get(vm.heap));

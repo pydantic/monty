@@ -8,10 +8,10 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{HeapData, HeapReadOutput},
+    heap::HeapData,
     truthiness::call_not,
     types::{
-        PyTrait,
+        Instance, PyTrait,
         long_int::{bigint_cmp_f64, bigint_cmp_i64, i64_cmp_f64},
     },
     value::{Value, eq_bytes, eq_str},
@@ -160,7 +160,7 @@ impl Value {
         vm: &mut VM<'_>,
     ) -> RunResult<Option<RichCompareResult>> {
         if op == RichCompareOp::Ne
-            && let Some(HeapReadOutput::Instance(instance)) = self.read_heap(vm)
+            && let Some(instance) = self.read_as::<Instance>(vm.heap)
         {
             instance.rich_ne(other, vm)
         } else {

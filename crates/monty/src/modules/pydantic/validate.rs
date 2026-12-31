@@ -300,7 +300,7 @@ fn validate_list<I: Input>(
         let seq = input.validate_sequence(SeqKind::List, state.strict, vm)?.unpack(state);
         defer_drop_mut!(seq, vm);
         let items = validate_items::<I, _>(arena, item, seq, Vec::new(), push_item, state, vm)?;
-        Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(items)))))
+        Ok(Value::allocate(List::new(items), vm.heap))
     })
 }
 
@@ -321,12 +321,11 @@ fn validate_set<I: Input>(
         defer_drop_mut!(seq, vm);
         // drop-lint: ignore call types::set::Set -- TODO: triage
         let set = validate_items::<I, _>(arena, item, seq, Set::new(), add_item, state, vm)?;
-        let data = if frozen {
-            HeapData::FrozenSet(FrozenSet::from_set(set))
+        Ok(if frozen {
+            Value::allocate(FrozenSet::from_set(set), vm.heap)
         } else {
-            HeapData::Set(set)
-        };
-        Ok(Value::Ref(vm.heap.allocate(data)))
+            Value::allocate(set, vm.heap)
+        })
     })
 }
 
@@ -563,7 +562,7 @@ fn validate_dict<I: Input>(
         }
         let ((output, errors), vm) = collected.into_parts();
         if errors.is_empty() {
-            Ok(Value::Ref(vm.heap.allocate(HeapData::Dict(output))))
+            Ok(Value::allocate(output, vm.heap))
         } else {
             output.drop_with(vm);
             Err(ValError::Lines(errors))
@@ -1130,7 +1129,7 @@ fn validate_named_tuple<I: Input>(
             .collect();
         vm.heap.inc_ref(class_id);
         let tuple = NamedTuple::with_class(name, field_names, items, Some(class_id));
-        Ok(Value::Ref(vm.heap.allocate(HeapData::NamedTuple(Box::new(tuple)))))
+        Ok(Value::allocate(tuple, vm.heap))
     } else {
         slots.drop_with(vm);
         Err(ValError::Lines(errors))

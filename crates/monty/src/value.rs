@@ -2342,11 +2342,11 @@ mod tests {
     ///
     /// This bypasses `LongInt::into_value()` which would demote i64-fitting values.
     /// Used to test defensive code paths that handle LongInt-as-index scenarios.
-    fn create_heap_with_longint(value: BigInt) -> (TrackedHeap, HeapId) {
+    fn create_heap_with_longint(value: BigInt) -> (TrackedHeap, Value) {
         let heap = TrackedHeap::new(16, ResourceTracker::default());
         let long_int = LongInt::new(value);
-        let heap_id = heap.allocate(HeapData::LongInt(long_int));
-        (heap, heap_id)
+        let value = Value::allocate(long_int, &heap);
+        (heap, value)
     }
 
     #[test]
@@ -2403,8 +2403,7 @@ mod tests {
     /// However, this path could be reached via deserialization of crafted data.
     #[test]
     fn as_index_longint_fits_in_i64() {
-        let (mut heap, heap_id) = create_heap_with_longint(BigInt::from(42));
-        let value = Value::Ref(heap_id);
+        let (mut heap, value) = create_heap_with_longint(BigInt::from(42));
 
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
@@ -2416,8 +2415,7 @@ mod tests {
     /// Tests that `as_index()` correctly handles a negative LongInt that fits in i64.
     #[test]
     fn as_index_longint_negative_fits_in_i64() {
-        let (mut heap, heap_id) = create_heap_with_longint(BigInt::from(-100));
-        let value = Value::Ref(heap_id);
+        let (mut heap, value) = create_heap_with_longint(BigInt::from(-100));
 
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
@@ -2431,8 +2429,7 @@ mod tests {
     fn as_index_longint_too_large() {
         // 2^100 is way larger than i64::MAX
         let big_value = BigInt::from(2).pow(100);
-        let (mut heap, heap_id) = create_heap_with_longint(big_value);
-        let value = Value::Ref(heap_id);
+        let (mut heap, value) = create_heap_with_longint(big_value);
 
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
@@ -2446,8 +2443,7 @@ mod tests {
     /// Similar to `as_index`, this tests a defensive code path normally unreachable.
     #[test]
     fn as_int_longint_fits_in_i64() {
-        let (mut heap, heap_id) = create_heap_with_longint(BigInt::from(12345));
-        let value = Value::Ref(heap_id);
+        let (mut heap, value) = create_heap_with_longint(BigInt::from(12345));
 
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
@@ -2460,8 +2456,7 @@ mod tests {
     #[test]
     fn as_int_longint_too_large() {
         let big_value = BigInt::from(2).pow(100);
-        let (mut heap, heap_id) = create_heap_with_longint(big_value);
-        let value = Value::Ref(heap_id);
+        let (mut heap, value) = create_heap_with_longint(big_value);
 
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
@@ -2473,8 +2468,7 @@ mod tests {
     /// Tests boundary values: i64::MAX as a LongInt.
     #[test]
     fn as_index_longint_at_i64_max() {
-        let (mut heap, heap_id) = create_heap_with_longint(BigInt::from(i64::MAX));
-        let value = Value::Ref(heap_id);
+        let (mut heap, value) = create_heap_with_longint(BigInt::from(i64::MAX));
 
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
@@ -2486,8 +2480,7 @@ mod tests {
     /// Tests boundary values: i64::MIN as a LongInt.
     #[test]
     fn as_index_longint_at_i64_min() {
-        let (mut heap, heap_id) = create_heap_with_longint(BigInt::from(i64::MIN));
-        let value = Value::Ref(heap_id);
+        let (mut heap, value) = create_heap_with_longint(BigInt::from(i64::MIN));
 
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
@@ -2500,8 +2493,7 @@ mod tests {
     #[test]
     fn as_index_longint_just_over_i64_max() {
         let big_value = BigInt::from(i64::MAX) + BigInt::from(1);
-        let (mut heap, heap_id) = create_heap_with_longint(big_value);
-        let value = Value::Ref(heap_id);
+        let (mut heap, value) = create_heap_with_longint(big_value);
 
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
@@ -2514,8 +2506,7 @@ mod tests {
     #[test]
     fn as_index_longint_just_under_i64_min() {
         let big_value = BigInt::from(i64::MIN) - BigInt::from(1);
-        let (mut heap, heap_id) = create_heap_with_longint(big_value);
-        let value = Value::Ref(heap_id);
+        let (mut heap, value) = create_heap_with_longint(big_value);
 
         let mut tables = SessionTables::default();
         let program = Program::for_tests();

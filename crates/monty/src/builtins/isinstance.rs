@@ -5,7 +5,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{HeapData, HeapRead, HeapReadOutput},
+    heap::{HeapData, HeapRead},
     types::{Tuple, TypeRef},
     value::Value,
 };
@@ -30,9 +30,7 @@ pub(crate) fn isinstance_check(obj: &Value, classinfo: &Value, vm: &mut VM<'_>) 
         return Ok(instance_of(obj, class, vm));
     }
     match classinfo {
-        Value::Ref(id) if let HeapReadOutput::Tuple(tuple) = vm.heap.read(*id) => {
-            isinstance_check_tuple(obj, &tuple, vm)
-        }
+        value if let Some(tuple) = value.read_as::<Tuple>(vm.heap) => isinstance_check_tuple(obj, &tuple, vm),
         Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::GenericAlias(_)) => {
             Err(ExcType::isinstance_parameterized_generic())
         }
@@ -70,7 +68,7 @@ fn isinstance_check_tuple<'h>(obj: &Value, tuple: &HeapRead<'h, Tuple>, vm: &mut
             continue;
         }
         match item {
-            Value::Ref(nested_id) if let HeapReadOutput::Tuple(nested) = vm.heap.read(*nested_id) => {
+            value if let Some(nested) = value.read_as::<Tuple>(vm.heap) => {
                 // A tuple can hold itself many times over, so walking nested
                 // tuples is exponential in their depth: bound it by time.
                 vm.heap.tracker().check_time()?;
