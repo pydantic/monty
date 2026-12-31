@@ -3446,6 +3446,50 @@ impl ExceptionArgs {
         }
     }
 
+    /// `OSError(errno, strerror[, filename])` prints as `[Errno 2] msg: 'f'`, not as its args tuple.
+    fn os_error_str(exc_type: ExcType, tuple_id: HeapId, vm: &mut VM<'_>) -> RunResult<Option<String>> {
+        if !Type::from(exc_type).is_subclass_of(Type::from(ExcType::OSError)) {
+            return Ok(None);
+        }
+        let HeapData::Tuple(t) = vm.heap.get(tuple_id) else {
+            return Ok(None);
+        };
+        let [errno, strerror, rest @ ..] = t.as_slice() else {
+            return Ok(None);
+        };
+        if rest.len() > 1 {
+            return Ok(None);
+        }
+        let errno = errno.clone_with_heap(vm.heap);
+        let strerror = strerror.clone_with_heap(vm.heap);
+        let filename = rest.first().map(|v| v.clone_with_heap(vm.heap));
+        defer_drop!(errno, vm);
+        defer_drop!(strerror, vm);
+        defer_drop!(filename, vm);
+        let mut guard = vm.recursion_guard()?;
+        let vm = &mut *guard;
+        let errno = errno.py_str(vm)?;
+        defer_drop!(errno, vm);
+        let strerror = strerror.py_str(vm)?;
+        defer_drop!(strerror, vm);
+        let filename = match filename {
+            Some(v) if !matches!(v, Value::None) => Some(v.py_repr(vm)?),
+            _ => None,
+        };
+        defer_drop!(filename, vm);
+        let errno = errno.as_str(vm).unwrap_or_default();
+        let strerror = strerror.as_str(vm).unwrap_or_default();
+        let filename = filename.as_ref().and_then(|v| v.as_str(vm));
+        let len = errno.len() + strerror.len() + filename.map_or(0, str::len);
+        vm.heap.tracker().check_allocation(len)?;
+        let mut out = format!("[Errno {errno}] {strerror}");
+        if let Some(filename) = filename {
+            out.push_str(": ");
+            out.push_str(filename);
+        }
+        Ok(Some(out))
+    }
+
     /// Formats the exception arguments into a message string.
     pub(crate) fn format_arg(&self, exc_type: ExcType, vm: &mut VM<'_>) -> RunResult<Option<String>> {
         match self {
@@ -3477,6 +3521,15 @@ impl ExceptionArgs {
             }
             Self::Tuple(tuple_id) => {
                 let tuple_id = *tuple_id;
+                match Self::os_error_str(exc_type, tuple_id, vm) {
+                    Ok(Some(s)) => return Ok(Some(s)),
+                    Ok(None) => {}
+                    Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => return Err(err),
+                    Err(RunError::Exc(exc)) => {
+                        exc.drop_with(vm);
+                        return Ok(Some("<exception str() failed>".to_owned()));
+                    }
+                }
                 let slice_len = match vm.heap.get(tuple_id) {
                     HeapData::Tuple(t) => t.as_slice().len(),
                     _ => 0,
@@ -3927,6 +3980,9 @@ impl<'h> HeapObjectRead<'h, PyException> {
                 }
             }
             ExceptionArgs::Tuple(id) => {
+                if let Some(s) = ExceptionArgs::os_error_str(exc_type, *id, vm)? {
+                    return Ok(Value::from_str(s, vm.heap));
+                }
                 let slice_len = match vm.heap.get(*id) {
                     HeapData::Tuple(t) => t.as_slice().len(),
                     _ => 0,
