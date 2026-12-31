@@ -10,6 +10,7 @@ mod call;
 mod collections;
 mod compare;
 mod context_manager;
+mod cursor;
 mod exceptions;
 mod execution_state;
 mod format;
@@ -36,6 +37,7 @@ use std::{hint::cold_path, mem, sync::Arc};
 pub(crate) use attr::PendingLookupEffect;
 pub(crate) use call::CallResult;
 pub(crate) use collections::unpack_exact;
+use cursor::InstructionCursor;
 use exceptions::CaughtException;
 pub(crate) use execution_state::ExecutionState;
 pub(crate) use module_cache::ModuleCache;
@@ -148,6 +150,8 @@ macro_rules! jump_relative {
             .expect("jump resulted in negative or overflowing IP");
     }};
 }
+
+use jump_relative;
 
 /// Handles the result of a load operation that may yield a `FrameExit::NameLookup`.
 ///
@@ -916,66 +920,6 @@ struct DispatchState<'h> {
     countdown: u8,
 }
 
-/// Bytecode reader for a sequence of instructions in one frame.
-///
-/// Keep the two offsets and checkpoint countdown local between fast operations.
-/// Borrowing the dispatch state exclusively prevents a handler from using the full VM
-/// until dropping this guard writes those values back.
-struct InstructionCursor<'a, 'h> {
-    saved: &'a mut DispatchState<'h>,
-    bytes: &'h [u8],
-    base: usize,
-    ip: usize,
-    site: usize,
-    countdown: u8,
-}
-
-impl Drop for InstructionCursor<'_, '_> {
-    #[inline]
-    fn drop(&mut self) {
-        self.saved.frame.ip = self.ip;
-        self.saved.instruction_ip = self.site;
-        self.saved.countdown = self.countdown;
-    }
-}
-
-impl<'a, 'h> InstructionCursor<'a, 'h> {
-    #[inline]
-    fn new(saved: &'a mut DispatchState<'h>) -> Self {
-        Self {
-            bytes: saved.frame.bytecode,
-            base: saved.frame.stack_base(),
-            ip: saved.frame.ip,
-            site: saved.instruction_ip,
-            countdown: saved.countdown,
-            saved,
-        }
-    }
-
-    #[inline]
-    fn byte(&mut self) -> u8 {
-        let value = self.bytes[self.ip];
-        self.ip += 1;
-        value
-    }
-
-    #[inline]
-    fn word(&mut self) -> u16 {
-        u16::from_le_bytes([self.byte(), self.byte()])
-    }
-
-    /// Consumes the relative offset, applying it only for a taken jump.
-    #[inline]
-    fn jump_if(&mut self, taken: bool) {
-        if taken {
-            let offset = self.word().cast_signed();
-            jump_relative!(self.ip, offset);
-        } else {
-            self.ip += 2;
-        }
-    }
-}
-
 impl<'h> VM<'h> {
     /// Creates a new VM ready to run `program`'s module code.
     ///
@@ -1385,47 +1329,43 @@ impl<'h> VM<'h> {
         // variant skips the poll — and the clock read behind it — entirely.
         let poll_print = self.print_writer.wants_poll();
 
-        // Reload from the active frame after a call or exception. Rebuilding the cursor
-        // in every macro expansion grows the debug stack frame on recursive VM entry.
-        'reload: loop {
-            let mut cursor = InstructionCursor::new(&mut self.dispatch);
+        // Fast instructions keep the cursor live. Slow handlers leave the block
+        // and share one reload to keep recursive VM calls small in debug builds.
+        let mut cursor = InstructionCursor::new(&mut self.dispatch);
+        'next: loop {
+            'execute: {
+                // Publish both offsets before borrowing the full VM. Keep the handler inline
+                // so returns and exception handlers still exit `run` directly.
+                macro_rules! slow {
+                    ($($body:tt)*) => {{
+                        drop(cursor);
+                        {
+                            $($body)*
+                        }
 
-            // Publish both offsets before borrowing the full VM. Keep the handler inline
-            // so returns and exception handlers still exit `run` directly.
-            macro_rules! slow {
-                ($($body:tt)*) => {{
-                    drop(cursor);
-                    {
-                        $($body)*
-                    }
+                        break 'execute;
+                    }};
+                }
 
-                    continue 'reload;
-                }};
-            }
+                // A fallback closure would capture the cursor even on success. Keep the
+                // release inside the failure branch so fast instructions retain the borrow.
+                macro_rules! fast_or_slow {
+                    (fast => $fast:expr, slow => $fallback:expr $(,)?) => {
+                        match $fast {
+                            fast::FastPath::Handled => {}
+                            fast::FastPath::Fallback => slow!($fallback),
+                        }
+                    };
+                }
 
-            // A fallback closure would capture the cursor even on success. Keep the
-            // release inside the failure branch so fast instructions retain the borrow.
-            macro_rules! fast_or_slow {
-                (fast => $fast:expr, slow => $fallback:expr $(,)?) => {
-                    match $fast {
-                        fast::FastPath::Handled => {}
-                        fast::FastPath::Fallback => slow!($fallback),
-                    }
-                };
-            }
-
-            loop {
-                cursor.countdown = cursor.countdown.wrapping_sub(1);
-                if cursor.countdown == 0 {
-                    cursor.site = cursor.ip;
+                if cursor.checkpoint_due() {
                     // Resume at the next opcode without counting the checkpoint twice.
                     drop(cursor);
                     try_catch!(self, self.dispatch_checkpoint(check_limits, poll_print));
                     cursor = InstructionCursor::new(&mut self.dispatch);
                 }
 
-                cursor.site = cursor.ip;
-                let opcode = Opcode::from_repr(cursor.byte()).expect("invalid opcode in bytecode");
+                let opcode = cursor.opcode();
                 match opcode {
                     // ============================================================
                     // Stack Operations
@@ -1457,11 +1397,7 @@ impl<'h> VM<'h> {
                     Opcode::Rot2 => fast::rotate(&mut self.stack, 2),
                     Opcode::Rot3 => fast::rotate(&mut self.stack, 3),
                     // Constants & Literals
-                    Opcode::LoadConst => {
-                        let idx = cursor.word();
-                        // Constants are immediates, so copying them never needs the heap.
-                        self.stack.push(cursor.saved.frame.code.constant(idx).copy_immediate());
-                    }
+                    Opcode::LoadConst => self.stack.push(cursor.constant()),
                     Opcode::LoadNone => self.stack.push(Value::None),
                     Opcode::LoadTrue => self.stack.push(Value::Bool(true)),
                     Opcode::LoadFalse => self.stack.push(Value::Bool(false)),
@@ -1474,28 +1410,28 @@ impl<'h> VM<'h> {
                     Opcode::LoadLocal0 => {
                         let slot = 0;
                         fast_or_slow! {
-                            fast => fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.base, slot),
+                            fast => fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.stack_base(), slot),
                             slow => try_catch!(self, self.load_local(slot)),
                         }
                     }
                     Opcode::LoadLocal1 => {
                         let slot = 1;
                         fast_or_slow! {
-                            fast => fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.base, slot),
+                            fast => fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.stack_base(), slot),
                             slow => try_catch!(self, self.load_local(slot)),
                         }
                     }
                     Opcode::LoadLocal2 => {
                         let slot = 2;
                         fast_or_slow! {
-                            fast => fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.base, slot),
+                            fast => fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.stack_base(), slot),
                             slow => try_catch!(self, self.load_local(slot)),
                         }
                     }
                     Opcode::LoadLocal3 => {
                         let slot = 3;
                         fast_or_slow! {
-                            fast => fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.base, slot),
+                            fast => fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.stack_base(), slot),
                             slow => try_catch!(self, self.load_local(slot)),
                         }
                     }
@@ -1503,28 +1439,28 @@ impl<'h> VM<'h> {
                     Opcode::LoadLocal => {
                         let slot = u16::from(cursor.byte());
                         fast_or_slow! {
-                            fast => fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.base, slot),
+                            fast => fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.stack_base(), slot),
                             slow => try_catch!(self, self.load_local(slot)),
                         }
                     }
                     Opcode::LoadLocalW => {
                         let slot = cursor.word();
                         fast_or_slow! {
-                            fast => fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.base, slot),
+                            fast => fast::try_load_local(&mut self.stack, self.heap.heap(), cursor.stack_base(), slot),
                             slow => try_catch!(self, self.load_local(slot)),
                         }
                     }
                     Opcode::StoreLocal => {
                         let slot = u16::from(cursor.byte());
                         fast_or_slow! {
-                            fast => fast::try_store_local(&mut self.stack, cursor.base, slot),
+                            fast => fast::try_store_local(&mut self.stack, cursor.stack_base(), slot),
                             slow => self.store_local(slot),
                         }
                     }
                     Opcode::StoreLocalW => {
                         let slot = cursor.word();
                         fast_or_slow! {
-                            fast => fast::try_store_local(&mut self.stack, cursor.base, slot),
+                            fast => fast::try_store_local(&mut self.stack, cursor.stack_base(), slot),
                             slow => self.store_local(slot),
                         }
                     }
@@ -2335,7 +2271,12 @@ impl<'h> VM<'h> {
                     Opcode::WithExit => slow!(handle_call_result!(self, self.exec_with_exit())),
                     Opcode::WithExceptStart => slow!(handle_call_result!(self, self.exec_with_except_start())),
                 }
+
+                continue 'next;
             }
+
+            // A call or exception may have changed the active frame.
+            cursor = InstructionCursor::new(&mut self.dispatch);
         }
     }
 
