@@ -272,6 +272,7 @@ IMPLEMENTED = [
             'search',
             'split',
             'sub',
+            'subn',
         ],
     ),
     (

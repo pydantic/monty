@@ -11,6 +11,7 @@
 //! - `re.fullmatch(pattern, string, flags=0)` → `re.Match` or `None`
 //! - `re.findall(pattern, string, flags=0)` → `list`
 //! - `re.sub(pattern, repl, string, count=0, flags=0)` → `str` or `bytes`
+//! - `re.subn(pattern, repl, string, count=0, flags=0)` → `(str or bytes, int)`
 //! - `re.split(pattern, string, maxsplit=0, flags=0)` → `list`
 //! - `re.finditer(pattern, string, flags=0)` → `list` of `re.Match` (CPython: an iterator)
 //! - `re.escape(pattern)` → `str` or `bytes`
@@ -72,6 +73,24 @@ def __monty_re_sub(repl, parts):
     return parts[0][:0].join(pieces)
 ";
 
+/// [`SUB_SOURCE`] for `subn`. A separate function, so snapshots holding the compiled `sub` loop keep its signature.
+pub(crate) const SUBN_SOURCE: &str = r"
+def __monty_re_subn(repl, parts):
+    pieces = []
+    is_match = False
+    replaced = 0
+    for part in parts:
+        if is_match:
+            replaced += 1
+            part = repl(part)
+            if part is not None:
+                pieces.append(part)
+        elif part:
+            pieces.append(part)
+        is_match = not is_match
+    return parts[0][:0].join(pieces), replaced
+";
+
 /// Python regex flag: no flag being applied.
 pub(crate) const NOFLAG: u16 = 0;
 /// Python regex flag: case-insensitive matching.
@@ -88,7 +107,7 @@ pub(crate) const ASCII: u16 = 256;
 /// Module-level `re` functions (`re.search(pattern, string)`, …), as opposed to the
 /// methods on a compiled `re.Pattern`. Uncompiled patterns go through
 /// [`RePatternCache`], so repeated calls usually avoid recompiling.
-#[monty_macros::explicit_discriminants(checksum = 0xc297_04ae_1a6d_8963)]
+#[monty_macros::explicit_discriminants(checksum = 0x7e38_f6a2_d090_fb4a)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "lowercase")]
 pub(crate) enum ReFunctions {
@@ -110,6 +129,8 @@ pub(crate) enum ReFunctions {
     Finditer = 7,
     /// `re.escape(pattern)` — escape all non-alphanumeric characters in pattern.
     Escape = 8,
+    /// `re.subn(pattern, repl, string, count=0, flags=0)` — `sub`, also returning the number of replacements.
+    Subn = 9,
 }
 
 /// Creates the `re` module: every [`ReFunctions`] variant plus the flag
@@ -151,6 +172,11 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     module.set_attr(
         StaticStrings::Split,
         Value::ModuleFunction(ModuleFunctions::Re(ReFunctions::Split)),
+        vm,
+    );
+    module.set_attr(
+        StaticStrings::Subn,
+        Value::ModuleFunction(ModuleFunctions::Re(ReFunctions::Subn)),
         vm,
     );
     module.set_attr(
@@ -199,6 +225,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: ReFunctions, args: ArgValues) -> R
         ReFunctions::Fullmatch => call_fullmatch(vm, args).map(CallResult::Value),
         ReFunctions::Findall => call_findall(vm, args).map(CallResult::Value),
         ReFunctions::Sub => call_sub(vm, args),
+        ReFunctions::Subn => call_subn(vm, args),
         ReFunctions::Split => call_split(vm, args).map(CallResult::Value),
         ReFunctions::Finditer => call_finditer(vm, args).map(CallResult::Value),
         ReFunctions::Escape => call_escape(vm, args).map(CallResult::Value),
@@ -266,10 +293,6 @@ fn call_findall(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `re.sub(pattern, repl, string, count=0, flags=0)` — replace matches; `count=0`
 /// replaces all.
-///
-/// The pattern resolves *before* `count` is validated, so a bad pattern (or flags
-/// with a compiled pattern) wins over a bad count — as in CPython, where `_compile`
-/// runs before `Pattern.sub` parses its arguments.
 fn call_sub(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let ReSubArgs {
         pattern,
@@ -278,6 +301,33 @@ fn call_sub(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         count,
         flags,
     } = ReSubArgs::from_args(args, vm)?;
+    sub_or_subn(vm, pattern, repl, string, count, flags, false)
+}
+
+/// `re.subn(...)` — as [`call_sub`], returning `(result, replacements)`.
+fn call_subn(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    let ReSubnArgs {
+        pattern,
+        repl,
+        string,
+        count,
+        flags,
+    } = ReSubnArgs::from_args(args, vm)?;
+    sub_or_subn(vm, pattern, repl, string, count, flags, true)
+}
+
+/// The pattern resolves *before* `count` is validated, so a bad pattern (or flags
+/// with a compiled pattern) wins over a bad count — as in CPython, where `_compile`
+/// runs before `Pattern.sub` parses its arguments.
+fn sub_or_subn(
+    vm: &mut VM<'_>,
+    pattern: Value,
+    repl: Value,
+    string: Value,
+    count: Option<Value>,
+    flags: Value,
+    subn: bool,
+) -> RunResult<CallResult> {
     defer_drop!(string, vm);
     defer_drop!(repl, vm);
     // `count` must outlive `resolve_pattern`'s `?` (pattern errors win over a
@@ -288,8 +338,8 @@ fn call_sub(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 
     let count = extract_count(count.take(), vm)?;
     let pattern = resolved.get(vm.heap);
-    let step = pattern.sub_step(repl, string, count, vm)?;
-    finish_sub(step, repl, vm)
+    let step = pattern.sub_step(repl, string, count, subn, vm)?;
+    finish_sub(step, repl, subn, vm)
 }
 
 /// What [`RePattern::sub_step`] leaves for [`finish_sub`].
@@ -301,10 +351,17 @@ pub(crate) enum SubStep {
 }
 
 /// Run callable replacements in a frozen frame so they can suspend.
-pub(crate) fn finish_sub(step: SubStep, repl: &Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
+pub(crate) fn finish_sub(step: SubStep, repl: &Value, subn: bool, vm: &mut VM<'_>) -> RunResult<CallResult> {
     match step {
         SubStep::Done(result) => Ok(CallResult::Value(result)),
-        SubStep::CallRepl(parts) => vm.call_frozen_exact(FrozenFunction::ReSub, [repl.clone_with_heap(vm.heap), parts]),
+        SubStep::CallRepl(parts) => {
+            let function = if subn {
+                FrozenFunction::ReSubn
+            } else {
+                FrozenFunction::ReSub
+            };
+            vm.call_frozen_exact(function, [repl.clone_with_heap(vm.heap), parts])
+        }
     }
 }
 
@@ -340,6 +397,21 @@ fn call_split(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 #[derive(FromArgs)]
 #[from_args(name = "sub", style = def)]
 struct ReSubArgs {
+    #[from_args(static_string = "PatternAttr")]
+    pattern: Value,
+    repl: Value,
+    #[from_args(static_string = "StringAttr")]
+    string: Value,
+    #[from_args(default)]
+    count: Option<Value>,
+    #[from_args(default = Value::Int(0))]
+    flags: Value,
+}
+
+/// Argument shape for `re.subn`; it differs from [`ReSubArgs`] only in the name used by errors.
+#[derive(FromArgs)]
+#[from_args(name = "subn", style = def)]
+struct ReSubnArgs {
     #[from_args(static_string = "PatternAttr")]
     pattern: Value,
     repl: Value,

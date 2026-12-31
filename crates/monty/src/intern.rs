@@ -3182,6 +3182,8 @@ pub enum StaticStrings {
     StructTime,
     /// `re.sub()` / `pattern.sub()` method
     Sub,
+    /// `re.subn()` / `pattern.subn()` method
+    Subn,
     /// `decimal.Subnormal` signal.
     #[strum(serialize = "Subnormal")]
     Subnormal,

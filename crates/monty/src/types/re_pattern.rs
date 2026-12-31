@@ -20,7 +20,7 @@ use fancy_regex::{
 use monty_macros::pyattrs;
 use monty_types::{ResourceError, ResourceTracker};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 
 use crate::{
     args::{ArgValues, FromArgs},
@@ -271,24 +271,34 @@ impl RePattern {
         allocate_slices(text, &spans, groups, heap)
     }
 
-    /// The work shared by `re.sub` and `Pattern.sub`: a template `repl` is expanded here, while a callable one
+    /// The work shared by `sub` and `subn`: a template `repl` is expanded here, while a callable one
     /// leaves the matches for [`finish_sub`] to call it on.
     pub(crate) fn sub_step(
         &self,
         repl: &Value,
         subject: &Value,
         count: Option<usize>,
+        subn: bool,
         vm: &VM<'_>,
     ) -> RunResult<SubStep> {
-        if repl.is_callable(vm) {
-            self.sub_parts(subject, count, vm)
+        let (result, replaced) = if repl.is_callable(vm) {
+            match self.sub_parts(subject, count, vm)? {
+                SubStep::Done(unchanged) => (unchanged, 0),
+                call @ SubStep::CallRepl(_) => return Ok(call),
+            }
         } else {
-            self.sub(repl, subject, count, vm).map(SubStep::Done)
-        }
+            self.sub(repl, subject, count, vm)?
+        };
+        Ok(SubStep::Done(if subn {
+            let replaced = i64::try_from(replaced).unwrap_or(i64::MAX);
+            Tuple::allocate(smallvec![result, Value::Int(replaced)], vm.heap)
+        } else {
+            result
+        }))
     }
 
     /// Validates the template before the subject, even for a negative count.
-    fn sub(&self, template: &Value, subject: &Value, count: Option<usize>, vm: &VM<'_>) -> RunResult<Value> {
+    fn sub(&self, template: &Value, subject: &Value, count: Option<usize>, vm: &VM<'_>) -> RunResult<(Value, usize)> {
         let repl = ReInput::from_subject(template, vm)
             .ok_or_else(|| ExcType::type_error_decoding_need_bytes(template.py_type_name(vm)))?;
         let heap = &*vm.heap;
@@ -296,7 +306,7 @@ impl RePattern {
         let replacement = Replacement::parse(repl, &self.compiled, tracker)?;
         let text = self.subject_input(subject, vm)?;
         let Some(count) = count else {
-            return text.unchanged_result(subject, heap);
+            return Ok((text.unchanged_result(subject, heap)?, 0));
         };
         let limit = if count == 0 { usize::MAX } else { count };
         let bytes = text.as_bytes();
@@ -304,10 +314,12 @@ impl RePattern {
         let mut output = BytesBuilder::from_existing(Vec::new(), tracker);
         let mut last_end = 0;
         let mut mixed_at = None;
+        let mut replaced = 0;
         for (i, caps) in self.captures(&text, tracker).take(limit).enumerate() {
             tracker.check_time_every(i)?;
             let caps = caps?;
             let (start, end) = full_span(&caps);
+            replaced = i + 1;
             if mixed {
                 check_mixed_expansion(&replacement, &caps, repl.is_bytes(), tracker)?;
                 mixed_at.get_or_insert(usize::from(start != 0));
@@ -327,10 +339,10 @@ impl RePattern {
                 Err(sub_join_error(text.is_bytes(), index))
             }
         } else if last_end == 0 && output.is_empty() {
-            text.unchanged_result(subject, heap)
+            Ok((text.unchanged_result(subject, heap)?, replaced))
         } else {
             output.push_slice(&bytes[last_end..])?;
-            Ok(text.output_value(output.finish(), heap))
+            Ok((text.output_value(output.finish(), heap), replaced))
         }
     }
 
@@ -729,6 +741,17 @@ struct PatternSubArgs {
     count: Option<Value>,
 }
 
+/// Argument shape for `Pattern.subn`.
+#[derive(FromArgs)]
+#[from_args(name = "subn", style = c_named, at_most_total)]
+struct PatternSubnArgs {
+    repl: Value,
+    #[from_args(static_string = "StringAttr")]
+    string: Value,
+    #[from_args(default)]
+    count: Option<Value>,
+}
+
 /// Declares the argument shapes of `Pattern.search`, `match` and `fullmatch`:
 /// `(string, pos=0, endpos=sys.maxsize)`. They differ only in the name `FromArgs`
 /// puts in error messages; `match` uses `prefixmatch`, which it aliases in CPython 3.15.
@@ -986,8 +1009,25 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
 
         let count = extract_count(count_val, vm)?;
         let pattern = pattern.get(vm.heap);
-        let step = pattern.sub_step(repl_val, string_val, count, vm)?;
-        finish_sub(step, repl_val, vm)
+        let step = pattern.sub_step(repl_val, string_val, count, false, vm)?;
+        finish_sub(step, repl_val, false, vm)
+    }
+
+    /// `pattern.subn(repl, string, count=0)`: `sub`, also returning the number of replacements.
+    #[pymethod(Subn)]
+    fn subn<'h>(pattern: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let PatternSubnArgs {
+            repl: repl_val,
+            string: string_val,
+            count: count_val,
+        } = PatternSubnArgs::from_args(args, vm)?;
+        defer_drop!(repl_val, vm);
+        defer_drop!(string_val, vm);
+
+        let count = extract_count(count_val, vm)?;
+        let pattern = pattern.get(vm.heap);
+        let step = pattern.sub_step(repl_val, string_val, count, true, vm)?;
+        finish_sub(step, repl_val, true, vm)
     }
 
     /// Handles `pattern.split(string, maxsplit=0)` argument extraction and dispatch.

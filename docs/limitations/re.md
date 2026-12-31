@@ -8,9 +8,9 @@ The differences below are in what the engine can compile and how it matches.
 ## Module functions
 
 Implemented: `compile`, `search`, `match`, `fullmatch`, `findall`, `sub`,
-`split`, `finditer`, `escape`.
+`split`, `finditer`, `escape`, `subn`.
 
-Not implemented: `subn`, `purge`, `template`. The pre-compiled `re._compile`
+Not implemented: `purge`, `template`. The pre-compiled `re._compile`
 internal is not exposed.
 
 `re.finditer` and `Pattern.finditer` return a `list` of matches, not CPython's lazy `callable_iterator`:
@@ -21,7 +21,7 @@ internal is not exposed.
 - The result can be iterated more than once, where CPython's iterator is empty the second time.
 - A `bytearray` subject can resize while the result is live. CPython holds a buffer export until its iterator finishes.
 
-`re.sub` and `Pattern.sub` find the matches and copy the bytes between them before running replacement callbacks.
+`sub` and `subn` find the matches and copy the bytes between them before running replacement callbacks.
 If a callback edits a `bytearray` in place, CPython searches the updated bytes for later matches.
 For example, suppose a callback replaces `b'a'` with `b'X'` and changes the middle byte of `bytearray(b'aba')` to `b'a'`.
 Monty returns `b'XbX'` and CPython returns `b'XXX'`.
@@ -34,7 +34,7 @@ with `re.compile(p) is p` and the `cannot process flags argument with a compiled
 signature/type error messages
 match CPython's, with these divergences:
 
-- A `repl` for `re.sub` that is neither a `str`, `bytes`, `bytearray` nor callable raises
+- A `repl` for `re.sub` or `re.subn` that is neither a `str`, `bytes`, `bytearray` nor callable raises
     `decoding to str: need a bytes-like object, <type> found`, as CPython does for most types; CPython raises
     `unhashable type` for a list.
 - A callable `repl` is called after every match has been found, not as each one is found.
@@ -45,7 +45,7 @@ match CPython's, with these divergences:
     `TypeError: flags must be a non-negative integer`; CPython accepts larger
     int-sized values and handles negative values according to the resulting flag
     bits.
-- Positional `count` / `maxsplit` for `re.sub` / `re.split` do not emit
+- Positional `count` / `maxsplit` for `re.sub` / `re.subn` / `re.split` do not emit
     CPython 3.13+'s `DeprecationWarning` (Monty has no warnings machinery).
 
 ## Flags
@@ -64,10 +64,10 @@ check.
 ## `re.Pattern` objects
 
 Attributes: `pattern`, `flags`.
-Methods: `search`, `match`, `fullmatch`, `findall`, `sub`, `split`,
+Methods: `search`, `match`, `fullmatch`, `findall`, `sub`, `subn`, `split`,
 `finditer`.
 
-Not implemented: `subn`, `groups` (count), `groupindex` (named-group
+Not implemented: `groups` (count), `groupindex` (named-group
 mapping), `scanner`.
 `search`, `match` and `fullmatch` accept `pos` and `endpos`; `findall`, `finditer` and `split` do not.
 When `pos` is past `endpos` all three return `None`, while CPython's `match` can still return an empty match at `pos`
