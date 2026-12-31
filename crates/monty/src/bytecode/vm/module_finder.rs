@@ -549,13 +549,10 @@ impl VM<'_> {
         if !self.may_have_unfinished_imports || self.modules.is_empty() {
             return None;
         }
-        let id = self.stack.last()?.ref_id()?;
-        match self.heap.get(id) {
-            HeapData::Module(module) if module.namespace().is_some() => {
-                Some((id, module.name_str(self.interns).to_owned()))
-            }
-            _ => None,
-        }
+        let value = self.stack.last()?;
+        let module = value.get_as::<Module>(self.heap)?;
+        module.namespace()?;
+        Some((value.ref_id()?, module.name_str(self.interns).to_owned()))
     }
 }
 

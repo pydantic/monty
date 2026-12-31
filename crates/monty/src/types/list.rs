@@ -606,7 +606,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
     fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
         if op.is_equality() {
             Ok(op.equality_result(self.py_eq_impl(other, vm)?))
-        } else if let Some(HeapReadOutput::List(other)) = other.read_heap(vm) {
+        } else if let Some(other) = other.read_as::<List>(vm.heap) {
             self.compare_items(&other, op, vm)
         } else {
             Ok(Value::NotImplemented)

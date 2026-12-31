@@ -9,7 +9,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
-    heap::{HeapObjectRead, HeapReadOutput},
+    heap::HeapObjectRead,
     types::{
         Type, descriptor,
         instance::{Instance, class_defines, class_member, validate_int_result},
@@ -156,7 +156,7 @@ fn bind_hook(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     let (receiver, name) = args.get_two_args("bind truth hook", vm.heap)?;
     defer_drop!(receiver, vm);
     defer_drop!(name, vm);
-    let Some(HeapReadOutput::Instance(instance)) = receiver.read_heap(vm) else {
+    let Some(instance) = receiver.read_as::<Instance>(vm.heap) else {
         unreachable!("only user instances need protocol wrappers")
     };
     let class = instance.get(vm.heap).class();
