@@ -3480,7 +3480,7 @@ impl ExceptionArgs {
         let errno = errno.as_str(vm).unwrap_or_default();
         let strerror = strerror.as_str(vm).unwrap_or_default();
         let filename = filename.as_ref().and_then(|v| v.as_str(vm));
-        let len = errno.len() + strerror.len() + filename.map_or(0, str::len);
+        let len = "[Errno ] : ".len() + errno.len() + strerror.len() + filename.map_or(0, str::len);
         vm.heap.tracker().check_allocation(len)?;
         let mut out = format!("[Errno {errno}] {strerror}");
         if let Some(filename) = filename {

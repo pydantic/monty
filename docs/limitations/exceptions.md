@@ -42,7 +42,7 @@ under CPython's defining-module name, `asyncio.exceptions.InvalidStateError`.
 ## Constructor and attribute divergences
 
 Sandbox-side instances of `OSError` (`errno`, `strerror`, `filename`), `SyntaxError` (`msg`, `filename`, `lineno`, `offset`, `text`), `UnicodeDecodeError`/`UnicodeEncodeError` (`encoding`, `object`, `start`, `end`, `reason`), and `JSONDecodeError`/`TOMLDecodeError` (`msg`, `doc`, `pos`, `lineno`, `colno`) do not validate CPython's specific constructor signatures or expose those per-type attributes inside the sandbox.
-`str()` of an `OSError` built from `(errno, strerror[, filename])` matches CPython, but `args` keeps the filename and `OSError(2, ...)` is not turned into `FileNotFoundError`.
+An `OSError` built from `(errno, strerror, filename)` keeps the filename in `args`, and `OSError(2, ...)` is not turned into `FileNotFoundError`.
 VM-raised `AttributeError` leaves `.name` and `.obj` as `None`, and VM-raised `ImportError` / `ModuleNotFoundError` leave `.path` as `None` (though `.name` is populated).
 
 `KeyError` carries the missing key's `str()` text rather than the key itself, so `str(exc)` and `repr(exc)` quote non-string keys: `{}[1]` gives `KeyError('1')` where CPython gives `KeyError(1)`, and a `bytes` key gives `KeyError("b'a'")`.
