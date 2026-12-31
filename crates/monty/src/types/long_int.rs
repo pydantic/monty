@@ -33,7 +33,6 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, hash_python_long_int},
     heap::{Heap, HeapObjectRead, HeapReader},
-    heap_data::HeapData,
     identity::Identity,
     intern::{LongIntId, StaticStrings},
     py_attrs::{MethodCall, PyAttrs},
@@ -735,10 +734,7 @@ impl FromValue for SsizeArg {
             Value::Int(i) => isize::try_from(i)
                 .map(Self)
                 .map_err(|_| FromValueFail::Raise(ExcType::overflow_c_ssize_t())),
-            Value::Ref(reference) if matches!(vm.heap.get(reference.id()), HeapData::LongInt(_)) => {
-                Err(FromValueFail::Raise(ExcType::overflow_c_ssize_t()))
-            }
-            Value::InternLongInt(_) => Err(FromValueFail::Raise(ExcType::overflow_c_ssize_t())),
+            _ if index.is_long_int() => Err(FromValueFail::Raise(ExcType::overflow_c_ssize_t())),
             _ => unreachable!("__index__ returned non-int"),
         };
         index.drop_with(vm);

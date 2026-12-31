@@ -142,3 +142,39 @@ for value in [iter([1]), iter((1,)), iter('a'), iter(b'a'), iter(range(1))]:
     let mut run = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
     run.run_no_limits(vec![]).unwrap();
 }
+
+#[test]
+fn tagged_conversions_preserve_overflow_and_attribute_errors() {
+    let code = r#"
+# A literal is interned, while the shift produces a heap integer.
+bits = 80
+for length in (100_000_000_000_000_000_000, 1 << bits):
+    try:
+        (1).to_bytes(length)
+    except OverflowError as exc:
+        assert str(exc) == 'Python int too large to convert to C ssize_t'
+    else:
+        assert False
+
+class Example:
+    pass
+
+try:
+    delattr(Example, [])
+except TypeError as exc:
+    assert str(exc) == "attribute name must be string, not 'list'"
+else:
+    assert False
+
+name = ''.join(['missing_attribute', '_name'])
+for obj, expected in [(Example, "type object 'Example'"), (Example(), "'Example' object")]:
+    try:
+        delattr(obj, name)
+    except AttributeError as exc:
+        assert str(exc) == f"{expected} has no attribute '{name}'"
+    else:
+        assert False
+"#;
+    let mut run = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    run.run_no_limits(vec![]).unwrap();
+}

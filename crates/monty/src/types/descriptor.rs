@@ -22,7 +22,7 @@ use crate::{
     intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
     py_value::PyValue,
-    types::{Class, PyTrait, Tuple, TypeRef},
+    types::{Class, Instance, PyTrait, Tuple, TypeRef},
     value::Value,
 };
 
@@ -238,13 +238,7 @@ pub(crate) fn data_member(class: HeapId, name: &str, vm: &VM<'_>) -> Option<Valu
 
 /// The sandbox class whose namespace supplies an instance's descriptor hooks.
 pub(crate) fn descriptor_class(value: &Value, vm: &VM<'_>) -> Option<HeapId> {
-    match value {
-        Value::Ref(reference) => match vm.heap.get(reference.id()) {
-            HeapData::Instance(instance) => Some(instance.class()),
-            _ => None,
-        },
-        _ => None,
-    }
+    value.get_as::<Instance>(vm.heap).map(Instance::class)
 }
 
 /// The setter/deleter is looked up on the descriptor's type, never its instance.
