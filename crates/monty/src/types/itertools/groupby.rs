@@ -62,13 +62,13 @@ impl GroupBy {
     /// Invokes `on_child` for each heap id this iterator owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
         for value in [&self.source, &self.keyfunc] {
-            if let Value::Ref(id) = value {
-                on_child(*id);
+            if let Some(id) = value.ref_id() {
+                on_child(id);
             }
         }
         for value in [&self.target_key, &self.current_key, &self.current_value] {
-            if let Some(Value::Ref(id)) = value {
-                on_child(*id);
+            if let Some(Value::Ref(reference)) = value {
+                on_child(reference.id());
             }
         }
     }
@@ -100,8 +100,8 @@ impl Grouper {
     /// Invokes `on_child` for each heap id this iterator owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
         for value in [&self.parent, &self.target_key] {
-            if let Value::Ref(id) = value {
-                on_child(*id);
+            if let Some(id) = value.ref_id() {
+                on_child(id);
             }
         }
     }
@@ -175,7 +175,10 @@ pub(super) fn next<'h>(iter: &mut HeapObjectRead<'h, ItertoolsIter>, vm: &mut VM
     groupby.current_grouper = Some(grouper_id);
     let previous_target = groupby.target_key.replace(target);
     previous_target.drop_with(vm);
-    Ok(Some(Tuple::two([yielded, Value::Ref(grouper_id)], vm.heap)))
+    Ok(Some(Tuple::two(
+        [yielded, Value::from_id::<ItertoolsIter>(grouper_id)],
+        vm.heap,
+    )))
 }
 
 /// Hands out the read-ahead item if it belongs to this group, reading one in

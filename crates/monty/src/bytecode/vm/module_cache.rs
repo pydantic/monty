@@ -7,7 +7,7 @@ use crate::{
     exception_private::RunResult,
     heap::{ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId},
     intern::StringId,
-    types::{Dict, dict::pairs_into_fresh_dict_bytes, str::InlineStr},
+    types::{Dict, Module, dict::pairs_into_fresh_dict_bytes, str::InlineStr},
     value::Value,
 };
 
@@ -52,11 +52,14 @@ impl VM<'_> {
         for (index, (name, entry)) in vm.modules.0.iter().enumerate() {
             vm.heap.tracker().check_memory_time_every(index)?;
             vm.heap.inc_ref(entry.module);
-            pairs.push((Value::from_str(name.as_str(), vm.heap), Value::Ref(entry.module)));
+            pairs.push((
+                Value::from_str(name.as_str(), vm.heap),
+                Value::from_id::<Module>(entry.module),
+            ));
         }
         if let Some(id) = os_path {
             vm.heap.inc_ref(id);
-            pairs.push((Value::from_str("os.path", vm.heap), Value::Ref(id)));
+            pairs.push((Value::from_str("os.path", vm.heap), Value::from_id::<Module>(id)));
         }
         let (pairs, vm) = guard.into_parts();
         Dict::allocate_from_pairs(pairs, vm)
@@ -83,7 +86,7 @@ impl ModuleCache {
     pub fn get(&self, name: &str, heap: &impl ContainsHeap) -> Option<Value> {
         self.0.get(name).map(|cached| {
             heap.heap().inc_ref(cached.module);
-            Value::Ref(cached.module)
+            Value::from_id::<Module>(cached.module)
         })
     }
 

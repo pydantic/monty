@@ -101,7 +101,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         ),
         (
             StaticStrings::Path,
-            Value::Ref(vm.import_native(StaticStrings::Posixpath).expect("posixpath is native")),
+            Value::from_id::<Module>(vm.import_native(StaticStrings::Posixpath).expect("posixpath is native")),
         ),
         // POSIX path constants — the sandbox path model is POSIX on every host.
         (StaticStrings::Sep, Value::InternString(StringId::from_ascii(b'/'))),

@@ -91,10 +91,7 @@ impl Class {
     ) -> Self {
         // A base can acquire a descriptor after the subclass is created.
         let local_only = !mro.iter().any(|base| matches!(base, TypeRef::Class(_)));
-        let descriptor_free = local_only
-            && namespace
-                .iter()
-                .all(|(_, value)| !descriptor::may_be_descriptor(value, heap));
+        let descriptor_free = local_only && namespace.iter().all(|(_, value)| !descriptor::may_be_descriptor(value));
         let data_descriptor_free = local_only
             && namespace
                 .iter()
@@ -232,7 +229,7 @@ impl<'h> HeapReadMut<'h, Class> {
     pub fn set_attr(&self, name: Value, value: Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         // Clear hints before publishing a candidate, including instances whose types have no hooks yet.
         // Re-enabling after replacement/deletion would require rescanning all remaining candidates.
-        if descriptor::may_be_descriptor(&value, vm.heap) {
+        if descriptor::may_be_descriptor(&value) {
             self.get_mut(vm.heap).descriptor_free = false;
         }
         if descriptor::may_be_data_descriptor(&value, vm.heap) {
@@ -247,7 +244,7 @@ impl<'h> HeapReadMut<'h, Class> {
                 [name, value].drop_with(vm);
                 Err(ExcType::attribute_error_not_writable("__mro__", "type"))
             }
-            Some("__qualname__") if !value.is_str(vm.heap) => {
+            Some("__qualname__") if !value.is_str() => {
                 let class_name = self.get(vm.heap).name.as_str(vm.heap, vm.interns).to_owned();
                 let value_type = value.py_type_name(vm).into_owned();
                 [name, value].drop_with(vm);
@@ -269,7 +266,7 @@ impl<'h> HeapReadMut<'h, Class> {
         interns: &Interns,
     ) -> Option<Value> {
         // Dump upgrades currently write native methods; keep other future writers conservative too.
-        if descriptor::may_be_descriptor(&value, heap) {
+        if descriptor::may_be_descriptor(&value) {
             self.get_mut(heap).descriptor_free = false;
         }
         if descriptor::may_be_data_descriptor(&value, heap) {
@@ -456,8 +453,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
             && descriptor::has_get(member, vm)
         {
             let (args, vm) = guard.into_parts();
-            vm.heap.inc_ref(self.id());
-            descriptor::call_attr(Value::Ref(self.id()), attr, args, vm)
+            descriptor::call_attr(self.clone_value(vm.heap), attr, args, vm)
         } else {
             let result = self
                 .py_getattr(attr, vm)?
@@ -522,9 +518,9 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
                     let instance = meta.map(|_| class_id);
                     return descriptor::get(member, instance, meta.unwrap_or(class_id), vm).map(Some);
                 }
-                if attr_str == "__init_subclass__" && is_method_value(&member, vm) {
+                if attr_str == "__init_subclass__" && is_method_value(&member) {
                     vm.heap.inc_ref(class_id);
-                    bind_init_subclass(Value::Ref(class_id), member, vm.heap)
+                    bind_init_subclass(Value::from_id::<Class>(class_id), member, vm.heap)
                 } else {
                     member
                 }
@@ -533,13 +529,17 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
             {
                 if is_init_subclass {
                     vm.heap.inc_ref(class_id);
-                    bind_init_subclass(Value::Ref(class_id), member, vm.heap)
+                    bind_init_subclass(Value::from_id::<Class>(class_id), member, vm.heap)
                 } else {
                     member
                 }
             } else if attr.as_str(vm) == "mro" {
                 vm.heap.inc_ref(class_id);
-                BoundMethod::allocate(Value::Ref(class_id), Value::from(BuiltinsFunctions::TypeMro), vm.heap)
+                BoundMethod::allocate(
+                    Value::from_id::<Class>(class_id),
+                    Value::from(BuiltinsFunctions::TypeMro),
+                    vm.heap,
+                )
             } else {
                 return Ok(None);
             }

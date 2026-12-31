@@ -25,8 +25,8 @@ use crate::{
     intern::StringId,
     modules::dataclasses,
     types::{
-        Complex, HostClass, HostClassType, LongInt, Module, NamedTuple, OpenFile, Path, PyTrait, TimeZone, Tuple,
-        TupleVec, Type,
+        Class, Complex, HostClass, HostClassType, Instance, LongInt, Module, NamedTuple, OpenFile, Path, PyTrait,
+        TimeZone, Tuple, TupleVec, Type,
         bytes::Bytes,
         date as date_type, datetime as datetime_type, decimal as decimal_type,
         decimal::py as py_decimal,
@@ -36,7 +36,7 @@ use crate::{
         set::{FrozenSet, Set},
         time as time_type, timedelta as timedelta_type,
     },
-    value::{EitherStr, Value},
+    value::{EitherStr, HeapRef, Value},
 };
 
 /// Crate-internal conversions between a single [`MontyObject`] and a VM `Value`.
@@ -167,9 +167,10 @@ impl GraphExporter {
     }
 
     /// Records `id`'s node in the memo and pins the object until `finish`.
-    fn memoize(&mut self, id: HeapId, node_id: NodeId, vm: &VM<'_>) {
+    fn memoize(&mut self, reference: HeapRef, node_id: NodeId, vm: &VM<'_>) {
+        let id = reference.id();
         vm.heap.inc_ref(id);
-        self.pinned.push(Value::Ref(id));
+        self.pinned.push(Value::Ref(reference));
         self.memo.insert(id, node_id);
     }
 
@@ -199,7 +200,7 @@ impl GraphExporter {
             Value::InlineString(text) => MontyNode::String(text.as_str().to_owned()),
             Value::InternBytes(bytes_id) => MontyNode::Bytes(interns.get_bytes(*bytes_id).to_owned()),
             Value::InternLongInt(li_id) => MontyNode::BigInt(interns.get_long_int(*li_id).clone()),
-            Value::Ref(id) => return self.push_ref(*id, value, vm),
+            Value::Ref(reference) => return self.push_ref(*reference, value, vm),
             Value::Builtin(Builtins::Type(t)) => match MontyType::from_internal_static(*t) {
                 Some(ty) => MontyNode::Type(ty),
                 None => self.repr_node(value, vm),
@@ -216,7 +217,8 @@ impl GraphExporter {
     /// still being exported is a cycle, anything else is converted then recorded.
     /// `vm.heap.read(id)` yields a `HeapRead` that keeps the entry alive without
     /// borrowing `vm.heap`, so the conversion can recurse.
-    fn push_ref(&mut self, id: HeapId, value: &Value, vm: &mut VM<'_>) -> NodeId {
+    fn push_ref(&mut self, reference: HeapRef, value: &Value, vm: &mut VM<'_>) -> NodeId {
+        let id = reference.id();
         if let Some(node_id) = self.memo.get(&id) {
             return *node_id;
         }
@@ -252,7 +254,7 @@ impl GraphExporter {
             }
         };
         self.in_progress.remove(&id);
-        self.memoize(id, node_id, vm);
+        self.memoize(reference, node_id, vm);
         node_id
     }
 
@@ -589,7 +591,7 @@ impl GraphExporter {
             hash: class_hash(class_id, vm),
         }));
         let node_id = self.push_node(node);
-        self.memoize(class_id, node_id, vm);
+        self.memoize(HeapRef::from_heap(class_id, vm.heap), node_id, vm);
         node_id
     }
 
@@ -626,7 +628,7 @@ impl GraphExporter {
             hash: class_type.hash,
         })));
         if !self.in_progress.contains(&type_id) {
-            self.memoize(type_id, node_id, vm);
+            self.memoize(HeapRef::from_heap(type_id, vm.heap), node_id, vm);
         }
         node_id
     }
@@ -1113,11 +1115,12 @@ fn import_node(
         MontyNode::ClassType(class) => match vm.heap.resolve_boundary_uuid(&class.id) {
             Some(class_id) if matches!(vm.heap.get(class_id), HeapData::Class(_)) => {
                 vm.heap.inc_ref(class_id);
-                Ok(Value::Ref(class_id))
+                Ok(Value::from_id::<Class>(class_id))
             }
             _ if class.host_defined => {
                 let attrs = clone_pairs(&class.attrs, built, vm);
-                intern_host_class_type(class.name, class.id, class.is_dataclass, attrs, vm).map(Value::Ref)
+                intern_host_class_type(class.name, class.id, class.is_dataclass, attrs, vm)
+                    .map(Value::from_id::<HostClassType>)
             }
             _ => Err(InvalidInputError::invalid_type(format!(
                 "sandbox class '{}' (id {}) no longer exists",
@@ -1136,7 +1139,7 @@ fn import_node(
                 // TODO: apply `attrs` to the instance so host-side edits
                 // are visible; for now the payload is ignored.
                 vm.heap.inc_ref(id);
-                Ok(Value::Ref(id))
+                Ok(Value::from_id::<Instance>(id))
             }
             _ if host_classes.contains_key(&class_type) => {
                 let class = &host_classes[&class_type];
@@ -1156,7 +1159,7 @@ fn import_node(
                 Ok(Value::allocate(hc, vm.heap))
             }
             _ => {
-                let Value::Ref(class_id) = built[class_type.index()] else {
+                let Some(class_id) = built[class_type.index()].ref_id() else {
                     unreachable!("class nodes always import as heap references");
                 };
                 Err(InvalidInputError::invalid_type(format!(

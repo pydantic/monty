@@ -88,14 +88,14 @@ impl LruCache {
     ///
     /// MUST report exactly the ids [`HeapItem::py_dec_ref_ids`] releases.
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
-        if let Some(Value::Ref(id)) = self.func {
-            on_child(id);
+        if let Some(Value::Ref(reference)) = self.func {
+            on_child(reference.id());
         }
         for entry in self.cache.live() {
-            if let Value::Ref(id) = entry.key {
+            if let Some(id) = entry.key.ref_id() {
                 on_child(id);
             }
-            if let Value::Ref(id) = entry.value {
+            if let Some(id) = entry.value.ref_id() {
                 on_child(id);
             }
         }
@@ -167,7 +167,7 @@ pub(crate) fn call(cache_id: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunRes
         let (key, vm) = key_guard.into_parts();
         vm.call_frozen_exact(
             FrozenFunction::LruCacheMiss,
-            [store, Value::Ref(cache_id), key, function, args, kwargs],
+            [store, Value::from_id::<LruCache>(cache_id), key, function, args, kwargs],
         )
     }
 }

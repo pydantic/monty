@@ -23,7 +23,8 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{HeapData, HeapReader},
+    heap::HeapReader,
+    heap_data::HeapKind,
     heap_traits::DropGuard,
     intern::StaticStrings,
     modules::{
@@ -223,16 +224,14 @@ pub(crate) fn gather(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // so an invalid later argument needs no raw-HeapId rollback.
     for arg in awaitables.iter() {
         if !matches!(
-            arg,
-            Value::Ref(id)
-                if matches!(
-                    vm.heap.get(*id),
-                    HeapData::Coroutine(_)
-                        | HeapData::ExternalFuture(_)
-                        | HeapData::GatherFuture(_)
-                        | HeapData::Task(_)
-                        | HeapData::WaitFuture(_)
-                )
+            arg.heap_kind(),
+            Some(
+                HeapKind::Coroutine
+                    | HeapKind::ExternalFuture
+                    | HeapKind::GatherFuture
+                    | HeapKind::Task
+                    | HeapKind::WaitFuture
+            )
         ) {
             return Err(ExcType::type_error(
                 "An asyncio.Future, a coroutine or an awaitable is required",

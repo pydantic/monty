@@ -287,7 +287,7 @@ impl VM<'_> {
                 self.publish_file_submodule(&name, id)?;
             }
             self.heap.inc_ref(id);
-            Ok(CallResult::Value(Value::Ref(id)))
+            Ok(CallResult::Value(Value::from_id::<Module>(id)))
         } else if let Some(vendored) = VendoredSource::find(&name) {
             // TODO(#1275): compile vendored modules once rather than in every session.
             self.run_file_module(&name, &vendored.path(), &Arc::from(vendored.source()), lazy_child)?;
@@ -395,7 +395,7 @@ impl VM<'_> {
     fn publish_file_submodule(&mut self, name: &str, module: HeapId) -> RunResult<()> {
         self.publish_submodule(name, |vm| {
             vm.heap.inc_ref(module);
-            Value::Ref(module)
+            Value::from_id::<Module>(module)
         })
     }
 
@@ -444,7 +444,7 @@ impl VM<'_> {
         let module_id = self.heap.allocate(HeapData::Module(Box::new(module)));
         self.modules.insert_file(name.to_owned(), module_id, self.heap);
         self.may_have_unfinished_imports = true;
-        self.push(Value::Ref(module_id));
+        self.push(Value::from_id::<Module>(module_id));
 
         self.heap.inc_ref(namespace);
         let frame_namespace = Box::new(FrameNamespace::Snippet {
@@ -505,7 +505,7 @@ impl VM<'_> {
         self.heap.allocate(HeapData::Dict(dict))
     }
 
-    /// `value` as a file module, with what an import of one of its submodules needs.
+    /// `id` as a file module, with what an import of one of its submodules needs.
     fn file_parent(&self, id: HeapId) -> Option<FileParent> {
         let HeapData::Module(module) = self.heap.get(id) else {
             return None;
@@ -549,13 +549,10 @@ impl VM<'_> {
         if !self.may_have_unfinished_imports || self.modules.is_empty() {
             return None;
         }
-        let id = self.stack.last()?.ref_id()?;
-        match self.heap.get(id) {
-            HeapData::Module(module) if module.namespace().is_some() => {
-                Some((id, module.name_str(self.interns).to_owned()))
-            }
-            _ => None,
-        }
+        let reader = self.stack.last()?.read_as::<Module>(self.heap)?;
+        let module = reader.get(self.heap);
+        module.namespace()?;
+        Some((reader.id(), module.name_str(self.interns).to_owned()))
     }
 }
 

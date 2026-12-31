@@ -572,11 +572,11 @@ fn mode(vm: &mut VM<'_>, args: ArgValues, all: bool) -> RunResult<Value> {
     let iterator = data.into_py_iter(vm)?.require_synchronous(vm)?;
     let counter = counter_init(vm, ArgValues::One(iterator))?.require_synchronous(vm)?;
     defer_drop!(counter, vm);
-    let Value::Ref(id) = counter else {
+    let Some(id) = counter.ref_id() else {
         unreachable!("Counter is a heap value");
     };
     let pairs = {
-        let HeapReadOutput::Dict(dict) = vm.heap.read(*id) else {
+        let HeapReadOutput::Dict(dict) = vm.heap.read(id) else {
             unreachable!("Counter is a dict");
         };
         dict.clone_all_pairs(vm)

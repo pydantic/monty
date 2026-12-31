@@ -312,9 +312,7 @@ impl<'a> Serializer<'a> {
             Validator::Union(choices) => choices.iter().any(|choice| self.fits(*choice, value, vm)),
             Validator::Nullable(inner) => matches!(value, Value::None) || self.fits(*inner, value, vm),
             Validator::Dataclass(dataclass) => match data {
-                Some(HeapData::Instance(instance)) => {
-                    matches!(dataclass.class, Value::Ref(id) if id == instance.class())
-                }
+                Some(HeapData::Instance(instance)) => dataclass.class.ref_id() == Some(instance.class()),
                 _ => false,
             },
         }
@@ -328,7 +326,7 @@ impl<'a> Serializer<'a> {
         if self.depth >= RECURSION_LIMIT {
             // The guard checks for a cycle before the depth.
             let reason = match value {
-                Value::Ref(id) if self.inferring.contains(id) => CIRCULAR_REFERENCE,
+                Value::Ref(reference) if self.inferring.contains(&reference.id()) => CIRCULAR_REFERENCE,
                 _ => DEPTH_EXCEEDED,
             };
             self.recursion(value, reason, sink, vm)
@@ -352,20 +350,24 @@ impl<'a> Serializer<'a> {
                 Value::Float(_) => sink.none(),
                 Value::InternBytes(id) => sink.bytes(value, vm.interns.get_bytes(*id), vm),
                 Value::InternLongInt(id) => sink.bigint(value, vm.interns.get_long_int(*id), vm),
-                Value::Ref(id) => match vm.heap.get(*id) {
+                Value::Ref(reference) => match vm.heap.get(reference.id()) {
                     HeapData::Bytes(bytes) => sink.bytes(value, bytes.as_slice(), vm),
                     HeapData::LongInt(big) => sink.bigint(value, big.inner(), vm),
-                    HeapData::List(list) => self.list(*id, list, None, sink, vm),
-                    HeapData::Tuple(tuple) => self.seq(*id, SeqKind::Tuple, tuple.as_slice(), None, sink, vm),
-                    HeapData::NamedTuple(nt) => self.seq(*id, SeqKind::Tuple, nt.items(), None, sink, vm),
-                    HeapData::Set(set) => self.seq(*id, SeqKind::Set, set.iter(), None, sink, vm),
-                    HeapData::FrozenSet(set) => self.seq(*id, SeqKind::FrozenSet, set.storage().iter(), None, sink, vm),
-                    HeapData::Dict(dict) => self.map(*id, dict, None, sink, vm),
+                    HeapData::List(list) => self.list(reference.id(), list, None, sink, vm),
+                    HeapData::Tuple(tuple) => {
+                        self.seq(reference.id(), SeqKind::Tuple, tuple.as_slice(), None, sink, vm)
+                    }
+                    HeapData::NamedTuple(nt) => self.seq(reference.id(), SeqKind::Tuple, nt.items(), None, sink, vm),
+                    HeapData::Set(set) => self.seq(reference.id(), SeqKind::Set, set.iter(), None, sink, vm),
+                    HeapData::FrozenSet(set) => {
+                        self.seq(reference.id(), SeqKind::FrozenSet, set.storage().iter(), None, sink, vm)
+                    }
+                    HeapData::Dict(dict) => self.map(reference.id(), dict, None, sink, vm),
                     HeapData::Instance(instance) if is_dataclass_class(instance.class(), vm) => {
-                        self.inferred_dataclass(*id, instance.class(), sink, vm)
+                        self.inferred_dataclass(reference.id(), instance.class(), sink, vm)
                     }
                     HeapData::Date(_) | HeapData::DateTime(_) | HeapData::Time(_) | HeapData::TimeDelta(_) => {
-                        match (self.options.mode, temporal_text(*id, vm)) {
+                        match (self.options.mode, temporal_text(reference.id(), vm)) {
                             (Mode::Python, _) => sink.keep(value, vm),
                             (Mode::Json, Some(text)) => sink.text_form(value, text, vm),
                             (Mode::Json, None) => Err(Self::unknown_type(value, vm)),
@@ -426,7 +428,7 @@ impl<'a> Serializer<'a> {
             self.inferring.remove(&id);
             written
         } else {
-            self.recursion(&borrowed_ref(id), CIRCULAR_REFERENCE, sink, vm)
+            self.recursion(&borrowed_ref(id, vm), CIRCULAR_REFERENCE, sink, vm)
         }
     }
 
@@ -606,7 +608,7 @@ impl<'a> Serializer<'a> {
             _ => None,
         };
         let Some((_, HeapData::Dict(fields))) = fields.and_then(|fields| heap_data(fields, vm)) else {
-            return self.unknown(&borrowed_ref(id), sink, vm);
+            return self.unknown(&borrowed_ref(id, vm), sink, vm);
         };
         self.container(id, true, sink, vm, |this, sink| {
             sink.begin_map()?;
@@ -694,13 +696,13 @@ impl<'a> Serializer<'a> {
                 Value::Float(f) => out.push_str(&float_key(*f, InfNan::Null))?,
                 Value::InternBytes(id) => out.push_str(self.surface.utf8_key(vm.interns.get_bytes(*id))?)?,
                 Value::InternLongInt(id) => out.push_str(&self.surface.bigint_key(vm.interns.get_long_int(*id))?)?,
-                Value::Ref(id) => match vm.heap.get(*id) {
+                Value::Ref(reference) => match vm.heap.get(reference.id()) {
                     HeapData::Bytes(bytes) => out.push_str(self.surface.utf8_key(bytes.as_slice())?)?,
                     HeapData::LongInt(big) => out.push_str(&self.surface.bigint_key(big.inner())?)?,
                     HeapData::Decimal(decimal) => out.push_str(&decimal.to_sci_string(false, self.options.capitals))?,
                     HeapData::Complex(complex) => out.push_str(&complex_text(complex.real, complex.imag))?,
                     HeapData::Date(_) | HeapData::DateTime(_) | HeapData::Time(_) | HeapData::TimeDelta(_) => {
-                        out.push_str(&temporal_text(*id, vm).ok_or_else(|| Self::unknown_type(key, vm))?)?;
+                        out.push_str(&temporal_text(reference.id(), vm).ok_or_else(|| Self::unknown_type(key, vm))?)?;
                     }
                     HeapData::Tuple(tuple) => self.write_tuple_key(tuple.as_slice(), depth, out, vm)?,
                     HeapData::NamedTuple(nt) => self.write_tuple_key(nt.items(), depth, out, vm)?,
@@ -738,20 +740,20 @@ fn serialization_error(message: String) -> RunError {
 
 /// A `Value` naming heap entry `id` without owning a reference, for calls
 /// that only read it; never dropped, so it releases nothing.
-fn borrowed_ref(id: HeapId) -> ManuallyDrop<Value> {
+fn borrowed_ref(id: HeapId, vm: &VM<'_>) -> ManuallyDrop<Value> {
     // drop-lint: ignore call value::Value -- TODO: triage
-    ManuallyDrop::new(Value::Ref(id))
+    ManuallyDrop::new(Value::from_heap(id, vm.heap))
 }
 
 /// Whether the instance class inherits the dataclass serializer's declared type.
 fn matches_class(dataclass: &DataclassValidator, class_id: HeapId, vm: &VM<'_>) -> bool {
-    matches!(dataclass.class, Value::Ref(id) if TypeRef::Class(class_id).is_subclass_of(TypeRef::Class(id), vm.heap))
+    matches!(dataclass.class.ref_id(), Some(id) if TypeRef::Class(class_id).is_subclass_of(TypeRef::Class(id), vm.heap))
 }
 
 /// The heap entry `value` names, with its id.
 fn heap_data<'v>(value: &Value, vm: &'v VM<'_>) -> Option<(HeapId, &'v HeapData)> {
     match value {
-        Value::Ref(id) => Some((*id, vm.heap.get(*id))),
+        Value::Ref(reference) => Some((reference.id(), vm.heap.get(reference.id()))),
         _ => None,
     }
 }
@@ -763,7 +765,7 @@ fn int_as_float(value: &Value, vm: &VM<'_>) -> Option<RunResult<f64>> {
         Value::Bool(b) => Some(Ok(f64::from(u8::from(*b)))),
         Value::Int(i) => Some(Ok(*i as f64)),
         Value::InternLongInt(id) => Some(big_as_float(vm.interns.get_long_int(*id))),
-        Value::Ref(id) => match vm.heap.get(*id) {
+        Value::Ref(reference) => match vm.heap.get(reference.id()) {
             HeapData::LongInt(big) => Some(big_as_float(big.inner())),
             _ => None,
         },
@@ -784,7 +786,7 @@ fn literal_equal(choice: &Value, value: &Value, vm: &VM<'_>) -> bool {
         (Value::Int(a), Value::Int(b)) => a == b,
         (Value::Bool(a), Value::Bool(b)) => a == b,
         (Value::None, Value::None) => true,
-        (Value::Ref(a), Value::Ref(b)) if a == b => true,
+        (Value::Ref(a_ref), Value::Ref(b_ref)) if a_ref.id() == b_ref.id() => true,
         _ => match (choice.as_str(vm), value.as_str(vm)) {
             (Some(a), Some(b)) => a == b,
             _ => bytes_of(choice, vm)
@@ -798,7 +800,7 @@ fn literal_equal(choice: &Value, value: &Value, vm: &VM<'_>) -> bool {
 fn bytes_of<'v>(value: &Value, vm: &'v VM<'_>) -> Option<&'v [u8]> {
     match value {
         Value::InternBytes(id) => Some(vm.interns.get_bytes(*id)),
-        Value::Ref(id) => match vm.heap.get(*id) {
+        Value::Ref(reference) => match vm.heap.get(reference.id()) {
             HeapData::Bytes(bytes) => Some(bytes.as_slice()),
             _ => None,
         },
@@ -834,7 +836,7 @@ impl Out {
             Self::Seq(kind, items) => {
                 let values = build_all(items, vm)?;
                 match kind {
-                    SeqKind::List => Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(values))))),
+                    SeqKind::List => Ok(Value::allocate(List::new(values), vm.heap)),
                     SeqKind::Tuple => Ok(Tuple::allocate(SmallVec::from_vec(values), vm.heap)),
                     SeqKind::Set | SeqKind::FrozenSet => build_set(values, kind == SeqKind::FrozenSet, vm),
                 }
@@ -860,7 +862,7 @@ impl Out {
                     }
                 }
                 let (partial, vm) = building.into_parts();
-                Ok(Value::Ref(vm.heap.allocate(HeapData::Dict(partial.built))))
+                Ok(Value::allocate(partial.built, vm.heap))
                 // drop-lint: ignore drop std::vec::Vec<(modules::pydantic::serialize::Out, modules::pydantic::serialize::Out)> -- TODO: triage
             }
         }
@@ -892,11 +894,11 @@ fn build_set(values: Vec<Value>, frozen: bool, vm: &mut VM<'_>) -> RunResult<Val
         partial.built.add(value, vm)?;
     }
     let (partial, vm) = building.into_parts();
-    Ok(Value::Ref(vm.heap.allocate(if frozen {
-        HeapData::FrozenSet(FrozenSet::from_set(partial.built))
+    Ok(if frozen {
+        Value::allocate(FrozenSet::from_set(partial.built), vm.heap)
     } else {
-        HeapData::Set(partial.built)
-    })))
+        Value::allocate(partial.built, vm.heap)
+    })
     // drop-lint: ignore drop std::vec::Vec<value::Value> -- TODO: triage
 }
 

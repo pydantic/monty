@@ -48,5 +48,5 @@ fn subclass_mro_scan_propagates_poll_error() {
     assert!(!ty.is_subclass_of(other, &heap));
     assert_eq!(ty.try_is_subclass_of(other, &heap, || Err("stop")), Err("stop"));
 
-    Value::Ref(id).drop_with(&mut heap);
+    Value::from_id::<Class>(id).drop_with(&mut heap);
 }

@@ -200,7 +200,7 @@ impl VM<'_> {
     fn def_function(&self, value: &Value) -> Option<(FunctionId, Option<HeapId>)> {
         match value {
             Value::DefFunction(func_id) => Some((*func_id, None)),
-            Value::Ref(id) => match self.heap.get(*id) {
+            Value::Ref(reference) => match self.heap.get(reference.id()) {
                 HeapData::FunctionDefaults(function) => Some((function.func_id, function.globals)),
                 HeapData::Closure(closure) => Some((closure.func_id, closure.globals)),
                 _ => None,
@@ -248,9 +248,7 @@ impl VM<'_> {
         };
 
         // Merge into the dict, validating string keys
-        let dict_id = if let Value::Ref(id) = dict_ref {
-            *id
-        } else {
+        let Some(dict_id) = dict_ref.ref_id() else {
             return Err(RunError::internal("DictMerge: expected dict ref"));
         };
 
@@ -323,7 +321,7 @@ impl VM<'_> {
         // SAFETY: the compiler always emits BuildDict before DictUpdate, so the
         // target is always a Value::Ref.  This is a VM invariant: reaching this else
         // arm means a compiler bug.
-        let Value::Ref(dict_id) = this.stack[dict_pos] else {
+        let Some(dict_id) = this.stack[dict_pos].ref_id() else {
             unreachable!("DictUpdate: target is always a Ref — compiler invariant")
         };
 
@@ -636,5 +634,5 @@ fn unpack_type_error(value: &Value, vm: &VM<'_>) -> RunError {
 /// slot at all; a class opting out with `__iter__ = None` still fills the slot,
 /// so `slot_tp_iter`'s own error survives.
 fn opts_out_of_iter(value: &Value, vm: &VM<'_>) -> bool {
-    matches!(value, Value::Ref(id) if instance_defines_iter(*id, vm))
+    matches!(value.ref_id(), Some(id) if instance_defines_iter(id, vm))
 }

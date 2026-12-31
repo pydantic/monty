@@ -15,8 +15,9 @@ use monty_types::ResourceTracker;
 use super::{DataclassOptions, DataclassParams, Installer, install_generated_methods};
 use crate::{
     heap::{DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader},
+    heap_data::HeapKind,
     intern::Interns,
-    types::instance::namespace_member,
+    types::{Class, instance::namespace_member},
     value::Value,
 };
 
@@ -34,11 +35,11 @@ pub(crate) fn upgrade_legacy_classes(heap: &mut Heap, interns: &Interns) {
             .into_iter()
             .map(|id| {
                 heap.inc_ref(id);
-                Value::Ref(id)
+                Value::from_id::<Class>(id)
             })
             .collect();
         for class in &classes {
-            let Value::Ref(class_id) = *class else {
+            let Some(class_id) = class.ref_id() else {
                 unreachable!("collected as references")
             };
             upgrade_class(class_id, heap, interns);
@@ -65,8 +66,6 @@ fn legacy_dataclass(class_id: HeapId, heap: &Heap, interns: &Interns) -> Option<
     let options = namespace_member(class_id, "__dataclass_params__", heap, interns)?
         .get_as::<DataclassParams>(heap)?
         .options();
-    match namespace_member(class_id, "__dataclass_fields__", heap, interns) {
-        Some(Value::Ref(id)) if matches!(heap.get(*id), HeapData::Dict(_)) => Some((*id, options)),
-        _ => None,
-    }
+    let fields = namespace_member(class_id, "__dataclass_fields__", heap, interns)?;
+    Some((fields.ref_id_of(HeapKind::Dict)?, options))
 }

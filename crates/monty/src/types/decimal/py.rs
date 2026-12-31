@@ -29,6 +29,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, hash_f64, hash_python_long_int, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead},
+    heap_data::HeapKind,
     intern::StaticStrings,
     py_attrs::PyAttrs,
     py_value::PyValue,
@@ -71,7 +72,7 @@ fn context_arg(value: &Value, vm: &mut VM<'_>) -> RunResult<HeapId> {
     if matches!(value, Value::None) {
         Ok(current_context(vm))
     } else {
-        as_context(value, vm).ok_or_else(ExcType::decimal_optional_context)
+        as_context(value).ok_or_else(ExcType::decimal_optional_context)
     }
 }
 
@@ -187,7 +188,7 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     if matches!(value, Value::Undefined) {
         return Ok(decimal_value(Decimal::zero(false, 0), vm));
     }
-    if value.get_as::<Decimal>(vm.heap).is_some() {
+    if value.heap_kind() == Some(HeapKind::Decimal) {
         return Ok(value);
     }
     defer_drop!(value, vm);
@@ -854,7 +855,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                 // C `_decimal`'s locale override (`thousands_sep`, `decimal_point`,
                 // `grouping`) is checked but not applied: see limitations/decimal.md.
                 if let Some(override_) = override_
-                    && !matches!(override_, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_)))
+                    && override_.heap_kind() != Some(HeapKind::Dict)
                 {
                     return Err(ExcType::type_error("optional argument must be a dict"));
                 }
@@ -1351,7 +1352,7 @@ pub(crate) fn call_context_method(
             let name: &'static str = op.into();
             let [a] = exact_args::<1>(args, name, vm)?;
             defer_drop!(a, vm);
-            if op == UnaryOp::Canonical && a.get_as::<Decimal>(vm.heap).is_none() {
+            if op == UnaryOp::Canonical && a.heap_kind() != Some(HeapKind::Decimal) {
                 return Err(ExcType::type_error("argument must be a Decimal"));
             }
             let result = with_ctx(vm, ctx_id, |ctx, vm| unary_op(op, &*convert(a, vm)?, ctx))?;

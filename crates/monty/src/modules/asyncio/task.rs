@@ -6,11 +6,13 @@
 
 use crate::{
     args::{ArgValues, FromArgs},
-    asyncio::{Awaiter, Coroutine, ExternalFuture, ExternalFutureState, TaskFuture, TaskFutureState, WaitFuture},
+    asyncio::{
+        Awaiter, Coroutine, ExternalFuture, ExternalFutureState, TaskFuture, TaskFutureState, TaskHandle, WaitFuture,
+    },
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, PyException, RunError, RunResult, SimpleException},
-    heap::{HEAP_ENTRY_SIZE, HeapData, HeapId, HeapObjectRead, HeapReadOutput},
+    heap::{HEAP_ENTRY_SIZE, HeapId, HeapObjectRead, HeapReadOutput},
     heap_traits::{DropGuard, DropWithContext},
     py_attrs::PyAttrs,
     types::PyTrait,
@@ -65,17 +67,15 @@ pub(crate) fn create_task(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
         .into_ref_id()
         .expect("validated create_task argument is heap-backed");
 
-    let handle = vm
-        .heap
-        .allocate(HeapData::Task(Box::new(TaskFuture::new(None, coro_id, name))));
+    let handle = vm.heap.allocate_as(TaskFuture::new(None, coro_id, name)).into_id();
 
     match start {
-        TaskStart::Coroutine(coro) => start_coroutine_task(vm, coro.id(), handle),
-        TaskStart::ExternalFuture(future) => start_external_future_task(vm, &future, handle),
-        TaskStart::WaitFuture(wait) => vm.start_wait_task(wait, handle)?,
+        TaskStart::Coroutine(coro) => start_coroutine_task(vm, coro.id(), &handle),
+        TaskStart::ExternalFuture(future) => start_external_future_task(vm, &future, &handle),
+        TaskStart::WaitFuture(wait) => vm.start_wait_task(wait, &handle)?,
     }
 
-    Ok(Value::Ref(handle))
+    Ok(handle.into_value())
 }
 
 /// Typed access to the awaitable validated by `create_task`.
@@ -145,9 +145,7 @@ impl<'heap> PyAttrs<'heap> for PyTaskImpl {
     fn get_coro<'h>(task: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("Task.get_coro", vm.heap)?;
         let id = task.get(vm.heap).coroutine_id;
-        vm.heap.inc_ref(id);
-
-        Ok(Value::Ref(id))
+        Ok(vm.heap.clone_value(id))
     }
 
     #[pymethod(Result)]
@@ -187,13 +185,9 @@ impl<'heap> PyAttrs<'heap> for PyTaskImpl {
 
 /// Queues a coroutine-backed task, or marks its handle failed when the
 /// coroutine is already driving another scheduler task.
-fn start_coroutine_task(vm: &mut VM<'_>, coro_id: HeapId, handle: HeapId) {
+fn start_coroutine_task(vm: &mut VM<'_>, coro_id: HeapId, handle: &TaskHandle) {
     if let Some(task_id) = vm.spawn_python_task(coro_id, handle) {
-        let HeapReadOutput::Task(task) = vm.heap.read(handle) else {
-            unreachable!("create_task allocated a non-task handle")
-        };
-
-        task.get_mut(vm.heap).task_id = Some(task_id);
+        handle.read(vm.heap).get_mut(vm.heap).task_id = Some(task_id);
     } else {
         vm.settle_task_handle(
             handle,
@@ -203,7 +197,7 @@ fn start_coroutine_task(vm: &mut VM<'_>, coro_id: HeapId, handle: HeapId) {
 }
 
 /// Adopts a host future as the state source for a Python-visible task.
-fn start_external_future_task<'h>(vm: &mut VM<'h>, future: &HeapObjectRead<'h, ExternalFuture>, handle: HeapId) {
+fn start_external_future_task<'h>(vm: &mut VM<'h>, future: &HeapObjectRead<'h, ExternalFuture>, handle: &TaskHandle) {
     let state = match &future.get(vm.heap).state {
         ExternalFutureState::Pending { awaiter: None } => {
             let awaiter = Awaiter::user_task(handle, vm.heap);

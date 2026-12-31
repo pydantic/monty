@@ -87,7 +87,7 @@ impl Identity {
             Value::LazyImport(id) => Self::LazyImport(id.index()),
             Value::Marker(marker) => Self::Marker(*marker),
             Value::Property(property) => Self::Property(*property),
-            Value::Ref(id) => Self::Heap(id.index()),
+            Value::Ref(reference) => Self::Heap(reference.id().index()),
             #[cfg(feature = "memory-model-checks")]
             Value::Dereferenced => panic!("Cannot get identity of Dereferenced object"),
         }

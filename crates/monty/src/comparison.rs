@@ -8,10 +8,10 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{HeapData, HeapReadOutput},
+    heap::HeapData,
     truthiness::call_not,
     types::{
-        PyTrait,
+        Instance, PyTrait,
         long_int::{bigint_cmp_f64, bigint_cmp_i64, i64_cmp_f64},
     },
     value::{Value, eq_bytes, eq_str},
@@ -160,7 +160,7 @@ impl Value {
         vm: &mut VM<'_>,
     ) -> RunResult<Option<RichCompareResult>> {
         if op == RichCompareOp::Ne
-            && let Some(HeapReadOutput::Instance(instance)) = self.read_heap(vm)
+            && let Some(instance) = self.read_as::<Instance>(vm.heap)
         {
             instance.rich_ne(other, vm)
         } else {
@@ -235,7 +235,9 @@ impl Number<'_> {
             Value::Int(i) => Number::Int(*i),
             Value::Float(f) => Number::Float(*f),
             Value::InternLongInt(id) => Number::BigInt(vm.interns.get_long_int(*id)),
-            Value::Ref(id) if let HeapData::LongInt(i) = vm.heap.get(*id) => Number::BigInt(i.inner()),
+            Value::Ref(reference) if let HeapData::LongInt(i) = vm.heap.get(reference.id()) => {
+                Number::BigInt(i.inner())
+            }
             _ => return Value::NotImplemented,
         };
         let ordering = match (self, other) {
@@ -261,7 +263,9 @@ pub(crate) fn compare_str(s: &str, other: &Value, op: RichCompareOp, vm: &VM<'_>
         match other {
             Value::InternString(id) => op.apply(Some(s.cmp(vm.interns.get_str(*id)))),
             Value::InlineString(text) => op.apply(Some(s.cmp(text.as_str()))),
-            Value::Ref(id) if let HeapData::Str(other) = vm.heap.get(*id) => op.apply(Some(s.cmp(other.as_str()))),
+            Value::Ref(reference) if let HeapData::Str(other) = vm.heap.get(reference.id()) => {
+                op.apply(Some(s.cmp(other.as_str())))
+            }
             _ => Value::NotImplemented,
         }
     }

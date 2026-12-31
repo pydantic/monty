@@ -27,7 +27,7 @@ use crate::{
     intern::{Interns, StaticStrings, StringId},
     modules::dataclasses,
     parse::CodeRange,
-    types::Type,
+    types::{Tuple, Type},
     value::Value,
 };
 
@@ -91,7 +91,7 @@ fn upgrade_legacy_exceptions(heap: &mut Heap, interns: &mut Interns) {
                                 [single] => single.clone_with_heap(heap),
                                 _ => {
                                     heap.heap().inc_ref(*tid);
-                                    Value::Ref(*tid)
+                                    Value::from_id::<Tuple>(*tid)
                                 }
                             },
                             _ => Value::None,

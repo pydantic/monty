@@ -278,7 +278,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
         if attr_name == "__class__" {
             let class_id = self.get(vm.heap).class_id();
             vm.heap.inc_ref(class_id);
-            return Ok(Some(CallResult::Value(Value::Ref(class_id))));
+            return Ok(Some(CallResult::Value(Value::from_id::<HostClassType>(class_id))));
         }
         match self.get(vm.heap).attrs.get_by_str(attr_name, vm.heap, vm.interns) {
             Some(value) => Ok(Some(CallResult::Value(value.clone_with_heap(vm.heap)))),

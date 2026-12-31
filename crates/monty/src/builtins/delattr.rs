@@ -5,7 +5,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{HeapData, HeapReadOutput},
+    heap::{HeapKind, HeapReadOutput},
     modules::dataclasses,
     types::{descriptor, instance::class_name, str::PyStr},
     value::Value,
@@ -24,38 +24,31 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
             name.py_type_name(vm)
         )));
     };
-    if let Some(class) = descriptor::descriptor_class(object, vm)
-        && let Some(error) = dataclasses::frozen_deletion_error(class, name, vm)
-    {
-        return Err(error);
-    }
-    if let Some(class) = descriptor::descriptor_class(object, vm)
-        && let Some(member) = descriptor::data_member(class, attr.as_str(vm), vm)
-    {
-        defer_drop!(member, vm);
-        return descriptor::mutate(member, object, None, vm);
+    if let Some(class) = descriptor::descriptor_class(object, vm) {
+        if let Some(error) = dataclasses::frozen_deletion_error(class, name, vm) {
+            return Err(error);
+        }
+        if let Some(member) = descriptor::data_member(class, attr.as_str(vm), vm) {
+            defer_drop!(member, vm);
+            return descriptor::mutate(member, object, None, vm);
+        }
     }
     let key = attr.clone_value(vm.heap);
     defer_drop!(key, vm);
-    let removed = match object {
-        Value::Ref(id) => match vm.heap.read(*id) {
-            HeapReadOutput::Instance(instance) => instance.attrs_mut().pop(key, vm)?.map(|(key, value)| {
-                key.drop_with(vm);
-                value
-            }),
-            HeapReadOutput::Class(class) => class.pop_attr(key, vm)?,
-            _ => None,
-        },
+    let removed = match object.read_heap_kind(vm, &[HeapKind::Instance, HeapKind::Class]) {
+        Some(HeapReadOutput::Instance(instance)) => instance.attrs_mut().pop(key, vm)?.map(|(key, value)| {
+            key.drop_with(vm);
+            value
+        }),
+        Some(HeapReadOutput::Class(class)) => class.pop_attr(key, vm)?,
         _ => None,
     };
     if let Some(value) = removed {
         value.drop_with(vm);
         Ok(CallResult::Value(Value::None))
-    } else if let Value::Ref(id) = object
-        && matches!(vm.heap.get(*id), HeapData::Class(_))
-    {
+    } else if let Some(id) = object.ref_id_of(HeapKind::Class) {
         Err(deletion_error(ExcType::attribute_error_type(
-            &class_name(*id, vm.heap, vm.interns),
+            &class_name(id, vm.heap, vm.interns),
             attr.as_str(vm),
         )))
     } else {

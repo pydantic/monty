@@ -206,11 +206,11 @@ impl Module {
         }
         if self.attrs.has_refs() {
             for (k, v) in &self.attrs {
-                if let Value::Ref(id) = k {
-                    on_child(*id);
+                if let Some(id) = k.ref_id() {
+                    on_child(id);
                 }
-                if let Value::Ref(id) = v {
-                    on_child(*id);
+                if let Some(id) = v.ref_id() {
+                    on_child(id);
                 }
             }
         }
@@ -289,8 +289,7 @@ impl<'h> HeapObjectRead<'h, Module> {
         args_guard: DropGuard<'_, VM<'h>, ArgValues>,
     ) -> RunResult<CallResult> {
         let (args, vm) = args_guard.into_parts();
-        vm.heap.inc_ref(self.id());
-        descriptor::call_attr(Value::Ref(self.id()), attr, args, vm)
+        descriptor::call_attr(self.clone_value(vm.heap), attr, args, vm)
     }
 
     /// An owned copy of the stored attribute.

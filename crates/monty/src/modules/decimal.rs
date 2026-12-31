@@ -13,6 +13,7 @@ use crate::{
     types::{
         Module, NamedTupleClass, Type,
         decimal::{
+            DecContext,
             context::{MAX_EMAX, MAX_PREC, MIN_EMIN, MIN_ETINY, Rounding},
             py_context::{self, IEEE_CONTEXT_MAX_BITS, Template},
         },
@@ -90,7 +91,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     ] {
         let id = py_context::template_id(vm, template);
         vm.heap.inc_ref(id);
-        module.set_attr(name, Value::Ref(id), vm);
+        module.set_attr(name, Value::from_id::<DecContext>(id), vm);
     }
     for (name, value) in [
         (StaticStrings::MaxPrec, MAX_PREC),

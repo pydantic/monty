@@ -13,6 +13,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     heap::{ContainsHeap, DropWithContext, HeapId, HeapReadOutput},
+    heap_data::HeapKind,
     intern::StaticStrings,
     types::{io::is_memory_stream, str::PyStr},
     value::Value,
@@ -92,21 +93,19 @@ impl FileTarget {
     pub(super) fn call_stream(id: HeapId, method: StaticStrings, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
         let name = vm.interns.intern_static(method);
         // `fp` is borrowed, so the call takes a reference of its own.
-        vm.heap.inc_ref(id);
-        vm.call_attr(Value::Ref(id), name, args)?.require_synchronous(vm)
+        vm.call_attr(vm.heap.clone_value(id), name, args)?
+            .require_synchronous(vm)
     }
 
     /// `fp` as an `open()` handle or io stream, else its `method` attribute:
     /// CPython's `AttributeError` names the type when it is missing.
     fn resolve(fp: &Value, method: StaticStrings, vm: &mut VM<'_>) -> RunResult<Self> {
-        if let Value::Ref(id) = fp
-            && matches!(vm.heap.read(*id), HeapReadOutput::OpenFile(_))
+        if let Some(id) = fp.ref_id_of(HeapKind::OpenFile) {
+            Ok(Self::OpenFile(id))
+        } else if let Some(id) = fp.ref_id()
+            && is_memory_stream(fp)
         {
-            Ok(Self::OpenFile(*id))
-        } else if let Value::Ref(id) = fp
-            && is_memory_stream(fp, vm.heap)
-        {
-            Ok(Self::Stream(*id))
+            Ok(Self::Stream(id))
         } else {
             let attr = PyStr::Interned(vm.interns.intern_static(method));
             match fp.py_getattr(&attr, vm)? {

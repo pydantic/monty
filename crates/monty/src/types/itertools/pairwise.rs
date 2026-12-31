@@ -40,11 +40,11 @@ impl Pairwise {
 
     /// Invokes `on_child` for each heap id this iterator owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
-        if let Some(Value::Ref(id)) = &self.source {
-            on_child(*id);
+        if let Some(Value::Ref(reference)) = &self.source {
+            on_child(reference.id());
         }
-        if let Some(Value::Ref(id)) = &self.previous {
-            on_child(*id);
+        if let Some(Value::Ref(reference)) = &self.previous {
+            on_child(reference.id());
         }
     }
 
