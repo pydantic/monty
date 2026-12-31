@@ -128,6 +128,9 @@ pub(crate) enum FrozenFunction {
     /// Call a `re.sub` replacement function on each match.
     #[serde(rename = "re.sub")]
     ReSub,
+    /// Call a `re.subn` replacement function on each match.
+    #[serde(rename = "re.subn")]
+    ReSubn,
     /// Validate a user length after both length and index hooks return.
     #[serde(rename = "builtins.len")]
     Len,
@@ -205,6 +208,7 @@ impl FrozenFunction {
             Self::FilterInit => map_filter::FILTER_INIT_SOURCE,
             Self::FilterNext => map_filter::FILTER_NEXT_SOURCE,
             Self::ReSub => re::SUB_SOURCE,
+            Self::ReSubn => re::SUBN_SOURCE,
         };
         let mut globals = NameMap::new();
         let parsed =

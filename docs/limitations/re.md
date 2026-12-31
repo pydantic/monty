@@ -8,9 +8,9 @@ The differences below are in what the engine can compile and how it matches.
 ## Module functions
 
 Implemented: `compile`, `search`, `match`, `fullmatch`, `findall`, `sub`,
-`split`, `finditer`, `escape`.
+`split`, `finditer`, `escape`, `subn`.
 
-Not implemented: `subn`, `purge`, `template`. The pre-compiled `re._compile`
+Not implemented: `purge`, `template`. The pre-compiled `re._compile`
 internal is not exposed.
 
 `re.finditer` and `Pattern.finditer` return a `list` of matches, not CPython's lazy `callable_iterator`:
@@ -21,7 +21,7 @@ internal is not exposed.
 - The result can be iterated more than once, where CPython's iterator is empty the second time.
 - A `bytearray` subject can resize while the result is live. CPython holds a buffer export until its iterator finishes.
 
-`re.sub` and `Pattern.sub` find the matches and copy the bytes between them before running replacement callbacks.
+`sub` and `subn` find the matches and copy the bytes between them before running replacement callbacks.
 If a callback edits a `bytearray` in place, CPython searches the updated bytes for later matches.
 For example, suppose a callback replaces `b'a'` with `b'X'` and changes the middle byte of `bytearray(b'aba')` to `b'a'`.
 Monty returns `b'XbX'` and CPython returns `b'XXX'`.
