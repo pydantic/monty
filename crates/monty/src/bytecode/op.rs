@@ -104,7 +104,7 @@ pub fn decode_assert_flags(flags: u8) -> Option<Option<CmpOperator>> {
 /// Opcode bytes are part of Monty's serialized `Code` format. Explicit
 /// discriminants prevent source reordering or removal from changing that format
 /// accidentally; intentional renumbering requires a dump-format version bump.
-#[monty_macros::explicit_discriminants(checksum = 0xbb59_2d7f_05fa_66da)]
+#[monty_macros::explicit_discriminants(checksum = 0xd33d_2cf2_7ef0_c424)]
 #[repr(u8)]
 #[cfg_attr(test, derive(strum::EnumIter))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
@@ -652,6 +652,12 @@ pub enum Opcode {
     CallPreparedAttrExtended = 139,
     /// Push an unresolved import without running it. Operand: u16 resolver function ID.
     LoadLazyImport = 140,
+    /// Load a local followed by a guaranteed `LoadAttr`. Operand: u8 slot.
+    /// A direct field read consumes both instructions in one dispatch.
+    LoadLocalAttr = 141,
+    /// Load a local followed by two guaranteed `LoadAttr` instructions. Operand: u8 slot.
+    /// Two plain field reads can borrow the intermediate object from the first field.
+    LoadLocalAttrChain = 142,
 }
 
 /// `LoadName` flag: the load is in call position, so an unresolved name under
@@ -771,6 +777,8 @@ impl Opcode {
             | Self::WithExceptStart
             | Self::BuildCell => OperandShape::None,
             Self::LoadLocal
+            | Self::LoadLocalAttr
+            | Self::LoadLocalAttrChain
             | Self::StoreLocal
             | Self::DeleteLocal
             | Self::FormatValue
@@ -1043,7 +1051,7 @@ impl Opcode {
             (LoadSmallInt, Operand::I8(_)) => 1,
 
             // === Fixed-effect, U8 operand ===
-            (LoadLocal, Operand::U8(_)) => 1,
+            (LoadLocal | LoadLocalAttr | LoadLocalAttrChain, Operand::U8(_)) => 1,
             (StoreLocal, Operand::U8(_)) => -1,
             (DeleteLocal, Operand::U8(_)) | (DeleteLocalW, Operand::U16U8(..)) => 0,
             // `ListAppend`/`SetAdd`/`DictSetItem` carry a u8 stack-depth operand

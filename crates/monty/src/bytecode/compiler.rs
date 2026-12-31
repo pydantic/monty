@@ -1599,12 +1599,10 @@ impl<'a, 'i> Compiler<'a, 'i> {
             }
 
             Expr::AttrGet { object, attr } => {
-                self.compile_expr(object)?;
-                // Restore the full expression's position for traceback caret range
+                self.compile_attr_receiver(object)?;
                 self.code.set_location(expr_loc.position, None);
-                let name_id = *attr;
-                let name_idx = check_name_index_u16(name_id, expr_loc.position)?;
-                self.code.emit_u16(Opcode::LoadAttr, name_idx)?;
+                self.code
+                    .emit_u16(Opcode::LoadAttr, check_name_index_u16(*attr, expr_loc.position)?)?;
             }
 
             Expr::Call { callable, args } => {
@@ -1778,6 +1776,33 @@ impl<'a, 'i> Compiler<'a, 'i> {
     // ========================================================================
     // Variable Operations
     // ========================================================================
+
+    /// Mark a local followed by one or two attribute reads. Each read still has
+    /// its own instruction and source range for errors and suspended getters.
+    fn compile_attr_receiver(&mut self, object: &ExprLoc) -> Result<(), CompileError> {
+        let (base, first) = match &object.expr {
+            Expr::AttrGet { object: base, attr } => (base.as_ref(), Some(*attr)),
+            _ => (object, None),
+        };
+        if let Expr::Name(ident) = &base.expr
+            && ident.scope == NameScope::Local
+            && !self.is_module_scope
+            && let Ok(slot) = u8::try_from(ident.namespace_id().as_u16())
+        {
+            self.code.set_location(base.position, None);
+            self.code.register_local_name(u16::from(slot), ident.name_id);
+            if let Some(first) = first {
+                self.code.emit_u8(Opcode::LoadLocalAttrChain, slot)?;
+                self.code.set_location(object.position, None);
+                self.code
+                    .emit_u16(Opcode::LoadAttr, check_name_index_u16(first, object.position)?)
+            } else {
+                self.code.emit_u8(Opcode::LoadLocalAttr, slot)
+            }
+        } else {
+            self.compile_expr(object)
+        }
+    }
 
     /// Compiles loading a variable onto the stack.
     ///
@@ -4612,7 +4637,28 @@ fn has_unpack_dict(items: &[DictItem]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parse::CodeRange;
+    use crate::{parse::CodeRange, run::Executor};
+
+    #[test]
+    fn local_attribute_reads_preserve_locations() {
+        for (expr, opcode) in [("b.x", Opcode::LoadLocalAttr), ("b.x.y", Opcode::LoadLocalAttrChain)] {
+            let source = format!("def read(a, b): return {expr}");
+            let executor = Executor::new(source.clone(), "test.py", vec![], CompileOptions::default()).unwrap();
+            let code = &executor.tables.interns.get_function(FunctionId::from_index(0)).code;
+            assert_eq!(&code.bytecode()[..3], &[opcode as u8, 1, Opcode::LoadAttr as u8]);
+
+            let expression = |offset| {
+                let range = code.location_for_offset(offset).unwrap().range();
+                &source[range.start_byte as usize..range.end_byte as usize]
+            };
+            assert_eq!(expression(0), "b");
+            assert_eq!(expression(2), "b.x");
+            if opcode == Opcode::LoadLocalAttrChain {
+                assert_eq!(code.bytecode()[5], Opcode::LoadAttr as u8);
+                assert_eq!(expression(5), "b.x.y");
+            }
+        }
+    }
 
     #[test]
     fn test_compile_error_into_file_run_error() {

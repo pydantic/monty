@@ -853,6 +853,48 @@ assert field.name is attribute
     assert_eq!(calls, 7);
 }
 
+/// A fused chain can fall back at either read. Each getter must suspend exactly once.
+#[test]
+fn fused_attribute_chain_survives_suspension_and_restore() {
+    let code = r"
+def read(obj):
+    return obj.position.x
+
+class Point:
+    @property
+    def x(self):
+        return pause('x')
+
+class WithGetter:
+    @property
+    def position(self):
+        pause('position')
+        return Point()
+
+class WithField:
+    pass
+
+obj = WithField()
+obj.position = Point()
+assert read(WithGetter()) == 41
+read(obj)
+";
+    let mut progress = repl()
+        .feed_start(
+            code,
+            vec![("pause".to_owned(), MontyObject::function("pause", None))],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    for (name, answer) in [("position", 0), ("x", 41), ("x", 42)] {
+        let call = restore(progress).into_function_call().unwrap();
+        assert_eq!(call.function_name, "pause");
+        assert_eq!(call.args.args().next().unwrap().as_str(), Some(name));
+        progress = call.resume(MontyObject::int(answer), PrintWriter::Disabled).unwrap();
+    }
+    assert_eq!(progress.into_complete().unwrap().1, MontyObject::int(42));
+}
+
 #[test]
 fn suspended_getter_errors_and_class_patterns_restore() {
     let mut repl = repl();
