@@ -4993,7 +4993,7 @@ mod tests {
                     ExcType::ValueError,
                     ExceptionArgs::OneStr("boom".to_owned()),
                 );
-                let exc_val = Value::Ref(vm.heap.allocate(HeapData::Exception(Box::new(exc))));
+                let exc_val = Value::allocate(exc, vm.heap);
                 defer_drop!(exc_val, vm);
 
                 let mut memo = Memo::new(Value::None, vm).unwrap();
@@ -5042,7 +5042,7 @@ mod tests {
                     ExcType::ValueError,
                     ExceptionArgs::OneStr("boom".to_owned()),
                 );
-                let exc_val = Value::Ref(vm.heap.allocate(HeapData::Exception(Box::new(exc))));
+                let exc_val = Value::allocate(exc, vm.heap);
                 defer_drop!(exc_val, vm);
 
                 let attr_val = Value::from_str("kind", vm.heap);

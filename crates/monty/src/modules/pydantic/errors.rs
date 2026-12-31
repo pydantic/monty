@@ -557,7 +557,7 @@ fn errors_list(data: &ValidationErrorData, includes: &Includes, vm: &mut VM<'_>)
         items.push(line_dict(line, includes, vm)?);
     }
     let (items, vm) = guard.into_parts();
-    Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(items)))))
+    Ok(Value::allocate(List::new(items), vm.heap))
 }
 
 /// The `errors()` dict for one line error.
@@ -597,7 +597,7 @@ fn line_dict(line: &ValidationLineError, includes: &Includes, vm: &mut VM<'_>) -
     }
     let (pairs, vm) = guard.into_parts();
     let dict = Dict::from_pairs(pairs, vm)?;
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Dict(dict))))
+    Ok(Value::allocate(dict, vm.heap))
 }
 
 /// The `ctx` dict of one line error, each value restored from its snapshot.
@@ -610,7 +610,7 @@ fn ctx_dict(ctx: &[(String, MontyObject)], vm: &mut VM<'_>) -> RunResult<Value> 
     }
     let (pairs, vm) = guard.into_parts();
     let dict = Dict::from_pairs(pairs, vm)?;
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Dict(dict))))
+    Ok(Value::allocate(dict, vm.heap))
 }
 
 /// `json()`: the `errors()` list as a JSON document.

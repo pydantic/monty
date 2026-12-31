@@ -1305,8 +1305,8 @@ mod tests {
         tracker.on_execution_stop();
 
         let mut heap = TrackedHeap::new(16, tracker);
-        let left = Value::Ref(heap.allocate(HeapData::List(List::new(vec![Value::Int(1)]))));
-        let right = Value::Ref(heap.allocate(HeapData::List(List::new(vec![Value::Int(1)]))));
+        let left = Value::allocate(List::new(vec![Value::Int(1)]), &heap);
+        let right = Value::allocate(List::new(vec![Value::Int(1)]), &heap);
         let mut tables = SessionTables::default();
         Program::for_tests().with_test_vm(&mut heap, &mut tables, |vm| {
             // Each singleton comparison visits one item and checks for exhaustion.
@@ -1360,13 +1360,13 @@ items";
     /// Creates a heap with a list and a LongInt index, bypassing into_value() demotion.
     ///
     /// This allows testing the defensive code path where a LongInt contains an i64-fitting value.
-    fn create_heap_with_list_and_longint(list_items: Vec<Value>, index_value: BigInt) -> (TrackedHeap, HeapId, HeapId) {
+    fn create_heap_with_list_and_longint(list_items: Vec<Value>, index_value: BigInt) -> (TrackedHeap, HeapId, Value) {
         let heap = TrackedHeap::new(16, ResourceTracker::default());
         let list = List::new(list_items);
         let list_id = heap.allocate(HeapData::List(list));
         let long_int = LongInt::new(index_value);
-        let index_id = heap.allocate(HeapData::LongInt(long_int));
-        (heap, list_id, index_id)
+        let key = Value::allocate(long_int, &heap);
+        (heap, list_id, key)
     }
 
     /// Tests py_setitem with a LongInt index that fits in i64.
@@ -1376,14 +1376,12 @@ items";
     /// deserialization of crafted snapshot data.
     #[test]
     fn py_setitem_longint_fits_in_i64() {
-        let (mut heap, list_id, index_id) =
+        let (mut heap, list_id, key) =
             create_heap_with_list_and_longint(vec![Value::Int(10), Value::Int(20), Value::Int(30)], BigInt::from(1));
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
 
-        let key = Value::Ref(index_id);
         let new_value = Value::Int(99);
-        heap.inc_ref(index_id);
 
         let result = program.with_test_vm(&mut heap, &mut tables, |vm| {
             let HeapReadOutput::List(mut list) = vm.heap.read(list_id) else {
@@ -1407,16 +1405,14 @@ items";
     /// Tests py_setitem with a negative LongInt index that fits in i64.
     #[test]
     fn py_setitem_longint_negative_fits_in_i64() {
-        let (mut heap, list_id, index_id) = create_heap_with_list_and_longint(
+        let (mut heap, list_id, key) = create_heap_with_list_and_longint(
             vec![Value::Int(10), Value::Int(20), Value::Int(30)],
             BigInt::from(-1), // Last element
         );
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
 
-        let key = Value::Ref(index_id);
         let new_value = Value::Int(99);
-        heap.inc_ref(index_id);
 
         let result = program.with_test_vm(&mut heap, &mut tables, |vm| {
             let HeapReadOutput::List(mut list) = vm.heap.read(list_id) else {
@@ -1439,14 +1435,11 @@ items";
     /// Tests py_setitem with i64::MAX as a LongInt index.
     #[test]
     fn py_setitem_longint_at_i64_max() {
-        let (mut heap, list_id, index_id) =
-            create_heap_with_list_and_longint(vec![Value::Int(10)], BigInt::from(i64::MAX));
+        let (mut heap, list_id, key) = create_heap_with_list_and_longint(vec![Value::Int(10)], BigInt::from(i64::MAX));
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
 
-        let key = Value::Ref(index_id);
         let new_value = Value::Int(99);
-        heap.inc_ref(index_id);
 
         let result = program.with_test_vm(&mut heap, &mut tables, |vm| {
             let HeapReadOutput::List(mut list) = vm.heap.read(list_id) else {

@@ -381,7 +381,7 @@ impl<'h> VM<'h> {
                 .into_iter()
                 .map(|r| r.expect("all results filled for synchronous gather completion"))
                 .collect();
-            let list = Value::Ref(self.heap.allocate(HeapData::List(List::new(results))));
+            let list = Value::allocate(List::new(results), self.heap);
             let cached = list.clone_with_heap(self.heap);
             frame.awaiter.drop_with(self.heap);
             (GatherState::Completed(cached), Poll::Ready(list))

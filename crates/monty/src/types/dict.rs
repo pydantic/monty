@@ -2013,16 +2013,18 @@ pub(crate) struct DictItemIterator(DictIteratorState);
 pub(crate) struct DictValueIterator(DictIteratorState);
 
 macro_rules! impl_dict_iterator {
-    ($ty:ty, $python_type:expr, $heap_variant:path, $next:expr) => {
+    ($ty:ty, $python_type:expr, $next:expr) => {
         impl $ty {
             /// Allocates an iterator retaining `dict`.
             pub(crate) fn allocate(dict: HeapId, expected_len: usize, vm: &mut VM<'_>) -> Value {
-                let id = vm.heap.allocate($heap_variant(Self(DictIteratorState {
-                    dict,
-                    cursor: TableCursor::new(expected_len),
-                })));
                 vm.heap.inc_ref(dict);
-                Value::Ref(id)
+                Value::allocate(
+                    Self(DictIteratorState {
+                        dict,
+                        cursor: TableCursor::new(expected_len),
+                    }),
+                    vm.heap,
+                )
             }
 
             /// Returns the retained dictionary id for GC tracing.
@@ -2069,7 +2071,6 @@ macro_rules! impl_dict_iterator {
 impl_dict_iterator!(
     DictKeyIterator,
     Type::DictKeyIterator,
-    HeapData::DictKeyIterator,
     |this: &HeapReadMut<'h, DictKeyIterator>, vm: &mut VM<'h>| {
         let (cursor, item) = {
             let HeapData::Dict(dict) = vm.heap.get(this.get(vm.heap).source_id()) else {
@@ -2089,7 +2090,6 @@ impl_dict_iterator!(
 impl_dict_iterator!(
     DictItemIterator,
     Type::DictItemIterator,
-    HeapData::DictItemIterator,
     |this: &HeapReadMut<'h, DictItemIterator>, vm: &mut VM<'h>| {
         let (cursor, item) = {
             let HeapData::Dict(dict) = vm.heap.get(this.get(vm.heap).source_id()) else {
@@ -2116,7 +2116,6 @@ impl_dict_iterator!(
 impl_dict_iterator!(
     DictValueIterator,
     Type::DictValueIterator,
-    HeapData::DictValueIterator,
     |this: &HeapReadMut<'h, DictValueIterator>, vm: &mut VM<'h>| {
         let (cursor, item) = {
             let HeapData::Dict(dict) = vm.heap.get(this.get(vm.heap).source_id()) else {

@@ -242,8 +242,7 @@ pub(crate) fn builtin_base_exception_new(vm: &mut VM<'_>, args: ArgValues) -> Ru
 
     let exc_args = ExceptionArgs::from_values(pos_vec, vm);
     let exc = PyException::from_parts(type_ref.to_owned_ref(vm.heap), exc_type, exc_args);
-    let heap_id = vm.heap.allocate(HeapData::Exception(Box::new(exc)));
-    Ok(Value::Ref(heap_id))
+    Ok(Value::allocate(exc, vm.heap))
 }
 
 /// `BaseException.__init__(self, /, *args, **kwargs)`

@@ -834,7 +834,7 @@ impl Out {
             Self::Seq(kind, items) => {
                 let values = build_all(items, vm)?;
                 match kind {
-                    SeqKind::List => Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(values))))),
+                    SeqKind::List => Ok(Value::allocate(List::new(values), vm.heap)),
                     SeqKind::Tuple => Ok(Tuple::allocate(SmallVec::from_vec(values), vm.heap)),
                     SeqKind::Set | SeqKind::FrozenSet => build_set(values, kind == SeqKind::FrozenSet, vm),
                 }
@@ -860,7 +860,7 @@ impl Out {
                     }
                 }
                 let (partial, vm) = building.into_parts();
-                Ok(Value::Ref(vm.heap.allocate(HeapData::Dict(partial.built))))
+                Ok(Value::allocate(partial.built, vm.heap))
                 // drop-lint: ignore drop std::vec::Vec<(modules::pydantic::serialize::Out, modules::pydantic::serialize::Out)> -- TODO: triage
             }
         }
@@ -892,11 +892,11 @@ fn build_set(values: Vec<Value>, frozen: bool, vm: &mut VM<'_>) -> RunResult<Val
         partial.built.add(value, vm)?;
     }
     let (partial, vm) = building.into_parts();
-    Ok(Value::Ref(vm.heap.allocate(if frozen {
-        HeapData::FrozenSet(FrozenSet::from_set(partial.built))
+    Ok(if frozen {
+        Value::allocate(FrozenSet::from_set(partial.built), vm.heap)
     } else {
-        HeapData::Set(partial.built)
-    })))
+        Value::allocate(partial.built, vm.heap)
+    })
     // drop-lint: ignore drop std::vec::Vec<value::Value> -- TODO: triage
 }
 

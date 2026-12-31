@@ -167,11 +167,11 @@ fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
             // position but not its line-ending history; a closed one refuses.
             HeapReadOutput::StringIo(stream) => {
                 let copy = stream.get(vm.heap).copy(vm)?;
-                Ok(Value::Ref(vm.heap.allocate(HeapData::StringIo(Box::new(copy)))))
+                Ok(Value::allocate(copy, vm.heap))
             }
             HeapReadOutput::BytesIo(stream) => {
                 let copy = stream.get(vm.heap).copy(vm)?;
-                Ok(Value::Ref(vm.heap.allocate(HeapData::BytesIo(Box::new(copy)))))
+                Ok(Value::allocate(copy, vm.heap))
             }
             HeapReadOutput::ByteArray(bytes) => bytes.allocate_copy(vm),
             // `Context.__copy__`: the same settings and flags in a new object.

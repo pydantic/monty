@@ -2019,8 +2019,7 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
     fn copy<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("set.copy", vm.heap)?;
         let copy = this.copy(vm)?;
-        let heap_id = vm.heap.allocate(HeapData::Set(copy));
-        Ok(Value::Ref(heap_id))
+        Ok(Value::allocate(copy, vm.heap))
     }
 
     #[pymethod(Update)]
