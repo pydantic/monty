@@ -85,7 +85,11 @@ The default zone is `timezone(timedelta(0), 'UTC')`, what CPython reports under 
 `datetime.now().astimezone().tzinfo == timezone.utc` holds but it is not the `timezone.utc` singleton.
 A naive value is read in the session zone, as CPython reads it in the host's, at its first occurrence in a DST fold
 and with the offset from before a DST gap: CPython's `fold=0` reading, since `fold` is not stored (below).
-`dt.astimezone(dt.tzinfo)` returns an equal copy, not `dt` itself.
+
+A restored `datetime` can have a UTC offset but no saved `tzinfo` object.
+For example, Monty 1.6.0 saved `strptime()` results this way when the format included `%z`.
+For these values, `dt.astimezone(dt.tzinfo)` returns an equal copy or raises `OverflowError` if converting to UTC
+would put the date outside years 1 to 9999.
 
 `fold` is not readable: `datetime(2020, 1, 1, fold=1).fold` raises
 `AttributeError`, where CPython returns `1`.

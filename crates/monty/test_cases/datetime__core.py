@@ -164,6 +164,15 @@ except TypeError as e:
 # conversions to an explicit zone need no local zone, so they agree on any host
 _eet = datetime.timezone(datetime.timedelta(hours=2), 'EET')
 _aware = datetime.datetime(2024, 6, 15, 12, 30, 5, 123456, tzinfo=_eet)
+assert _aware.astimezone(_eet) is _aware
+# The same offset on a different zone still changes the zone attached to the result
+_same_offset = datetime.timezone(datetime.timedelta(hours=2), 'X')
+assert _aware.astimezone(_same_offset).tzinfo is _same_offset
+# Going through UTC would cross the year boundary in both cases
+_first = datetime.datetime(1, 1, 1, tzinfo=_eet)
+_last = datetime.datetime(9999, 12, 31, 23, tzinfo=datetime.timezone(datetime.timedelta(hours=-2)))
+assert _first.astimezone(tz=_eet) is _first
+assert _last.astimezone(_last.tzinfo) is _last
 assert repr(_aware.astimezone(datetime.timezone.utc)) == (
     'datetime.datetime(2024, 6, 15, 10, 30, 5, 123456, tzinfo=datetime.timezone.utc)'
 )

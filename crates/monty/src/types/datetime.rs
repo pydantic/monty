@@ -508,10 +508,15 @@ pub(crate) fn epoch_duration(datetime: CivilDateTime) -> SignedDuration {
 /// `datetime.astimezone(tz=None)`: the same instant in `tz`, or in the sandbox
 /// zone at that instant when `tz` is `None`. A naive value is read as sandbox-local
 /// wall time, as CPython reads it in the host's zone.
-fn astimezone(dt: &DateTime, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+fn astimezone<'h>(this: &HeapObjectRead<'h, DateTime>, vm: &mut VM<'h>, args: ArgValues) -> RunResult<CallResult> {
     let AstimezoneArgs { tz } = AstimezoneArgs::from_args(args, vm)?;
     defer_drop!(tz, vm);
     let (tz, tz_ref) = tzinfo_from_value(tz, vm.heap, vm.interns)?;
+    let dt = this.get(vm.heap);
+    // CPython returns self for the same explicit zone before a UTC conversion can overflow.
+    if tz_ref.is_some() && tz_ref == dt.tzinfo_ref() {
+        return Ok(CallResult::Value(this.clone_value(vm.heap)));
+    }
     let zone = &vm.env.os_policy.timezone;
     // CPython forms `self - utcoffset()` as a datetime, so the UTC intermediate
     // must be in range as well as the result.
@@ -1338,8 +1343,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<CallResult> {
-        let dt = this.get(vm.heap).clone();
-        astimezone(&dt, vm, args)
+        astimezone(this, vm, args)
     }
 
     #[pymethod(Utcoffset)]
