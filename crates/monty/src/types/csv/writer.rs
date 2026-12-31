@@ -69,8 +69,8 @@ impl Writer {
     /// Invokes `on_child` for each heap id this writer owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
         for value in [&self.target, &self.write] {
-            if let Value::Ref(_, id) = value {
-                on_child(*id);
+            if let Some(id) = value.ref_id() {
+                on_child(id);
             }
         }
     }
@@ -380,7 +380,7 @@ fn is_number(value: &Value, vm: &VM<'_>) -> bool {
 
 /// Whether `value` is an `open()` file, whose `write()` yields a host call.
 fn is_file(value: &Value) -> bool {
-    matches!(value, Value::Ref(HeapKind::OpenFile, _))
+    value.heap_kind() == Some(HeapKind::OpenFile)
 }
 
 /// Copies the row before field formatting can call Python. A non-iterable row raises `_csv.Error`.

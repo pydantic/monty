@@ -27,7 +27,7 @@ use crate::{
     intern::{Interns, StaticStrings, StringId},
     string_builder::StringBuilder,
     types::{
-        LazyHeapSet, PyTrait, Type, TypeRef, descriptor,
+        Instance, LazyHeapSet, PyTrait, Type, TypeRef, descriptor,
         host_class::write_dataclass_repr,
         instance::{class_dunder, class_name, instance_attr},
         key_hash::plain_hash,
@@ -218,7 +218,7 @@ impl DataclassMethod {
             _ => &[],
         };
         fields.iter().filter_map(|field| match field.init.value() {
-            Some(Value::Ref(_, id)) => Some(*id),
+            Some(Value::Ref(reference)) => Some(reference.id()),
             _ => None,
         })
     }
@@ -361,7 +361,7 @@ fn field_names(method_id: HeapId, vm: &VM<'_>) -> Vec<StringId> {
 /// The instance `self` names, or the `TypeError` Monty raises for any other `self`.
 fn require_instance(this: &Value, qualname: &str, vm: &VM<'_>) -> RunResult<HeapId> {
     match this {
-        Value::Ref(HeapKind::Instance, id) => Ok(*id),
+        Value::Ref(reference) if reference.kind() == HeapKind::Instance => Ok(reference.id()),
         _ => Err(ExcType::type_error(format!(
             "{qualname}() requires a class instance as self, not '{}'",
             this.py_type_name(vm)
@@ -427,12 +427,12 @@ fn frozen_field_error(action: &str, name: &Value, vm: &mut VM<'_>) -> RunResult<
 /// `init` is the caller's reference to the method, which keeps its plan alive
 /// while factories and `__post_init__` re-enter the VM.
 pub(crate) fn run_init(vm: &mut VM<'_>, init: &Value, instance: Value, args: ArgValues) -> RunResult<Value> {
-    let &Value::Ref(_, method_id) = init else {
+    let Some(method_id) = init.ref_id() else {
         unreachable!("is_generated_init matched a heap method")
     };
     let mut guard = DropGuard::new(instance, vm);
     let (instance, vm) = guard.as_parts();
-    let &Value::Ref(_, instance_id) = instance else {
+    let Some(instance_id) = instance.ref_id() else {
         unreachable!("the caller just allocated the instance")
     };
     let method = method_at(method_id, vm);
@@ -553,7 +553,7 @@ fn store_fields(
             defer_drop!(member, vm);
             let value = mem::replace(&mut values[i], Value::None);
             vm.heap.inc_ref(instance_id);
-            let object = Value::Ref(HeapKind::Instance, instance_id);
+            let object = Value::from_id::<Instance>(instance_id);
             defer_drop!(object, vm);
             let result = descriptor::mutate(member, object, Some(value), vm)?.require_synchronous(vm)?;
             result.drop_with(vm);
@@ -684,7 +684,7 @@ pub(crate) fn dataclass_eq(
     other: &Value,
     vm: &mut VM<'_>,
 ) -> RunResult<Option<bool>> {
-    let &Value::Ref(_, other_id) = other else {
+    let Some(other_id) = other.ref_id() else {
         return Ok(None);
     };
     if other_id == self_id {

@@ -436,8 +436,8 @@ fn duration_value(duration: &Duration, heap: &Heap) -> RunResult<Value> {
 /// A `date` value as the naive `datetime` at its midnight, as a lax `datetime`
 /// reads a date; `None` for any other value.
 pub(crate) fn date_at_midnight(value: &Value, vm: &mut VM<'_>) -> Option<Value> {
-    let Value::Ref(_, id) = value else { return None };
-    let HeapData::Date(date) = vm.heap.get(*id) else {
+    let id = value.ref_id()?;
+    let HeapData::Date(date) = vm.heap.get(id) else {
         return None;
     };
     let (year, month, day) = date_type::to_ymd(*date);
@@ -450,8 +450,8 @@ pub(crate) fn date_at_midnight(value: &Value, vm: &mut VM<'_>) -> Option<Value> 
 /// Whether a `datetime` value is at midnight with no sub-second part, for
 /// `date` validation of a datetime input.
 pub(crate) fn datetime_is_midnight(value: &Value, vm: &VM<'_>) -> bool {
-    let Value::Ref(_, id) = value else { return false };
-    let HeapData::DateTime(dt) = vm.heap.get(*id) else {
+    let Some(id) = value.ref_id() else { return false };
+    let HeapData::DateTime(dt) = vm.heap.get(id) else {
         return false;
     };
     datetime_type::to_components(dt)

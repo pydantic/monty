@@ -411,7 +411,7 @@ fn source_type_error(name: &str) -> RunError {
 fn globals_dict(globals: &Value, builtin: Builtin, vm: &mut VM<'_>) -> RunResult<Option<HeapId>> {
     match globals {
         Value::None => Ok(None),
-        Value::Ref(HeapKind::Dict, id) => Ok(Some(*id)),
+        Value::Ref(reference) if reference.kind() == HeapKind::Dict => Ok(Some(reference.id())),
         other => {
             let ty = other.py_type(vm);
             Err(match builtin {
@@ -438,7 +438,7 @@ fn globals_dict(globals: &Value, builtin: Builtin, vm: &mut VM<'_>) -> RunResult
 fn locals_dict(locals: &Value, builtin: Builtin, vm: &mut VM<'_>) -> RunResult<Option<HeapId>> {
     match locals {
         Value::None => Ok(None),
-        Value::Ref(HeapKind::Dict, id) => Ok(Some(*id)),
+        Value::Ref(reference) if reference.kind() == HeapKind::Dict => Ok(Some(reference.id())),
         other => Err(match builtin {
             Builtin::Eval => ExcType::type_error("locals must be a mapping"),
             Builtin::Exec => ExcType::type_error(format!(

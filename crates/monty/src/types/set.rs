@@ -191,8 +191,8 @@ impl SetStorage {
 fn lookup_hash(value: &Value, vm: &mut VM<'_>) -> RunResult<u64> {
     match set_element_hash(value, vm) {
         Err(RunError::Exc(_))
-            if let Value::Ref(_, id) = value
-                && let PyValue::Set(set) = PyValue::from_heap(*id, vm.heap) =>
+            if let Some(id) = value.ref_id()
+                && let PyValue::Set(set) = PyValue::from_heap(id, vm.heap) =>
         {
             // drop-lint: ignore call std::result::Result<hash::HashValue, exception_private::RunError> -- TODO: triage
             set.get(vm.heap).storage().members_hash(vm).map(HashValue::raw)
@@ -402,8 +402,8 @@ impl SetStorage {
     /// Only called on a set being freed, so its entries can be taken.
     fn collect_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         for entry in &mut self.table.take_entries() {
-            if let Value::Ref(_, id) = &entry.value {
-                stack.push(*id);
+            if let Some(id) = entry.value.ref_id() {
+                stack.push(id);
                 #[cfg(feature = "memory-model-checks")]
                 entry.value.dec_ref_forget();
             }
@@ -1833,7 +1833,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Set> {
     #[inline(never)]
     fn py_deep_copy(&self, source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
         let copy_id = vm.heap.allocate(HeapData::Set(Set::new()));
-        let mut guard = DropGuard::new(Value::Ref(HeapKind::Set, copy_id), vm);
+        let mut guard = DropGuard::new(Value::from_id::<Set>(copy_id), vm);
         let (copy, vm) = guard.as_parts_mut();
         memo.insert(source, copy, vm)?;
         // CPython reduces a set through `list(x)`, snapshotting its members before
@@ -2033,8 +2033,7 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
     fn copy<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("set.copy", vm.heap)?;
         let copy = this.copy(vm)?;
-        let heap_id = vm.heap.allocate(HeapData::Set(copy));
-        Ok(Value::Ref(HeapKind::Set, heap_id))
+        Ok(Value::allocate(copy, vm.heap))
     }
 
     #[pymethod(Update)]

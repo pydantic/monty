@@ -116,8 +116,8 @@ impl MapFilter {
             Self::Filter { function, iterator } => (function, iterator),
         };
         for value in [function, source] {
-            if let Value::Ref(_, id) = value {
-                on_child(*id);
+            if let Some(id) = value.ref_id() {
+                on_child(id);
             }
         }
     }

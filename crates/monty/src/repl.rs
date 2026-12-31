@@ -1496,8 +1496,8 @@ fn is_callable(value: &Value, _heap: &Heap) -> bool {
         Value::Builtin(_) | Value::ModuleFunction(_) | Value::DefFunction(_) => true,
         // A `Class`, `NamedTupleClass`, or `BoundMethod` is also callable but is
         // not a function, so keep only the function-like heap variants.
-        Value::Ref(kind, _) => matches!(
-            kind,
+        Value::Ref(reference) => matches!(
+            reference.kind(),
             HeapKind::Closure | HeapKind::FunctionDefaults | HeapKind::ExtFunction
         ),
         _ => false,

@@ -88,15 +88,17 @@ impl<'h> VM<'h> {
             .expect("exec_get_awaitable called without a current task");
 
         match awaitable {
-            Value::Ref(
-                HeapKind::Coroutine
-                | HeapKind::GatherFuture
-                | HeapKind::ExternalFuture
-                | HeapKind::Task
-                | HeapKind::WaitFuture,
-                heap_id,
-            ) => {
-                let heap_id = *heap_id;
+            Value::Ref(reference)
+                if matches!(
+                    reference.kind(),
+                    HeapKind::Coroutine
+                        | HeapKind::GatherFuture
+                        | HeapKind::ExternalFuture
+                        | HeapKind::Task
+                        | HeapKind::WaitFuture
+                ) =>
+            {
+                let heap_id = reference.id();
 
                 let poll = match this.heap.read(heap_id) {
                     HeapReadOutput::Coroutine(coro) => return this.await_coroutine(&coro),
@@ -720,7 +722,7 @@ impl<'h> VM<'h> {
         let mut pending_set = Set::with_capacity(inputs.len().saturating_sub(done.len()));
 
         for id in inputs {
-            let value = Value::Ref(self.heap.get(id).kind(), id);
+            let value = Value::from_heap(id, self.heap);
 
             if done_ids.contains(&id) {
                 done_set.add(value, self)?;
@@ -1459,7 +1461,7 @@ impl<'h> VM<'h> {
                             break;
                         };
                         awaiter = success.awaiter;
-                        value = Value::Ref(HeapKind::List, success.list_id);
+                        value = Value::from_id::<List>(success.list_id);
                     }
                     Awaiter::WaitSlot { wait, source } => {
                         let Some((next, result)) = this.resolve_wait_child_success(wait, source, value)? else {
@@ -1924,7 +1926,7 @@ impl<'h> HeapReadMut<'h, GatherFuture> {
         let state @ GatherState::Awaited(_) = &mut self.get_mut(vm.heap).state else {
             unreachable!("gather was awaited when collecting its results");
         };
-        let previous = mem::replace(state, GatherState::Completed(Value::Ref(HeapKind::List, list_id)));
+        let previous = mem::replace(state, GatherState::Completed(Value::from_id::<List>(list_id)));
         let GatherState::Awaited(AwaitedGather {
             results,
             awaiter,
@@ -1993,11 +1995,11 @@ impl<'h> DropWithContext<VM<'h>> for WaitCommitArgs {
 
 /// Names a single awaitable passed where `asyncio.wait` expects an iterable.
 fn single_waitable_label(value: &Value) -> Option<&'static str> {
-    match value {
-        Value::Ref(HeapKind::Task, _) => Some("Task"),
-        Value::Ref(HeapKind::ExternalFuture, _) => Some("Future"),
-        Value::Ref(HeapKind::Coroutine | HeapKind::WaitFuture, _) => Some("coroutine"),
-        Value::Ref(HeapKind::GatherFuture, _) => Some("GatheringFuture"),
+    match value.heap_kind() {
+        Some(HeapKind::Task) => Some("Task"),
+        Some(HeapKind::ExternalFuture) => Some("Future"),
+        Some(HeapKind::Coroutine | HeapKind::WaitFuture) => Some("coroutine"),
+        Some(HeapKind::GatherFuture) => Some("GatheringFuture"),
         _ => None,
     }
 }
@@ -2008,9 +2010,9 @@ fn single_waitable_label(value: &Value) -> Option<&'static str> {
 /// because CPython scans for coroutines before attaching callbacks. A host
 /// future another task already awaits has no free awaiter slot.
 fn validate_wait_entries(entries: &[Value], vm: &VM<'_>) -> RunResult<()> {
-    let kind = |value: &Value| match value {
-        Value::Ref(HeapKind::Coroutine | HeapKind::WaitFuture, _) => WaitEntry::Coroutine,
-        Value::Ref(HeapKind::Task, _) => WaitEntry::Input,
+    let kind = |value: &Value| match value.heap_kind() {
+        Some(HeapKind::Coroutine | HeapKind::WaitFuture) => WaitEntry::Coroutine,
+        Some(HeapKind::Task) => WaitEntry::Input,
         _ if let Some(future) = value.get_as::<ExternalFuture>(vm.heap) => {
             if matches!(future.state, ExternalFutureState::Pending { awaiter: Some(_) }) {
                 WaitEntry::Busy

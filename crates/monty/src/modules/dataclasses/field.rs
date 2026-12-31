@@ -124,7 +124,7 @@ impl DataclassField {
             .into_iter()
             .flatten()
             .filter_map(|value| match value {
-                Value::Ref(_, id) => Some(*id),
+                Value::Ref(reference) => Some(reference.id()),
                 _ => None,
             })
     }
@@ -242,10 +242,7 @@ pub(super) fn field_at_id(heap: &Heap, field_id: HeapId) -> Option<&DataclassFie
 /// The heap `Field` a class-body value is, when the body bound a `field()`
 /// result the decorator should adopt rather than treat as a plain default.
 pub(super) fn adoptable_field(bound: Option<&Value>, _vm: &VM<'_>) -> Option<HeapId> {
-    match bound {
-        Some(Value::Ref(HeapKind::DataclassField, id)) => Some(*id),
-        _ => None,
-    }
+    bound?.ref_id_of(HeapKind::DataclassField)
 }
 
 /// `Field` attributes CPython has but Monty has no object for, paired with what

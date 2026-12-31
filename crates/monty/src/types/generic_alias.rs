@@ -126,7 +126,7 @@ impl GenericAlias {
     fn allocate(origin: AliasOrigin, key: Value, vm: &mut VM<'_>) -> Value {
         // A tuple key is `__args__` itself, as in CPython, so `tuple[()]`
         // has empty args and `list[int, str]` two.
-        let is_tuple = matches!(&key, Value::Ref(_, id) if matches!(vm.heap.get(*id), HeapData::Tuple(_)));
+        let is_tuple = key.heap_kind() == Some(HeapKind::Tuple);
         let args = if is_tuple { key } else { Tuple::one(key, vm.heap) };
         Value::allocate(Self { origin, args }, vm.heap)
     }
@@ -177,7 +177,7 @@ impl GenericAlias {
 
     /// Invokes `on_child` for the heap id this alias owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
-        if let Value::Ref(_, id) = self.args {
+        if let Some(id) = self.args.ref_id() {
             on_child(id);
         }
     }
@@ -565,7 +565,7 @@ fn flatten_annotated(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
 /// are distinct values. Takes ownership of `key` and returns the args tuple.
 fn literal_params(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     defer_drop!(key, vm);
-    let written = if matches!(key, Value::Ref(HeapKind::Tuple, _)) {
+    let written = if key.heap_kind() == Some(HeapKind::Tuple) {
         tuple_items(key, vm)?
     } else {
         smallvec![key.clone_with_heap(vm)]
@@ -863,8 +863,8 @@ pub(crate) fn repr_type_arg(
             Some(module) => Ok(write!(f, "{module}.{ty}")?),
             None => Ok(f.write_str(ty.name())?),
         },
-        Value::Ref(HeapKind::Class, id) => match vm.heap.get(*id) {
-            HeapData::Class(_) => Ok(f.write_str(&class_name(*id, vm.heap, vm.interns))?),
+        Value::Ref(reference) if reference.kind() == HeapKind::Class => match vm.heap.get(reference.id()) {
+            HeapData::Class(_) => Ok(f.write_str(&class_name(reference.id(), vm.heap, vm.interns))?),
             HeapData::NamedTupleClass(class) => Ok(f.write_str(class.name(vm.heap, vm.interns))?),
             HeapData::HostClassType(class) => Ok(f.write_str(class.name(vm.heap, vm.interns))?),
             _ => item.py_repr_fmt(f, vm, heap_ids),

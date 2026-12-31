@@ -224,14 +224,13 @@ pub(crate) fn gather(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // so an invalid later argument needs no raw-HeapId rollback.
     for arg in awaitables.iter() {
         if !matches!(
-            arg,
-            Value::Ref(
+            arg.heap_kind(),
+            Some(
                 HeapKind::Coroutine
                     | HeapKind::ExternalFuture
                     | HeapKind::GatherFuture
                     | HeapKind::Task
-                    | HeapKind::WaitFuture,
-                _
+                    | HeapKind::WaitFuture
             )
         ) {
             return Err(ExcType::type_error(

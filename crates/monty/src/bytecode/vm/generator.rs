@@ -118,8 +118,8 @@ impl Generator {
         if let GeneratorState::Created(saved) | GeneratorState::Suspended(saved) = &self.state {
             let exceptions = saved.exceptions.iter().map(CaughtException::value);
             for value in saved.stack.iter().chain(exceptions) {
-                if let Value::Ref(_, id) = value {
-                    on_child(*id);
+                if let Some(id) = value.ref_id() {
+                    on_child(id);
                 }
             }
         }
@@ -491,7 +491,7 @@ impl VM<'_> {
     /// replaces the iterator with its `StopIteration` value and moves on.
     pub(super) fn yield_from(&mut self) -> RunResult<Option<FrameExit>> {
         let sent = self.pop();
-        let Value::Ref(_, id) = *self.peek() else {
+        let Some(id) = self.peek().ref_id() else {
             sent.drop_with(self);
             return Err(RunError::internal("yield from: expected iterator ref on stack"));
         };
@@ -562,7 +562,7 @@ impl VM<'_> {
     /// delegation: the delegating generator resumes with the exception's `value`.
     pub(super) fn end_yield_from_with(&mut self, stop: Value) {
         let result = match &stop {
-            Value::Ref(_, id) => match self.heap.get(*id) {
+            Value::Ref(reference) => match self.heap.get(reference.id()) {
                 HeapData::Exception(exception) => exception.stop_iteration_value(self),
                 _ => Value::None,
             },

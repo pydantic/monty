@@ -114,7 +114,7 @@ impl TypeAdapter {
 
     /// Invokes `on_child` for every heap id the adapter owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
-        if let Value::Ref(_, id) = self.hint {
+        if let Some(id) = self.hint.ref_id() {
             on_child(id);
         }
         self.arena.for_each_child_id(on_child);
@@ -228,7 +228,7 @@ fn json_document(data: &Value, vm: &VM<'_>) -> Option<Vec<u8>> {
     }
     match data {
         Value::InternBytes(id) => Some(vm.interns.get_bytes(*id).to_vec()),
-        Value::Ref(_, id) => match vm.heap.get(*id) {
+        Value::Ref(reference) => match vm.heap.get(reference.id()) {
             HeapData::Bytes(bytes) => Some(bytes.as_slice().to_vec()),
             _ => None,
         },

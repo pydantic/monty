@@ -38,7 +38,7 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
     let key = attr.clone_value(vm.heap);
     defer_drop!(key, vm);
     let removed = match object {
-        Value::Ref(_, id) => match vm.heap.read(*id) {
+        Value::Ref(reference) => match vm.heap.read(reference.id()) {
             HeapReadOutput::Instance(instance) => instance.attrs_mut().pop(key, vm)?.map(|(key, value)| {
                 key.drop_with(vm);
                 value
@@ -51,11 +51,11 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
     if let Some(value) = removed {
         value.drop_with(vm);
         Ok(CallResult::Value(Value::None))
-    } else if let Value::Ref(_, id) = object
-        && matches!(vm.heap.get(*id), HeapData::Class(_))
+    } else if let Some(id) = object.ref_id()
+        && matches!(vm.heap.get(id), HeapData::Class(_))
     {
         Err(deletion_error(ExcType::attribute_error_type(
-            &class_name(*id, vm.heap, vm.interns),
+            &class_name(id, vm.heap, vm.interns),
             attr.as_str(vm),
         )))
     } else {

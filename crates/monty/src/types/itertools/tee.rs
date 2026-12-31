@@ -15,7 +15,6 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::{HeapData, HeapId, HeapObjectRead, HeapReadOutput, HeapReader},
-    heap_data::HeapKind,
     types::{
         TupleVec,
         itertools::{ItertoolsIter, step::next_source},
@@ -42,8 +41,8 @@ pub(crate) struct Tee {
 impl Tee {
     /// Invokes `on_child` for each heap id this iterator owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
-        if let Value::Ref(_, id) = &self.block {
-            on_child(*id);
+        if let Some(id) = self.block.ref_id() {
+            on_child(id);
         }
     }
 
@@ -84,13 +83,13 @@ impl TeeBlock {
     /// Invokes `on_child` for each heap id this block owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
         for value in [Some(&self.source), self.next.as_ref()].into_iter().flatten() {
-            if let Value::Ref(_, id) = value {
-                on_child(*id);
+            if let Some(id) = value.ref_id() {
+                on_child(id);
             }
         }
         for item in &self.items {
-            if let Value::Ref(_, id) = item {
-                on_child(*id);
+            if let Some(id) = item.ref_id() {
+                on_child(id);
             }
         }
     }
@@ -115,7 +114,7 @@ pub(crate) fn new_group(source: Value, consumers: usize, vm: &mut VM<'_>) -> Tup
         .allocate(HeapData::Itertools(ItertoolsIter::TeeBlock(Box::new(block))));
     let tees = consumers_at(block_id, 0, consumers, vm);
     // The allocation's own reference belongs to no consumer, so it goes here.
-    Value::Ref(HeapKind::Itertools, block_id).drop_with(vm);
+    Value::from_id::<ItertoolsIter>(block_id).drop_with(vm);
     tees
 }
 
@@ -133,10 +132,10 @@ pub(crate) fn fork_group(tee: &Value, consumers: usize, vm: &mut VM<'_>) -> Opti
     let (block, index) = (existing.block.clone_with_heap(vm.heap), existing.index);
     drop(read);
     defer_drop!(block, vm);
-    let Value::Ref(_, block_id) = block else {
+    let Some(block_id) = block.ref_id() else {
         unreachable!("a tee's block is always a heap value")
     };
-    Some(consumers_at(*block_id, index, consumers, vm))
+    Some(consumers_at(block_id, index, consumers, vm))
 }
 
 /// Makes `consumers` iterators, each reading `block_id` from `index`.
@@ -146,7 +145,7 @@ fn consumers_at(block_id: HeapId, index: usize, consumers: usize, vm: &mut VM<'_
         // Each consumer owns one reference to the block.
         vm.heap.inc_ref(block_id);
         let tee = ItertoolsIter::Tee(Tee {
-            block: Value::Ref(HeapKind::Itertools, block_id),
+            block: Value::from_id::<ItertoolsIter>(block_id),
             index,
         });
         tees.push(Value::allocate(tee, vm.heap));
@@ -194,7 +193,7 @@ fn position<'h>(iter: &HeapObjectRead<'h, ItertoolsIter>, vm: &VM<'h>) -> (HeapI
     let ItertoolsIter::Tee(tee) = iter.get(vm.heap) else {
         unreachable!("dispatched on Kind::Tee")
     };
-    let Value::Ref(_, block_id) = tee.block else {
+    let Some(block_id) = tee.block.ref_id() else {
         unreachable!("a tee's block is always a heap value")
     };
     (block_id, tee.index)
@@ -216,14 +215,14 @@ fn set_position<'h>(iter: &mut HeapObjectRead<'h, ItertoolsIter>, block_id: Heap
         unreachable!("dispatched on Kind::Tee")
     };
     tee.index = index;
-    mem::replace(&mut tee.block, Value::Ref(HeapKind::Itertools, block_id)).drop_with(vm);
+    mem::replace(&mut tee.block, Value::from_id::<ItertoolsIter>(block_id)).drop_with(vm);
 }
 
 /// The block after `block_id`, opening one over the same source if this is the
 /// first consumer to reach the end of this one.
 fn jump(block_id: HeapId, vm: &mut VM<'_>) -> HeapId {
     let existing = read_block(block_id, vm, |block, _| match &block.next {
-        Some(Value::Ref(_, id)) => Some(*id),
+        Some(Value::Ref(reference)) => Some(reference.id()),
         _ => None,
     });
     if let Some(next_id) = existing {
@@ -236,7 +235,7 @@ fn jump(block_id: HeapId, vm: &mut VM<'_>) -> HeapId {
         .allocate(HeapData::Itertools(ItertoolsIter::TeeBlock(Box::new(next))));
     // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
     write_block(block_id, vm, |block| {
-        block.next = Some(Value::Ref(HeapKind::Itertools, next_id));
+        block.next = Some(Value::from_id::<ItertoolsIter>(next_id));
     });
     next_id
 }

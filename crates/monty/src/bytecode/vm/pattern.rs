@@ -149,9 +149,9 @@ impl VM<'_> {
             return Ok(());
         }
         if nargs > 0
-            && matches!(cls, Value::Ref(HeapKind::Class, id)
-            if !descriptor::class_descriptor_free(*id, this)
-                && class_dunder(*id, "__match_args__", this)
+            && matches!(cls.ref_id_of(HeapKind::Class), Some(id)
+            if !descriptor::class_descriptor_free(id, this)
+                && class_dunder(id, "__match_args__", this)
                 .is_some_and(|member| descriptor::has_get(member, this)))
         {
             return this.match_descriptor_class(cls, kwd_names, nargs);
@@ -213,7 +213,7 @@ impl VM<'_> {
         };
         let nargs =
             u8::try_from(*nargs).map_err(|_| ExcType::type_error("class pattern count must be between 0 and 255"))?;
-        if TypeRef::from_value(cls).is_none() || !matches!(keywords, Value::Ref(HeapKind::Tuple, _)) {
+        if TypeRef::from_value(cls).is_none() || keywords.heap_kind() != Some(HeapKind::Tuple) {
             return Err(ExcType::type_error(
                 "class pattern helper requires a class and keyword tuple",
             ));
@@ -350,7 +350,7 @@ fn build_rest_dict(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<
     let pairs = dict.clone_all_pairs(vm)?;
     let rest = Dict::from_pairs(pairs, vm)?;
     let rest_id = vm.heap.allocate(HeapData::Dict(rest));
-    let mut guard = DropGuard::new(Value::Ref(HeapKind::Dict, rest_id), vm);
+    let mut guard = DropGuard::new(Value::from_id::<Dict>(rest_id), vm);
     let (_, vm) = guard.as_parts();
     let HeapReadOutput::Dict(rest) = vm.heap.read(rest_id) else {
         unreachable!("just allocated as a dict")
@@ -415,7 +415,7 @@ fn class_match_args(cls: &Value, nargs: usize, vm: &mut VM<'_>) -> RunResult<Mat
             Ok(())
         }
     };
-    let Value::Ref(_, cls_id) = cls else {
+    let Some(cls_id) = cls.ref_id() else {
         return match cls {
             Value::Builtin(Builtins::Type(t)) if SELF_MATCHING_TYPES.contains(t) => {
                 check_count(1, vm).map(|()| MatchArgs::SelfMatch)
@@ -423,7 +423,7 @@ fn class_match_args(cls: &Value, nargs: usize, vm: &mut VM<'_>) -> RunResult<Mat
             _ => check_count(0, vm).map(|()| MatchArgs::Names(Vec::new())),
         };
     };
-    let match_args = match vm.heap.get(*cls_id) {
+    let match_args = match vm.heap.get(cls_id) {
         HeapData::NamedTupleClass(class) => {
             let fields = class.field_names();
             check_count(fields.len(), vm)?;

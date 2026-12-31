@@ -243,7 +243,7 @@ pub(crate) fn allocate_offset(offset_seconds: i32, heap: &Heap) -> Value {
 fn check_tzinfo_dt_arg(method: &str, dt: &Value, heap: &Heap, interns: &Interns) -> RunResult<()> {
     match dt {
         Value::None => Ok(()),
-        Value::Ref(HeapKind::DateTime, _) => Ok(()),
+        Value::Ref(reference) if reference.kind() == HeapKind::DateTime => Ok(()),
         _ => Err(ExcType::type_error(format!(
             "{method}(dt) argument must be a datetime instance or None, not {}",
             dt.py_type_heap(heap).cpython_arg_name(heap, interns)

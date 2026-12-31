@@ -644,16 +644,16 @@ impl Executor {
             for (namespace_id, name_id) in vm.global_names.iter() {
                 let idx = namespace_id.index();
                 if idx < vm.globals.len()
-                    && let Value::Ref(_, id) = &vm.globals[idx]
+                    && let Some(id) = vm.globals[idx].ref_id()
                 {
-                    counts.insert(vm.interns.get_str(name_id).to_owned(), vm.heap.get_refcount(*id));
-                    roots.push(*id);
+                    counts.insert(vm.interns.get_str(name_id).to_owned(), vm.heap.get_refcount(id));
+                    roots.push(id);
                 }
             }
             // The module's result is a root too: it is still owned by the pending
             // `FrameExit::Return` here, since `frame_exit_to_object` below is what drops it.
-            if let Ok(FrameExit::Return(Value::Ref(_, id))) = &frame_exit_result {
-                roots.push(*id);
+            if let Ok(FrameExit::Return(Value::Ref(reference))) = &frame_exit_result {
+                roots.push(reference.id());
             }
             // Those are the only roots: locals are gone once the module frame exits, so
             // anything still live must hang off a name or the result to not be a leak.

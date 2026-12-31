@@ -52,8 +52,8 @@ impl Reader {
 
     /// Invokes `on_child` for each heap id this reader owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
-        if let Value::Ref(_, id) = &self.source {
-            on_child(*id);
+        if let Some(id) = self.source.ref_id() {
+            on_child(id);
         }
     }
 

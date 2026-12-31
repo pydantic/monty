@@ -76,7 +76,7 @@ use crate::{
     py_value::PyValue,
     run::{Program, SessionTables, VmEnv},
     types::{
-        Dict, OpenFile, PyTrait, SessionRandom,
+        Dict, Module, OpenFile, PyTrait, SessionRandom,
         file::{
             apply_buffer_load, apply_buffer_store, apply_file_next, apply_file_seek_end, apply_open_name,
             apply_write_position,
@@ -1728,7 +1728,7 @@ impl<'h> VM<'h> {
                 }
                 Opcode::ForIter => {
                     let offset = self.current_frame.fetch_i16();
-                    let Value::Ref(_, heap_id) = *self.peek() else {
+                    let Some(heap_id) = self.peek().ref_id() else {
                         return Err(RunError::internal("ForIter: expected iterator ref on stack"));
                     };
                     let stack_base = self.stack.len();
@@ -1856,9 +1856,9 @@ impl<'h> VM<'h> {
                         #[cfg_attr(not(feature = "memory-model-checks"), expect(unused_mut))]
                         let mut cell_val = self.pop();
                         match &cell_val {
-                            Value::Ref(_, heap_id) => {
+                            Value::Ref(reference) => {
                                 // Keep the reference - the Closure will own the HeapId
-                                cells.push(*heap_id);
+                                cells.push(reference.id());
                                 // Mark the Value as dereferenced since Closure takes ownership
                                 // of the reference count (we don't call drop_with because
                                 // we're not decrementing the refcount, just transferring it)
@@ -1902,7 +1902,7 @@ impl<'h> VM<'h> {
                     // Re-raise an instance as-is so `raise e` preserves `e`'s
                     // identity, like CPython. A bare type or non-exception has
                     // nothing to reuse and rebuilds from the error.
-                    let raised = if let Value::Ref(HeapKind::Exception, _) = &exc {
+                    let raised = if exc.heap_kind() == Some(HeapKind::Exception) {
                         Some(exc)
                     } else {
                         exc.drop_with(self);
@@ -2078,10 +2078,10 @@ impl<'h> VM<'h> {
                             self.finish_module_init(matches!(result, FrameResult::LazySubmodule))
                         );
                     } else if matches!(result, FrameResult::MatchAttr) && !stop {
-                        let Value::Ref(_, id) = &value else {
+                        let Some(id) = value.ref_id() else {
                             unreachable!("match continuation returns a tuple")
                         };
-                        let HeapData::Tuple(pair) = self.heap.get(*id) else {
+                        let HeapData::Tuple(pair) = self.heap.get(id) else {
                             unreachable!("match continuation returns a tuple")
                         };
                         let [attr, found] = pair.as_slice() else {
@@ -2202,7 +2202,7 @@ impl<'h> VM<'h> {
     /// Resolves native names before looking for vendored, file or host modules.
     pub(super) fn import_absolute(&mut self, name: &str, static_name: Option<StaticStrings>) -> RunResult<CallResult> {
         match static_name.and_then(|name| self.import_native(name)) {
-            Some(id) => Ok(CallResult::Value(Value::Ref(HeapKind::Module, id))),
+            Some(id) => Ok(CallResult::Value(Value::from_id::<Module>(id))),
             None => self.import_top_level(name),
         }
     }
@@ -2831,10 +2831,10 @@ impl<'h> VM<'h> {
     fn load_local(&mut self, slot: u16) -> RunResult<()> {
         let index = self.current_frame.stack_base() + usize::from(slot);
         match self.stack[index] {
-            Value::Ref(kind, id) => {
+            Value::Ref(reference) => {
                 self.stack.reserve(1);
-                self.heap.inc_ref(id);
-                self.push(Value::Ref(kind, id));
+                self.heap.inc_ref(reference.id());
+                self.push(Value::Ref(reference));
             }
             Value::Int(value) => self.push(Value::Int(value)),
             Value::Float(value) => self.push(Value::Float(value)),
@@ -3084,7 +3084,7 @@ impl<'h> VM<'h> {
     /// Loads from a closure cell and pushes onto the stack.
     ///
     /// The cell `HeapId` is read from the frame's local variable slot on the stack
-    /// (cells are stored as `Value::Ref(_, cell_id)` at known positions in the locals region).
+    /// (cells are stored as `Value::Ref` at known positions in the locals region).
     /// Returns a `NameError` if the cell value is undefined (free variable not bound).
     fn load_cell(&mut self, slot: u16) -> RunResult<()> {
         let value = self.local_cell_value(slot).clone_with_heap(self);
@@ -3104,10 +3104,10 @@ impl<'h> VM<'h> {
 
     /// Extracts the cell `HeapId` from a local variable slot on the stack.
     ///
-    /// Cell variables are stored as `Value::Ref(_, cell_id)` in the frame's locals region.
+    /// Cell variables are stored as `Value::Ref` in the frame's locals region.
     fn cell_id_from_local(&self, slot: u16) -> HeapId {
         match &self.stack[self.current_frame.stack_base() + slot as usize] {
-            Value::Ref(_, cell_id) => *cell_id,
+            Value::Ref(cell_ref) => cell_ref.id(),
             other => panic!("LoadCell/StoreCell: expected cell reference in local slot {slot}, found {other:?}"),
         }
     }

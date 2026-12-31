@@ -145,9 +145,7 @@ impl<'heap> PyAttrs<'heap> for PyTaskImpl {
     fn get_coro<'h>(task: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("Task.get_coro", vm.heap)?;
         let id = task.get(vm.heap).coroutine_id;
-        vm.heap.inc_ref(id);
-
-        Ok(Value::Ref(vm.heap.get(id).kind(), id))
+        Ok(vm.heap.clone_value(id))
     }
 
     #[pymethod(Result)]

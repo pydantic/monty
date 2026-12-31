@@ -32,7 +32,9 @@ pub(crate) fn isinstance_check(obj: &Value, classinfo: &Value, vm: &mut VM<'_>) 
     }
     match classinfo {
         value if let Some(tuple) = value.read_as::<Tuple>(vm.heap) => isinstance_check_tuple(obj, &tuple, vm),
-        Value::Ref(HeapKind::GenericAlias, _) => Err(ExcType::isinstance_parameterized_generic()),
+        Value::Ref(reference) if reference.kind() == HeapKind::GenericAlias => {
+            Err(ExcType::isinstance_parameterized_generic())
+        }
         // `int | None`: true when any member matches, tested in order.
         value if let Some(union) = value.get_as::<Union>(vm.heap) => {
             let args = union.args(vm.heap);
@@ -75,7 +77,7 @@ fn isinstance_check_tuple<'h>(obj: &Value, tuple: &HeapRead<'h, Tuple>, vm: &mut
                     return Ok(true);
                 }
             }
-            Value::Ref(HeapKind::GenericAlias, _) => {
+            Value::Ref(reference) if reference.kind() == HeapKind::GenericAlias => {
                 return Err(ExcType::isinstance_parameterized_generic());
             }
             value if let Some(union) = value.get_as::<Union>(vm.heap) => {

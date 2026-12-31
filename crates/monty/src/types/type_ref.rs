@@ -63,8 +63,13 @@ impl TypeRef {
     pub(crate) fn from_value(value: &Value) -> Option<Self> {
         match value {
             Value::Builtin(Builtins::Type(ty)) => Some(Self::Native(*ty)),
-            Value::Ref(HeapKind::Class | HeapKind::NamedTupleClass | HeapKind::HostClassType, id) => {
-                Some(Self::Class(*id))
+            Value::Ref(reference)
+                if matches!(
+                    reference.kind(),
+                    HeapKind::Class | HeapKind::NamedTupleClass | HeapKind::HostClassType
+                ) =>
+            {
+                Some(Self::Class(reference.id()))
             }
             _ => None,
         }
@@ -75,10 +80,7 @@ impl TypeRef {
     pub(crate) fn to_value(self, heap: &Heap) -> Value {
         match self {
             Self::Native(ty) => Value::from(ty),
-            Self::Class(id) => {
-                heap.inc_ref(id);
-                Value::Ref(heap.get(id).kind(), id)
-            }
+            Self::Class(id) => heap.clone_value(id),
         }
     }
 

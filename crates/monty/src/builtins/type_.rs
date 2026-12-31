@@ -265,7 +265,7 @@ fn create_class(
         )));
     }
     let class_cell = match source.get_by_str("__classcell__", vm.heap, vm.interns) {
-        Some(Value::Ref(HeapKind::Cell, id)) => Some(*id),
+        Some(Value::Ref(reference)) if reference.kind() == HeapKind::Cell => Some(reference.id()),
         Some(bad) => {
             let bad_type = bad.py_type_name_heap(vm.heap, vm.interns);
             return Err(ExcType::type_error(format!(
@@ -647,7 +647,7 @@ pub(crate) fn run_init_subclass(class_id: HeapId, kwargs: KwargsValues, vm: &mut
     });
     let Some(hook) = hook.map(|v| v.clone_with_heap(vm.heap)) else {
         vm.heap.inc_ref(class_id);
-        let args = ArgValues::from_parts(vec![Value::Ref(HeapKind::Class, class_id)], kwargs);
+        let args = ArgValues::from_parts(vec![Value::from_id::<Class>(class_id)], kwargs);
         // drop-lint: ignore drop value::Value — The builtin only returns Value::None on success.
         return builtin_object_init_subclass(vm, args).map(|_| ());
     };

@@ -794,7 +794,7 @@ pub fn format_with_spec(value: &Value, spec: &ParsedFormatSpec, vm: &mut VM<'_>)
 
     // A complex has two checks of its own, still ahead of the precision preflight
     // below so an invalid spec raises `ValueError` whatever its precision costs.
-    if matches!(value, Value::Ref(HeapKind::Complex, _)) {
+    if value.heap_kind() == Some(HeapKind::Complex) {
         check_complex_spec(spec)?;
     }
 

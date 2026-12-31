@@ -97,7 +97,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Object> {
 
     /// Returns `NotImplemented` for a different object so its `__eq__` can run.
     fn py_eq_impl(&self, other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(matches!(other, Value::Ref(_, id) if *id == self.id()).then_some(true))
+        Ok((other.ref_id() == Some(self.id())).then_some(true))
     }
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {

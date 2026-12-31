@@ -356,8 +356,8 @@ impl HeapItem for ReMatch {
         // Release the shared subject reference (no-op for an interned subject).
         // `dec_ref_forget` neutralises the `Ref` so the struct's own `Drop`
         // does not trip the `memory-model-checks` leak assertion.
-        if let Value::Ref(_, id) = &mut self.subject {
-            stack.push(*id);
+        if let Some(id) = self.subject.ref_id() {
+            stack.push(id);
             #[cfg(feature = "memory-model-checks")]
             self.subject.dec_ref_forget();
         }

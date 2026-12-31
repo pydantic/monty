@@ -147,15 +147,12 @@ fn set_current(vm: &mut VM<'_>, id: HeapId) {
         id
     };
     let old = vm.heap.replace_decimal_context(DecimalSlot::Current, new_current);
-    old.map(|id| Value::Ref(HeapKind::DecimalContext, id)).drop_with(vm);
+    old.map(Value::from_id::<DecContext>).drop_with(vm);
 }
 
 /// The context id a `Value` refers to, if it is a `decimal.Context`.
 pub(crate) fn as_context(value: &Value) -> Option<HeapId> {
-    match value {
-        Value::Ref(HeapKind::DecimalContext, id) => Some(*id),
-        _ => None,
-    }
+    value.ref_id_of(HeapKind::DecimalContext)
 }
 
 /// `decimal.getcontext()`.
@@ -163,7 +160,7 @@ pub(crate) fn getcontext(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     args.check_zero_args("_decimal.getcontext", vm.heap)?;
     let id = current_context(vm);
     vm.heap.inc_ref(id);
-    Ok(Value::Ref(HeapKind::DecimalContext, id))
+    Ok(Value::from_id::<DecContext>(id))
 }
 
 /// `decimal.setcontext(context)`.
@@ -485,7 +482,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DecContext> {
 
     /// Contexts compare by identity, as in CPython.
     fn py_eq_impl(&self, other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(Some(matches!(other, Value::Ref(_, id) if *id == self.id())))
+        Ok(Some(other.ref_id() == Some(self.id())))
     }
 
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
@@ -680,7 +677,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SignalDict> {
             _ if other.get_as::<Dict>(vm.heap).is_some_and(Dict::is_empty) => {
                 return Err(ExcType::value_error("invalid signal dict"));
             }
-            Value::Ref(HeapKind::Dict, _) => match signal_dict_arg(other, vm) {
+            Value::Ref(reference) if reference.kind() == HeapKind::Dict => match signal_dict_arg(other, vm) {
                 Ok(set) => set,
                 Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => return Err(err),
                 Err(error) => {
@@ -774,7 +771,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ContextManager> {
     }
 
     fn py_eq_impl(&self, other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(Some(matches!(other, Value::Ref(_, id) if *id == self.id())))
+        Ok(Some(other.ref_id() == Some(self.id())))
     }
 
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
@@ -794,7 +791,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ContextManager> {
         }
         set_current(vm, local);
         vm.heap.inc_ref(local);
-        Ok(CallResult::Value(Value::Ref(HeapKind::DecimalContext, local)))
+        Ok(CallResult::Value(Value::from_id::<DecContext>(local)))
     }
 
     fn py_exit(&mut self, vm: &mut VM<'h>, _exc: Option<HeapId>) -> RunResult<CallResult> {

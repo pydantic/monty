@@ -102,7 +102,7 @@ impl Union {
     /// `typing.Optional[key]` is `key | None`. Takes ownership of `key`.
     pub(crate) fn optional(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
         // CPython rejects a tuple as a whole, naming it in the error.
-        if matches!(&key, Value::Ref(HeapKind::Tuple, _)) {
+        if key.heap_kind() == Some(HeapKind::Tuple) {
             defer_drop!(key, vm);
             let repr = key.py_repr(vm)?;
             defer_drop!(repr, vm);
@@ -151,7 +151,7 @@ impl Union {
 
     /// Invokes `on_child` for the heap id this union owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
-        if let Value::Ref(_, id) = self.args {
+        if let Some(id) = self.args.ref_id() {
             on_child(id);
         }
     }
@@ -215,11 +215,15 @@ fn operand_kind(value: &Value, _vm: &VM<'_>) -> Option<Operand> {
         Value::Builtin(Builtins::Type(_)) => Some(Operand::TypeLike),
         // `typing.Any`, `typing.List` and the other forms all define `__or__`.
         Value::Marker(marker) if marker.py_type() == Type::SpecialForm => Some(Operand::TypeLike),
-        Value::Ref(HeapKind::Union, _) => Some(Operand::Union),
-        Value::Ref(
-            HeapKind::Class | HeapKind::NamedTupleClass | HeapKind::HostClassType | HeapKind::GenericAlias,
-            _,
-        ) => Some(Operand::TypeLike),
+        Value::Ref(reference) if reference.kind() == HeapKind::Union => Some(Operand::Union),
+        Value::Ref(reference)
+            if matches!(
+                reference.kind(),
+                HeapKind::Class | HeapKind::NamedTupleClass | HeapKind::HostClassType | HeapKind::GenericAlias
+            ) =>
+        {
+            Some(Operand::TypeLike)
+        }
         _ => None,
     }
 }

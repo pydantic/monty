@@ -21,7 +21,6 @@ use crate::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut,
         HeapReader, heap_read_ref_as_field_mut,
     },
-    heap_data::HeapKind,
     intern::{Interns, StaticStrings, StringId},
     py_attrs::NativeMethod,
     types::{Tuple, Union, str::PyStr, r#type::bind_init_subclass},
@@ -92,10 +91,7 @@ impl Class {
     ) -> Self {
         // A base can acquire a descriptor after the subclass is created.
         let local_only = !mro.iter().any(|base| matches!(base, TypeRef::Class(_)));
-        let descriptor_free = local_only
-            && namespace
-                .iter()
-                .all(|(_, value)| !descriptor::may_be_descriptor(value, heap));
+        let descriptor_free = local_only && namespace.iter().all(|(_, value)| !descriptor::may_be_descriptor(value));
         let data_descriptor_free = local_only
             && namespace
                 .iter()
@@ -233,7 +229,7 @@ impl<'h> HeapReadMut<'h, Class> {
     pub fn set_attr(&self, name: Value, value: Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         // Clear hints before publishing a candidate, including instances whose types have no hooks yet.
         // Re-enabling after replacement/deletion would require rescanning all remaining candidates.
-        if descriptor::may_be_descriptor(&value, vm.heap) {
+        if descriptor::may_be_descriptor(&value) {
             self.get_mut(vm.heap).descriptor_free = false;
         }
         if descriptor::may_be_data_descriptor(&value, vm.heap) {
@@ -270,7 +266,7 @@ impl<'h> HeapReadMut<'h, Class> {
         interns: &Interns,
     ) -> Option<Value> {
         // Dump upgrades currently write native methods; keep other future writers conservative too.
-        if descriptor::may_be_descriptor(&value, heap) {
+        if descriptor::may_be_descriptor(&value) {
             self.get_mut(heap).descriptor_free = false;
         }
         if descriptor::may_be_data_descriptor(&value, heap) {
@@ -457,8 +453,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
             && descriptor::has_get(member, vm)
         {
             let (args, vm) = guard.into_parts();
-            vm.heap.inc_ref(self.id());
-            descriptor::call_attr(Value::Ref(HeapKind::Class, self.id()), attr, args, vm)
+            descriptor::call_attr(self.clone_value(vm.heap), attr, args, vm)
         } else {
             let result = self
                 .py_getattr(attr, vm)?
@@ -525,7 +520,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
                 }
                 if attr_str == "__init_subclass__" && is_method_value(&member) {
                     vm.heap.inc_ref(class_id);
-                    bind_init_subclass(Value::Ref(HeapKind::Class, class_id), member, vm.heap)
+                    bind_init_subclass(Value::from_id::<Class>(class_id), member, vm.heap)
                 } else {
                     member
                 }
@@ -534,14 +529,14 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
             {
                 if is_init_subclass {
                     vm.heap.inc_ref(class_id);
-                    bind_init_subclass(Value::Ref(HeapKind::Class, class_id), member, vm.heap)
+                    bind_init_subclass(Value::from_id::<Class>(class_id), member, vm.heap)
                 } else {
                     member
                 }
             } else if attr.as_str(vm) == "mro" {
                 vm.heap.inc_ref(class_id);
                 BoundMethod::allocate(
-                    Value::Ref(HeapKind::Class, class_id),
+                    Value::from_id::<Class>(class_id),
                     Value::from(BuiltinsFunctions::TypeMro),
                     vm.heap,
                 )

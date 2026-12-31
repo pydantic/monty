@@ -204,8 +204,8 @@ impl VM<'_> {
         defer_drop!(obj, this);
 
         let value = this.pop();
-        if let Value::Ref(_, id) = obj
-            && let HeapReadOutput::Instance(instance) = this.heap.read(*id)
+        if let Some(id) = obj.ref_id()
+            && let HeapReadOutput::Instance(instance) = this.heap.read(id)
             && descriptor::class_descriptor_free(instance.get(this.heap).class(), this)
         {
             let replaced = instance.set_attr(Value::InternString(name_id), value, this)?;

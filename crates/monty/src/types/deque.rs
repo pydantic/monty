@@ -674,8 +674,8 @@ impl HeapItem for Deque {
             return;
         }
         for obj in &mut self.items {
-            if let Value::Ref(_, id) = obj {
-                stack.push(*id);
+            if let Some(id) = obj.ref_id() {
+                stack.push(id);
                 #[cfg(feature = "memory-model-checks")]
                 obj.dec_ref_forget();
             }

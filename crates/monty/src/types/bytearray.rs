@@ -342,7 +342,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
     /// Extends from bytes/bytearray, preserving identity; reflected addition has already been tried.
     fn py_iadd_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
         // CPython holds a buffer export during extension, so nonempty self-extension cannot resize.
-        if matches!(other, Value::Ref(_, id) if *id == self.id()) && !self.get(vm.heap).bytes.is_empty() {
+        if other.ref_id() == Some(self.id()) && !self.get(vm.heap).bytes.is_empty() {
             return Err(ExcType::buffer_error_resize());
         }
 

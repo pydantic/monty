@@ -55,8 +55,8 @@ pub fn builtin_reversed(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn is_reversible(value: &Value) -> bool {
     match value {
         Value::InternString(_) | Value::InlineString(_) | Value::InternBytes(_) => true,
-        Value::Ref(kind, _) => matches!(
-            kind,
+        Value::Ref(reference) => matches!(
+            reference.kind(),
             HeapKind::List
                 | HeapKind::Tuple
                 | HeapKind::NamedTuple

@@ -742,7 +742,7 @@ fn view_intersection(view: SetLikeView, other: &Value, vm: &mut VM<'_>) -> RunRe
 /// while the view is iterated, so a long iterable is never consumed needlessly.
 fn view_isdisjoint(view: SetLikeView, view_id: HeapId, other: &Value, vm: &mut VM<'_>) -> RunResult<bool> {
     let len = view.len(vm);
-    if matches!(other, Value::Ref(_, id) if *id == view_id) {
+    if other.ref_id() == Some(view_id) {
         return Ok(len == 0);
     }
     let other_len = match other {

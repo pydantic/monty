@@ -78,12 +78,12 @@ impl ChainSources {
         match self {
             Self::Args { iterables, .. } => {
                 for source in iterables {
-                    if let Value::Ref(_, id) = source {
-                        on_child(*id);
+                    if let Some(id) = source.ref_id() {
+                        on_child(id);
                     }
                 }
             }
-            Self::Outer(Value::Ref(_, id)) => on_child(*id),
+            Self::Outer(Value::Ref(reference)) => on_child(reference.id()),
             Self::Outer(_) => {}
         }
     }
@@ -134,8 +134,8 @@ impl Chain {
     /// Invokes `on_child` for each heap id this iterator owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
         self.sources.for_each_child_id(&mut on_child);
-        if let Some(Value::Ref(_, id)) = &self.current {
-            on_child(*id);
+        if let Some(Value::Ref(reference)) = &self.current {
+            on_child(reference.id());
         }
     }
 

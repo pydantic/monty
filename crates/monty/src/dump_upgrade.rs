@@ -23,12 +23,11 @@ use ruff_python_parser::parse_module;
 use crate::{
     exception_private::ExceptionArgs,
     heap::{Heap, HeapData, HeapReadOutput, HeapReader},
-    heap_data::HeapKind,
     heap_traits::{ContainsHeap, DropWithContext},
     intern::{Interns, StaticStrings, StringId},
     modules::dataclasses,
     parse::CodeRange,
-    types::Type,
+    types::{Tuple, Type},
     value::Value,
 };
 
@@ -92,7 +91,7 @@ fn upgrade_legacy_exceptions(heap: &mut Heap, interns: &mut Interns) {
                                 [single] => single.clone_with_heap(heap),
                                 _ => {
                                     heap.heap().inc_ref(*tid);
-                                    Value::Ref(HeapKind::Tuple, *tid)
+                                    Value::from_id::<Tuple>(*tid)
                                 }
                             },
                             _ => Value::None,

@@ -31,7 +31,7 @@ use crate::{
     py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{
-        BoundMethod, Dict, GenericAlias, Instance, PyTrait, Tuple, Type, TypeRef, descriptor,
+        BoundMethod, Class, Dict, GenericAlias, Instance, PyTrait, Tuple, Type, TypeRef, descriptor,
         generic_alias::AliasOrigin,
         instance::{InstanceCallee, class_defines, class_lookup, resolve_attribute},
         str::PyStr,
@@ -313,8 +313,8 @@ impl<'h> VM<'h> {
     /// Save the target without running a getter or constructing a bound method.
     /// On a miss, leave the receiver on the stack for `prepare_dynamic_call_attr`.
     pub(super) fn try_prepare_call_attr(&mut self, name: StringId) -> bool {
-        if let Value::Ref(_, id) = self.peek() {
-            match self.heap.get(*id) {
+        if let Some(id) = self.peek().ref_id() {
+            match self.heap.get(id) {
                 // Module attributes don't bind `self`. Save the value now in case an argument reassigns it.
                 HeapData::Module(module) => {
                     let name = self.interns.get_str(name);
@@ -356,7 +356,7 @@ impl<'h> VM<'h> {
         }
         // A getter can push a frame above the implicit argument slot during lookup.
         let slot = self.stack.len() - 1;
-        if let Value::Ref(_, id) = self.stack[slot]
+        if let Some(id) = self.stack[slot].ref_id()
             && matches!(self.heap.get(id), HeapData::Instance(_))
         {
             let (implicit, result) = resolve_attribute(id, &attr, true, self)?;
@@ -365,7 +365,7 @@ impl<'h> VM<'h> {
             if implicit != Some(id) {
                 let value = implicit.map_or(Value::Undefined, |id| {
                     self.heap.inc_ref(id);
-                    Value::Ref(HeapKind::Class, id)
+                    Value::from_id::<Class>(id)
                 });
                 mem::replace(&mut self.stack[slot], value).drop_with(self);
             }
@@ -400,7 +400,7 @@ impl<'h> VM<'h> {
         let receiver = self.peek();
         let ty = match receiver {
             Value::Builtin(Builtins::Type(ty)) => return class_method_target(*ty, name),
-            Value::Ref(_, id) => match self.heap.get(*id) {
+            Value::Ref(reference) => match self.heap.get(reference.id()) {
                 // These lookups depend on the class, instance or host, not just the native type.
                 // In particular, a named tuple field can shadow a tuple method.
                 HeapData::Class(_)
@@ -631,9 +631,9 @@ impl<'h> VM<'h> {
         // original `args` is still owned here and goes into `py_call_attr`.
         // User-defined instances use normal attribute lookup so their attributes can shadow a dunder.
         let mut args_slot = Some(args);
-        if let Value::Ref(kind, heap_id) = obj
-            && kind != HeapKind::Instance
-            && let Some(result) = dispatch_dunder(name_id, heap_id, this, &mut args_slot)
+        if let Value::Ref(reference) = obj
+            && reference.kind() != HeapKind::Instance
+            && let Some(result) = dispatch_dunder(name_id, reference.id(), this, &mut args_slot)
         {
             defer_drop!(obj, this);
             return result;
@@ -772,9 +772,9 @@ impl<'h> VM<'h> {
                 // Defined function without defaults, captured variables or a globals dict
                 self.call_def_function(*func_id, &[], &[], None, args)
             }
-            Value::Ref(_, heap_id) => {
+            Value::Ref(reference) => {
                 // Could be a closure or function with defaults - check heap
-                self.call_heap_callable(*heap_id, args)
+                self.call_heap_callable(reference.id(), args)
             }
             _ => {
                 // Coupling check: reaching here means dispatch rejected the value,
@@ -1052,9 +1052,7 @@ impl<'h> VM<'h> {
     /// [`Self::try_call_exact_def_function`] does for direct calls. `None` for other receivers.
     fn try_call_instance_attr(&mut self, name_id: StringId, arg_count: usize) -> Option<Result<CallResult, RunError>> {
         let receiver_index = self.stack.len() - arg_count - 1;
-        let Value::Ref(_, id) = self.stack[receiver_index] else {
-            return None;
-        };
+        let id = self.stack[receiver_index].ref_id()?;
         if !matches!(self.heap.get(id), HeapData::Instance(_)) {
             return None;
         }
@@ -1391,7 +1389,7 @@ impl<'h> VM<'h> {
         for (i, &cell_id) in cells.iter().enumerate() {
             self.heap.inc_ref(cell_id);
             // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
-            namespace[func.free_var_slots[i].index()] = Value::Ref(HeapKind::Cell, cell_id);
+            namespace[func.free_var_slots[i].index()] = Value::from_id::<CellValue>(cell_id);
         }
     }
 
@@ -1506,7 +1504,7 @@ impl<'h> VM<'h> {
         let mut init_args = DropGuard::new(init_args, this);
         let this = init_args.ctx();
         this.heap.inc_ref(class_id);
-        let instance = this.evaluate_function(new_func, args.prepend(Value::Ref(HeapKind::Class, class_id)))?;
+        let instance = this.evaluate_function(new_func, args.prepend(Value::from_id::<Class>(class_id)))?;
         let (init_args, this) = init_args.into_parts();
         let instance = match HeapId::<Instance>::try_from(instance) {
             Ok(instance) => instance,
@@ -1625,14 +1623,11 @@ impl<'h> VM<'h> {
     /// function-with-defaults — sync or async): the kinds that act as descriptors
     /// in CPython and therefore bind an instance when looked up as a class member.
     fn is_function_value(value: &Value) -> bool {
-        matches!(
-            value,
-            Value::DefFunction(_)
-                | Value::Ref(
-                    HeapKind::Closure | HeapKind::FunctionDefaults | HeapKind::DataclassMethod,
-                    _
-                )
-        )
+        matches!(value, Value::DefFunction(_))
+            || matches!(
+                value.heap_kind(),
+                Some(HeapKind::Closure | HeapKind::FunctionDefaults | HeapKind::DataclassMethod)
+            )
     }
 
     /// Whether calling `value` would push a regular synchronous frame
@@ -1735,8 +1730,8 @@ fn class_method_target(ty: Type, name: StaticStrings) -> Option<Value> {
 
 /// Lazy calls use the saved receiver's ID even if an argument has since set the attribute.
 fn host_method_id(receiver: &Value, vm: &VM<'_>) -> Option<MontyUuid> {
-    let Value::Ref(_, id) = receiver else { return None };
-    match vm.heap.get(*id) {
+    let id = receiver.ref_id()?;
+    match vm.heap.get(id) {
         HeapData::HostClass(object) => Some(object.instance_id()),
         HeapData::HostClassType(class) => Some(class.type_id()),
         _ => None,
@@ -1770,7 +1765,7 @@ fn dispatch_exit(heap_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> Result<Ca
     };
     let _ = (typ, tb);
     let exc = match val {
-        Value::Ref(_, id) => Some(*id),
+        Value::Ref(reference) => Some(reference.id()),
         _ => None,
     };
     PyValue::from_heap(heap_id, vm.heap).py_exit(vm, exc)

@@ -188,7 +188,7 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     if matches!(value, Value::Undefined) {
         return Ok(decimal_value(Decimal::zero(false, 0), vm));
     }
-    if matches!(value, Value::Ref(HeapKind::Decimal, _)) {
+    if value.heap_kind() == Some(HeapKind::Decimal) {
         return Ok(value);
     }
     defer_drop!(value, vm);
@@ -855,7 +855,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                 // C `_decimal`'s locale override (`thousands_sep`, `decimal_point`,
                 // `grouping`) is checked but not applied: see limitations/decimal.md.
                 if let Some(override_) = override_
-                    && !matches!(override_, Value::Ref(HeapKind::Dict, _))
+                    && override_.heap_kind() != Some(HeapKind::Dict)
                 {
                     return Err(ExcType::type_error("optional argument must be a dict"));
                 }
@@ -1352,7 +1352,7 @@ pub(crate) fn call_context_method(
             let name: &'static str = op.into();
             let [a] = exact_args::<1>(args, name, vm)?;
             defer_drop!(a, vm);
-            if op == UnaryOp::Canonical && !matches!(a, Value::Ref(HeapKind::Decimal, _)) {
+            if op == UnaryOp::Canonical && a.heap_kind() != Some(HeapKind::Decimal) {
                 return Err(ExcType::type_error("argument must be a Decimal"));
             }
             let result = with_ctx(vm, ctx_id, |ctx, vm| unary_op(op, &*convert(a, vm)?, ctx))?;

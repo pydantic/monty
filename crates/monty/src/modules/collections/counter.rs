@@ -131,7 +131,7 @@ fn count_repeat_len(value: &Value, vm: &VM<'_>) -> RunResult<usize> {
     match value {
         Value::Int(i) => Ok(usize::try_from(*i).unwrap_or(0)),
         Value::Bool(b) => Ok(usize::from(*b)),
-        Value::Ref(HeapKind::LongInt, _) => Err(ExcType::overflow_c_ssize_t()),
+        Value::Ref(reference) if reference.kind() == HeapKind::LongInt => Err(ExcType::overflow_c_ssize_t()),
         Value::InternLongInt(_) => Err(ExcType::overflow_c_ssize_t()),
         other => Err(ExcType::type_error_not_an_integer(&other.py_type_name(vm))),
     }
@@ -195,16 +195,16 @@ pub(crate) fn counter_update<'h>(
     if let Some(source) = source
         && !matches!(source, Value::None)
     {
-        let is_mapping = matches!(&source, Value::Ref(HeapKind::Dict, _));
+        let is_mapping = source.heap_kind() == Some(HeapKind::Dict);
         if is_mapping {
             defer_drop!(source, vm);
-            let Value::Ref(_, src_id) = source else {
+            let Some(src_id) = source.ref_id() else {
                 unreachable!("mapping is a ref");
             };
             // Only an empty additive update can copy counts verbatim; other updates
             // must add to existing counts, and subtract must negate incoming counts.
             if !subtract && counter.get(vm.heap).is_empty() {
-                let Some(src) = vm.heap.read_as::<Dict>(*src_id) else {
+                let Some(src) = vm.heap.read_as::<Dict>(src_id) else {
                     unreachable!("mapping is a dict");
                 };
                 let copy = src.copy_as(counter.get(vm.heap).cloned_kind(vm.heap), vm)?;
@@ -212,7 +212,7 @@ pub(crate) fn counter_update<'h>(
             } else {
                 // Snapshot first so `c.update(c)` is well-defined, then release the read guard before callbacks.
                 let pairs = {
-                    let Some(src) = vm.heap.read_as::<Dict>(*src_id) else {
+                    let Some(src) = vm.heap.read_as::<Dict>(src_id) else {
                         unreachable!("mapping is a dict");
                     };
                     src.clone_all_pairs(vm)?

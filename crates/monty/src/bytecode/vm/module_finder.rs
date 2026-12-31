@@ -29,7 +29,6 @@ use crate::{
     bytecode::CallResult,
     exception_private::{ExcTypeExt, ExceptionRaise, RunError, RunResult, SimpleException},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
-    heap_data::HeapKind,
     intern::{StaticStrings, StringId},
     modules::{
         StandardLib,
@@ -288,7 +287,7 @@ impl VM<'_> {
                 self.publish_file_submodule(&name, id)?;
             }
             self.heap.inc_ref(id);
-            Ok(CallResult::Value(Value::Ref(HeapKind::Module, id)))
+            Ok(CallResult::Value(Value::from_id::<Module>(id)))
         } else if let Some(vendored) = VendoredSource::find(&name) {
             // TODO(#1275): compile vendored modules once rather than in every session.
             self.run_file_module(&name, &vendored.path(), &Arc::from(vendored.source()), lazy_child)?;
@@ -396,7 +395,7 @@ impl VM<'_> {
     fn publish_file_submodule(&mut self, name: &str, module: HeapId) -> RunResult<()> {
         self.publish_submodule(name, |vm| {
             vm.heap.inc_ref(module);
-            Value::Ref(HeapKind::Module, module)
+            Value::from_id::<Module>(module)
         })
     }
 
@@ -445,7 +444,7 @@ impl VM<'_> {
         let module_id = self.heap.allocate(HeapData::Module(Box::new(module)));
         self.modules.insert_file(name.to_owned(), module_id, self.heap);
         self.may_have_unfinished_imports = true;
-        self.push(Value::Ref(HeapKind::Module, module_id));
+        self.push(Value::from_id::<Module>(module_id));
 
         self.heap.inc_ref(namespace);
         let frame_namespace = Box::new(FrameNamespace::Snippet {

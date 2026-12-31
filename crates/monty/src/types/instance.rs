@@ -9,7 +9,7 @@ use crate::{
     bytecode::{CallResult, RunReentryGuard, VM},
     comparison::{RichCompareOp, RichCompareResult},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, PyException, RunError, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, identity_hash},
     heap::{
@@ -22,8 +22,8 @@ use crate::{
         copy::{Memo, PyDeepCopy, deep_copy_attrs},
         dataclasses,
     },
-    types::str::PyStr,
-    value::Value,
+    types::{Class, str::PyStr},
+    value::{HeapRef, Value},
 };
 
 /// An instance of a user-defined class.
@@ -197,13 +197,14 @@ impl<'h> HeapReadMut<'h, Instance> {
     /// A metaclass requires class-object storage, so assigning it raises a layout error.
     fn assign_class(&self, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         match value {
-            Value::Ref(_, id)
-                if matches!(vm.heap.get(id), HeapData::Class(_)) && !TypeRef::Class(id).is_metaclass(vm.heap) =>
+            Value::Ref(reference)
+                if matches!(vm.heap.get(reference.id()), HeapData::Class(_))
+                    && !TypeRef::Class(reference.id()).is_metaclass(vm.heap) =>
             {
                 // The instance takes over `value`'s reference to the new class.
                 let class_id = value.into_ref_id().expect("matched a reference");
                 let previous = mem::replace(&mut self.get_mut(vm.heap).class, class_id);
-                Value::Ref(HeapKind::Class, previous).drop_with(vm);
+                Value::from_id::<Class>(previous).drop_with(vm);
                 Ok(())
             }
             other => {
@@ -427,8 +428,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         if let Some(member) = descriptor::data_member(self.get(vm.heap).class(), name.as_str(vm), vm) {
             defer_drop!(member, vm);
-            vm.heap.inc_ref(self.id());
-            let object = Value::Ref(HeapKind::Instance, self.id());
+            let object = self.clone_value(vm.heap);
             defer_drop!(object, vm);
             let result = descriptor::mutate(member, object, Some(value), vm)?.require_synchronous(vm)?;
             result.drop_with(vm);
@@ -457,7 +457,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         if let Some(result) = result {
             Ok(result)
         } else if op == RichCompareOp::Eq {
-            if matches!(other, Value::Ref(_, id) if *id == self.id()) {
+            if other.ref_id() == Some(self.id()) {
                 Ok(Value::Bool(true))
             } else {
                 Ok(Value::NotImplemented)
@@ -593,7 +593,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
                 vm.heap.inc_ref(exc_id);
                 (
                     Value::from(Type::from(e.exc_type())),
-                    Value::Ref(HeapKind::Exception, exc_id),
+                    Value::from_id::<PyException>(exc_id),
                 )
             }
             None => (Value::None, Value::None),
@@ -661,8 +661,7 @@ impl InstanceCallee {
             }
             Self::Method(member, receiver) => {
                 defer_drop!(member, vm);
-                vm.heap.inc_ref(receiver);
-                vm.call_function(member, args.prepend(Value::Ref(vm.heap.get(receiver).kind(), receiver)))
+                vm.call_function(member, args.prepend(vm.heap.clone_value(receiver)))
             }
             Self::Value(callable) => {
                 defer_drop!(callable, vm);
@@ -727,13 +726,13 @@ pub(crate) enum FastAttributeLookupResult {
 
 /// Share read precedence with bytecode while leaving Python getters to the caller.
 pub(crate) fn lookup_attribute_fast<'h>(object: &Value, attr: &PyStr<'h>, vm: &VM<'h>) -> FastAttributeLookupResult {
-    let Value::Ref(_, id) = object else {
+    let Some(id) = object.ref_id() else {
         return FastAttributeLookupResult::Inconclusive;
     };
 
-    match vm.heap.get(*id) {
+    match vm.heap.get(id) {
         HeapData::HostClass(_) | HeapData::HostClassType(_) => FastAttributeLookupResult::HostLookup,
-        HeapData::Instance(_) => match descriptor::resolve_instance(*id, attr.as_str(vm), vm) {
+        HeapData::Instance(_) => match descriptor::resolve_instance(id, attr.as_str(vm), vm) {
             descriptor::AttributeResolution::Getter(_) => FastAttributeLookupResult::Inconclusive,
             resolution => match resolution.into_value(vm) {
                 Some(value) => FastAttributeLookupResult::Found(value),
@@ -833,9 +832,7 @@ fn call_int_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> Ru
 pub(crate) fn validate_int_result(result: Value, dunder: &str, owner: &str, vm: &mut VM<'_>) -> RunResult<Value> {
     if let Value::Bool(b) = result {
         Ok(Value::Int(i64::from(b)))
-    } else if matches!(result, Value::Int(_) | Value::InternLongInt(_))
-        || matches!(&result, Value::Ref(_, id) if matches!(vm.heap.get(*id), HeapData::LongInt(_)))
-    {
+    } else if matches!(result, Value::Int(_)) || result.is_long_int() {
         Ok(result)
     } else {
         defer_drop!(result, vm);
@@ -998,7 +995,7 @@ pub(crate) fn class_lookup<'v>(class_id: HeapId, name: &str, heap: &'v Heap, int
 #[inline]
 pub(crate) fn subclass_overrides(lhs: &Value, rhs: &Value, dunder: Option<&str>, vm: &VM<'_>) -> bool {
     match (lhs, rhs) {
-        (Value::Ref(_, lhs_id), Value::Ref(_, rhs_id)) => heap_subclass_overrides(*lhs_id, *rhs_id, dunder, vm),
+        (Value::Ref(lhs_ref), Value::Ref(rhs_ref)) => heap_subclass_overrides(lhs_ref.id(), rhs_ref.id(), dunder, vm),
         _ => false,
     }
 }
@@ -1121,12 +1118,12 @@ pub(crate) fn call_member_bound(
     args: ArgValues,
     vm: &mut VM<'_>,
 ) -> RunResult<CallResult> {
-    let kind = vm.heap.get(self_id).kind();
-    if kind == HeapKind::Instance && descriptor::has_get(member, vm) {
+    let reference = HeapRef::from_heap(self_id, vm.heap);
+    if reference.kind() == HeapKind::Instance && descriptor::has_get(member, vm) {
         descriptor::call_member(member, self_id, args, vm)
     } else if is_method_value(member) {
         vm.heap.inc_ref(self_id);
-        vm.call_function(member, args.prepend(Value::Ref(kind, self_id)))
+        vm.call_function(member, args.prepend(Value::Ref(reference)))
     } else {
         vm.call_function(member, args)
     }
@@ -1164,7 +1161,7 @@ pub(crate) fn implicit_receiver(attr: &str, self_id: HeapId, class_id: HeapId) -
 pub(crate) fn is_method_value(value: &Value) -> bool {
     match value {
         Value::DefFunction(_) => true,
-        Value::Ref(kind, _) => is_heap_method(*kind),
+        Value::Ref(reference) => is_heap_method(reference.kind()),
         _ => false,
     }
 }

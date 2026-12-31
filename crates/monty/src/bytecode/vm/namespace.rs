@@ -19,7 +19,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
-    heap_data::{CellValue, HeapKind},
+    heap_data::CellValue,
     intern::{CompileInterns, FunctionId, StaticStrings, StringId},
     prepare::SnippetNames,
     types::{Dict, ForwardRef, PyTrait, Type},
@@ -338,14 +338,14 @@ impl<'h> VM<'h> {
             None if self.namespace_frame().function_id.is_none() => self.snapshot_globals()?,
             None => self.snapshot_locals()?,
         };
-        Ok(Value::Ref(HeapKind::Dict, dict_id))
+        Ok(Value::from_id::<Dict>(dict_id))
     }
 
     /// A fresh dict of the bound module globals, for `locals()` at module scope.
     fn snapshot_globals(&mut self) -> RunResult<HeapId> {
         let dict_id = self.heap.allocate(HeapData::Dict(Dict::new()));
         // Owned by the guard until every entry is in, so a failed insert frees it.
-        let mut dict_guard = DropGuard::new(Value::Ref(HeapKind::Dict, dict_id), self);
+        let mut dict_guard = DropGuard::new(Value::from_id::<Dict>(dict_id), self);
         let (_, this) = dict_guard.as_parts_mut();
         for slot in 0..this.global_names.len() {
             if !matches!(this.globals[slot], Value::Undefined) {
@@ -607,7 +607,7 @@ impl<'h> VM<'h> {
     pub(crate) fn snapshot_locals(&mut self) -> RunResult<HeapId> {
         let dict_id = self.heap.allocate(HeapData::Dict(Dict::new()));
         // Owned by the guard until every entry is in, so a failed insert frees it.
-        let mut dict_guard = DropGuard::new(Value::Ref(HeapKind::Dict, dict_id), self);
+        let mut dict_guard = DropGuard::new(Value::from_id::<Dict>(dict_id), self);
         let (_, this) = dict_guard.as_parts_mut();
         let frame = this.namespace_frame();
         let base = frame.stack_base();
@@ -725,10 +725,10 @@ impl<'h> VM<'h> {
         let mapping = self.stack[self.current_frame.stack_base()].clone_with_heap(self.heap);
         let vm = &mut *self;
         defer_drop!(mapping, vm);
-        if let Value::Ref(_, id) = mapping
+        if let Some(id) = mapping.ref_id()
             && mapping.py_type(vm) == Type::Dict
         {
-            return vm.namespace_get(*id, name_id);
+            return vm.namespace_get(id, name_id);
         }
         match mapping.py_getitem(&Value::InternString(name_id), vm) {
             Ok(value) => Ok(Some(value)),

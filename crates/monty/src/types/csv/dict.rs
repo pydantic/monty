@@ -75,8 +75,8 @@ impl DictReader {
         .into_iter()
         .flatten()
         {
-            if let Value::Ref(_, id) = value {
-                on_child(*id);
+            if let Some(id) = value.ref_id() {
+                on_child(id);
             }
         }
     }
@@ -120,8 +120,8 @@ impl DictWriter {
     /// Invokes `on_child` for each heap id this writer owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
         for value in [&self.writer, &self.fieldnames, &self.restval, &self.extrasaction] {
-            if let Value::Ref(_, id) = value {
-                on_child(*id);
+            if let Some(id) = value.ref_id() {
+                on_child(id);
             }
         }
     }
@@ -448,10 +448,14 @@ impl RowSpec {
                             .enumerate()
                             .all(|(i, name)| items.map_item(i, |item| item.is(name)))
                 }
-                Value::Ref(
-                    HeapKind::Tuple | HeapKind::Str | HeapKind::Bytes | HeapKind::Range | HeapKind::FrozenSet,
-                    _,
-                ) => true,
+                Value::Ref(reference)
+                    if matches!(
+                        reference.kind(),
+                        HeapKind::Tuple | HeapKind::Str | HeapKind::Bytes | HeapKind::Range | HeapKind::FrozenSet
+                    ) =>
+                {
+                    true
+                }
                 Value::Ref(..) => false,
                 _ => true,
             }

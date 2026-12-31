@@ -784,7 +784,7 @@ impl HeapItem for GatherFuture {
                     result.py_dec_ref_ids(stack);
                 }
             }
-            GatherState::Completed(Value::Ref(_, id)) => stack.push(*id),
+            GatherState::Completed(Value::Ref(reference)) => stack.push(reference.id()),
             GatherState::Pending | GatherState::Failed(_) | GatherState::Completed(_) => {}
         }
     }

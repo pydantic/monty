@@ -1038,7 +1038,7 @@ mod tests {
         defer_drop_mut,
         exception_private::PyException,
         heap::{DropGuard, HeapData, TrackedHeap},
-        heap_data::{CellValue, HeapKind},
+        heap_data::CellValue,
         intern::{BytesId, CompileInterns, LongIntId, StringId},
         modules::math::MathFunctions,
         run::Executor,
@@ -1118,10 +1118,12 @@ mod tests {
     #[test]
     fn identity_and_unsupported_hash_protocols_survive_conversion() {
         with_vm(|vm, _| {
-            let cell_id = vm.heap.allocate(HeapData::Cell(CellValue(Value::None)));
-            let cell = Value::Ref(HeapKind::Cell, cell_id);
+            let cell = Value::allocate(CellValue(Value::None), vm.heap);
             defer_drop!(cell, vm);
-            assert_eq!(cell.py_value(vm).py_hash(vm).unwrap(), Some(identity_hash(cell_id)));
+            assert_eq!(
+                cell.py_value(vm).py_hash(vm).unwrap(),
+                Some(identity_hash(cell.ref_id().unwrap()))
+            );
 
             let exception = Value::allocate(PyException::new(ExcType::ValueError, None), vm.heap);
             defer_drop!(exception, vm);
@@ -1223,7 +1225,7 @@ mod tests {
         with_vm(|vm, _| {
             let payload_id = vm.heap.allocate(HeapData::List(List::new(Vec::new())));
             {
-                let payload = Value::Ref(HeapKind::List, payload_id);
+                let payload = Value::from_id::<List>(payload_id);
                 defer_drop!(payload, vm);
                 let subjects = vec![Value::None, Value::InlineString(InlineStr::new("text").unwrap())];
                 defer_drop!(subjects, vm);

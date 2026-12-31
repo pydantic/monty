@@ -235,7 +235,9 @@ impl Number<'_> {
             Value::Int(i) => Number::Int(*i),
             Value::Float(f) => Number::Float(*f),
             Value::InternLongInt(id) => Number::BigInt(vm.interns.get_long_int(*id)),
-            Value::Ref(_, id) if let HeapData::LongInt(i) = vm.heap.get(*id) => Number::BigInt(i.inner()),
+            Value::Ref(reference) if let HeapData::LongInt(i) = vm.heap.get(reference.id()) => {
+                Number::BigInt(i.inner())
+            }
             _ => return Value::NotImplemented,
         };
         let ordering = match (self, other) {
@@ -261,7 +263,9 @@ pub(crate) fn compare_str(s: &str, other: &Value, op: RichCompareOp, vm: &VM<'_>
         match other {
             Value::InternString(id) => op.apply(Some(s.cmp(vm.interns.get_str(*id)))),
             Value::InlineString(text) => op.apply(Some(s.cmp(text.as_str()))),
-            Value::Ref(_, id) if let HeapData::Str(other) = vm.heap.get(*id) => op.apply(Some(s.cmp(other.as_str()))),
+            Value::Ref(reference) if let HeapData::Str(other) = vm.heap.get(reference.id()) => {
+                op.apply(Some(s.cmp(other.as_str())))
+            }
             _ => Value::NotImplemented,
         }
     }

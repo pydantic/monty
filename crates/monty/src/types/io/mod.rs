@@ -32,14 +32,14 @@ use crate::{
 /// `csv.writer`, `print(file=...)`) must call them by name with `call_attr`.
 pub(crate) fn is_native_stream(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Ref(HeapKind::OpenFile | HeapKind::StringIo | HeapKind::BytesIo, _)
+        value.heap_kind(),
+        Some(HeapKind::OpenFile | HeapKind::StringIo | HeapKind::BytesIo)
     )
 }
 
 /// Whether `value` is a `StringIO` or `BytesIO`, whose methods never suspend.
 pub(crate) fn is_memory_stream(value: &Value) -> bool {
-    matches!(value, Value::Ref(HeapKind::StringIo | HeapKind::BytesIo, _))
+    matches!(value.heap_kind(), Some(HeapKind::StringIo | HeapKind::BytesIo))
 }
 
 /// An optional `size`/`hint` argument, as CPython's

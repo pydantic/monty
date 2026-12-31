@@ -777,7 +777,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
     /// Extends in place from a list or synchronous iterable, preserving aliases.
     fn py_iadd_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
         // Lists use bulk copying; other operands follow the iterator protocol, including its errors.
-        let &Value::Ref(HeapKind::List, other_id) = other else {
+        let Some(other_id) = other.ref_id_of(HeapKind::List) else {
             // Append as the source yields so an iterator error keeps earlier additions.
             let iterator = other.py_iter(vm)?.require_synchronous(vm)?;
             defer_drop!(iterator, vm);
@@ -883,8 +883,8 @@ impl HeapItem for List {
             return;
         }
         for obj in &mut self.items {
-            if let Value::Ref(_, id) = obj {
-                stack.push(*id);
+            if let Some(id) = obj.ref_id() {
+                stack.push(id);
                 #[cfg(feature = "memory-model-checks")]
                 obj.dec_ref_forget();
             }
@@ -970,7 +970,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, List> {
     #[inline(never)]
     fn py_deep_copy(&self, source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
         let copy_id = vm.heap.allocate(HeapData::List(List::new(Vec::new())));
-        let mut guard = DropGuard::new(Value::Ref(HeapKind::List, copy_id), vm);
+        let mut guard = DropGuard::new(Value::from_id::<List>(copy_id), vm);
         let (copy, vm) = guard.as_parts_mut();
         memo.insert(source, copy, vm)?;
         let len = self.get(vm.heap).len();
@@ -1380,7 +1380,7 @@ items";
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
 
-        let key = Value::Ref(HeapKind::LongInt, index_id);
+        let key = Value::from_id::<LongInt>(index_id);
         let new_value = Value::Int(99);
         heap.inc_ref(index_id);
 
@@ -1400,7 +1400,7 @@ items";
         assert!(matches!(list.items[1], Value::Int(99)));
 
         // Clean up
-        Value::Ref(HeapKind::List, list_id).drop_with(&mut heap);
+        Value::from_id::<List>(list_id).drop_with(&mut heap);
     }
 
     /// Tests py_setitem with a negative LongInt index that fits in i64.
@@ -1413,7 +1413,7 @@ items";
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
 
-        let key = Value::Ref(HeapKind::LongInt, index_id);
+        let key = Value::from_id::<LongInt>(index_id);
         let new_value = Value::Int(99);
         heap.inc_ref(index_id);
 
@@ -1432,7 +1432,7 @@ items";
         };
         assert!(matches!(list.items[2], Value::Int(99)));
 
-        Value::Ref(HeapKind::List, list_id).drop_with(&mut heap);
+        Value::from_id::<List>(list_id).drop_with(&mut heap);
     }
 
     /// Tests py_setitem with i64::MAX as a LongInt index.
@@ -1443,7 +1443,7 @@ items";
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
 
-        let key = Value::Ref(HeapKind::LongInt, index_id);
+        let key = Value::from_id::<LongInt>(index_id);
         let new_value = Value::Int(99);
         heap.inc_ref(index_id);
 
@@ -1456,6 +1456,6 @@ items";
 
         assert!(result.is_err());
 
-        Value::Ref(HeapKind::List, list_id).drop_with(&mut heap);
+        Value::from_id::<List>(list_id).drop_with(&mut heap);
     }
 }

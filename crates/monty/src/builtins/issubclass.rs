@@ -57,7 +57,7 @@ pub(crate) fn issubclass_check(cls: &Value, classinfo: &Value, vm: &mut VM<'_>) 
             };
             match TypeRef::from_value(classinfo) {
                 Some(base) => Ok(class.is_subclass_of(base, vm.heap)),
-                None if matches!(classinfo, Value::Ref(HeapKind::GenericAlias, _)) => {
+                None if classinfo.heap_kind() == Some(HeapKind::GenericAlias) => {
                     Err(ExcType::issubclass_parameterized_generic())
                 }
                 None => Err(ExcType::issubclass_arg2_error()),

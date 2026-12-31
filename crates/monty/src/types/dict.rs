@@ -995,8 +995,8 @@ pub(crate) fn probe_native_eq(candidate: &Value, key: &Value, vm: &VM<'_>) -> Op
 /// the dict/set probes, not a complete classification.
 pub(crate) fn eq_is_native(value: &Value, _heap: &Heap) -> bool {
     match value {
-        Value::Ref(kind, _) => matches!(
-            kind,
+        Value::Ref(reference) => matches!(
+            reference.kind(),
             HeapKind::Str | HeapKind::Bytes | HeapKind::LongInt | HeapKind::Range
         ),
         _ => true,
@@ -1052,8 +1052,8 @@ impl<'h> HeapReadMut<'h, Dict> {
     fn merge_from_value(&self, other_value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         let mut guard = DropGuard::new(other_value, vm);
         let (other_value, vm) = guard.as_parts_mut();
-        if let Value::Ref(HeapKind::Dict, id) = other_value {
-            let src_id = *id;
+        if let Some(id) = other_value.ref_id_of(HeapKind::Dict) {
+            let src_id = id;
             if let HeapReadOutput::Dict(src) = vm.heap.read(src_id) {
                 // Self-merges preserve all entries; only later keyword overrides can change them.
                 if ptr::eq(self.get(vm.heap), src.get(vm.heap)) {
@@ -1685,9 +1685,9 @@ impl HeapItem for Dict {
         // Release the default_factory (a defaultdict with a heap-ref factory, e.g.
         // a lambda). MUST be reported here and in `for_each_child_id` identically.
         if let Some(DictSpecial::Default(Some(factory))) = self.kind.0.as_deref_mut()
-            && let Value::Ref(_, id) = factory
+            && let Some(id) = factory.ref_id()
         {
-            stack.push(*id);
+            stack.push(id);
             #[cfg(feature = "memory-model-checks")]
             factory.dec_ref_forget();
         }
@@ -1697,13 +1697,13 @@ impl HeapItem for Dict {
         }
         // Only called on a dict being freed, so its entries can be taken.
         for entry in &mut self.table.take_entries() {
-            if let Value::Ref(_, id) = &entry.key {
-                stack.push(*id);
+            if let Some(id) = entry.key.ref_id() {
+                stack.push(id);
                 #[cfg(feature = "memory-model-checks")]
                 entry.key.dec_ref_forget();
             }
-            if let Value::Ref(_, id) = &entry.value {
-                stack.push(*id);
+            if let Some(id) = entry.value.ref_id() {
+                stack.push(id);
                 #[cfg(feature = "memory-model-checks")]
                 entry.value.dec_ref_forget();
             }
@@ -2020,7 +2020,7 @@ macro_rules! impl_dict_iterator {
                     cursor: TableCursor::new(expected_len),
                 })));
                 vm.heap.inc_ref(dict);
-                Value::Ref(<Self as crate::heap::HeapPayload>::KIND, id)
+                Value::from_id::<Self>(id)
             }
 
             /// Returns the retained dictionary id for GC tracing.
@@ -2136,7 +2136,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Dict> {
     #[inline(never)]
     fn py_deep_copy(&self, source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
         let copy_id = self.allocate_empty_deep_copy(memo, vm)?;
-        let mut guard = DropGuard::new(Value::Ref(HeapKind::Dict, copy_id), vm);
+        let mut guard = DropGuard::new(Value::from_id::<Dict>(copy_id), vm);
         let (copy, vm) = guard.as_parts_mut();
         memo.insert(source, copy, vm)?;
         let expected_len = self.get(vm.heap).len();

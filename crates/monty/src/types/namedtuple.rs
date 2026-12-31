@@ -691,8 +691,8 @@ impl HeapItem for NamedTuple {
             return;
         }
         for obj in &mut self.items {
-            if let Value::Ref(_, id) = obj {
-                stack.push(*id);
+            if let Some(id) = obj.ref_id() {
+                stack.push(id);
                 #[cfg(feature = "memory-model-checks")]
                 obj.dec_ref_forget();
             }
@@ -1078,8 +1078,8 @@ impl HeapItem for NamedTupleClass {
         // MUST report exactly the same ids as the `NamedTupleClass` arm of
         // `for_each_child_id` — `module` is owned just like the defaults are.
         for obj in self.defaults.iter_mut().chain(once(&mut self.module)) {
-            if let Value::Ref(_, id) = obj {
-                stack.push(*id);
+            if let Some(id) = obj.ref_id() {
+                stack.push(id);
                 #[cfg(feature = "memory-model-checks")]
                 obj.dec_ref_forget();
             }

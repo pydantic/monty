@@ -28,13 +28,12 @@ use crate::{
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
-    heap_data::HeapKind,
     intern::StaticStrings,
     modules::typing,
     py_attrs::PyAttrs,
     string_builder::StringBuilder,
     types::{
-        Dict, LazyHeapSet, PyTrait, Slice, Tuple, Type, TypeRef, Union,
+        Dict, LazyHeapSet, Module, PyTrait, Slice, Tuple, Type, TypeRef, Union,
         generic_alias::repr_type_arg,
         sequence::SequenceItems,
         str::{PyStr, StringRepr},
@@ -242,8 +241,8 @@ impl ForwardRef {
     /// Invokes `on_child` for each heap id this reference owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
         for value in [&self.arg, &self.module, &self.owner] {
-            if let Value::Ref(_, id) = value {
-                on_child(*id);
+            if let Some(id) = value.ref_id() {
+                on_child(id);
             }
         }
         if let Some(id) = self.globals_dict() {
@@ -423,14 +422,14 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
         // `__globals__` (the dict a stringifier was composed against), then the owner's.
         let globals = if let Some(id) = globals {
             vm.heap.inc_ref(id);
-            Value::Ref(HeapKind::Dict, id)
+            Value::from_id::<Dict>(id)
         } else if let Some(module_globals) = module_globals(module, vm)? {
             module_globals
         } else {
             match own_globals {
                 Some(FrameGlobals::Dict(id)) => {
                     vm.heap.inc_ref(id);
-                    Value::Ref(HeapKind::Dict, id)
+                    Value::from_id::<Dict>(id)
                 }
                 Some(FrameGlobals::Slots) => Value::None,
                 None => typing::owner_globals(owner, vm),
@@ -440,7 +439,7 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
         let locals = match locals {
             Some(id) => {
                 vm.heap.inc_ref(id);
-                Value::Ref(HeapKind::Dict, id)
+                Value::from_id::<Dict>(id)
             }
             None => typing::owner_locals(owner, vm)?,
         };
@@ -481,7 +480,7 @@ fn module_globals(module: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
         Ok(Some(Value::None))
     } else if let Some(namespace) = file_namespace {
         vm.heap.inc_ref(namespace);
-        Ok(Some(Value::Ref(HeapKind::Dict, namespace)))
+        Ok(Some(Value::from_id::<Dict>(namespace)))
     } else if let Some(id) = StaticStrings::from_str(name)
         .ok()
         .and_then(|name| vm.import_native(name))
@@ -494,7 +493,7 @@ fn module_globals(module: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
 
 /// A copy of a native module's attributes for annotation evaluation.
 fn bundled_module_dict(module_id: HeapId, vm: &mut VM<'_>) -> RunResult<Value> {
-    let module = Value::Ref(HeapKind::Module, module_id);
+    let module = Value::from_id::<Module>(module_id);
     defer_drop!(module, vm);
     let HeapData::Module(module) = vm.heap.get(module_id) else {
         unreachable!("import_native returns a module");
@@ -843,7 +842,7 @@ fn render_operand(value: &Value, demanded: Precedence, vm: &mut VM<'_>, text: &m
     let mut guard = vm.recursion_guard()?;
     let vm = &mut *guard;
     let container = match value {
-        Value::Ref(_, id) => match vm.heap.get(*id) {
+        Value::Ref(reference) => match vm.heap.get(reference.id()) {
             HeapData::ForwardRef(forward_ref) if forward_ref.is_stringifier() => {
                 let inner = forward_ref.arg.as_str_heap(vm.heap, vm.interns).unwrap_or_default();
                 return write_operand_text(inner, demanded > forward_ref.precedence, text);

@@ -819,11 +819,11 @@ pub(crate) fn allocate_tzinfo_ref(
     if offset_seconds == 0 && timezone_name.is_none() {
         let utc = heap.get_timezone_utc();
         defer_drop!(utc, heap);
-        let Value::Ref(_, id) = utc else {
+        let Some(id) = utc.ref_id() else {
             unreachable!("timezone.utc must be heap-allocated");
         };
-        heap.inc_ref(*id);
-        return *id;
+        heap.inc_ref(id);
+        return id;
     }
     let tz = TimeZone {
         offset_seconds,
@@ -1171,7 +1171,7 @@ impl<'h> HeapObjectRead<'h, DateTime> {
 
         if let Some(tzinfo_ref) = retained {
             vm.heap.inc_ref(tzinfo_ref);
-            Value::Ref(HeapKind::TimeZone, tzinfo_ref)
+            Value::from_id::<TimeZone>(tzinfo_ref)
         } else {
             match rebuilt {
                 Some(tz) if tz.offset_seconds == 0 && tz.name.is_none() => vm.heap.get_timezone_utc(),

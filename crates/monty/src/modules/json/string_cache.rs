@@ -193,7 +193,7 @@ mod tests {
         heap.with(&mut (), |reader, ()| {
             let first = cache.get_or_allocate("1234567890123456".to_owned(), reader);
             let second = cache.get_or_allocate("1234567890123456".to_owned(), reader);
-            assert!(matches!((&first, &second), (Value::Ref(_, a), Value::Ref(_, b)) if a == b));
+            assert!(first.ref_id().is_some() && first.ref_id() == second.ref_id());
             first.drop_with(reader);
             second.drop_with(reader);
         });

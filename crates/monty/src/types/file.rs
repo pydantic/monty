@@ -94,13 +94,15 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut},
-    heap_data::HeapKind,
     intern::StaticStrings,
     os_dispatch::{PostConversionEffect, stat_result_field},
     py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::check_estimated_size,
-    types::str::{PyStr, StringRepr},
+    types::{
+        HeapStr,
+        str::{PyStr, StringRepr},
+    },
     value::Value,
     virtual_path::posix_join,
 };
@@ -1305,7 +1307,7 @@ fn compute_slice_text<'h>(
             ReadSpec::All => {
                 let value = if byte_position == 0 {
                     vm.heap.inc_ref(buffer_id);
-                    Value::Ref(HeapKind::Str, buffer_id)
+                    Value::from_id::<HeapStr>(buffer_id)
                 } else {
                     Value::from_str(tail.to_owned(), vm.heap)
                 };
@@ -1388,7 +1390,7 @@ fn compute_slice_binary<'h>(
             ReadSpec::All => {
                 let value = if clamped_position == 0 {
                     vm.heap.inc_ref(buffer_id);
-                    Value::Ref(HeapKind::Bytes, buffer_id)
+                    Value::from_id::<Bytes>(buffer_id)
                 } else {
                     Bytes::allocate(tail.to_vec(), vm.heap)
                 };

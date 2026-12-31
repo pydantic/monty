@@ -155,7 +155,7 @@ impl VM<'_> {
     pub(super) fn make_exception(&mut self, exc_value: &Value, is_raise: bool) -> RunError {
         let simple_exc = match exc_value {
             // Exception instance on heap
-            Value::Ref(_, heap_id) => match self.heap.get(*heap_id) {
+            Value::Ref(reference) => match self.heap.get(reference.id()) {
                 HeapData::Exception(e) => {
                     // Only copy inline `OneStr` here; `OneValue`/`Tuple` args are formatted
                     // lazily in `handle_exception_step` if the exception escapes unhandled,
@@ -223,10 +223,10 @@ impl VM<'_> {
                 }
             },
         };
-        let Value::Ref(_, raised_id) = &raised else {
+        let Some(raised_id) = raised.ref_id() else {
             unreachable!("exceptions are heap values")
         };
-        self.set_exception_cause(*raised_id, cause);
+        self.set_exception_cause(raised_id, cause);
         self.handle_exception_with_value(error, Some(raised))
         // drop-lint: ignore drop exception_private::RunError -- TODO: triage
     }
@@ -236,7 +236,7 @@ impl VM<'_> {
     /// caller to release and report.
     fn exception_object(&mut self, value: Value) -> Result<Value, Value> {
         match value {
-            Value::Ref(HeapKind::Exception, _) => Ok(value),
+            Value::Ref(reference) if reference.kind() == HeapKind::Exception => Ok(value),
             Value::Builtin(Builtins::Type(ty)) if let Some(exc_type) = ty.exc_type() => {
                 Ok(self.allocate_exception(exc_type))
             }
@@ -256,7 +256,7 @@ impl VM<'_> {
             HeapReadOutput::Exception(exc) => exc.get_mut(self.heap).set_cause(cause),
             _ => unreachable!("set_exception_cause is only called on exceptions"),
         };
-        previous.map(|id| Value::Ref(HeapKind::Exception, id)).drop_with(self);
+        previous.map(Value::from_id::<PyException>).drop_with(self);
     }
 
     /// Records the exception being handled as `__context__` of the newly raised
@@ -266,16 +266,16 @@ impl VM<'_> {
     /// equivalent CPython code is C and leaves the user's handled exception in place.
     fn attach_context(&mut self, raised: &Value) -> Result<(), ResourceError> {
         let handled = self.exception_stack.iter().rev().find_map(|caught| match caught {
-            CaughtException::Value(Value::Ref(_, id)) => Some(*id),
+            CaughtException::Value(Value::Ref(reference)) => Some(reference.id()),
             _ => None,
         });
         let Some(handled_id) = handled else {
             return Ok(());
         };
-        let Value::Ref(_, raised_id) = raised else {
+        let Some(raised_id) = raised.ref_id() else {
             return Ok(());
         };
-        if *raised_id == handled_id {
+        if raised_id == handled_id {
             return Ok(());
         }
         // Each re-raise inside a handler adds a link, so an unchecked scan of a
@@ -285,7 +285,7 @@ impl VM<'_> {
             let Some(next) = self.exception_context(cursor) else {
                 break;
             };
-            if next == *raised_id {
+            if next == raised_id {
                 self.set_exception_context(cursor, None);
                 break;
             }
@@ -293,7 +293,7 @@ impl VM<'_> {
             cursor = next;
         }
         self.heap.inc_ref(handled_id);
-        self.set_exception_context(*raised_id, Some(handled_id));
+        self.set_exception_context(raised_id, Some(handled_id));
         Ok(())
     }
 
@@ -312,7 +312,7 @@ impl VM<'_> {
             HeapReadOutput::Exception(exc) => exc.get_mut(self.heap).set_context(context),
             _ => unreachable!("set_exception_context is only called on exceptions"),
         };
-        previous.map(|id| Value::Ref(HeapKind::Exception, id)).drop_with(self);
+        previous.map(Value::from_id::<PyException>).drop_with(self);
     }
 
     /// Re-raises the active exception without replacing a user traceback with an internal handler.
@@ -636,8 +636,7 @@ impl VM<'_> {
                 // Refresh error.exc from exc_value before dropping it at top level
                 if let RunError::Exc(exc_raise) = &mut error {
                     let (exc_val, vm_ref) = exc_guard.as_parts_mut();
-                    if let Value::Ref(_, id) = exc_val {
-                        let id = *id;
+                    if let Some(id) = exc_val.ref_id() {
                         match vm_ref.exception_to_simple_exception(id) {
                             Ok(Some(simple)) => exc_raise.exc = simple,
                             Ok(None) => {}
@@ -722,11 +721,10 @@ impl VM<'_> {
         };
         let this = self;
         defer_drop!(exc_value, this);
-        if let Value::Ref(_, id) = exc_value {
-            let id = *id;
-            if let Some(simple) = this.exception_to_simple_exception(id)? {
-                exc.exc = simple;
-            }
+        if let Some(id) = exc_value.ref_id()
+            && let Some(simple) = this.exception_to_simple_exception(id)?
+        {
+            exc.exc = simple;
         }
         Ok(())
     }
@@ -780,11 +778,11 @@ impl VM<'_> {
             unreachable!("a fresh RuntimeError is catchable")
         };
         let replacement = self.create_exception_value(raise);
-        let Value::Ref(_, id) = &replacement else {
+        let Some(id) = replacement.ref_id() else {
             unreachable!("raised exceptions are heap objects")
         };
-        self.set_exception_context(*id, stop.clone_with_heap(self).into_ref_id());
-        self.set_exception_cause(*id, stop.into_ref_id());
+        self.set_exception_context(id, stop.clone_with_heap(self).into_ref_id());
+        self.set_exception_cause(id, stop.into_ref_id());
         (error, replacement)
     }
 

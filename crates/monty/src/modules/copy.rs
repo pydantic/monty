@@ -19,7 +19,7 @@ use crate::{
     intern::StaticStrings,
     modules::ModuleFunctions,
     types::{
-        Dict, List, Module, Type, builtin_descriptor::BuiltinDescriptor, hash_table::TableCursor,
+        Dict, Instance, List, Module, Type, builtin_descriptor::BuiltinDescriptor, hash_table::TableCursor,
         instance_call_copy_hook,
     },
     value::{VALUE_SIZE, Value},
@@ -102,11 +102,11 @@ fn call_deepcopy(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// [`classify`] settles what happens to each heap type; this only spells out
 /// the rebuilds, which need the typed handle its arm binds.
 fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    let Value::Ref(kind, id) = value else {
+    let Value::Ref(reference) = value else {
         return Ok(value.clone_with_heap(vm.heap));
     };
-    let id = *id;
-    match classify(*kind, id, vm) {
+    let id = reference.id();
+    match classify(reference.kind(), id, vm) {
         Copyability::Shared | Copyability::ShallowShared => Ok(value.clone_with_heap(vm.heap)),
         Copyability::Refused => Err(cannot_copy(value, vm)),
         Copyability::Rebuilt => match vm.heap.read(id) {
@@ -119,7 +119,7 @@ fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
                 let pairs = dict.clone_all_pairs(vm)?;
                 let copy_id = dict.allocate_empty_like(vm);
                 let filled = insert_pairs(copy_id, pairs, vm);
-                release_on_error(Value::Ref(HeapKind::Dict, copy_id), filled, vm)
+                release_on_error(Value::from_id::<Dict>(copy_id), filled, vm)
             }
             HeapReadOutput::Set(set) => {
                 let copy = set.copy(vm)?;
@@ -148,7 +148,7 @@ fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
                     let pairs = clone_attrs(id, vm)?;
                     let copy_id = instance.allocate_empty_like(vm);
                     let filled = insert_attrs(copy_id, pairs, vm);
-                    release_on_error(Value::Ref(HeapKind::Instance, copy_id), filled, vm)
+                    release_on_error(Value::from_id::<Instance>(copy_id), filled, vm)
                 }
             }
             // A new binding over the same receiver and function, as CPython's
@@ -216,10 +216,10 @@ pub(crate) trait PyDeepCopy<'h> {
 /// The whole walk runs inside one call, past no instruction checkpoint, so
 /// every fill loop polls the duration limit as the container iterators do.
 pub(crate) fn deep_copy(source: &Value, memo: &mut Memo, vm: &mut VM<'_>) -> RunResult<Value> {
-    let Value::Ref(kind, id) = source else {
+    let Value::Ref(reference) = source else {
         return Ok(source.clone_with_heap(vm.heap));
     };
-    let id = *id;
+    let id = reference.id();
     if let Some(hit) = memo.get(source, vm)? {
         return Ok(hit);
     }
@@ -234,7 +234,7 @@ pub(crate) fn deep_copy(source: &Value, memo: &mut Memo, vm: &mut VM<'_>) -> Run
     // across the recursion is paid once per level of nesting. `classify`
     // returns before the recursion, so its frame is not one of them.
     let mut replace_memo = false;
-    let copy = match classify(*kind, id, vm) {
+    let copy = match classify(reference.kind(), id, vm) {
         Copyability::Shared => Ok(source.clone_with_heap(vm.heap)),
         Copyability::Refused => Err(cannot_copy(source, vm)),
         Copyability::Rebuilt | Copyability::ShallowShared => match vm.heap.read(id) {
@@ -435,7 +435,7 @@ pub(crate) fn deep_copy_attrs(
     memo: &mut Memo,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
-    let mut guard = DropGuard::new(Value::Ref(HeapKind::Instance, copy_id), vm);
+    let mut guard = DropGuard::new(Value::from_id::<Instance>(copy_id), vm);
     let (copy, vm) = guard.as_parts_mut();
     memo.insert(source, copy, vm)?;
     let expected_len = attrs(source_id, vm).len();
@@ -535,7 +535,7 @@ impl Memo {
     pub(crate) fn new(memo: Value, vm: &mut VM<'_>) -> RunResult<Self> {
         let dict = match memo {
             Value::None => Value::allocate(Dict::new(), vm.heap),
-            Value::Ref(HeapKind::Dict, _) => memo,
+            Value::Ref(reference) if reference.kind() == HeapKind::Dict => memo,
             other => {
                 let type_name = other.py_type_name(vm);
                 other.drop_with(vm);

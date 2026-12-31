@@ -110,7 +110,7 @@ impl<'h> PyStr<'h> {
         match value {
             Value::InternString(id) => Some(Self::Interned(*id)),
             Value::InlineString(text) => Some(Self::Inline(*text)),
-            Value::Ref(_, id) => vm.heap.read_as(*id).map(Self::Heap),
+            Value::Ref(reference) => vm.heap.read_as(reference.id()).map(Self::Heap),
             _ => None,
         }
     }

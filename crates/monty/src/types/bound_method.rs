@@ -194,12 +194,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, BoundMethod> {
 
 /// Binds a callable to an owned reference to its receiver.
 pub(crate) fn bind_method(func: &Value, receiver: HeapId, vm: &VM<'_>) -> Value {
-    vm.heap.inc_ref(receiver);
-    BoundMethod::allocate(
-        Value::Ref(vm.heap.get(receiver).kind(), receiver),
-        func.clone_with_heap(vm.heap),
-        vm.heap,
-    )
+    BoundMethod::allocate(vm.heap.clone_value(receiver), func.clone_with_heap(vm.heap), vm.heap)
 }
 
 /// Attributes of a Python function that a bound method reads from its `__func__`.

@@ -37,10 +37,8 @@ pub(crate) use stable_heap::StableHeap;
 
 /// A bare `HeapId` is a copyable arena index. A `HeapId<T>` for a heap payload
 /// owns one reference and carries its kind through `T` until converted to a value.
-/// Four-byte alignment keeps tagged values at 16 bytes on 64-bit targets.
-#[derive(PartialEq, Eq, Hash, serde::Deserialize)]
+#[derive(PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
-#[repr(Rust, packed(4))]
 pub struct HeapId<T = ()>(usize, PhantomData<fn() -> T>);
 
 impl HeapId {
@@ -57,17 +55,13 @@ impl HeapId {
 
 impl Copy for HeapId {}
 
+#[expect(
+    clippy::expl_impl_clone_on_copy,
+    reason = "Only untyped IDs can be copied without incrementing the refcount"
+)]
 impl Clone for HeapId {
     fn clone(&self) -> Self {
         *self
-    }
-}
-
-// Serde's transparent derive would borrow the potentially unaligned packed field.
-impl<T> serde::Serialize for HeapId<T> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let index = self.0;
-        serde::Serialize::serialize(&index, serializer)
     }
 }
 
@@ -95,7 +89,7 @@ impl<T: HeapPayload> HeapId<T> {
     }
 
     pub(crate) fn into_value(self) -> Value {
-        Value::Ref(T::KIND, self.untyped())
+        Value::from_id::<T>(self.untyped())
     }
 }
 
@@ -103,7 +97,7 @@ impl<T: HeapPayload> TryFrom<Value> for HeapId<T> {
     type Error = Value;
 
     fn try_from(value: Value) -> Result<Self, Value> {
-        if matches!(&value, Value::Ref(kind, _) if *kind == T::KIND) {
+        if value.heap_kind() == Some(T::KIND) {
             let id = value.into_ref_id().expect("matched a heap reference");
             Ok(Self(id.index(), PhantomData))
         } else {
@@ -411,7 +405,7 @@ impl<'a> HeapReader<'a> {
             .and_then(|slots| slots.get(is_async))
         {
             self.inc_ref(id);
-            Value::Ref(HeapKind::ExtFunction, id)
+            Value::from_id::<ExtFunction>(id)
         } else {
             let function = ExtFunction::new(name, is_async);
             let cache_key = function.cache_key();
@@ -424,7 +418,7 @@ impl<'a> HeapReader<'a> {
                 .slot_mut(is_async);
             debug_assert!(slot.is_none());
             *slot = Some(id);
-            Value::Ref(HeapKind::ExtFunction, id)
+            Value::from_id::<ExtFunction>(id)
         }
     }
 
@@ -455,14 +449,14 @@ impl<'a> HeapReader<'a> {
     pub fn get_timezone_utc(&mut self) -> Value {
         if let Some(id) = self.heap.timezone_utc {
             self.inc_ref(id);
-            Value::Ref(HeapKind::TimeZone, id)
+            Value::from_id::<TimeZone>(id)
         } else {
             let tz = TimeZone::utc();
             let id = self.allocate(HeapData::TimeZone(tz));
             // The singleton cache owns a reference in addition to the caller's.
             self.inc_ref(id);
             self.heap.timezone_utc = Some(id);
-            Value::Ref(HeapKind::TimeZone, id)
+            Value::from_id::<TimeZone>(id)
         }
     }
 
@@ -675,7 +669,7 @@ impl<'a, T: HeapPayload> HeapAllocation<'a, T> {
 impl<C: ContainsHeap, T: HeapPayload> DropWithContext<C> for HeapAllocation<'_, T> {
     fn drop_with(mut self, ctx: &mut C) {
         drop(self.read.take());
-        Value::Ref(T::KIND, self.id).drop_with(ctx);
+        Value::from_id::<T>(self.id).drop_with(ctx);
     }
 }
 
@@ -1606,7 +1600,7 @@ impl Heap {
     pub fn get_empty_tuple(&self) -> Value {
         // Return existing singleton with incremented refcount
         self.inc_ref(EMPTY_TUPLE_ID);
-        Value::Ref(HeapKind::Tuple, EMPTY_TUPLE_ID)
+        Value::from_id::<Tuple>(EMPTY_TUPLE_ID)
     }
 
     /// Clears `id` from the weak cache without disturbing a duplicate-name winner,
@@ -1676,6 +1670,12 @@ impl Heap {
     /// The id is borrowed: callers handing it out as a `Value` must `inc_ref` it.
     pub(crate) fn decimal_context(&self, slot: DecimalSlot) -> Option<HeapId> {
         self.decimal_contexts[slot as usize]
+    }
+
+    /// Takes an additional reference to a live object identified only by its arena index.
+    pub(crate) fn clone_value(&self, id: HeapId) -> Value {
+        self.inc_ref(id);
+        Value::from_heap(id, self)
     }
 
     /// Increments the reference count for an existing heap entry.
@@ -2035,8 +2035,8 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
                 return;
             }
             for value in deque.iter() {
-                if let Value::Ref(_, id) = value {
-                    on_child(*id);
+                if let Some(id) = value.ref_id() {
+                    on_child(id);
                 }
             }
         }
@@ -2046,8 +2046,8 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
                 return;
             }
             for value in tuple.as_slice() {
-                if let Value::Ref(_, id) = value {
-                    on_child(*id);
+                if let Some(id) = value.ref_id() {
+                    on_child(id);
                 }
             }
         }
@@ -2070,8 +2070,8 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
                 return;
             }
             for value in nt.as_vec() {
-                if let Value::Ref(_, id) = value {
-                    on_child(*id);
+                if let Some(id) = value.ref_id() {
+                    on_child(id);
                 }
             }
         }
@@ -2087,8 +2087,8 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
                 return;
             }
             for value in class.defaults().iter().chain(once(class.module())) {
-                if let Value::Ref(_, id) = value {
-                    on_child(*id);
+                if let Some(id) = value.ref_id() {
+                    on_child(id);
                 }
             }
         }
@@ -2097,19 +2097,19 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
             // e.g. a lambda) before the `has_refs` early-out. MUST report exactly
             // the same ids as `Dict::py_dec_ref_ids`: reporting fewer leaks,
             // reporting more is a use-after-free.
-            if let Some(Value::Ref(_, id)) = dict.default_factory() {
-                on_child(*id);
+            if let Some(Value::Ref(reference)) = dict.default_factory() {
+                on_child(reference.id());
             }
             // Skip iteration if no refs - major GC optimization for dicts of primitives
             if !dict.has_refs() {
                 return;
             }
             for (k, v) in dict {
-                if let Value::Ref(_, id) = k {
-                    on_child(*id);
+                if let Some(id) = k.ref_id() {
+                    on_child(id);
                 }
-                if let Value::Ref(_, id) = v {
-                    on_child(*id);
+                if let Some(id) = v.ref_id() {
+                    on_child(id);
                 }
             }
         }
@@ -2124,15 +2124,15 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
         }
         HeapData::Set(set) => {
             for value in set.storage().iter() {
-                if let Value::Ref(_, id) = value {
-                    on_child(*id);
+                if let Some(id) = value.ref_id() {
+                    on_child(id);
                 }
             }
         }
         HeapData::FrozenSet(frozenset) => {
             for value in frozenset.storage().iter() {
-                if let Value::Ref(_, id) = value {
-                    on_child(*id);
+                if let Some(id) = value.ref_id() {
+                    on_child(id);
                 }
             }
         }
@@ -2143,8 +2143,8 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
             }
             // Add default values that are heap references
             for default in &closure.defaults {
-                if let Value::Ref(_, id) = default {
-                    on_child(*id);
+                if let Some(id) = default.ref_id() {
+                    on_child(id);
                 }
             }
             if let Some(globals) = closure.globals {
@@ -2154,8 +2154,8 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
         HeapData::FunctionDefaults(fd) => {
             // Add default values that are heap references
             for default in &fd.defaults {
-                if let Value::Ref(_, id) = default {
-                    on_child(*id);
+                if let Some(id) = default.ref_id() {
+                    on_child(id);
                 }
             }
             if let Some(globals) = fd.globals {
@@ -2164,8 +2164,8 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
         }
         HeapData::Cell(cell) => {
             // Cell can contain a reference to another heap value
-            if let Value::Ref(_, id) = &cell.0 {
-                on_child(*id);
+            if let Some(id) = cell.0.ref_id() {
+                on_child(id);
             }
         }
         HeapData::HostClass(dc) => {
@@ -2173,11 +2173,11 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
             // the same ids as `HostClass::py_dec_ref_ids`.
             on_child(dc.class_id());
             for (k, v) in dc.attrs() {
-                if let Value::Ref(_, id) = k {
-                    on_child(*id);
+                if let Some(id) = k.ref_id() {
+                    on_child(id);
                 }
-                if let Value::Ref(_, id) = v {
-                    on_child(*id);
+                if let Some(id) = v.ref_id() {
+                    on_child(id);
                 }
             }
         }
@@ -2189,11 +2189,11 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
             // (`Klass.data`) and mutate to close a cycle back to this type
             // object, so they must be traced like `HostClass` attrs.
             for (k, v) in t.attrs() {
-                if let Value::Ref(_, id) = k {
-                    on_child(*id);
+                if let Some(id) = k.ref_id() {
+                    on_child(id);
                 }
-                if let Value::Ref(_, id) = v {
-                    on_child(*id);
+                if let Some(id) = v.ref_id() {
+                    on_child(id);
                 }
             }
         }
@@ -2212,11 +2212,11 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
             }
             // The class namespace holds method/class-variable values.
             for (k, v) in class.namespace() {
-                if let Value::Ref(_, id) = k {
-                    on_child(*id);
+                if let Some(id) = k.ref_id() {
+                    on_child(id);
                 }
-                if let Value::Ref(_, id) = v {
-                    on_child(*id);
+                if let Some(id) = v.ref_id() {
+                    on_child(id);
                 }
             }
         }
@@ -2224,21 +2224,21 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
             // An instance references its class plus its attribute dict's entries.
             on_child(instance.class());
             for (k, v) in instance.attrs() {
-                if let Value::Ref(_, id) = k {
-                    on_child(*id);
+                if let Some(id) = k.ref_id() {
+                    on_child(id);
                 }
-                if let Value::Ref(_, id) = v {
-                    on_child(*id);
+                if let Some(id) = v.ref_id() {
+                    on_child(id);
                 }
             }
         }
         HeapData::BuiltinDescriptor(d) => d.visit_children(&mut on_child),
         HeapData::BoundMethod(bm) => {
-            if let Value::Ref(_, id) = &bm.instance {
-                on_child(*id);
+            if let Some(id) = bm.instance.ref_id() {
+                on_child(id);
             }
-            if let Value::Ref(_, id) = &bm.func {
-                on_child(*id);
+            if let Some(id) = bm.func.ref_id() {
+                on_child(id);
             }
         }
         HeapData::Super(proxy) => proxy.child_ids().for_each(on_child),
@@ -2297,8 +2297,8 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
         HeapData::Coroutine(coro) => {
             // Add namespace values that are heap references
             for value in &coro.namespace {
-                if let Value::Ref(_, id) = value {
-                    on_child(*id);
+                if let Some(id) = value.ref_id() {
+                    on_child(id);
                 }
             }
             if let Some(globals) = coro.globals {
@@ -2322,12 +2322,12 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
                         on_child(id);
                     }
                     for result in awaited.results.iter().flatten() {
-                        if let Value::Ref(_, id) = result {
-                            on_child(*id);
+                        if let Some(id) = result.ref_id() {
+                            on_child(id);
                         }
                     }
                 }
-                GatherState::Completed(Value::Ref(_, id)) => on_child(*id),
+                GatherState::Completed(Value::Ref(reference)) => on_child(reference.id()),
                 GatherState::Pending | GatherState::Failed(_) | GatherState::Completed(_) => {}
             }
         }
@@ -2335,11 +2335,11 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
             // `Pending`'s awaiter may own an inc_ref on a gather, wait
             // future or task. `Resolved` owns the cached value, and a pending
             // sleep owns the `result` it will resolve with.
-            if let Some(Value::Ref(_, id)) = &fut.sleep_result {
-                on_child(*id);
+            if let Some(Value::Ref(reference)) = &fut.sleep_result {
+                on_child(reference.id());
             }
             match &fut.state {
-                ExternalFutureState::Resolved(Value::Ref(_, id)) => on_child(*id),
+                ExternalFutureState::Resolved(Value::Ref(reference)) => on_child(reference.id()),
                 ExternalFutureState::Pending { awaiter: Some(awaiter) } => {
                     if let Some(id) = awaiter.heap_ref() {
                         on_child(id);
@@ -2355,17 +2355,17 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
                     on_child(id);
                 }
             }
-            if let TaskFutureState::Completed(Value::Ref(_, id)) = &task.state {
-                on_child(*id);
+            if let TaskFutureState::Completed(Value::Ref(reference)) = &task.state {
+                on_child(reference.id());
             }
         }
         HeapData::WaitFuture(wait) => match &wait.state {
             WaitFutureState::Unawaited(unawaited) => {
-                if let Value::Ref(_, id) = &unawaited.fs {
-                    on_child(*id);
+                if let Some(id) = unawaited.fs.ref_id() {
+                    on_child(id);
                 }
-                if let Some(Value::Ref(_, id)) = &unawaited.return_when {
-                    on_child(*id);
+                if let Some(Value::Ref(reference)) = &unawaited.return_when {
+                    on_child(reference.id());
                 }
                 if let Some(timer) = &unawaited.timer {
                     on_child(timer.untyped());
@@ -2411,8 +2411,8 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
         HeapData::ReMatch(m) => {
             // Mirror `py_dec_ref_ids_for_data`: a match holds one ref on its
             // shared subject string (`None` for an interned subject).
-            if let Value::Ref(_, id) = m.subject_ref() {
-                on_child(*id);
+            if let Some(id) = m.subject_ref().ref_id() {
+                on_child(id);
             }
         }
         // Mirror `py_dec_ref_ids_for_data`: both own references to decimal contexts.
@@ -2628,8 +2628,8 @@ mod tests {
             let mut allocation = reader.allocate_as(List::new(Vec::new()));
             let cloned = allocation.read(reader).clone_value(reader);
             let value = allocation.into_value();
-            assert!(matches!(value, Value::Ref(HeapKind::List, _)));
-            assert!(matches!(cloned, Value::Ref(HeapKind::List, _)));
+            assert_eq!(value.heap_kind(), Some(HeapKind::List));
+            assert_eq!(cloned.heap_kind(), Some(HeapKind::List));
             let id = value.ref_id().unwrap();
             cloned.drop_with(reader);
             value.drop_with(reader);
@@ -2637,11 +2637,11 @@ mod tests {
         });
         heap.with(&mut (), |reader, ()| {
             let value = reader.allocate_as(Bytes::new(vec![1])).into_value();
-            assert!(matches!(value, Value::Ref(HeapKind::Bytes, id) if id == list_id));
+            assert_eq!(value.ref_id_of(HeapKind::Bytes), Some(list_id));
             assert_eq!(value.get_as::<Bytes>(reader).unwrap().as_slice(), &[1]);
             assert!(value.get_as::<List>(reader).is_none());
-            let cloned = value.clone_with_heap(reader);
-            assert!(matches!(cloned, Value::Ref(HeapKind::Bytes, _)));
+            let cloned = reader.clone_value(list_id);
+            assert_eq!(cloned.heap_kind(), Some(HeapKind::Bytes));
             cloned.drop_with(reader);
             value.drop_with(reader);
         });
@@ -2652,10 +2652,10 @@ mod tests {
         let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         for _ in 0..2 {
             let empty = heap.get_empty_tuple();
-            assert!(matches!(empty, Value::Ref(HeapKind::Tuple, _)));
+            assert_eq!(empty.heap_kind(), Some(HeapKind::Tuple));
             empty.drop_with(&mut heap);
             let utc = heap.with(&mut (), |reader, ()| reader.get_timezone_utc());
-            assert!(matches!(utc, Value::Ref(HeapKind::TimeZone, _)));
+            assert_eq!(utc.heap_kind(), Some(HeapKind::TimeZone));
             utc.drop_with(&mut heap);
         }
     }
@@ -2667,7 +2667,7 @@ mod tests {
 
     /// Allocates a self-referencing one-element list and returns its id.
     ///
-    /// The list's items become `[Value::Ref(HeapKind::List, id)]` and its refcount is bumped
+    /// The list contains a reference to itself and its refcount is bumped
     /// to 2 to reflect both the caller's ref and the new self-reference.
     fn alloc_self_cycle(heap: &Heap) -> HeapId {
         let id = heap.allocate(HeapData::List(List::new(vec![])));
@@ -2681,7 +2681,7 @@ mod tests {
         let data = unsafe { &mut *entry.data.0.get() };
         match data {
             HeapData::List(list) => {
-                list.extend_owned([Value::Ref(HeapKind::List, id)]);
+                list.extend_owned([Value::from_id::<List>(id)]);
             }
             _ => unreachable!(),
         }
@@ -2717,7 +2717,7 @@ mod tests {
             let data = unsafe { &mut *entry.data.0.get() };
             match data {
                 HeapData::List(list) => {
-                    list.extend_owned(refs.iter().copied().map(|id| Value::Ref(HeapKind::List, id)));
+                    list.extend_owned(refs.iter().copied().map(Value::from_id::<List>));
                 }
                 _ => unreachable!(),
             }
@@ -2986,8 +2986,8 @@ mod tests {
         heap.inc_ref(c);
         heap.inc_ref(s);
         let iter = heap.allocate(HeapData::CallableIterator(CallableIterator::new(
-            Value::Ref(HeapKind::List, c),
-            Value::Ref(HeapKind::List, s),
+            Value::from_id::<List>(c),
+            Value::from_id::<List>(s),
         )));
 
         let mut traced = vec![];
@@ -3000,8 +3000,8 @@ mod tests {
         heap.inc_ref(c);
         heap.inc_ref(c);
         let shared = heap.allocate(HeapData::CallableIterator(CallableIterator::new(
-            Value::Ref(HeapKind::List, c),
-            Value::Ref(HeapKind::List, c),
+            Value::from_id::<List>(c),
+            Value::from_id::<List>(c),
         )));
 
         let mut dup = vec![];
@@ -3020,8 +3020,8 @@ mod tests {
         heap.inc_ref(list);
         heap.inc_ref(sentinel);
         let iter = heap.allocate(HeapData::CallableIterator(CallableIterator::new(
-            Value::Ref(HeapKind::List, list),
-            Value::Ref(HeapKind::List, sentinel),
+            Value::from_id::<List>(list),
+            Value::from_id::<List>(sentinel),
         )));
 
         // Close the cycle: the callable list references the iterator back.
@@ -3031,7 +3031,7 @@ mod tests {
                 unreachable!("just allocated a list")
             };
             let l = l.get_mut(reader);
-            l.extend_owned([Value::Ref(HeapKind::CallableIterator, iter)]);
+            l.extend_owned([Value::from_id::<CallableIterator>(iter)]);
         });
         // list.rc = 2, iter.rc = 2, sentinel.rc = 2.
 

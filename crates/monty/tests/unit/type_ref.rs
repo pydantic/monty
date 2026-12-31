@@ -3,7 +3,6 @@ use monty_types::ResourceTracker;
 use super::{OwnedTypeRef, TypeRef};
 use crate::{
     heap::{HeapData, TrackedHeap},
-    heap_data::HeapKind,
     heap_traits::ContainsHeap,
     intern::StringId,
     types::{Class, Dict, Type},
@@ -49,5 +48,5 @@ fn subclass_mro_scan_propagates_poll_error() {
     assert!(!ty.is_subclass_of(other, &heap));
     assert_eq!(ty.try_is_subclass_of(other, &heap, || Err("stop")), Err("stop"));
 
-    Value::Ref(HeapKind::Class, id).drop_with(&mut heap);
+    Value::from_id::<Class>(id).drop_with(&mut heap);
 }

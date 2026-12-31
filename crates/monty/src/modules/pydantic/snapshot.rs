@@ -82,15 +82,15 @@ impl Snapshotter {
             return Ok(truncated());
         };
         let vm = &mut *guard;
-        if let Value::Ref(_, id) = value {
-            if self.in_progress.contains(id) {
-                return Ok(MontyObject::cycle(cycle_placeholder(vm.heap.get(*id))));
+        if let Some(id) = value.ref_id() {
+            if self.in_progress.contains(&id) {
+                return Ok(MontyObject::cycle(cycle_placeholder(vm.heap.get(id))));
             }
-            self.in_progress.insert(*id);
+            self.in_progress.insert(id);
         }
         let object = self.snapshot_node(value, vm);
-        if let Value::Ref(_, id) = value {
-            self.in_progress.remove(id);
+        if let Some(id) = value.ref_id() {
+            self.in_progress.remove(&id);
         }
         object
     }
@@ -106,10 +106,10 @@ impl Snapshotter {
 
     /// The node for `value`, keeping scalar temporaries off the recursive path.
     fn snapshot_node(&mut self, value: &Value, vm: &mut VM<'_>) -> RunResult<MontyObject> {
-        let Value::Ref(_, id) = value else {
+        let Some(id) = value.ref_id() else {
             return self.snapshot_immediate(value, vm);
         };
-        Ok(match vm.heap.read(*id) {
+        Ok(match vm.heap.read(id) {
             HeapReadOutput::List(list) => {
                 let items = list.get(vm.heap).items();
                 let (len, children) = (items.len(), items.cloned(vm.heap).take(self.nodes).collect());
@@ -385,7 +385,7 @@ pub(crate) fn str_string(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
 /// The Python type name a line error reports as `input_type`.
 pub(crate) fn type_name(value: &Value, vm: &VM<'_>) -> String {
     match value {
-        Value::Ref(_, id) => match vm.heap.get(*id) {
+        Value::Ref(reference) => match vm.heap.get(reference.id()) {
             HeapData::Instance(_) | HeapData::HostClass(_) => value.py_type_name(vm).into_owned(),
             data => data.py_type().dunder_name(vm.heap, vm.interns).into_owned(),
         },

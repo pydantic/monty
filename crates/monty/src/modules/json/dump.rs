@@ -291,11 +291,8 @@ fn encode(obj: &Value, config: &JsonDumpsConfig, kwargs: &EncoderKwargs, vm: &mu
 /// bracket) before any of its elements could fail to encode.
 fn is_container(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Ref(
-            HeapKind::List | HeapKind::Tuple | HeapKind::NamedTuple | HeapKind::Dict,
-            _
-        )
+        value.heap_kind(),
+        Some(HeapKind::List | HeapKind::Tuple | HeapKind::NamedTuple | HeapKind::Dict)
     )
 }
 
@@ -576,7 +573,9 @@ impl<'h> Encoder<'_, 'h> {
     fn serialize_fallback(&mut self, value: &Value, depth: usize) -> RunResult<()> {
         match (&self.kwargs.default_fn, value) {
             (Value::None, _) => Err(not_serializable(value, self.vm)),
-            (_, Value::Ref(_, id)) => self.with_entered_container(*id, |enc| enc.serialize_default(value, depth)),
+            (_, Value::Ref(reference)) => {
+                self.with_entered_container(reference.id(), |enc| enc.serialize_default(value, depth))
+            }
             // Immediates (a builtin function, say) have no heap identity to mark.
             _ => self.serialize_default(value, depth),
         }
@@ -821,8 +820,7 @@ fn is_json_key_allowed(value: &Value) -> bool {
             | Value::Float(_)
             | Value::InlineString(_)
             | Value::InternString(_)
-            | Value::Ref(HeapKind::Str | HeapKind::LongInt, _)
-    )
+    ) || matches!(value.heap_kind(), Some(HeapKind::Str | HeapKind::LongInt))
 }
 
 /// Writes a Rust string as a JSON string token.
