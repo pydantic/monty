@@ -159,9 +159,15 @@ impl ArgValues {
             Self::Empty => Ok(None),
             Self::One(a) => Ok(Some(a)),
             other => {
+                // As in `get_one_arg`, a keyword is reported before the positional count.
+                let has_kwargs = other.has_kwargs();
                 let count = other.count();
                 other.drop_with(heap);
-                Err(ExcType::type_error_at_most(name, 1, count))
+                if has_kwargs {
+                    Err(ExcType::type_error_no_kwargs(name))
+                } else {
+                    Err(ExcType::type_error_at_most(name, 1, count))
+                }
             }
         }
     }

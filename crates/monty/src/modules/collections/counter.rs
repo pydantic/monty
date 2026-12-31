@@ -11,7 +11,7 @@
 use std::mem;
 
 use crate::{
-    args::{ArgValues, KwargsValues},
+    args::{ArgValues, FromArgs, KwargsValues},
     bytecode::{CallResult, VM},
     comparison::RichCompareOp,
     defer_drop, defer_drop_mut,
@@ -413,7 +413,17 @@ fn sort_counts(counts: &[Value], vm: &mut VM<'_>) -> RunResult<Vec<usize>> {
     Ok(order)
 }
 
-/// `Counter.most_common([n])` — a list of `(element, count)` tuples ordered by
+/// CPython's `def most_common(self, n=None)`; the receiver slot makes arity errors count `self`.
+#[derive(FromArgs)]
+#[from_args(name = "Counter.most_common", style = def)]
+struct MostCommonArgs {
+    #[from_args(pos_only)]
+    receiver: Value,
+    #[from_args(default = Value::None)]
+    n: Value,
+}
+
+/// `Counter.most_common(n=None)` — a list of `(element, count)` tuples ordered by
 /// count descending (ties in insertion order). `n` omitted/`None` returns all;
 /// a non-positive `n` returns an empty list.
 pub(crate) fn counter_most_common<'h>(
@@ -423,13 +433,14 @@ pub(crate) fn counter_most_common<'h>(
 ) -> RunResult<Value> {
     // Huge positive limits return every item; negative limits return none.
     let limit = {
-        let n_arg = args.get_zero_one_arg("most_common", vm.heap)?;
-        defer_drop!(n_arg, vm);
-        match n_arg.as_ref().map(|value| value.py_value(vm)) {
-            None | Some(PyValue::None) => None,
-            Some(PyValue::Int(integer)) => Some(integer.collection_limit(vm)),
-            Some(PyValue::Bool(value)) => Some(usize::from(value)),
-            Some(other) => return Err(ExcType::type_error_not_integer(&other.py_type_name(vm))),
+        let MostCommonArgs { receiver, n } = MostCommonArgs::from_args(args.prepend(Value::None), vm)?;
+        receiver.drop_with(vm);
+        defer_drop!(n, vm);
+        match n.py_value(vm) {
+            PyValue::None => None,
+            PyValue::Int(integer) => Some(integer.collection_limit(vm)),
+            PyValue::Bool(value) => Some(usize::from(value)),
+            other => return Err(ExcType::type_error_not_integer(&other.py_type_name(vm))),
         }
     };
 
