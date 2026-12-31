@@ -95,7 +95,7 @@ impl VM<'_> {
 
     /// Import resolver failures appear at the read that invoked them.
     fn hides_traceback_frame(&self) -> bool {
-        matches!(self.current_frame.result, FrameResult::LazyImport(_)) || self.current_frame_is_frozen()
+        matches!(self.dispatch.frame.result, FrameResult::LazyImport(_)) || self.current_frame_is_frozen()
     }
 
     /// Whether the current frame runs an `async def` body, whose `StopIteration`
@@ -547,7 +547,7 @@ impl VM<'_> {
             let (exc_value, this) = exc_guard.as_parts();
             let frame = this.current_frame();
             let code = frame.code;
-            let ip = u32::try_from(this.instruction_ip).unwrap_or(u32::MAX);
+            let ip = u32::try_from(this.dispatch.instruction_ip).unwrap_or(u32::MAX);
 
             // Search exception table for a handler covering this IP
             if let Some(entry) = code.find_exception_handler(ip) {
@@ -602,7 +602,7 @@ impl VM<'_> {
             // A `StopIteration` leaving a generator or coroutine becomes `RuntimeError`
             // (PEP 479); leaving a `yield from` delegate, it ends the delegation instead.
             if error.is_stop_iteration() {
-                let role = &this.current_frame.generator;
+                let role = &this.dispatch.frame.generator;
                 let kind = if role.is_generator() {
                     Some("generator")
                 } else if role.is_plain() {
@@ -703,7 +703,7 @@ impl VM<'_> {
             // Look up the caller's handler at the faulting call, not its return IP
             // (which may already be outside the protected region).
             if let Some(offset) = call_offset {
-                this.instruction_ip = offset as usize;
+                this.dispatch.instruction_ip = offset as usize;
             }
         }
         // drop-lint: ignore drop RunError -- TODO: triage

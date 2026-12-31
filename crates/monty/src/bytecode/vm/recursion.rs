@@ -218,15 +218,15 @@ impl VM<'_> {
 pub(crate) struct RunReentryGuard<'a, 'h> {
     vm: &'a mut VM<'h>,
     /// The outer instruction's `instruction_ip`, restored on drop.
-    instruction_ip: usize,
+    outer_site: usize,
 }
 
 impl<'a, 'h> RunReentryGuard<'a, 'h> {
     /// Wraps a re-entry level already charged by a prior
     /// [`VM::enter_run_reentry`] call.
     pub(crate) fn new(vm: &'a mut VM<'h>) -> Self {
-        let instruction_ip = vm.instruction_ip;
-        Self { vm, instruction_ip }
+        let outer_site = vm.dispatch.instruction_ip;
+        Self { vm, outer_site }
     }
 }
 
@@ -245,7 +245,7 @@ impl DerefMut for RunReentryGuard<'_, '_> {
 
 impl Drop for RunReentryGuard<'_, '_> {
     fn drop(&mut self) {
-        self.vm.instruction_ip = self.instruction_ip;
+        self.vm.dispatch.instruction_ip = self.outer_site;
         self.vm.release_run_reentry();
     }
 }

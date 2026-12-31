@@ -331,7 +331,7 @@ impl VM<'_> {
         }
         // Reserve the frame's recursion level before taking any state, so a
         // `RecursionError` leaves the generator resumable.
-        if !this.current_frame.is_parked {
+        if !this.dispatch.frame.is_parked {
             this.incr_recursion()?;
         }
         let (sent, this) = sent.into_parts();
@@ -412,7 +412,7 @@ impl VM<'_> {
     /// restores the caller, returning the frame's `should_return` and delegate flags.
     fn suspend_generator_frame(&mut self) -> (bool, bool) {
         let caller = self.suspended_frames.pop().expect("a generator frame has a caller");
-        let mut frame = mem::replace(&mut self.current_frame, caller);
+        let mut frame = mem::replace(&mut self.dispatch.frame, caller);
         let running = frame.generator.take_running().expect("yield outside a generator frame");
         // Generator frames only ever carry their function's globals, which the generator owns.
         frame.namespace.take().drop_with(self.heap);
@@ -441,8 +441,8 @@ impl VM<'_> {
             });
         }
 
-        self.instruction_ip = self.current_frame.ip;
-        if !self.current_frame.is_parked {
+        self.dispatch.instruction_ip = self.dispatch.frame.ip;
+        if !self.dispatch.frame.is_parked {
             self.decr_recursion();
         }
         // Possibly the last reference: `next(make_generator())`.
@@ -456,12 +456,13 @@ impl VM<'_> {
     /// Returns an exception the caller's frames did not handle.
     pub(super) fn return_from_generator(&mut self, value: Value) -> Option<RunError> {
         let running = self
-            .current_frame
+            .dispatch
+            .frame
             .generator
             .take_running()
             .expect("generator return outside a generator frame");
-        let delegate = self.current_frame.generator.is_delegate();
-        let call_offset = self.current_frame.call_offset;
+        let delegate = self.dispatch.frame.generator.is_delegate();
+        let call_offset = self.dispatch.frame.call_offset;
         running.complete(self.heap);
         let should_return = self.pop_frame();
         running.release(self.heap);
@@ -472,7 +473,7 @@ impl VM<'_> {
         }
         // Raise at the call that advanced the generator, as for any failing callee.
         if let Some(offset) = call_offset {
-            self.instruction_ip = offset as usize;
+            self.dispatch.instruction_ip = offset as usize;
         }
         let exception = PyException::stop_iteration(value, self);
         let exception = Value::allocate(exception, self.heap);
@@ -495,7 +496,7 @@ impl VM<'_> {
             sent.drop_with(self);
             return Err(RunError::internal("yield from: expected iterator ref on stack"));
         };
-        self.current_frame.ip = self.instruction_ip;
+        self.dispatch.frame.ip = self.dispatch.instruction_ip;
         let advanced = if matches!(sent, Value::None) {
             PyValue::from_heap(id, self.heap).py_next(self)
         } else if matches!(self.heap.read(id), HeapReadOutput::Generator(_)) {
@@ -510,7 +511,7 @@ impl VM<'_> {
         match advanced {
             Ok(Some(CallResult::Value(value))) => Ok(self.yield_to_caller(value)),
             Ok(Some(CallResult::FramePushed)) => {
-                self.current_frame.generator.mark_delegate();
+                self.dispatch.frame.generator.mark_delegate();
                 Ok(None)
             }
             Ok(None) => {
@@ -535,7 +536,7 @@ impl VM<'_> {
     fn finish_yield_from(&mut self, result: Value) {
         self.pop().drop_with(self);
         self.push(result);
-        self.current_frame.ip += YIELD_INSTRUCTION_LEN;
+        self.dispatch.frame.ip += YIELD_INSTRUCTION_LEN;
     }
 
     /// `ReturnValue` in a frame advancing a `yield from` delegate (a `__next__`
@@ -544,7 +545,7 @@ impl VM<'_> {
     /// When `__next__` or `send` is a class, the frame is its `__init__`, and the
     /// instance `instantiate_class` left on the generator's stack is the item.
     pub(super) fn return_to_delegating_generator(&mut self, value: Value) -> RunResult<Option<FrameExit>> {
-        let is_initializer = self.current_frame.is_initializer;
+        let is_initializer = self.dispatch.frame.is_initializer;
         let should_return = self.pop_frame();
         debug_assert!(!should_return, "a delegate frame is pushed by its generator's dispatch");
         if is_initializer && !matches!(value, Value::None) {
@@ -569,7 +570,7 @@ impl VM<'_> {
             _ => Value::None,
         };
         stop.drop_with(self);
-        let is_initializer = self.current_frame.is_initializer;
+        let is_initializer = self.dispatch.frame.is_initializer;
         self.pop_frame();
         if is_initializer {
             // The pending instance of a class-valued `__next__` sits above the delegate.

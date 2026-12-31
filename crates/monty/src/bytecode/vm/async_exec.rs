@@ -62,7 +62,7 @@ impl LoadTaskError {
 impl<'h> VM<'h> {
     /// Allows eager host resolution only for an immediate await with no competing work.
     pub(crate) fn allow_eager_await(&self) -> bool {
-        let next = self.current_frame.bytecode.get(self.current_frame.ip);
+        let next = self.dispatch.frame.bytecode.get(self.dispatch.frame.ip);
         next == Some(&(Opcode::Await as u8)) && self.scheduler.can_await_eagerly()
     }
 
@@ -109,7 +109,7 @@ impl<'h> VM<'h> {
                             // Re-run this `Await` once the ready tasks have stepped.
                             drop(wait);
                             this.push(awaitable.clone_with_heap(this));
-                            this.current_frame.ip -= 1;
+                            this.dispatch.frame.ip -= 1;
                             return this.yield_to_ready_tasks();
                         }
                         this.await_wait_future(&wait, Awaiter::Task(task_id))?
@@ -1093,7 +1093,7 @@ impl<'h> VM<'h> {
             })
             .collect();
         // The namespace moves across so the frame left behind releases nothing.
-        let current = &mut self.current_frame;
+        let current = &mut self.dispatch.frame;
         frames.push(SerializedTaskFrame {
             function_id: current.function_id,
             ip: current.ip,
@@ -1122,7 +1122,7 @@ impl<'h> VM<'h> {
         task.stack = mem::take(&mut self.stack);
         // drop-lint: ignore drop std::vec::Vec<bytecode::vm::exceptions::CaughtException> — TODO: triage refcount finding.
         task.exception_stack = mem::take(&mut self.exception_stack);
-        task.instruction_ip = self.instruction_ip;
+        task.instruction_ip = self.dispatch.instruction_ip;
     }
 
     /// Activates a task whose queue entry was removed, taking its resume result exactly once.
@@ -1190,7 +1190,7 @@ impl<'h> VM<'h> {
             self.stack = stack;
             // drop-lint: ignore drop std::vec::Vec<bytecode::vm::exceptions::CaughtException> — TODO: triage refcount finding.
             self.exception_stack = exception_stack;
-            self.instruction_ip = instruction_ip;
+            self.dispatch.instruction_ip = instruction_ip;
 
             // Reconstruct the suspended callers and current frame.
             let mut frames: Vec<_> = frames
@@ -1216,7 +1216,7 @@ impl<'h> VM<'h> {
                     }
                 })
                 .collect();
-            self.current_frame = frames.pop().expect("task context contains no active frame");
+            self.dispatch.frame = frames.pop().expect("task context contains no active frame");
             self.suspended_frames = frames;
         } else if let Some(coro_id) = coroutine_id {
             // The previous task's frames are already saved. A reused coroutine
@@ -1283,7 +1283,7 @@ impl<'h> VM<'h> {
 
         let exc_stack_base = self.exception_stack.len();
         let namespace = function_namespace(globals, &*self.heap);
-        self.current_frame = CallFrame::new_function(
+        self.dispatch.frame = CallFrame::new_function(
             code,
             stack_base,
             locals_count,
@@ -1430,7 +1430,7 @@ impl<'h> VM<'h> {
             return None;
         }
 
-        let task_is_current = self.scheduler.current_task_id() == Some(task_id) && !self.current_frame.is_parked;
+        let task_is_current = self.scheduler.current_task_id() == Some(task_id) && !self.dispatch.frame.is_parked;
         if task_is_current {
             self.stack.push(value);
         } else {
@@ -1713,7 +1713,7 @@ impl<'h> VM<'h> {
     /// suspension the user sees.
     pub fn abort(&mut self, exc: MontyException) -> RunResult<FrameExit> {
         let main = TaskId::default();
-        if self.current_frame.is_parked && self.scheduler.main_task().is_some_and(|task| !task.frames.is_empty()) {
+        if self.dispatch.frame.is_parked && self.scheduler.main_task().is_some_and(|task| !task.frames.is_empty()) {
             self.scheduler.set_current_task(Some(main));
             self.load_or_init_task(main).map_err(LoadTaskError::into_inner)?;
         }

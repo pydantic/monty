@@ -283,7 +283,7 @@ impl<'h> VM<'h> {
     ) -> RunResult<()> {
         let mut namespace_guard = DropGuard::new(namespace, self);
         let (_, vm) = namespace_guard.as_parts_mut();
-        debug_assert!(!vm.current_frame.is_parked, "snippet needs an executing caller");
+        debug_assert!(!vm.dispatch.frame.is_parked, "snippet needs an executing caller");
         vm.incr_recursion()?;
         // Publication makes the code borrowable for the run. Nothing fallible or
         // re-entrant may intervene between admission and installing the frame.
@@ -453,13 +453,13 @@ impl<'h> VM<'h> {
     /// Whether the running code was compiled under `from __future__ import
     /// annotations`, which an `eval()` / `exec()` it calls inherits.
     pub(crate) fn frame_future_annotations(&self) -> bool {
-        self.current_frame.code.future_annotations()
+        self.dispatch.frame.code.future_annotations()
     }
 
     /// Whether the current frame stringifies unresolved names, and if so whether
     /// it stringifies every name (see [`MissingNames::ForwardRef`]).
     fn frame_stringifies_names(&self) -> Option<bool> {
-        match self.current_frame.namespace.as_deref() {
+        match self.dispatch.frame.namespace.as_deref() {
             Some(
                 FrameNamespace::Snippet {
                     missing: MissingNames::ForwardRef { every_name, .. },
@@ -478,7 +478,7 @@ impl<'h> VM<'h> {
     /// otherwise be asked for (see [`MissingNames::NameError`]).
     fn frame_names_without_host(&self) -> bool {
         matches!(
-            self.current_frame.namespace.as_deref(),
+            self.dispatch.frame.namespace.as_deref(),
             Some(
                 FrameNamespace::Snippet {
                     missing: MissingNames::NameError,
@@ -504,7 +504,7 @@ impl<'h> VM<'h> {
                 missing: MissingNames::ForwardRef { owner, is_class, .. },
                 ..
             },
-        ) = self.current_frame.namespace.as_deref()
+        ) = self.dispatch.frame.namespace.as_deref()
         else {
             unreachable!("stringifier requested outside a FORWARDREF evaluation")
         };
@@ -525,7 +525,7 @@ impl<'h> VM<'h> {
     pub(crate) fn in_forward_ref_evaluation(&self) -> bool {
         self.suspended_frames
             .iter()
-            .chain(iter::once(&self.current_frame))
+            .chain(iter::once(&self.dispatch.frame))
             .any(|frame| {
                 matches!(
                     frame.namespace.as_deref(),
@@ -556,7 +556,7 @@ impl<'h> VM<'h> {
         }
         let value = self.pop();
         if flags & NAME_CLASS != 0 {
-            let mut mapping = self.stack[self.current_frame.stack_base()].clone_with_heap(self.heap);
+            let mut mapping = self.stack[self.dispatch.frame.stack_base()].clone_with_heap(self.heap);
             let result = mapping.py_setitem(Value::InternString(name_id), value, self);
             mapping.drop_with(self);
             return result;
@@ -575,7 +575,7 @@ impl<'h> VM<'h> {
     /// would bind it; `NameError` if it is not bound there.
     pub(super) fn delete_name(&mut self, slot: u16, name_id: StringId, flags: u8) -> RunResult<()> {
         if flags & NAME_CLASS != 0 {
-            let mapping = self.stack[self.current_frame.stack_base()].clone_with_heap(self.heap);
+            let mapping = self.stack[self.dispatch.frame.stack_base()].clone_with_heap(self.heap);
             let result = mapping.py_delitem(Value::InternString(name_id), self);
             mapping.drop_with(self);
             return match result {
@@ -660,7 +660,7 @@ impl<'h> VM<'h> {
     fn namespace_frame(&self) -> &CallFrame<'h> {
         self.suspended_frames
             .iter()
-            .chain(iter::once(&self.current_frame))
+            .chain(iter::once(&self.dispatch.frame))
             .rev()
             .find(|frame| {
                 frame
@@ -701,7 +701,7 @@ impl<'h> VM<'h> {
     ///
     /// A frame with no namespace resolves like compiled module code.
     pub(super) fn frame_namespace(&self) -> (FrameGlobals, Option<HeapId>) {
-        match self.current_frame.namespace.as_deref() {
+        match self.dispatch.frame.namespace.as_deref() {
             None => (FrameGlobals::Slots, None),
             Some(FrameNamespace::Function { globals }) => (FrameGlobals::Dict(*globals), None),
             Some(FrameNamespace::Snippet { globals, locals, .. }) => (*globals, *locals),
@@ -712,7 +712,7 @@ impl<'h> VM<'h> {
     /// Whether the current frame is a snippet whose bound slot globals shadow its locals.
     fn frame_globals_first(&self) -> bool {
         matches!(
-            self.current_frame.namespace.as_deref(),
+            self.dispatch.frame.namespace.as_deref(),
             Some(FrameNamespace::Snippet {
                 globals_first: true,
                 ..
@@ -722,7 +722,7 @@ impl<'h> VM<'h> {
 
     /// A class namespace can supply names dynamically through its subscription protocol.
     fn class_namespace_get(&mut self, name_id: StringId) -> RunResult<Option<Value>> {
-        let mapping = self.stack[self.current_frame.stack_base()].clone_with_heap(self.heap);
+        let mapping = self.stack[self.dispatch.frame.stack_base()].clone_with_heap(self.heap);
         let vm = &mut *self;
         defer_drop!(mapping, vm);
         if let Value::Ref(id) = mapping
