@@ -34,7 +34,7 @@ with `re.compile(p) is p` and the `cannot process flags argument with a compiled
 signature/type error messages
 match CPython's, with these divergences:
 
-- A `repl` for `re.sub` that is neither a `str`, `bytes`, `bytearray` nor callable raises
+- A `repl` for `re.sub` or `re.subn` that is neither a `str`, `bytes`, `bytearray` nor callable raises
     `decoding to str: need a bytes-like object, <type> found`, as CPython does for most types; CPython raises
     `unhashable type` for a list.
 - A callable `repl` is called after every match has been found, not as each one is found.
@@ -45,7 +45,7 @@ match CPython's, with these divergences:
     `TypeError: flags must be a non-negative integer`; CPython accepts larger
     int-sized values and handles negative values according to the resulting flag
     bits.
-- Positional `count` / `maxsplit` for `re.sub` / `re.split` do not emit
+- Positional `count` / `maxsplit` for `re.sub` / `re.subn` / `re.split` do not emit
     CPython 3.13+'s `DeprecationWarning` (Monty has no warnings machinery).
 
 ## Flags
@@ -64,10 +64,10 @@ check.
 ## `re.Pattern` objects
 
 Attributes: `pattern`, `flags`.
-Methods: `search`, `match`, `fullmatch`, `findall`, `sub`, `split`,
+Methods: `search`, `match`, `fullmatch`, `findall`, `sub`, `subn`, `split`,
 `finditer`.
 
-Not implemented: `subn`, `groups` (count), `groupindex` (named-group
+Not implemented: `groups` (count), `groupindex` (named-group
 mapping), `scanner`.
 `search`, `match` and `fullmatch` accept `pos` and `endpos`; `findall`, `finditer` and `split` do not.
 When `pos` is past `endpos` all three return `None`, while CPython's `match` can still return an empty match at `pos`
