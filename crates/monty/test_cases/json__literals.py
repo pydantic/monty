@@ -31,6 +31,20 @@ assert json.loads('"☃😀"') == '☃😀'
 assert json.loads('{"☃": "😀"}') == {'☃': '😀'}
 assert json.loads('"☃😀"'.encode('utf-8')) == '☃😀'
 
+# === loads lone surrogate escapes ===
+# a lone surrogate decodes as the same escape does in a string literal (U+FFFD in Monty)
+assert json.loads('"\\ud83d"') == '\ud83d'
+assert json.loads('"\\udc00"') == '\udc00'
+assert json.loads('"a\\ud83db"') == 'a\ud83db'
+assert json.loads('"\\ud83d\\u0041"') == '\ud83dA'
+assert json.loads('"\\ude00\\ud83d"') == '\ude00\ud83d'
+assert json.loads('"\\ud83d\\ud83d\\ude00"') == '\ud83d😀'
+assert json.loads('{"\\udc00": ["\\ud800"]}') == {'\udc00': ['\ud800']}
+assert json.loads(b'"\\uDBFF"') == '\udbff'
+# an escaped backslash followed by `u` is not an escape
+assert json.loads('"\\\\ud83d"') == '\\ud83d'
+assert json.loads('"\\\\\\ud83d"') == '\\\ud83d'
+
 # === loads numeric literals ===
 assert json.loads(str(big)) == big
 assert json.loads('1e20') == 1e20

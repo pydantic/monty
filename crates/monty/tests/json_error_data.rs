@@ -44,6 +44,16 @@ fn json_error_positions_count_characters_not_bytes() {
     assert_eq!(data.colno, 9);
 }
 
+/// A lone surrogate escape is parsed as `\ufffd`, but `doc` keeps the text as given.
+#[test]
+fn json_error_doc_keeps_lone_surrogate_escapes() {
+    let exc = run_exc("import json\njson.loads('[\"\\\\ud83d\", x]')");
+    assert_eq!(exc.message(), Some("Expecting value: line 1 column 12 (char 11)"));
+    let data = exc.json_data().unwrap();
+    assert_eq!(data.doc.as_deref(), Some("[\"\\ud83d\", x]"));
+    assert_eq!(data.pos, 11);
+}
+
 #[test]
 fn json_error_data_survives_reraise() {
     let exc = run_exc("import json\ntry:\n    json.loads('nope')\nexcept ValueError as e:\n    raise e");

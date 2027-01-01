@@ -13,6 +13,9 @@ keyword is rejected. Fallback encoding is available through `dumps(default=...)`
 
 - `json.loads()` accepts `str`, `bytes` and `bytearray`. Monty decodes binary input as UTF-8 and skips a leading UTF-8 BOM.
     CPython also detects UTF-16 and UTF-32 input, which Monty rejects with `json.JSONDecodeError`.
+- A `\uXXXX` escape of a lone surrogate (`"\ud83d"`, or a high surrogate not followed by an escaped low one) decodes to
+    U+FFFD, because Monty strings cannot hold surrogates. CPython returns the lone surrogate. A Python string literal with
+    the same escape is also U+FFFD in Monty, so `json.loads('"\\ud83d"') == '\ud83d'` holds in both.
 - `parse_float`, `parse_int`, and `parse_constant` are the only keyword arguments accepted.
     The callbacks are called synchronously and cannot perform host I/O or call external functions (see [classes.md](classes.md)).
     Truth-testing a callback to select the default parser is also synchronous.
