@@ -24,6 +24,8 @@
 //! they return `Value` directly (wrapped in `CallResult::Value` by the dispatch
 //! in [`super`]).
 
+use std::fmt;
+
 use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::{UnicodeNormalization, char::canonical_combining_class};
 
@@ -122,7 +124,7 @@ fn uni_name(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let c = single_char(chr_val, "name", Some(1), vm)?;
 
     match char_name(c) {
-        Some(name) => Ok(Value::from_str(name, vm.heap)),
+        Some(name) => Ok(Value::from_str(name.to_string(), vm.heap)),
         None => match default_guard.into_inner() {
             Some(default) => Ok(default),
             None => Err(SimpleException::new_msg(ExcType::ValueError, "no such name").into()),
@@ -152,14 +154,29 @@ fn is_tangut_ideograph(c: char) -> bool {
     matches!(c, '\u{17000}'..='\u{187FF}' | '\u{18D00}'..='\u{18D1E}')
 }
 
-/// The name of a character, as `unicodedata.name()` returns it.
+/// The name of a character, formatted on demand so that callers don't allocate.
 ///
-/// `unicode_names2` has no Tangut ideograph names, so those are derived here.
-pub(crate) fn char_name(c: char) -> Option<String> {
+/// `unicode_names2` has no Tangut ideograph names, so those are derived from the code point.
+pub(crate) enum CharName {
+    Tangut(u32),
+    Listed(unicode_names2::Name),
+}
+
+impl fmt::Display for CharName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Tangut(code) => write!(f, "{TANGUT_PREFIX}{code:X}"),
+            Self::Listed(name) => name.fmt(f),
+        }
+    }
+}
+
+/// The name of a character, as `unicodedata.name()` returns it.
+pub(crate) fn char_name(c: char) -> Option<CharName> {
     if is_tangut_ideograph(c) {
-        Some(format!("{TANGUT_PREFIX}{:X}", u32::from(c)))
+        Some(CharName::Tangut(u32::from(c)))
     } else {
-        unicode_names2::name(c).map(|name| name.to_string())
+        unicode_names2::name(c).map(CharName::Listed)
     }
 }
 
