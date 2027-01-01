@@ -64,7 +64,8 @@ const COMPACT_MIN_SLOTS: usize = 8;
 /// Derives the hash that places an entry in `indices` from its Python hash.
 ///
 /// `hashbrown` takes the bucket from the low bits and a 7-bit tag from the top ones of a `usize`.
-/// Ints hash to themselves and floats to their bits, so keys such as `i << 32` or `i + 0.5` agree on both.
+/// Small ints hash to themselves and non-integral floats to their bits, so keys such as `i << 32` or
+/// `i + 0.5` agree on both.
 /// Entries keep the Python hash, so neither `hash()` nor dumps depend on this.
 #[inline]
 #[expect(
