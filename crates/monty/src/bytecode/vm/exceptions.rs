@@ -280,6 +280,9 @@ impl VM<'_> {
         // Each re-raise inside a handler adds a link, so an unchecked scan of a
         // chain grown by a loop would be quadratic: poll the clock.
         let mut cursor = handled_id;
+        // Assigning `__context__` can build a cycle that never reaches `raised`. `slow`
+        // moves half as fast, so `cursor` meets it once every link has been checked.
+        let mut slow = handled_id;
         for step in 0usize.. {
             let Some(next) = self.exception_context(cursor) else {
                 break;
@@ -290,6 +293,14 @@ impl VM<'_> {
             }
             self.heap.tracker().check_time_every(step)?;
             cursor = next;
+            if cursor == slow {
+                break;
+            }
+            if step % 2 == 1 {
+                slow = self
+                    .exception_context(slow)
+                    .expect("`cursor` already followed this link");
+            }
         }
         self.heap.inc_ref(handled_id);
         self.set_exception_context(*raised_id, Some(handled_id));

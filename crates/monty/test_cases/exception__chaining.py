@@ -263,3 +263,84 @@ try:
     raise TypeError('later')
 except TypeError as e:
     assert e.__context__ is None
+
+
+# === raising while the handled exception's context chain is already a cycle ===
+# From CPython's `test_no_hang_on_context_chain_cycle1` to `3` (bpo-25782).
+try:
+    try:
+        raise ValueError(1)
+    except ValueError as ex:
+        ex.__context__ = ex
+        raise TypeError(2)
+except TypeError as e:
+    assert isinstance(e.__context__, ValueError)
+    assert e.__context__.__context__ is e.__context__
+
+
+# the raised exception is on the cycle: C -> B -> A -> C
+try:
+    try:
+        raise KeyError('a')
+    except KeyError as _a:
+        a = _a
+        try:
+            raise ValueError('b')
+        except ValueError as _b:
+            b = _b
+            try:
+                raise TypeError('c')
+            except TypeError as _c:
+                c = _c
+                a.__context__ = c
+                raise c
+except TypeError as e:
+    assert e is c
+    assert c.__context__ is b
+    assert b.__context__ is a
+    assert a.__context__ is c
+
+
+# raising a link of the cycle cuts the chain just before it: 0 -> 1 -> 2 -> 3 -> 4 -> 2
+chain = [ValueError(i) for i in range(5)]
+for outer, inner in zip(chain, chain[1:]):
+    outer.__context__ = inner
+chain[4].__context__ = chain[2]
+try:
+    try:
+        raise chain[0]
+    except ValueError:
+        raise chain[2]
+except ValueError as e:
+    assert e is chain[2]
+    assert e.__context__ is chain[0]
+    assert chain[1].__context__ is None
+    assert chain[4].__context__ is e
+
+
+# the cycle starts further down the chain: E -> D -> C -> B -> A -> C
+try:
+    try:
+        raise KeyError('a')
+    except KeyError as _a:
+        a = _a
+        try:
+            raise ValueError('b')
+        except ValueError as _b:
+            b = _b
+            try:
+                raise TypeError('c')
+            except TypeError as _c:
+                c = _c
+                a.__context__ = c
+                try:
+                    raise IndexError('d')
+                except IndexError as _d:
+                    d = _d
+                    raise RuntimeError('e')
+except RuntimeError as e:
+    assert e.__context__ is d
+    assert d.__context__ is c
+    assert c.__context__ is b
+    assert b.__context__ is a
+    assert a.__context__ is c
