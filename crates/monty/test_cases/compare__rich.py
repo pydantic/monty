@@ -268,6 +268,26 @@ except ValueError as exc:
 assert len(sorting) == 2
 
 
+# Comparison callbacks that mutate and leave the list empty again must still fail.
+class MutateAndEmptySort:
+    def __init__(self, value):
+        self.value = value
+
+    def __lt__(self, other):
+        sorting_empty.append('changed')
+        sorting_empty.pop()
+        return self.value < other.value
+
+
+sorting_empty = [MutateAndEmptySort(2), MutateAndEmptySort(1)]
+try:
+    sorting_empty.sort()
+    assert False, 'expected sorting mutation error after append+pop'
+except ValueError as exc:
+    assert str(exc) == 'list modified during sort'
+assert [item.value for item in sorting_empty] == [1, 2]
+
+
 # Even inconsistent comparators must not violate the host sort's contract.
 class AlwaysLess:
     def __lt__(self, other):

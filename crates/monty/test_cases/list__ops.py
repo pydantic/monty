@@ -375,6 +375,198 @@ except ValueError as exc:
     assert str(exc) == 'list modified during sort'
 assert xs2 == [1, 2, 3]
 
+
+# Mutations that leave the live list empty again must still raise ValueError
+def mut_append_pop(lst):
+    lst.append(1)
+    lst.pop()
+
+
+def mut_append_clear(lst):
+    lst.append(1)
+    lst.clear()
+
+
+def mut_append_del_slice(lst):
+    lst.append(1)
+    del lst[:]
+
+
+def mut_append_imul_zero(lst):
+    lst.append(1)
+    lst *= 0
+
+
+def mut_insert_pop(lst):
+    lst.insert(0, 1)
+    lst.pop()
+
+
+def mut_extend_clear(lst):
+    lst.extend([1, 2])
+    lst.clear()
+
+
+def mut_iadd_clear(lst):
+    lst += [1]
+    lst.clear()
+
+
+def mut_setslice_empty(lst):
+    lst[:] = [1]
+    lst[:] = []
+
+
+def mut_init_clear(lst):
+    lst.__init__([1])
+    lst.clear()
+
+
+def check_mutating_then_empty(mutator):
+    xs_mut = [3, 1, 2]
+    ran = False
+
+    def mutating_key(value):
+        nonlocal ran
+        if not ran:
+            ran = True
+            mutator(xs_mut)
+        return value
+
+    try:
+        xs_mut.sort(key=mutating_key)
+        assert False, 'expected ValueError when key callback mutates then empties list'
+    except ValueError as exc:
+        assert str(exc) == 'list modified during sort'
+    assert xs_mut == [1, 2, 3]
+    # A subsequent sort after catching ValueError succeeds normally
+    xs_mut.sort()
+    assert xs_mut == [1, 2, 3]
+
+
+for mutator in (
+    mut_append_pop,
+    mut_append_clear,
+    mut_append_del_slice,
+    mut_append_imul_zero,
+    mut_insert_pop,
+    mut_extend_clear,
+    mut_iadd_clear,
+    mut_setslice_empty,
+    mut_init_clear,
+):
+    check_mutating_then_empty(mutator)
+
+# Nested sort on a repopulated-then-emptied list must still report outer mutation
+xs_nested = [3, 1, 2]
+nested_done = False
+
+
+def nested_mutating_key(value):
+    global nested_done
+    if not nested_done:
+        nested_done = True
+        xs_nested.append(10)
+        xs_nested.sort()
+        xs_nested.pop()
+    return value
+
+
+try:
+    xs_nested.sort(key=nested_mutating_key)
+    assert False, 'expected ValueError after nested sort on mutated list'
+except ValueError as exc:
+    assert str(exc) == 'list modified during sort'
+assert xs_nested == [1, 2, 3]
+
+
+# No-op operations on the detached empty list do not trigger ValueError
+def noop_clear(lst):
+    lst.clear()
+
+
+def noop_extend_empty(lst):
+    lst.extend([])
+
+
+def noop_iadd_empty(lst):
+    lst += []
+
+
+def noop_imul_zero(lst):
+    lst *= 0
+
+
+def noop_imul_two(lst):
+    lst *= 2
+
+
+def noop_reverse(lst):
+    lst.reverse()
+
+
+def noop_sort(lst):
+    lst.sort()
+
+
+def noop_setslice_empty(lst):
+    lst[:] = []
+
+
+def noop_delslice_empty(lst):
+    del lst[:]
+
+
+def noop_init_empty(lst):
+    lst.__init__()
+
+
+def check_noop_during_sort(noop):
+    xs_ok = [3, 1, 2]
+    ran = False
+
+    def noop_key(value):
+        nonlocal ran
+        if not ran:
+            ran = True
+            noop(xs_ok)
+        return value
+
+    xs_ok.sort(key=noop_key)
+    assert xs_ok == [1, 2, 3]
+
+
+for noop in (
+    noop_clear,
+    noop_extend_empty,
+    noop_iadd_empty,
+    noop_imul_zero,
+    noop_imul_two,
+    noop_reverse,
+    noop_sort,
+    noop_setslice_empty,
+    noop_delslice_empty,
+    noop_init_empty,
+):
+    check_noop_during_sort(noop)
+
+# Key callback error still takes precedence over mutation error
+xs_err = [3, 1, 2]
+
+
+def failing_mutating_key(value):
+    xs_err.append(1)
+    xs_err.pop()
+    raise RuntimeError('key failed')
+
+
+try:
+    xs_err.sort(key=failing_mutating_key)
+    assert False, 'expected RuntimeError from key callback'
+except RuntimeError as exc:
+    assert str(exc) == 'key failed'
+assert xs_err == [3, 1, 2]
+
 # === sort with comparisons that are not a total order ===
 # Monty runs CPython's timsort, so NaN, partially ordered sets and failed
 # comparisons leave elements in exactly the order CPython does.
