@@ -45,7 +45,7 @@ bytecount = { version = "0.6.9", features = ["runtime-dispatch-simd"] }
 # `union` keeps `Tuple` within `HeapData`'s 56-byte 32-bit limit (heap_data.rs);
 # without it wasm32 builds that do not also link ty fail that assert
 smallvec = { version = "1.13", features = ["serde", "union"] }
-fancy-regex = "0.20.0"
+fancy-regex = "0.22.0"
 # worker-side uuid generation for sandbox-defined classes/instances crossing the
 # boundary; supports native and wasm32-wasip1 (WASI random)
 getrandom = "0.4"
@@ -55,9 +55,9 @@ libm = "0.2"
 sha1 = { version = "0.11", default-features = false }
 sha2 = { workspace = true }
 jiff = { workspace = true }
-speedate = "0.18.0"
+speedate = "0.19.0"
 zmij = "1.0"
-jiter = { version = "0.19.0", features = ["num-bigint"] }
+jiter = { version = "0.21.0", features = ["num-bigint"] }
 
 [features]
 # ref-count-return changes behavior to return information on reference counts to check they're correct

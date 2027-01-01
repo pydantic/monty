@@ -81,18 +81,18 @@ monty-typeshed = { path = "crates/monty-typeshed", version = "=1.8.0-beta.2" }
 # TODO: we might wish to remove stacker and have custom protections against
 # stack overflow which don't rely on stack manipulation. (e.g. by limiting
 # parse recursion.)
-ruff_python_parser = { version = "0.0.23", features = ["stacker"] }
-ruff_python_stdlib = "0.0.23"
-ruff_python_ast = "0.0.23"
-ruff_python_codegen = "0.0.23"
-ruff_source_file = "0.0.23"
-ruff_text_size = "0.0.23"
-ruff_db = { version = "0.0.23", features = ["serde"] }
-ty_python_semantic = "0.0.23"
-ty_python_core = "0.0.23"
-ty_module_resolver = "0.0.23"
+ruff_python_parser = { version = "0.0.25", features = ["stacker"] }
+ruff_python_stdlib = "0.0.25"
+ruff_python_ast = "0.0.25"
+ruff_python_codegen = "0.0.25"
+ruff_source_file = "0.0.25"
+ruff_text_size = "0.0.25"
+ruff_db = { version = "0.0.25", features = ["serde"] }
+ty_python_semantic = "0.0.25"
+ty_python_core = "0.0.25"
+ty_module_resolver = "0.0.25"
 # ty 0.0.23's cycle callbacks do not compile with Salsa 0.28.7.
-salsa = { version = "=0.28.5", default-features = false, features = [
+salsa = { version = "=0.29.0", default-features = false, features = [
     "compact_str",
     "macros",
     "salsa_unstable",
@@ -107,7 +107,7 @@ unicode-general-category = "1"
 # Already linked transitively via ruff/fancy-regex; this just names it directly.
 memchr = "2.7"
 # jiter and PyO3 expose num-bigint 0.4 types in their APIs.
-num-bigint = { version = "0.4", features = ["serde"] }
+num-bigint = { version = "0.5", features = ["serde"] }
 num-traits = "0.2"
 num-integer = "0.1"
 # PyO3: one workspace pin so `pyo3` and `pyo3-build-config` (whose versions
@@ -190,7 +190,7 @@ rcgen = { version = "0.14", default-features = false, features = [
 # features and each consumer needs a very different slice of it.
 tokio = { version = "1" }
 # Feature-free: monty-pool builds telemetry only, while monty-runtime adds its network exporter.
-logfire = { version = "0.14", default-features = false }
+logfire = { version = "0.15", default-features = false }
 # Match Logfire's OpenTelemetry types across the pool and language bindings.
 opentelemetry = "0.33"
 opentelemetry_sdk = "0.33"
