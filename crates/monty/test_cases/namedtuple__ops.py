@@ -113,3 +113,18 @@ try:
     assert False, 'expected deleting a structseq field to raise'
 except AttributeError as e:
     assert str(e) == 'readonly attribute', f'structseq del message: {e}'
+
+# === Writing to a structseq class attribute ===
+for attr in ('count', 'index', '__doc__', '__match_args__', '__getnewargs__', '__iter__', '__new__'):
+    expected = f"'sys.version_info' object attribute '{attr}' is read-only"
+    try:
+        setattr(vi, attr, 9)
+        assert False, f'expected assigning {attr} to raise'
+    except AttributeError as e:
+        assert str(e) == expected, f'structseq class attribute assignment message: {e}'
+
+    try:
+        delattr(vi, attr)
+        assert False, f'expected deleting {attr} to raise'
+    except AttributeError as e:
+        assert str(e) == expected, f'structseq class attribute deletion message: {e}'

@@ -37,7 +37,7 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
     }
     if let Value::Ref(id) = object
         && let HeapData::NamedTuple(named) = vm.heap.get(*id)
-        && let Some(error) = named.field_write_error(attr.as_str(vm), "delete", vm.heap, vm.interns)
+        && let Some(error) = named.write_error(&attr, "delete", vm)
     {
         return Err(deletion_error(error));
     }

@@ -519,3 +519,32 @@ except AttributeError as e:
     assert str(e) == "'RW' object has no attribute 'z' and no __dict__ for setting new attributes", f'unknown: {e}'
 
 assert rw == (1, 2), 'failed writes leave the tuple unchanged'
+
+# === Writing to a class attribute ===
+for attr in (
+    '_fields',
+    '_field_defaults',
+    '_replace',
+    '_asdict',
+    '_make',
+    'count',
+    'index',
+    '__doc__',
+    '__module__',
+    '__match_args__',
+    '__getnewargs__',
+    '__iter__',
+    '__new__',
+):
+    expected = f"'RW' object attribute '{attr}' is read-only"
+    try:
+        setattr(rw, attr, 3)
+        assert False, f'expected assigning {attr} to raise'
+    except AttributeError as e:
+        assert str(e) == expected, f'class attribute assignment message: {e}'
+
+    try:
+        delattr(rw, attr)
+        assert False, f'expected deleting {attr} to raise'
+    except AttributeError as e:
+        assert str(e) == expected, f'class attribute deletion message: {e}'
