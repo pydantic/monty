@@ -7,6 +7,7 @@
 use std::{borrow::Cow, mem};
 
 use jiter::{Jiter, JiterError, JiterErrorType, JsonErrorType, NumberAny, NumberInt, Peek};
+use memchr::memchr;
 
 use super::{JsonStringCache, fp::FileTarget};
 use crate::{
@@ -204,7 +205,9 @@ const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 /// line/column/character suffix as CPython.
 fn parse_json_bytes(bytes: &[u8], hooks: &NumberHooks<'_>, vm: &mut VM<'_>) -> RunResult<Value> {
     let bytes = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
-    let mut jiter = Jiter::new(bytes).with_allow_inf_nan();
+    let replaced = replace_lone_surrogate_escapes(bytes, vm.heap)?;
+    let source = replaced.as_deref().unwrap_or(bytes);
+    let mut jiter = Jiter::new(source).with_allow_inf_nan();
     // Take the cache out of the VM so we can pass it alongside &mut VM
     // without conflicting borrows. `mem::take` leaves `Default` in its place.
     let mut cache = mem::take(&mut vm.json_string_cache);
@@ -212,17 +215,58 @@ fn parse_json_bytes(bytes: &[u8], hooks: &NumberHooks<'_>, vm: &mut VM<'_>) -> R
     // A numeric hook can re-enter `json.loads` and populate the VM's cache.
     mem::replace(&mut vm.json_string_cache, cache).drop_with(vm.heap);
     let value = result.map_err(|error| match error {
-        JsonLoadError::Parse(error) => json_number_out_of_range_to_run_error(&error, bytes)
-            .unwrap_or_else(|| json_error_to_run_error(&error, bytes)),
+        JsonLoadError::Parse(error) => json_number_out_of_range_to_run_error(&error, source)
+            .unwrap_or_else(|| json_error_to_run_error(&error, source, bytes)),
         JsonLoadError::Run(error) => error,
     })?;
     // The successfully parsed `value` must be dropped via `drop_with` if
     // `finish()` detects trailing data — a plain `?` would leak its refcount.
     if let Err(error) = jiter.finish() {
         value.drop_with(vm);
-        return Err(json_error_to_run_error(&error, bytes));
+        return Err(json_error_to_run_error(&error, source, bytes));
     }
     Ok(value)
+}
+
+/// Copies `bytes` with each `\uXXXX` escape of a lone UTF-16 surrogate rewritten to `\ufffd`,
+/// or returns `None` when there is none.
+///
+/// CPython decodes such an escape to the surrogate itself, which a Monty `str` cannot hold and
+/// `jiter` rejects, so Monty reads U+FFFD, as for the same escape in a string literal. The
+/// rewrite keeps every offset, so error positions are unchanged.
+fn replace_lone_surrogate_escapes(bytes: &[u8], heap: &HeapReader<'_>) -> RunResult<Option<Vec<u8>>> {
+    let mut copy: Option<Vec<u8>> = None;
+    let mut index = 0;
+    // Escapes are read left to right so that the `u` of an escaped backslash (`\\u`) is not
+    // taken for an escape; a high surrogate pairs only with a low one escaped right after it.
+    while let Some(offset) = bytes.get(index..).and_then(|rest| memchr(b'\\', rest)) {
+        let at = index + offset;
+        index = match escaped_code_unit(bytes, at) {
+            Some(0xD800..=0xDBFF) if matches!(escaped_code_unit(bytes, at + 6), Some(0xDC00..=0xDFFF)) => at + 12,
+            Some(0xD800..=0xDFFF) => {
+                let copy = match &mut copy {
+                    Some(copy) => copy,
+                    None => copy.insert(copy_buffer(bytes, heap)?),
+                };
+                copy[at + 2..at + 6].copy_from_slice(b"fffd");
+                at + 6
+            }
+            Some(_) => at + 6,
+            None => at + 2,
+        };
+    }
+    Ok(copy)
+}
+
+/// The code unit of the `\uXXXX` escape whose backslash is at `at`, if one is there.
+fn escaped_code_unit(bytes: &[u8], at: usize) -> Option<u16> {
+    match bytes.get(at..at + 6)? {
+        [b'\\', b'u', digits @ ..] => digits.iter().try_fold(0, |unit: u16, &digit| {
+            let value = char::from(digit).to_digit(16)?;
+            Some((unit << 4) | u16::try_from(value).ok()?)
+        }),
+        _ => None,
+    }
 }
 
 /// Builds the value of the JSON token `peek` names, consuming it from `jiter`,
@@ -506,11 +550,13 @@ fn is_json_number_byte(byte: u8) -> bool {
 /// Converts a `jiter` parse error into `json.JSONDecodeError`.
 ///
 /// `jiter` exposes the error byte index; [`error_coordinates`] converts it to
-/// the character-based `pos`/`lineno`/`colno` CPython reports.
-fn json_error_to_run_error(error: &JiterError, bytes: &[u8]) -> RunError {
-    let (message, index) = error_message(error, bytes);
-    let (pos, line, column) = error_coordinates(bytes, index);
-    ExcType::json_decode_error(&message, bytes, line, column, pos)
+/// the character-based `pos`/`lineno`/`colno` CPython reports. `source` is the
+/// text `jiter` parsed and `doc` the document as given: they differ only in the
+/// escapes [`replace_lone_surrogate_escapes`] rewrote.
+fn json_error_to_run_error(error: &JiterError, source: &[u8], doc: &[u8]) -> RunError {
+    let (message, index) = error_message(error, source);
+    let (pos, line, column) = error_coordinates(source, index);
+    ExcType::json_decode_error(&message, doc, line, column, pos)
 }
 
 /// CPython's message for a `jiter` error, and the byte index it points at.

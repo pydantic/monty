@@ -51,6 +51,14 @@ invalid_cases = [
         'Invalid \\uXXXX escape: line 1 column 3 (char 2)',
     ),
     (
+        '"\\ud83d\\uZZZZ"',
+        'Invalid \\uXXXX escape: line 1 column 9 (char 8)',
+    ),
+    (
+        '"\\ud83d\\"',
+        'Unterminated string starting at: line 1 column 1 (char 0)',
+    ),
+    (
         '[1',
         "Expecting ',' delimiter: line 1 column 3 (char 2)",
     ),
