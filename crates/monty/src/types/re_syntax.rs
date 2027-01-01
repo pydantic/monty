@@ -15,7 +15,10 @@ use monty_types::ResourceTracker;
 
 use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, VERBOSE},
+    modules::{
+        re::{ASCII, DOTALL, IGNORECASE, MULTILINE, VERBOSE},
+        unicodedata::char_by_name,
+    },
     resource_checks::hash_table_growth,
     string_builder::{BytesBuilder, StringBuilder},
     types::{
@@ -732,7 +735,7 @@ impl<'t> Translator<'t> {
             return Err(self.source.error("missing {", 0));
         }
         let name = self.source.get_until('}', "character name")?;
-        if let Some(c) = unicode_names2::character(&name) {
+        if let Some(c) = char_by_name(&name) {
             Ok(u32::from(c))
         } else {
             Err(self.source.error(

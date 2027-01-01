@@ -121,8 +121,8 @@ fn uni_name(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let vm = default_guard.ctx();
     let c = single_char(chr_val, "name", Some(1), vm)?;
 
-    match unicode_names2::name(c) {
-        Some(name) => Ok(Value::from_str(name.to_string(), vm.heap)),
+    match char_name(c) {
+        Some(name) => Ok(Value::from_str(name, vm.heap)),
         None => match default_guard.into_inner() {
             Some(default) => Ok(default),
             None => Err(SimpleException::new_msg(ExcType::ValueError, "no such name").into()),
@@ -138,9 +138,43 @@ fn uni_lookup(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("lookup", vm.heap)?;
     defer_drop!(value, vm);
     let name = value.try_as_str(vm)?;
-    match unicode_names2::character(name) {
+    match char_by_name(name) {
         Some(c) => Ok(Value::from_str(c.to_string(), vm.heap)),
         None => Err(SimpleException::new_msg(ExcType::KeyError, format!("undefined character name '{name}'")).into()),
+    }
+}
+
+/// Prefix of the names derived from a Tangut ideograph's code point.
+const TANGUT_PREFIX: &str = "TANGUT IDEOGRAPH-";
+
+/// Whether `c` is in the Tangut Ideographs or Tangut Ideographs Supplement ranges.
+fn is_tangut_ideograph(c: char) -> bool {
+    matches!(c, '\u{17000}'..='\u{187FF}' | '\u{18D00}'..='\u{18D1E}')
+}
+
+/// The name of a character, as `unicodedata.name()` returns it.
+///
+/// `unicode_names2` has no Tangut ideograph names, so those are derived here.
+pub(crate) fn char_name(c: char) -> Option<String> {
+    if is_tangut_ideograph(c) {
+        Some(format!("{TANGUT_PREFIX}{:X}", u32::from(c)))
+    } else {
+        unicode_names2::name(c).map(|name| name.to_string())
+    }
+}
+
+/// The character with the given name, ignoring case. The inverse of [`char_name`].
+pub(crate) fn char_by_name(name: &str) -> Option<char> {
+    match name.split_at_checked(TANGUT_PREFIX.len()) {
+        Some((prefix, hex)) if prefix.eq_ignore_ascii_case(TANGUT_PREFIX) => {
+            // Every Tangut ideograph has five hex digits, and `from_str_radix` would also accept a sign.
+            if hex.len() != 5 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            let c = char::from_u32(u32::from_str_radix(hex, 16).ok()?)?;
+            is_tangut_ideograph(c).then_some(c)
+        }
+        _ => unicode_names2::character(name),
     }
 }
 

@@ -22,6 +22,7 @@ pub use monty_types::utf8_error_reason;
 
 use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    modules::unicodedata::char_name,
     string_builder::{BytesBuilder, StringBuilder},
 };
 
@@ -311,7 +312,7 @@ fn encode_single_byte(
                 escape.clear();
                 match handler {
                     ErrorHandler::Xmlcharrefreplace => write!(escape, "&#{};", u32::from(c)),
-                    ErrorHandler::Namereplace => match unicode_names2::name(c) {
+                    ErrorHandler::Namereplace => match char_name(c) {
                         Some(name) => write!(escape, "\\N{{{name}}}"),
                         None => write_backslash_escape(&mut escape, c),
                     },
