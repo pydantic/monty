@@ -9,6 +9,10 @@ Requires Node.js 22.18 or later when running under Node.
 npm install @pydantic/monty
 ```
 
+To run this example without transpiling `await using`, use Node.js 24 or later.
+For an example that runs directly on Node.js 22, see
+[First run in the JavaScript quickstart](https://pydantic.dev/docs/monty/quickstart/javascript/#first-run).
+
 ```ts
 import { Monty } from '@pydantic/monty'
 

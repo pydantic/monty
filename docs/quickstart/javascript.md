@@ -19,26 +19,37 @@ For browsers, or anywhere subprocesses are impossible, the same package exposes 
 
 ## First run
 
+Save this example as `first.mts` and run `node first.mts`.
+
 ```ts
 import { Monty } from '@pydantic/monty'
 
-await using pool = await Monty.create()
-await using session = await pool.checkout({ limits: { maxMemory: 10_000_000, maxFeedDurationSecs: 1 } })
-
-const result = await session.feedRun('double(x) + y', {
-  inputs: { x: 5, y: 1 },
-  externalLookup: { double: (x: number) => x * 2 },
-})
-console.log(result) // 11
+const pool = await Monty.create()
+try {
+  const session = await pool.checkout({ limits: { maxMemory: 10_000_000, maxFeedDurationSecs: 1 } })
+  try {
+    const result = await session.feedRun('double(x) + y', {
+      inputs: { x: 5, y: 1 },
+      externalLookup: { double: (x: number) => x * 2 },
+    })
+    console.log(result) // 11
+  } finally {
+    await session.close()
+  }
+} finally {
+  await pool.close()
+}
 ```
 
 `Monty.create()` spawns the pool and `pool.checkout()` dedicates one worker to one REPL session, with its resource
 limits.
 `feedRun` executes a snippet and returns the value of its trailing expression; `inputs` are values it can read and
 `externalLookup` holds the host functions it can call.
-`await using` closes the session and the pool at the end of scope.
-Without it, call `session.close()` and `pool.close()` yourself.
 `checkout({ scriptName })` names diagnostics and supplies the filename portion of the sandbox's `__file__`.
+
+The examples below use `await using` to close the session and pool at the end of their scopes.
+Running those examples directly requires Node.js 24 or later.
+On Node.js 22, transpile `await using` or call `close()` in `finally` blocks as shown above.
 
 ## Sessions keep state
 
