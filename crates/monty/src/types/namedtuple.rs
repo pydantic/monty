@@ -35,7 +35,7 @@ use crate::{
     comparison::RichCompareOp,
     defer_drop, defer_drop_mut,
     dump_upgrade::names::StoredNames,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::{HashValue, identity_hash},
     heap::{
         DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput,
@@ -181,6 +181,46 @@ impl NamedTuple {
     #[must_use]
     pub fn field_names(&self) -> &[EitherStr] {
         &self.field_names
+    }
+
+    /// The error for assigning or deleting `attr` (`verb` is `"set"` or `"delete"`),
+    /// or `None` when it is neither a field nor a class attribute. A
+    /// `collections.namedtuple` field and a structseq member are different
+    /// descriptors in CPython, each with its own message.
+    pub(crate) fn write_error<'h>(&self, attr: &PyStr<'h>, verb: &str, vm: &VM<'h>) -> Option<RunError> {
+        let name = attr.as_str(vm);
+        if self.get_by_name(name, vm.heap, vm.interns).is_some() {
+            return Some(if self.class_id.is_some() {
+                SimpleException::new_msg(ExcType::AttributeError, format!("can't {verb} attribute")).into()
+            } else {
+                ExcType::attribute_error_readonly()
+            });
+        }
+        let is_class_attr = match attr.static_string(vm)? {
+            // Only `collections.namedtuple` classes provide these; structseqs don't.
+            StaticStrings::UnderFields
+            | StaticStrings::UnderFieldDefaults
+            | StaticStrings::UnderMake
+            | StaticStrings::UnderAsdict
+            | StaticStrings::UnderReplace
+            | StaticStrings::DunderModule => self.class_id.is_some(),
+            StaticStrings::Count
+            | StaticStrings::Index
+            | StaticStrings::DunderDoc
+            | StaticStrings::MatchArgsDunder
+            | StaticStrings::DunderGetnewargs
+            | StaticStrings::DunderIter
+            | StaticStrings::DunderNew => true,
+            _ => false,
+        };
+        is_class_attr.then(|| {
+            let type_name = self.name(vm.heap, vm.interns);
+            SimpleException::new_msg(
+                ExcType::AttributeError,
+                format!("'{type_name}' object attribute '{name}' is read-only"),
+            )
+            .into()
+        })
     }
 
     /// Returns a reference to the underlying items vector.
@@ -605,6 +645,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
 
         f.write_char(')')?;
         Ok(())
+    }
+
+    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        value.drop_with(vm);
+        Err(self
+            .get(vm.heap)
+            .write_error(name, "set", vm)
+            .unwrap_or_else(|| ExcType::attribute_error_no_setattr(&self.py_type_name(vm), name.as_str(vm))))
     }
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
