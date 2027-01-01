@@ -237,12 +237,22 @@ for population in ({1, 2, 3}, {1: 2}):
         assert False, 'expected TypeError'
     except TypeError as exc:
         assert str(exc) == 'Population must be a sequence.  For dicts or sets, use sorted(d).'
-for k in (3, -1):
+for k in (3, -1, 2**63, 2**100, -(2**100)):
     try:
         random.sample([1, 2], k)
         assert False, 'expected ValueError'
     except ValueError as exc:
         assert str(exc) == 'Sample larger than population or is negative'
+try:
+    random.sample([], 2**63)
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    assert str(exc) == 'Sample larger than population or is negative'
+try:
+    random.sample([1, 2], 2**63, counts=[1, 1])
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    assert str(exc) == 'Sample larger than population or is negative'
 try:
     random.sample([1, 2], counts=[1], k=1)
     assert False, 'expected ValueError'
@@ -262,13 +272,26 @@ assert random.sample([1, 2], counts=[0, 0], k=0) == []
 assert random.sample([], 0) == []
 
 # The virtual population must fit in a sequence length even when each count does.
-for counts in ([2**63 - 1, 1], [2**63 - 1] * 3):
+for counts in ([2**63 - 1, 1], [2**63 - 1] * 3, [2**63, 0]):
     try:
         random.sample(list(range(len(counts))), 1, counts=counts)
         assert False, 'expected OverflowError'
     except OverflowError as exc:
         assert str(exc) == 'Python int too large to convert to C ssize_t'
+try:
+    random.sample([1, 2], 0, counts=[2**63, 0])
+    assert False, 'expected OverflowError'
+except OverflowError as exc:
+    assert str(exc) == 'Python int too large to convert to C ssize_t'
 assert random.sample(['a'], 1, counts=[2**63 - 1]) == ['a']
+assert random.sample(['a', 'b'], 0, counts=[2**63, -1]) == []
+assert random.sample(['a', 'b'], 1, counts=[2**63, -1]) == ['a']
+for counts, k in (([-(2**100)], 0), ([-(2**100), -1], 2**100)):
+    try:
+        random.sample(list(range(len(counts))), k, counts=counts)
+        assert False, 'expected ValueError'
+    except ValueError as exc:
+        assert str(exc) == 'Counts must be non-negative'
 
 # === choices() ===
 for k in (5, True, -5, 2**70):
