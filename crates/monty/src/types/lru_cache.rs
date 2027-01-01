@@ -178,18 +178,23 @@ impl LruCache {
         }
     }
 
-    /// The entries, from the least to the most recently used in a bounded cache.
-    fn entries_by_use(&self) -> Vec<&CacheEntry> {
+    /// A stamp for each entry, in slot order: larger for a more recent use.
+    /// An unbounded cache keeps no order of use, so its stamps follow the slots.
+    fn stamps(&self) -> Vec<u64> {
+        // No entry is ever removed without its slot being refilled, so slots run from 0 to `len`.
+        let mut stamps: Vec<u64> = (1..=self.cache.len() as u64).collect();
         if self.maxsize.is_some() {
-            let entry_at = |index: u32| (index != NO_ENTRY).then(|| self.cache.at(index as usize));
-            successors(entry_at(self.oldest), |entry| entry_at(entry.newer)).collect()
-        } else {
-            self.cache.live().collect()
+            let linked = |index: u32| (index != NO_ENTRY).then_some(index as usize);
+            let by_use = successors(linked(self.oldest), |&index| linked(self.cache.at(index).newer));
+            for (stamp, index) in (1..).zip(by_use) {
+                stamps[index] = stamp;
+            }
         }
+        stamps
     }
 }
 
-/// Converts a table index to a link. Entries take 48 bytes, so memory runs out long before indices do.
+/// Converts a table index to a link. [`store_result`] refuses entries whose index would reach [`NO_ENTRY`].
 fn entry_index(index: usize) -> u32 {
     u32::try_from(index).expect("a cache holds fewer than 2^32 entries")
 }
@@ -220,9 +225,13 @@ struct DumpedCacheEntry<V> {
 
 impl Serialize for LruCache {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let cache: Vec<_> = (1..)
-            .zip(self.entries_by_use())
-            .map(|(stamp, entry)| DumpedCacheEntry {
+        // Slot order, not order of use: loading rebuilds the buckets in this order, which is the order
+        // colliding keys are compared in, and so which `__eq__` methods a lookup runs.
+        let cache: Vec<_> = self
+            .cache
+            .live()
+            .zip(self.stamps())
+            .map(|(entry, stamp)| DumpedCacheEntry {
                 key: &entry.key,
                 value: &entry.value,
                 hash: entry.hash,
@@ -246,7 +255,8 @@ impl From<DumpedLruCache<Value>> for LruCache {
     fn from(mut dumped: DumpedLruCache<Value>) -> Self {
         // Older releases left tombstones behind, which hold no references.
         dumped.cache.retain(|entry| !matches!(entry.key, Value::Undefined));
-        dumped.cache.sort_unstable_by_key(|entry| entry.stamp);
+        let mut by_use: Vec<(u64, usize)> = dumped.cache.iter().map(|entry| entry.stamp).zip(0..).collect();
+        by_use.sort_unstable();
         let mut this = Self {
             hits: dumped.hits,
             misses: dumped.misses,
@@ -254,7 +264,12 @@ impl From<DumpedLruCache<Value>> for LruCache {
             ..Self::new(dumped.func, dumped.maxsize, dumped.typed)
         };
         for DumpedCacheEntry { key, value, hash, .. } in dumped.cache {
-            this.insert(CacheEntry::new(key, value, hash));
+            this.cache.push(CacheEntry::new(key, value, hash));
+        }
+        if this.maxsize.is_some() {
+            for (_, index) in by_use {
+                this.link_newest(entry_index(index));
+            }
         }
         this
     }
@@ -423,6 +438,9 @@ fn store_result(cache: &Value, key: Value, value: &Value, vm: &mut VM<'_>) -> Ru
         let this = cache.get(vm.heap);
         if this.is_full() {
             this.cache.check_replace_key(vm.heap.tracker())?;
+        } else if this.maxsize.is_some() && this.cache.len() >= NO_ENTRY as usize {
+            // The new entry's index would not fit in a link.
+            return Err(ExcType::allocation_too_large());
         } else {
             this.cache.check_growth(vm.heap.tracker())?;
         }

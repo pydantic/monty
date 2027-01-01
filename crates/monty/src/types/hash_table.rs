@@ -293,7 +293,8 @@ impl<E: TableEntry> PyHashTable<E> {
     }
 
     /// Preflights the reallocation one [`replace_key`](Self::replace_key) would cause.
-    /// The entry vector does not grow, but moving a bucket can still grow the bucket table.
+    /// The entry vector does not grow, but moving a bucket can still grow the bucket table: removing
+    /// one need not free room for the next, so a full table is charged even though its length stays.
     pub(crate) fn check_replace_key(&self, tracker: &ResourceTracker) -> Result<(), ResourceError> {
         tracker.check_pending_allocation(hash_table_growth(
             self.indices.len(),
