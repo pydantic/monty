@@ -53,7 +53,7 @@ jobs:
         with:
           python-version-file: .python-version
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           save-cache: ${{ env.SAVE_CI_CACHE }}
@@ -72,7 +72,7 @@ jobs:
           key: prek-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.pre-commit-config.yaml') }}
 
       - name: Run prek
-        uses: j178/prek-action@v3.1.1
+        uses: j178/prek-action@v3.1.3
         with:
           cache: false
         env:
@@ -191,7 +191,7 @@ jobs:
         with:
           python-version-file: .python-version
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
 
@@ -230,7 +230,7 @@ jobs:
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           cache-on-failure: true
 
-      - uses: taiki-e/install-action@v2.91.2
+      - uses: taiki-e/install-action@v2.91.8
         if: runner.os == 'Linux'
         with:
           tool: cargo-llvm-cov
@@ -239,7 +239,7 @@ jobs:
         with:
           python-version-file: .python-version
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           save-cache: ${{ env.SAVE_CI_CACHE }}
@@ -318,7 +318,7 @@ jobs:
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           cache-on-failure: true
 
-      - uses: taiki-e/install-action@v2.91.2
+      - uses: taiki-e/install-action@v2.91.8
         if: runner.os == 'Linux'
         with:
           tool: cargo-llvm-cov
@@ -343,7 +343,7 @@ jobs:
           key: cpython-tests-${{ runner.os }}-${{ hashFiles('crates/monty/stdlib/vendor.toml') }}
       - name: Prepare the pinned CPython test tree
         run: python scripts/vendor_stdlib.py --prepare-tests
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           save-cache: ${{ env.SAVE_CI_CACHE }}
@@ -415,7 +415,7 @@ jobs:
           cache-on-failure: true
           save-if: ${{ env.SAVE_CI_CACHE }}
 
-      - uses: taiki-e/install-action@v2.91.2
+      - uses: taiki-e/install-action@v2.91.8
         with:
           tool: cargo-llvm-cov
 
@@ -424,7 +424,7 @@ jobs:
         with:
           python-version-file: .python-version
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           save-cache: ${{ env.SAVE_CI_CACHE }}
@@ -492,14 +492,14 @@ jobs:
             --add-tracefile coverage-reports/python-rust-coverage.info \
             --output-file coverage-reports/merged.info
 
-      - uses: codecov/codecov-action@v7.1.1
+      - uses: codecov/codecov-action@v7.2.0
         with:
           files: coverage-reports/merged.info
           disable_search: true
           token: ${{ secrets.CODECOV_TOKEN }}
           name: rust-coverage
 
-      - uses: getsentry/coverage-action@0.4.4
+      - uses: getsentry/coverage-action@0.6.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           files: coverage-reports/merged.info
@@ -538,7 +538,7 @@ jobs:
         with:
           python-version-file: .python-version
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Artifacts are only used for tests in this workflow run
           save-cache: ${{ env.SAVE_CI_CACHE }}
@@ -596,7 +596,7 @@ jobs:
           cache-workspace-crates: true
           save-if: ${{ env.SAVE_CI_CACHE }}
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           save-cache: ${{ env.SAVE_CI_CACHE }}
@@ -644,7 +644,7 @@ jobs:
         with:
           python-version-file: .python-version
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           save-cache: ${{ env.SAVE_CI_CACHE }}
@@ -799,7 +799,7 @@ jobs:
           git push --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:docs-source
 
       - name: Generate app token
-        uses: actions/create-github-app-token@v3.4.0
+        uses: actions/create-github-app-token@v3.5.0
         id: app-token
         with:
           client-id: ${{ vars.DOCS_APP_CLIENT_ID }}
@@ -849,7 +849,7 @@ jobs:
           tar -xzf crates/monty-python/dist/pydantic_monty_client-*.tar.gz -C sdist-check --strip-components=1
           cargo check --manifest-path sdist-check/crates/monty-python/Cargo.toml
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           save-cache: ${{ env.SAVE_CI_CACHE }}
@@ -1120,7 +1120,7 @@ jobs:
         with:
           python-version-file: .python-version
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
 
@@ -1151,7 +1151,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
 
@@ -1162,12 +1162,12 @@ jobs:
           path: dist
 
       - id: check-version
-        uses: samuelcolvin/check-python-version@v5.1
+        uses: samuelcolvin/check-python-version@v5.2
         with:
           version_file_path: 'Cargo.toml'
 
       - name: check the pydantic-monty metapackage version
-        uses: samuelcolvin/check-python-version@v5.1
+        uses: samuelcolvin/check-python-version@v5.2
         with:
           version_file_path: 'packages/pydantic-monty/pyproject.toml'
 
@@ -1206,7 +1206,7 @@ jobs:
         id: auth
 
       - id: check-version
-        uses: samuelcolvin/check-python-version@v5.1
+        uses: samuelcolvin/check-python-version@v5.2
         with:
           version_file_path: 'Cargo.toml'
 
@@ -1325,7 +1325,7 @@ jobs:
           version: 0.15.2
           use-cache: false
 
-      - uses: taiki-e/install-action@v2.91.2
+      - uses: taiki-e/install-action@v2.91.8
         if: matrix.settings.cross-compile
         with:
           tool: cargo-zigbuild@0.25.0
@@ -1339,7 +1339,7 @@ jobs:
           prefix-key: v1-rust-js-bin
 
       - name: Setup node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           package-manager-cache: false
@@ -1460,7 +1460,7 @@ jobs:
           toolchain: stable
 
       - name: Setup node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           package-manager-cache: false
@@ -1530,7 +1530,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           package-manager-cache: false
@@ -1560,7 +1560,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           package-manager-cache: false
@@ -1628,7 +1628,7 @@ jobs:
       id-token: write
     steps:
       - name: Setup node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           package-manager-cache: false
