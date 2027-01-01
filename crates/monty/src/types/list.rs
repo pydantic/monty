@@ -127,6 +127,14 @@ pub(crate) struct List {
     /// in `collect_child_ids` and `py_dec_ref_ids` when no refs are present.
     #[serde(rename = "C")]
     contains_refs: bool,
+    /// Set whenever an element is added to or replaced in the list while
+    /// detached during `list.sort()`. Cleared on sort entry (saving any
+    /// enclosing sort's flag) and checked on sort exit so mutations that leave
+    /// the live list empty again (e.g. `append` followed by `pop` or `clear`)
+    /// still raise `ValueError: list modified during sort`, matching CPython's
+    /// `allocated != -1` check.
+    #[serde(skip)]
+    modified_during_sort: bool,
 }
 
 impl List {
@@ -153,6 +161,7 @@ impl List {
         Self {
             items: vec,
             contains_refs,
+            modified_during_sort: false,
         }
     }
 
@@ -169,7 +178,11 @@ impl List {
     pub(crate) fn extend_owned(&mut self, items: impl IntoIterator<Item = Value>) {
         let start = self.items.len();
         self.items.extend(items);
-        self.contains_refs = self.contains_refs || self.items[start..].iter().any(|item| matches!(item, Value::Ref(_)));
+        if self.items.len() > start {
+            self.modified_during_sort = true;
+            self.contains_refs =
+                self.contains_refs || self.items[start..].iter().any(|item| matches!(item, Value::Ref(_)));
+        }
     }
 
     /// Returns the number of elements in the list.
@@ -226,6 +239,9 @@ impl<'h> HeapReadMut<'h, List> {
 
         if items.len() == count {
             let list = self.get_mut(vm.heap);
+            if count > 0 {
+                list.modified_during_sort = true;
+            }
             list.contains_refs |= items.iter().any(|item| matches!(item, Value::Ref(_)));
             if step == 1 {
                 let start = usize::try_from(start).expect("positive slice start is non-negative");
@@ -247,6 +263,7 @@ impl<'h> HeapReadMut<'h, List> {
                 .check_allocation(growth.saturating_add(count).saturating_mul(VALUE_SIZE))?;
 
             let list = self.get_mut(vm.heap);
+            list.modified_during_sort = true;
             list.contains_refs |= items.iter().any(|item| matches!(item, Value::Ref(_)));
             let start = usize::try_from(start).expect("positive slice start is non-negative");
             // drop-lint: ignore call std::vec::Drain<'_, value::Value> — TODO: triage refcount finding.
@@ -315,10 +332,13 @@ impl<'h> HeapReadMut<'h, List> {
         let (len, capacity) = (this.items.len(), this.items.capacity());
         if len < capacity {
             this.items.push(item);
+            this.modified_during_sort = true;
             Ok(())
         } else {
             let item = check_value_buffer_growth(vm, len, capacity, item)?;
-            self.get_mut(vm.heap).items.push(item);
+            let this = self.get_mut(vm.heap);
+            this.items.push(item);
+            this.modified_during_sort = true;
             Ok(())
         }
     }
@@ -356,6 +376,7 @@ impl<'h> HeapReadMut<'h, List> {
         } else {
             this.items.insert(index, item);
         }
+        this.modified_during_sort = true;
         Ok(())
     }
 }
@@ -673,7 +694,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         }
 
         // Replace value (old one dropped by defer_drop_mut guard)
-        mem::swap(&mut self.get_mut(vm.heap).items[idx], value);
+        let list = self.get_mut(vm.heap);
+        mem::swap(&mut list.items[idx], value);
+        list.modified_during_sort = true;
 
         Ok(())
     }
@@ -798,14 +821,18 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
             // Snapshot before extending so `a += a` copies only the original items.
             // Budget for both the snapshot and target growth before acquiring owned references.
             let len = self.get(vm.heap).items.len();
-            vm.heap.tracker().check_allocation(len.saturating_mul(2 * VALUE_SIZE))?;
-            self.get_mut(vm.heap)
-                .items
-                .try_reserve_exact(len)
-                .map_err(|_| ExcType::allocation_too_large())?;
-            let items = self.clone_all_items(vm)?;
-            // Duplicating existing elements cannot change whether this list contains heap references.
-            self.get_mut(vm.heap).items.extend(items);
+            if len > 0 {
+                vm.heap.tracker().check_allocation(len.saturating_mul(2 * VALUE_SIZE))?;
+                self.get_mut(vm.heap)
+                    .items
+                    .try_reserve_exact(len)
+                    .map_err(|_| ExcType::allocation_too_large())?;
+                let items = self.clone_all_items(vm)?;
+                // Duplicating existing elements cannot change whether this list contains heap references.
+                let this = self.get_mut(vm.heap);
+                this.items.extend(items);
+                this.modified_during_sort = true;
+            }
         } else {
             // Read source list via HeapRead, clone items into a temporary Vec.
             // Checked at 2× — the clone plus the target growth — see above.
@@ -1259,7 +1286,11 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
         // when we're done. Done *before* parsing args so the reentrancy guard is
         // in place if parsing somehow allocates or drops user values that run
         // arbitrary code.
-        let List { items, contains_refs } = mem::take(list.get_mut(vm.heap));
+        let List {
+            items,
+            contains_refs,
+            modified_during_sort: prev_modified,
+        } = mem::take(list.get_mut(vm.heap));
         defer_drop_mut!(items, vm);
 
         let sort_result = parse_and_sort(items, args, vm);
@@ -1267,15 +1298,19 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
         // Restore the metadata for the sorted buffer, which may differ from the
         // metadata of the list seen by reentrant callbacks.
         let list = list.get_mut(vm.heap);
+        let modified = list.modified_during_sort || !list.items.is_empty();
         mem::swap(&mut list.items, items);
         list.contains_refs = contains_refs;
+        // Propagate any mutation observed during this sort to an enclosing sort
+        // on the same list, and preserve any mutation that preceded a nested sort.
+        list.modified_during_sort = prev_modified || modified;
 
         // Surface any sort error first; otherwise the modification error (if any).
         sort_result?;
-        if items.is_empty() {
-            Ok(Value::None)
-        } else {
+        if modified {
             Err(SimpleException::new_msg(ExcType::ValueError, "list modified during sort").into())
+        } else {
+            Ok(Value::None)
         }
     }
 }
