@@ -1168,14 +1168,16 @@ fn a85_decode(data: &[u8], foldspaces: bool, ignorechars: &[u8], capacity: usize
         }
     }
 
-    if digits == 1 {
-        return Err(binascii_error("Incomplete Ascii85 group"));
-    }
-    if digits > 1 {
+    if digits > 0 {
+        // Pad even a single trailing digit with `'u'` before checking length so
+        // `b's'`..=`b'u'` report overflow rather than an incomplete group, matching CPython.
         for _ in digits..5 {
             acc = acc * 85 + 84;
         }
         let word = u32::try_from(acc).map_err(|_| binascii_error("Ascii85 overflow"))?;
+        if digits == 1 {
+            return Err(binascii_error("Incomplete Ascii85 group"));
+        }
         out.extend_from_slice(&word.to_be_bytes()[..usize::from(digits - 1)]);
     }
     Ok(out)
