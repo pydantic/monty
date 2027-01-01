@@ -6,10 +6,14 @@
 //! Pending keys and arguments are ordinary frame locals, including across
 //! host suspension and snapshots; the VM needs no cache-specific return effects.
 
-use std::{cell::Cell, fmt::Write, mem::take};
+use std::{
+    fmt::Write,
+    iter::successors,
+    mem::{replace, take},
+};
 
 use monty_macros::pyattrs;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
@@ -44,7 +48,11 @@ def __monty_cache_miss(store, cache, key, function, args, kwargs):
 ///
 /// Owns its callable, keys, and results. Both heap cleanup and cycle tracing
 /// must enumerate them: cached arguments and results can refer back to the wrapper.
-#[derive(Debug, Serialize, Deserialize)]
+///
+/// A bounded cache links its entries from the least to the most recently used, by index. It only
+/// removes an entry to store another in the same slot, so its table never compacts.
+#[derive(Debug, Deserialize)]
+#[serde(from = "DumpedLruCache<Value>")]
 pub(crate) struct LruCache {
     /// Owned callable, exposed as `__wrapped__`; `None` for a configured
     /// decorator awaiting the function to wrap.
@@ -60,9 +68,14 @@ pub(crate) struct LruCache {
     misses: u64,
     /// Call key (see [`make_key`]) to result.
     cache: PyHashTable<CacheEntry>,
-    /// Source of stamps; monotonic, so the smallest stamp is the oldest use.
-    clock: u64,
+    /// The least recently used entry, or [`NO_ENTRY`] in an empty or unbounded cache.
+    oldest: u32,
+    /// The most recently used entry, or [`NO_ENTRY`] in an empty or unbounded cache.
+    newest: u32,
 }
+
+/// Marks the ends of the recency list.
+const NO_ENTRY: u32 = u32::MAX;
 
 impl LruCache {
     /// Wraps `func` (taking ownership), or, with `None`, stands in as the
@@ -75,7 +88,8 @@ impl LruCache {
             hits: 0,
             misses: 0,
             cache: PyHashTable::default(),
-            clock: 0,
+            oldest: NO_ENTRY,
+            newest: NO_ENTRY,
         }
     }
 
@@ -104,9 +118,160 @@ impl LruCache {
     /// Records a hit without changing the table's keys or slot layout.
     fn touch(&mut self, slot: &Slot) {
         if self.maxsize.is_some() {
-            self.clock += 1;
-            self.cache.entry(slot).stamp.set(self.clock);
+            let index = entry_index(slot.index());
+            if index != self.newest {
+                self.unlink(index);
+                self.link_newest(index);
+            }
         }
+    }
+
+    /// Whether storing another entry must evict one.
+    fn is_full(&self) -> bool {
+        self.maxsize.is_some_and(|maxsize| self.cache.len() as u64 >= maxsize)
+    }
+
+    /// Stores an entry for an absent key, returning the least recently used one if the cache was full.
+    fn insert(&mut self, entry: CacheEntry) -> Option<CacheEntry> {
+        if self.is_full() {
+            let index = self.oldest;
+            self.unlink(index);
+            let evicted = self.cache.replace_key(index as usize, entry);
+            self.link_newest(index);
+            Some(evicted)
+        } else {
+            // There are no tombstones, so the entry goes right after the live ones.
+            let index = self.cache.len();
+            self.cache.push(entry);
+            if self.maxsize.is_some() {
+                self.link_newest(entry_index(index));
+            }
+            None
+        }
+    }
+
+    /// Appends an unlinked entry to the recency list.
+    fn link_newest(&mut self, index: u32) {
+        let older = replace(&mut self.newest, index);
+        let entry = self.cache.at_mut(index as usize);
+        entry.older = older;
+        entry.newer = NO_ENTRY;
+        if older == NO_ENTRY {
+            self.oldest = index;
+        } else {
+            self.cache.at_mut(older as usize).newer = index;
+        }
+    }
+
+    /// Takes an entry out of the recency list, leaving its own links stale.
+    fn unlink(&mut self, index: u32) {
+        let &CacheEntry { older, newer, .. } = self.cache.at(index as usize);
+        if older == NO_ENTRY {
+            self.oldest = newer;
+        } else {
+            self.cache.at_mut(older as usize).newer = newer;
+        }
+        if newer == NO_ENTRY {
+            self.newest = older;
+        } else {
+            self.cache.at_mut(newer as usize).older = older;
+        }
+    }
+
+    /// A stamp for each entry, in slot order: larger for a more recent use.
+    /// An unbounded cache keeps no order of use, so its stamps follow the slots.
+    fn stamps(&self) -> Vec<u64> {
+        // No entry is ever removed without its slot being refilled, so slots run from 0 to `len`.
+        let mut stamps: Vec<u64> = (1..=self.cache.len() as u64).collect();
+        if self.maxsize.is_some() {
+            let linked = |index: u32| (index != NO_ENTRY).then_some(index as usize);
+            let by_use = successors(linked(self.oldest), |&index| linked(self.cache.at(index).newer));
+            for (stamp, index) in (1..).zip(by_use) {
+                stamps[index] = stamp;
+            }
+        }
+        stamps
+    }
+}
+
+/// Converts a table index to a link. [`store_result`] refuses entries whose index would reach [`NO_ENTRY`].
+fn entry_index(index: usize) -> u32 {
+    u32::try_from(index).expect("a cache holds fewer than 2^32 entries")
+}
+
+/// The dumped form of [`LruCache`], shared with releases that ordered entries by a stamp of their last use.
+/// `V` is `&Value` when writing and `Value` when reading.
+#[derive(Serialize, Deserialize)]
+struct DumpedLruCache<V> {
+    func: Option<V>,
+    maxsize: Option<u64>,
+    typed: bool,
+    hits: u64,
+    misses: u64,
+    cache: Vec<DumpedCacheEntry<V>>,
+    /// The newest stamp.
+    clock: u64,
+}
+
+/// The dumped form of [`CacheEntry`].
+#[derive(Serialize, Deserialize)]
+struct DumpedCacheEntry<V> {
+    key: V,
+    value: V,
+    hash: u64,
+    /// Larger for a more recent use.
+    stamp: u64,
+}
+
+impl Serialize for LruCache {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Slot order, not order of use: loading rebuilds the buckets in this order, which is the order
+        // colliding keys are compared in, and so which `__eq__` methods a lookup runs.
+        let cache: Vec<_> = self
+            .cache
+            .live()
+            .zip(self.stamps())
+            .map(|(entry, stamp)| DumpedCacheEntry {
+                key: &entry.key,
+                value: &entry.value,
+                hash: entry.hash,
+                stamp,
+            })
+            .collect();
+        DumpedLruCache {
+            func: self.func.as_ref(),
+            maxsize: self.maxsize,
+            typed: self.typed,
+            hits: self.hits,
+            misses: self.misses,
+            clock: cache.len() as u64,
+            cache,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl From<DumpedLruCache<Value>> for LruCache {
+    fn from(mut dumped: DumpedLruCache<Value>) -> Self {
+        // Older releases left tombstones behind, which hold no references.
+        dumped.cache.retain(|entry| !matches!(entry.key, Value::Undefined));
+        let mut by_use: Vec<(u64, usize)> = dumped.cache.iter().map(|entry| entry.stamp).zip(0..).collect();
+        by_use.sort_unstable();
+        let mut this = Self {
+            hits: dumped.hits,
+            misses: dumped.misses,
+            cache: PyHashTable::with_capacity(dumped.cache.len()),
+            ..Self::new(dumped.func, dumped.maxsize, dumped.typed)
+        };
+        for DumpedCacheEntry { key, value, hash, .. } in dumped.cache {
+            this.cache.push(CacheEntry::new(key, value, hash));
+        }
+        if this.maxsize.is_some() {
+            for (_, index) in by_use {
+                this.link_newest(entry_index(index));
+            }
+        }
+        this
     }
 }
 
@@ -252,7 +417,7 @@ fn key_hash(key: &Value, vm: &mut VM<'_>) -> RunResult<u64> {
 fn store_result(cache: &Value, key: Value, value: &Value, vm: &mut VM<'_>) -> RunResult<()> {
     let mut key_guard = DropGuard::new(key, vm);
     let (key, vm) = key_guard.as_parts_mut();
-    let Some(mut cache) = cache.read_as::<LruCache>(vm.heap) else {
+    let Some(cache) = cache.read_as::<LruCache>(vm.heap) else {
         return Err(ExcType::type_error("store() requires a cache wrapper"));
     };
     if cache.get(vm.heap).maxsize == Some(0) {
@@ -265,52 +430,26 @@ fn store_result(cache: &Value, key: Value, value: &Value, vm: &mut VM<'_>) -> Ru
     if let Some(slot) = cache.find_index(key, hash, vm)? {
         if cache.get(vm.heap).maxsize.is_none() {
             let old = cache.get(vm.heap).cache.entry(&slot);
-            let entry = CacheEntry {
-                key: old.key.clone_with_heap(vm),
-                value: value.clone_with_heap(vm),
-                hash: old.hash,
-                stamp: Cell::new(old.stamp.get()),
-            };
+            let entry = CacheEntry::new(old.key.clone_with_heap(vm), value.clone_with_heap(vm), old.hash);
             cache.get_mut(vm.heap).cache.replace(slot, entry).drop_with(vm);
         }
         Ok(())
     } else {
-        cache.get(vm.heap).cache.check_growth(vm.heap.tracker())?;
+        let this = cache.get(vm.heap);
+        if this.is_full() {
+            this.cache.check_replace_key(vm.heap.tracker())?;
+        } else if this.maxsize.is_some() && this.cache.len() >= NO_ENTRY as usize {
+            // The new entry's index would not fit in a link.
+            return Err(ExcType::allocation_too_large());
+        } else {
+            this.cache.check_growth(vm.heap.tracker())?;
+        }
         let (key, vm) = key_guard.into_parts();
-        insert_new(&mut cache, key, hash, value, vm);
+        let entry = CacheEntry::new(key, value.clone_with_heap(vm), hash);
+        // Evicting by position runs no user code: finding the entry by key could call `__eq__`,
+        // which could change the cache.
+        cache.get_mut(vm.heap).insert(entry).drop_with(vm);
         Ok(())
-    }
-}
-
-/// Inserts an owned key and a cloned result, making room in bounded caches.
-fn insert_new<'h>(cache: &mut HeapObjectRead<'h, LruCache>, key: Value, hash: u64, value: &Value, vm: &mut VM<'h>) {
-    let maxsize = cache.get(vm.heap).maxsize;
-    if let Some(maxsize) = maxsize
-        && cache.get(vm.heap).cache.len() as u64 >= maxsize
-    {
-        evict_one(cache, vm);
-    }
-
-    let value = value.clone_with_heap(vm);
-    let this = cache.get_mut(vm.heap);
-    this.clock += 1;
-    this.cache.push(CacheEntry {
-        key,
-        value,
-        hash,
-        stamp: Cell::new(this.clock),
-    });
-}
-
-/// Removes the least recently used entry by position without invoking user code.
-/// A lookup by key could run `__eq__` and mutate both the cache and its stamps.
-fn evict_one<'h>(cache: &mut HeapObjectRead<'h, LruCache>, vm: &mut VM<'h>) {
-    let table = &cache.get(vm.heap).cache;
-    if let Some(oldest) = table.live().min_by_key(|entry| entry.stamp.get()) {
-        let slot = table
-            .find(oldest.hash, |entry| entry.stamp == oldest.stamp)
-            .expect("oldest entry is in the cache");
-        cache.get_mut(vm.heap).cache.remove(slot).drop_with(vm);
     }
 }
 
@@ -438,7 +577,10 @@ impl<'h> HeapObjectRead<'h, LruCache> {
 
     /// Empties the cache and resets the hit/miss counters, as CPython does.
     fn cache_clear(&mut self, vm: &mut VM<'h>) {
-        let mut entries = take(&mut self.get_mut(vm.heap).cache);
+        let this = self.get_mut(vm.heap);
+        this.oldest = NO_ENTRY;
+        this.newest = NO_ENTRY;
+        let mut entries = take(&mut this.cache);
         entries.take_entries().drop_with(vm);
         let this = self.get_mut(vm.heap);
         this.hits = 0;
@@ -462,16 +604,31 @@ impl<'h> HeapObjectRead<'h, LruCache> {
     }
 }
 
-/// A cached result and its recency, kept together when the table compacts tombstones.
-#[derive(Debug, Serialize, Deserialize)]
+/// A cached result and its place in the recency list.
+#[derive(Debug)]
 pub(crate) struct CacheEntry {
     /// Owned call key and result.
     key: Value,
     value: Value,
     /// Cached key hash; eviction never calls user code.
     hash: u64,
-    /// Interior mutability updates recency without allowing table keys to change.
-    stamp: Cell<u64>,
+    /// The entry used just before this one, or [`NO_ENTRY`]. Unused in an unbounded cache.
+    older: u32,
+    /// The entry used just after this one, or [`NO_ENTRY`]. Unused in an unbounded cache.
+    newer: u32,
+}
+
+impl CacheEntry {
+    /// An entry that is not in the recency list yet.
+    fn new(key: Value, value: Value, hash: u64) -> Self {
+        Self {
+            key,
+            value,
+            hash,
+            older: NO_ENTRY,
+            newer: NO_ENTRY,
+        }
+    }
 }
 
 impl TableEntry for CacheEntry {
@@ -484,12 +641,7 @@ impl TableEntry for CacheEntry {
     }
 
     fn tombstone() -> Self {
-        Self {
-            key: Value::Undefined,
-            value: Value::Undefined,
-            hash: 0,
-            stamp: Cell::new(0),
-        }
+        Self::new(Value::Undefined, Value::Undefined, 0)
     }
 
     fn is_live(&self) -> bool {

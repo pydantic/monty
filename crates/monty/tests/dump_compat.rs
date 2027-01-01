@@ -912,6 +912,82 @@ assert next(spent, None) is None
     restored.feed_run(checks, vec![], PrintWriter::Disabled).unwrap();
 }
 
+/// A bounded cache links its entries in order of use, but dumps that order as stamps.
+#[test]
+fn lru_cache_order_survives_a_dump() {
+    let mut repl = MontyRepl::new("cache.py", ResourceTracker::default(), CompileOptions::default());
+    let setup = r"
+import functools
+
+calls = []
+
+
+@functools.lru_cache(maxsize=3)
+def cached(n):
+    calls.append(n)
+    return n
+
+
+for n in [1, 2, 3, 4, 2]:
+    cached(n)
+";
+    repl.feed_run(setup, vec![], PrintWriter::Disabled).unwrap();
+    let bytes = dump("cache.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    let checks = r"
+assert cached.cache_info() == (1, 4, 3, 3)
+for n in [5, 4, 2, 6, 5, 4]:
+    cached(n)
+assert calls == [1, 2, 3, 4, 5, 6, 5, 4]
+";
+    restored.feed_run(checks, vec![], PrintWriter::Disabled).unwrap();
+}
+
+/// Colliding keys are compared in the order their buckets were filled, which a dump must not change.
+#[test]
+fn lru_cache_comparisons_survive_a_dump() {
+    let mut repl = MontyRepl::new("cache.py", ResourceTracker::default(), CompileOptions::default());
+    let setup = r"
+import functools
+
+
+class Key:
+    def __hash__(self):
+        return 0
+
+    def __eq__(self, other):
+        if self is b and other is a:
+            raise ValueError('b was compared with a')
+        return self is other
+
+
+a = Key()
+b = Key()
+
+
+@functools.lru_cache(maxsize=2)
+def cached(key):
+    return None
+
+
+for key in [a, b, a]:
+    cached(key)
+";
+    repl.feed_run(setup, vec![], PrintWriter::Disabled).unwrap();
+    let bytes = dump("cache.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    let checks = r"
+cached(a)
+assert cached.cache_info() == (2, 2, 2, 2)
+";
+    repl.feed_run(checks, vec![], PrintWriter::Disabled).unwrap();
+    restored.feed_run(checks, vec![], PrintWriter::Disabled).unwrap();
+}
+
 /// Dict and set entries persist their hash, so the hash of every kind of key
 /// without a heap identity is part of the dump contract: a change here needs a
 /// `DUMP_VERSION` bump.
