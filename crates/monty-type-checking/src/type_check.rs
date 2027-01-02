@@ -64,13 +64,6 @@ pub struct TypeCheckContext<'a> {
     pub prelude: &'a str,
 }
 
-/// Cached handle and last-written content for a virtual file under [`SRC_ROOT`].
-#[derive(Debug)]
-struct TrackedFile {
-    file: File,
-    source: String,
-}
-
 /// Stack-backed list of ancestor directory `(File, FileRevision)` pairs, spilling to
 /// the heap only for deeply nested paths (> 8 levels).
 #[derive(Debug, Default)]
@@ -105,9 +98,9 @@ pub struct TypeChecker {
     next_revision: u128,
     /// Paths of file dependencies installed for the previous check.
     import_paths: Vec<SystemPathBuf>,
-    /// Virtual files written under `SRC_ROOT`, skipping redundant filesystem/Salsa
-    /// mutations on unchanged rewrites and avoiding unconditional directory bumps.
-    written_files: HashMap<SystemPathBuf, TrackedFile>,
+    /// Virtual files written under `SRC_ROOT`, keyed by canonical interned Salsa `File`
+    /// so path aliases (e.g. `main.py` and `./main.py`) share one entry.
+    written_files: HashMap<File, String>,
 }
 
 impl TypeChecker {
@@ -324,7 +317,9 @@ impl TypeChecker {
 
     /// Removes empty ancestor directories so ty cannot resolve a stale namespace package.
     fn remove_import(&mut self, root: &SystemPath, path: &SystemPath) -> Result<(), String> {
-        self.written_files.remove(path);
+        if let Ok(file) = system_path_to_file(&self.db, path) {
+            self.written_files.remove(&file);
+        }
         let parent_revs = self.snapshot_parent_revisions(path);
         self.db.remove_file(path).map_err(to_string)?;
         let fs = self.db.test_system().memory_file_system();
@@ -350,22 +345,22 @@ impl TypeChecker {
     ///   directory listings.
     /// - Brand-new files bump ancestor directories once so module resolution observes them.
     fn write_root_file(&mut self, path: &SystemPathBuf, source: &str) -> Result<File, String> {
-        if let Some(tracked) = self.written_files.get_mut(path) {
-            if tracked.source == source {
-                return Ok(tracked.file);
+        if let Ok(file) = system_path_to_file(&self.db, path)
+            && let Some(tracked_source) = self.written_files.get_mut(&file)
+        {
+            if tracked_source == source {
+                return Ok(file);
             }
-            let old_revision = tracked.file.revision(&self.db);
+            let old_revision = file.revision(&self.db);
             self.db.write_file(path, source).map_err(to_string)?;
-            if tracked.file.revision(&self.db) == old_revision {
+            if file.revision(&self.db) == old_revision {
                 self.next_revision = self.next_revision.wrapping_add(1);
-                tracked
-                    .file
-                    .set_revision(&mut self.db)
+                file.set_revision(&mut self.db)
                     .to(FileRevision::new(self.next_revision));
             }
-            tracked.source.clear();
-            tracked.source.push_str(source);
-            return Ok(tracked.file);
+            tracked_source.clear();
+            tracked_source.push_str(source);
+            return Ok(file);
         }
 
         let existed_before = self
@@ -383,13 +378,7 @@ impl TypeChecker {
         if !existed_before {
             self.bump_stale_parent_revisions(&parent_revs);
         }
-        self.written_files.insert(
-            path.clone(),
-            TrackedFile {
-                file,
-                source: source.to_owned(),
-            },
-        );
+        self.written_files.insert(file, source.to_owned());
         Ok(file)
     }
 
@@ -578,4 +567,49 @@ fn filter_diagnostics(d: &Diagnostic) -> bool {
 /// Convert a displayable error into the string type used throughout type checking.
 pub(crate) fn to_string(err: impl fmt::Display) -> String {
     err.to_string()
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod canonical_alias_tests {
+    use super::*;
+
+    #[test]
+    fn canonical_path_aliases_update_same_tracked_file() {
+        let mut checker = TypeChecker::default();
+        let first = SourceFile::new("x: int = \"bad\"\n", "main.py");
+        assert!(
+            checker
+                .run(&first, None, TypeCheckingConfig::default())
+                .expect("first run")
+                .is_some(),
+            "expected type error on first run"
+        );
+
+        let alias_same = SourceFile::new("x: int = \"bad\"\n", "./main.py");
+        assert!(
+            checker
+                .run(&alias_same, None, TypeCheckingConfig::default())
+                .expect("alias same run")
+                .is_some(),
+            "expected same type error via alias"
+        );
+
+        let alias_fixed = SourceFile::new("x: int = 42\n", "./main.py");
+        assert!(
+            checker
+                .run(&alias_fixed, None, TypeCheckingConfig::default())
+                .expect("alias fixed run")
+                .is_none(),
+            "alias update must rewrite canonical file and clear error"
+        );
+
+        let orig_broken_again = SourceFile::new("x: int = \"bad\"\n", "main.py");
+        assert!(
+            checker
+                .run(&orig_broken_again, None, TypeCheckingConfig::default())
+                .expect("orig broken again")
+                .is_some(),
+            "switching back to original alias must see updated error"
+        );
+    }
 }
