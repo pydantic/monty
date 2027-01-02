@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fmt::{self, Write as _},
     io::ErrorKind,
     mem,
@@ -64,12 +64,43 @@ pub struct TypeCheckContext<'a> {
     pub prelude: &'a str,
 }
 
+/// Stack-backed list of ancestor directory `(File, FileRevision)` pairs, spilling to
+/// the heap only for deeply nested paths (> 8 levels).
+#[derive(Debug, Default)]
+struct SmallRevs {
+    inline: [Option<(File, FileRevision)>; 8],
+    len: usize,
+    overflow: Vec<(File, FileRevision)>,
+}
+
+impl SmallRevs {
+    fn push(&mut self, file: File, rev: FileRevision) {
+        if self.len < self.inline.len() {
+            self.inline[self.len] = Some((file, rev));
+            self.len += 1;
+        } else {
+            self.overflow.push((file, rev));
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (File, FileRevision)> + '_ {
+        self.inline[..self.len]
+            .iter()
+            .copied()
+            .flatten()
+            .chain(self.overflow.iter().copied())
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct TypeChecker {
     db: MemoryDb,
     next_revision: u128,
     /// Paths of file dependencies installed for the previous check.
     import_paths: Vec<SystemPathBuf>,
+    /// Virtual files written under `SRC_ROOT`, keyed by canonical interned Salsa `File`
+    /// so path aliases (e.g. `main.py` and `./main.py`) share one entry.
+    written_files: HashMap<File, String>,
 }
 
 impl TypeChecker {
@@ -132,51 +163,65 @@ impl TypeChecker {
         modules: &BTreeMap<String, ModuleFile>,
         config: TypeCheckingConfig,
     ) -> Result<Option<TypeCheckingDiagnostics<'a>>, String> {
-        let src_root = SystemPathBuf::from(SRC_ROOT);
+        let src_root = SystemPath::new(SRC_ROOT);
         let main_path = src_root.join(python_source.path);
         let main_source = python_source.source_code;
-        self.install_imports(&src_root, &main_path, modules)?;
+        self.install_imports(src_root, &main_path, modules)?;
 
-        for (path, source) in stub_files(context.module_stubs)? {
-            self.write_root_file(&src_root.join(path), source)?;
-        }
-
-        // The injected lines would otherwise push the snippet's leading `__future__` imports off the top.
-        let (mut prefix, future_end) = leading_future_imports(main_source);
-        let future_copy_len = prefix.len();
-        prefix.push_str(context.prelude);
-        if !prefix.is_empty() && !prefix.ends_with('\n') {
-            prefix.push('\n');
-        }
-        if let Some(stubs_file) = context.stubs {
-            let stubs_path = src_root.join(stubs_file.path);
-            let stubs = self.write_root_file(&stubs_path, stubs_file.source_code)?;
-            // Writing the script over its own stubs would drop them and make it import
-            // itself; compare interned files, not strings, since the db normalises paths.
-            if system_path_to_file(&self.db, &main_path).is_ok_and(|file| file == stubs) {
-                return Err(format!(
-                    "script `{}` collides with the type stubs file `{}`",
-                    python_source.path, stubs_file.path
-                ));
+        if !context.module_stubs.is_empty() {
+            for (path, source) in stub_files(context.module_stubs)? {
+                self.write_root_file(&src_root.join(path), source)?;
             }
-            let stub_stem = stubs_file
-                .path
-                .split_once('.')
-                .map_or(stubs_file.path, |(before, _)| before);
-            writeln!(prefix, "from {stub_stem} import *").map_err(to_string)?;
         }
-        if prefix.len() == future_copy_len {
-            // nothing else is injected, so the snippet's own directives are still first
-            prefix.clear();
-        }
+
         // Subtract the injected prefix from diagnostic spans to preserve the original positions.
-        let (main_file, code_offset): (File, u32) = if prefix.is_empty() {
-            (self.write_root_file(&main_path, main_source)?, 0)
-        } else {
-            let offset = u32::try_from(prefix.len()).map_err(to_string)?;
-            prefix.push_str(main_source);
-            (self.write_root_file(&main_path, &prefix)?, offset)
-        };
+        let (main_file, code_offset, future_end): (File, u32, TextSize) =
+            if context.prelude.is_empty() && context.stubs.is_none() {
+                (self.write_root_file(&main_path, main_source)?, 0, TextSize::new(0))
+            } else {
+                // The injected lines would otherwise push the snippet's leading `__future__` imports off the top.
+                let (future_copy, future_end) = leading_future_imports(main_source);
+                let stub_import = context.stubs.map(|stubs_file| {
+                    let stub_stem = stubs_file
+                        .path
+                        .split_once('.')
+                        .map_or(stubs_file.path, |(before, _)| before);
+                    (stubs_file, stub_stem)
+                });
+                let extra_len = future_copy.len()
+                    + context.prelude.len()
+                    + usize::from(!context.prelude.is_empty() && !context.prelude.ends_with('\n'))
+                    + stub_import.map_or(0, |(_, stem)| "from  import *\n".len() + stem.len())
+                    + main_source.len();
+                let mut prefix = String::with_capacity(extra_len);
+                prefix.push_str(&future_copy);
+                let future_copy_len = prefix.len();
+                prefix.push_str(context.prelude);
+                if !prefix.is_empty() && !prefix.ends_with('\n') {
+                    prefix.push('\n');
+                }
+                if let Some((stubs_file, stub_stem)) = stub_import {
+                    let stubs_path = src_root.join(stubs_file.path);
+                    let stubs = self.write_root_file(&stubs_path, stubs_file.source_code)?;
+                    // Writing the script over its own stubs would drop them and make it import
+                    // itself; compare interned files, not strings, since the db normalises paths.
+                    if system_path_to_file(&self.db, &main_path).is_ok_and(|file| file == stubs) {
+                        return Err(format!(
+                            "script `{}` collides with the type stubs file `{}`",
+                            python_source.path, stubs_file.path
+                        ));
+                    }
+                    writeln!(prefix, "from {stub_stem} import *").map_err(to_string)?;
+                }
+                if prefix.len() == future_copy_len {
+                    // Nothing else is injected, so the snippet's own directives are still first.
+                    (self.write_root_file(&main_path, main_source)?, 0, TextSize::new(0))
+                } else {
+                    let offset = u32::try_from(prefix.len()).map_err(to_string)?;
+                    prefix.push_str(main_source);
+                    (self.write_root_file(&main_path, &prefix)?, offset, future_end)
+                }
+            };
 
         // Use `check_file_unwrap` (not `check_types` alone) so that parser errors
         // and unsupported-syntax errors are included — otherwise malformed input
@@ -238,6 +283,9 @@ impl TypeChecker {
         main: &SystemPath,
         modules: &BTreeMap<String, ModuleFile>,
     ) -> Result<(), String> {
+        if modules.is_empty() && self.import_paths.is_empty() {
+            return Ok(());
+        }
         let paths = modules
             .iter()
             .map(|(name, file)| {
@@ -269,6 +317,10 @@ impl TypeChecker {
 
     /// Removes empty ancestor directories so ty cannot resolve a stale namespace package.
     fn remove_import(&mut self, root: &SystemPath, path: &SystemPath) -> Result<(), String> {
+        if let Ok(file) = system_path_to_file(&self.db, path) {
+            self.written_files.remove(&file);
+        }
+        let parent_revs = self.snapshot_parent_revisions(path);
         self.db.remove_file(path).map_err(to_string)?;
         let fs = self.db.test_system().memory_file_system();
         let mut ancestor = path.parent();
@@ -280,37 +332,83 @@ impl TypeChecker {
             }
         }
         File::sync_path(&mut self.db, path);
-        self.bump_revisions(path);
+        self.bump_stale_parent_revisions(&parent_revs);
         Ok(())
     }
 
-    /// Write a source file and invalidate cached queries for its path.
+    /// Writes a virtual source file under `SRC_ROOT` and returns its Salsa `File`.
+    ///
+    /// - Unchanged content on an already-tracked file skips all filesystem and Salsa mutations.
+    /// - Modified content on an existing file relies on `write_file`'s `File::sync_path` for a
+    ///   single Salsa revision bump (with a monotonic fallback only if the OS clock did not
+    ///   advance between writes, e.g. 1ms wasm resolution), without invalidating ancestor
+    ///   directory listings.
+    /// - Brand-new files bump ancestor directories once so module resolution observes them.
     fn write_root_file(&mut self, path: &SystemPathBuf, source: &str) -> Result<File, String> {
-        self.db.write_file(path, source).map_err(to_string)?;
-        self.bump_revisions(path);
+        if let Ok(file) = system_path_to_file(&self.db, path)
+            && let Some(tracked_source) = self.written_files.get_mut(&file)
+        {
+            if tracked_source == source {
+                return Ok(file);
+            }
+            let old_revision = file.revision(&self.db);
+            self.db.write_file(path, source).map_err(to_string)?;
+            if file.revision(&self.db) == old_revision {
+                self.next_revision = self.next_revision.wrapping_add(1);
+                file.set_revision(&mut self.db)
+                    .to(FileRevision::new(self.next_revision));
+            }
+            tracked_source.clear();
+            tracked_source.push_str(source);
+            return Ok(file);
+        }
 
-        system_path_to_file(&self.db, path).map_err(to_string)
+        let existed_before = self
+            .db
+            .files()
+            .try_system(&self.db, path)
+            .is_some_and(|file| file.exists(&self.db));
+        let parent_revs = if existed_before {
+            SmallRevs::default()
+        } else {
+            self.snapshot_parent_revisions(path)
+        };
+        self.db.write_file(path, source).map_err(to_string)?;
+        let file = system_path_to_file(&self.db, path).map_err(to_string)?;
+        if !existed_before {
+            self.bump_stale_parent_revisions(&parent_revs);
+        }
+        self.written_files.insert(file, source.to_owned());
+        Ok(file)
     }
 
-    /// Force a fresh Salsa revision for `path` and its ancestor directories.
-    ///
-    /// `write_file` derives the revision from an mtime, and wasm's clock only
-    /// ticks once a millisecond, so two writes to one path can share a revision
-    /// and the second becomes invisible. Directories need it too — module
-    /// resolution keys off them when later feeds add module stubs.
-    fn bump_revisions(&mut self, path: &SystemPath) {
-        let mut files = Vec::new();
-        let mut current = Some(path);
-        while let Some(path) = current {
-            if let Some(file) = self.db.files().try_system(&self.db, path) {
-                files.push(file);
+    /// Captures current `FileRevision`s for existing ancestor directories of `path`
+    /// without heap allocation for typical directory depths (<= 8).
+    fn snapshot_parent_revisions(&self, path: &SystemPath) -> SmallRevs {
+        let mut revs = SmallRevs::default();
+        let mut current = path.parent();
+        while let Some(dir) = current {
+            if let Some(file) = self.db.files().try_system(&self.db, dir) {
+                revs.push(file, file.revision(&self.db));
             }
-            current = path.parent();
+            current = dir.parent();
         }
-        self.next_revision = self.next_revision.wrapping_add(1);
-        for file in files {
-            file.set_revision(&mut self.db)
-                .to(FileRevision::new(self.next_revision));
+        revs
+    }
+
+    /// Force a fresh Salsa revision only for ancestor directories whose mtime-derived
+    /// revision did not advance after a file creation or deletion (e.g. 1ms wasm clock).
+    fn bump_stale_parent_revisions(&mut self, snapshots: &SmallRevs) {
+        let mut changed = false;
+        for (file, old_rev) in snapshots.iter() {
+            if file.revision(&self.db) == old_rev {
+                if !changed {
+                    self.next_revision = self.next_revision.wrapping_add(1);
+                    changed = true;
+                }
+                file.set_revision(&mut self.db)
+                    .to(FileRevision::new(self.next_revision));
+            }
         }
     }
 }
@@ -412,6 +510,9 @@ fn stub_files(stubs: &[ModuleStub]) -> Result<Vec<(String, &str)>, String> {
 /// The snippet's leading `from __future__ import` statements, one per line, and where the last one ends.
 /// Only a docstring may precede them; the copy is empty when the snippet has none or does not parse.
 fn leading_future_imports(source: &str) -> (String, TextSize) {
+    if !may_have_future_import(source) {
+        return (String::new(), TextSize::new(0));
+    }
     let mut copy = String::new();
     let mut end = TextSize::new(0);
     if let Ok(parsed) = parse_module(source) {
@@ -431,6 +532,17 @@ fn leading_future_imports(source: &str) -> (String, TextSize) {
         }
     }
     (copy, end)
+}
+
+/// Fast pre-filter before running `ruff_python_parser::parse_module` to extract
+/// leading `from __future__` directives.
+///
+/// A `__future__` import can only exist if `__future__` appears verbatim, or if
+/// backslash line continuations or non-ASCII characters (which NFKC could normalize
+/// to identifier characters) are present.
+#[inline]
+fn may_have_future_import(source: &str) -> bool {
+    source.contains("__future__") || source.contains('\\') || !source.is_ascii()
 }
 
 /// Whether the primary span starts in the injected prelude or star import.
@@ -455,4 +567,49 @@ fn filter_diagnostics(d: &Diagnostic) -> bool {
 /// Convert a displayable error into the string type used throughout type checking.
 pub(crate) fn to_string(err: impl fmt::Display) -> String {
     err.to_string()
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod canonical_alias_tests {
+    use super::*;
+
+    #[test]
+    fn canonical_path_aliases_update_same_tracked_file() {
+        let mut checker = TypeChecker::default();
+        let first = SourceFile::new("x: int = \"bad\"\n", "main.py");
+        assert!(
+            checker
+                .run(&first, None, TypeCheckingConfig::default())
+                .expect("first run")
+                .is_some(),
+            "expected type error on first run"
+        );
+
+        let alias_same = SourceFile::new("x: int = \"bad\"\n", "./main.py");
+        assert!(
+            checker
+                .run(&alias_same, None, TypeCheckingConfig::default())
+                .expect("alias same run")
+                .is_some(),
+            "expected same type error via alias"
+        );
+
+        let alias_fixed = SourceFile::new("x: int = 42\n", "./main.py");
+        assert!(
+            checker
+                .run(&alias_fixed, None, TypeCheckingConfig::default())
+                .expect("alias fixed run")
+                .is_none(),
+            "alias update must rewrite canonical file and clear error"
+        );
+
+        let orig_broken_again = SourceFile::new("x: int = \"bad\"\n", "main.py");
+        assert!(
+            checker
+                .run(&orig_broken_again, None, TypeCheckingConfig::default())
+                .expect("orig broken again")
+                .is_some(),
+            "switching back to original alias must see updated error"
+        );
+    }
 }
