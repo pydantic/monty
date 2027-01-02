@@ -1424,3 +1424,148 @@ fn positional_writes_are_byte_compatible_with_generated_oracle() {
         hand
     );
 }
+
+#[test]
+fn non_canonical_tag_key_and_wire_type_match_prost_in_node_pairs() {
+    use prost::Message as _;
+
+    use crate::decode_budget::with_decode_budget;
+    use crate::pb;
+
+    // Valid non-canonical 2-byte varint key for tag 1, LengthDelimited: 0x8a 0x00.
+    // Pair payload: key=1, value=2 (`08 01 10 02`).
+    let non_canonical_dict = pb::MontyNode {
+        kind: Some(pb::monty_node::Kind::Dict(pb::WireNodePairs(vec![pb::NodePair {
+            key: 1,
+            value: 2,
+        }]))),
+    };
+    let mut raw = non_canonical_dict.encode_to_vec();
+    // Replace canonical `0x0a 0x04` inside Dict payload with non-canonical `0x8a 0x00 0x04`.
+    let pos = raw
+        .windows(2)
+        .position(|w| w == [0x0a, 0x04])
+        .expect("encoded dict must contain canonical pair entry");
+    let mut non_canonical = Vec::with_capacity(raw.len() + 1);
+    non_canonical.extend_from_slice(&raw[..pos]);
+    non_canonical.extend_from_slice(&[0x8a, 0x00, 0x04]);
+    non_canonical.extend_from_slice(&raw[pos + 2..]);
+    // Update enclosing Dict submessage length (+1 byte).
+    let dict_len_pos = raw[..pos].iter().rposition(|&b| b == 0x0a).map_or(raw.len(), |i| i);
+    // Rebuild via outer Arena with non-canonical dict entry directly.
+    let _ = dict_len_pos;
+    let mut dict_payload = vec![0x8a, 0x00, 0x04, 0x08, 0x01, 0x10, 0x02];
+    let mut node_wire = Vec::new();
+    // Kind::Dict tag = 7, LengthDelimited => (7 << 3) | 2 = 0x3a
+    node_wire.push(0x3a);
+    node_wire.push(dict_payload.len() as u8);
+    node_wire.append(&mut dict_payload);
+    // Arena node_count = 1 (`08 01`), nodes = 1 (`12 <len>`)
+    let mut arena_wire = vec![0x08, 0x01, 0x12, node_wire.len() as u8];
+    arena_wire.extend_from_slice(&node_wire);
+
+    let decoded = with_decode_budget(64 * 1024, || pb::WireArena::decode(arena_wire.as_slice()))
+        .expect("non-canonical 0x8a 0x00 tag-1 pair must decode");
+    assert_eq!(decoded.0.len(), 1);
+    match decoded.0.into_iter().next().unwrap().into_value() {
+        monty_types::MontyNode::Dict(pairs) => {
+            assert_eq!(pairs, vec![(monty_types::NodeId(1), monty_types::NodeId(2))]);
+        }
+        other => panic!("expected Dict, got {other:?}"),
+    }
+
+    // Invalid tag-1 Varint (`0x08 0x01`) inside NodePairs must fail wire-type check.
+    let bad_dict_payload = [0x08u8, 0x01];
+    let mut bad_node = vec![0x3a, bad_dict_payload.len() as u8];
+    bad_node.extend_from_slice(&bad_dict_payload);
+    let mut bad_arena = vec![0x08, 0x01, 0x12, bad_node.len() as u8];
+    bad_arena.extend_from_slice(&bad_node);
+    let err = with_decode_budget(64 * 1024, || pb::WireArena::decode(bad_arena.as_slice()));
+    assert!(err.is_err(), "tag-1 varint in NodePairs must fail wire-type check");
+}
+
+#[test]
+fn unknown_field_in_node_pairs_does_not_inflate_pair_reservation() {
+    use prost::Message as _;
+
+    use crate::decode_budget::with_decode_budget;
+    use crate::pb;
+
+    // Build a Dict NodePairs containing 1 pair (key=0, value=1) followed by a 4 KiB unknown field (tag 99).
+    let mut dict_payload = vec![0x0a, 0x02, 0x10, 0x01];
+    // Unknown field tag 99, LengthDelimited => varint((99 << 3) | 2 = 794) = [0x9a, 0x06]
+    dict_payload.extend_from_slice(&[0x9a, 0x06, 0x80, 0x20]); // len = 4096
+    dict_payload.extend(std::iter::repeat_n(0x42u8, 4096));
+
+    let mut node_wire = vec![0x3a];
+    // encode varint for dict_payload.len() = 4102
+    let mut len_v = Vec::new();
+    prost::encoding::encode_varint(dict_payload.len() as u64, &mut len_v);
+    node_wire.extend_from_slice(&len_v);
+    node_wire.extend_from_slice(&dict_payload);
+
+    let mut arena_wire = vec![0x08, 0x01, 0x12];
+    let mut node_len_v = Vec::new();
+    prost::encoding::encode_varint(node_wire.len() as u64, &mut node_len_v);
+    arena_wire.extend_from_slice(&node_len_v);
+    arena_wire.extend_from_slice(&node_wire);
+
+    // Budget of 512 bytes is plenty for 1 pair + 1 node, but would fail if the 4 KiB unknown field
+    // inflated pair Vec reservation.
+    let decoded = with_decode_budget(512, || pb::WireArena::decode(arena_wire.as_slice()))
+        .expect("unknown field payload must not exhaust pair reservation budget");
+    assert_eq!(decoded.0.len(), 1);
+}
+
+#[test]
+fn fragmented_buf_splits_multi_byte_node_length_varint() {
+    use std::collections::VecDeque;
+
+    use bytes::Buf;
+    use prost::Message as _;
+
+    use crate::decode_budget::with_decode_budget;
+    use crate::pb;
+
+    let mut graph = monty_types::MontyGraph::new();
+    let payload: Vec<u8> = (0..200u8).collect();
+    graph.push(monty_types::MontyNode::Bytes(payload.clone()));
+    let arena = pb::WireArena::new(graph);
+    let encoded = arena.encode_to_vec();
+
+    // Confirm the node entry uses a multi-byte length varint (>= 200 => 2 bytes).
+    let nodes_tag_pos = encoded
+        .iter()
+        .position(|&b| b == 0x12)
+        .expect("arena must contain nodes field");
+    assert!(
+        encoded[nodes_tag_pos + 1] >= 0x80,
+        "expected multi-byte node length varint"
+    );
+
+    // Split every byte into its own 1-byte Buf chunk so the multi-byte node length varint
+    // spans multiple chunks.
+    struct OneByteChunks<'a>(VecDeque<&'a [u8]>);
+    impl Buf for OneByteChunks<'_> {
+        fn remaining(&self) -> usize {
+            self.0.len()
+        }
+        fn chunk(&self) -> &[u8] {
+            self.0.front().copied().unwrap_or(&[])
+        }
+        fn advance(&mut self, cnt: usize) {
+            for _ in 0..cnt {
+                self.0.pop_front();
+            }
+        }
+    }
+
+    let mut fragmented = OneByteChunks(encoded.iter().map(std::slice::from_ref).collect());
+    let decoded = with_decode_budget(64 * 1024, || pb::WireArena::decode(&mut fragmented))
+        .expect("fragmented Buf splitting node length varint must decode");
+    let out = decoded.into_graph().expect("valid graph");
+    assert_eq!(
+        out.node(monty_types::NodeId(0)),
+        Some(&monty_types::MontyNode::Bytes(payload))
+    );
+}

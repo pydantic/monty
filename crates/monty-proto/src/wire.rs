@@ -151,15 +151,37 @@ impl WireArena {
                 && *b0 < 0x80
             {
                 (1usize, usize::from(*b0))
-            } else {
-                let mut slice = chunk;
-                let len = decode_varint(&mut slice)?;
-                let header_len = chunk.len() - slice.len();
+            } else if let Some((header_len, len)) = try_decode_varint_prefix(chunk)? {
                 if len > buf.remaining().saturating_sub(header_len) as u64 {
                     return Err(error("buffer underflow"));
                 }
                 let len = usize::try_from(len).map_err(|_| error("buffer underflow"))?;
                 return self.merge_node_body(header_len, len, buf, ctx);
+            } else {
+                // Multi-byte varint spans a `Buf` chunk boundary (or buffer ended early).
+                let len = prost::encoding::decode_varint(buf)?;
+                if len > buf.remaining() as u64 {
+                    return Err(error("buffer underflow"));
+                }
+                let len = usize::try_from(len).map_err(|_| error("buffer underflow"))?;
+                if buf.chunk().len() >= len {
+                    let res = decode_node_into(&buf.chunk()[..len], &ctx, &mut self.0);
+                    buf.advance(len);
+                    return res;
+                }
+                decode_budget::charge(len)?;
+                let mut raw = Vec::new();
+                raw.try_reserve_exact(len).map_err(|_| decode_budget::exhausted())?;
+                let mut rem = len;
+                while rem > 0 {
+                    let part = buf.chunk();
+                    let take = rem.min(part.len());
+                    raw.extend_from_slice(&part[..take]);
+                    buf.advance(take);
+                    rem -= take;
+                }
+                let node = node_from_proto(pb::MontyNode::decode(raw.as_slice())?)?;
+                return push_node(&mut self.0, node);
             }
         };
         self.merge_node_body(header_len, len, buf, ctx)
@@ -1137,9 +1159,9 @@ fn to_decode_err(err: impl Display) -> DecodeError {
 // Direct contiguous-slice decoding for hot arena nodes
 // ============================================================================
 
-/// Minimum wire length of a non-empty `NodePair` entry (`0a 04 08 <k> 10 <v>`),
-/// used to pre-size `Dict` pair buffers in a single allocation.
-const MIN_PAIR_WIRE_BYTES: usize = 6;
+/// Maximum number of `NodePair` slots pre-reserved in one probe when growing
+/// `Dict` pair buffers.
+const MAX_PAIR_PROBE_RESERVE: usize = 256;
 
 type KeyField<'a> = (u32, WireType, &'a [u8]);
 
@@ -1533,30 +1555,49 @@ fn decode_node_pairs_slice(bytes: &[u8], ctx: &DecodeContext) -> Result<Vec<(Nod
         return Ok(Vec::new());
     }
     let mut pairs = BudgetVec::new();
-    let total_len = bytes.len();
     let mut slice = bytes;
-    while let [first, tail @ ..] = slice {
-        if *first == 0x0a {
-            let (pair_bytes, after) = read_subslice_split(tail)?;
+    while let Some((tag, wire_type, after_key)) = read_key_split(slice)? {
+        slice = after_key;
+        if tag == 1 {
+            check_wire_type(WireType::LengthDelimited, wire_type)?;
+            let (pair_bytes, after) = read_subslice_split(slice)?;
             slice = after;
             let pair = decode_node_pair_slice(pair_bytes, ctx)?;
-            if pairs.capacity() == 0 {
-                // Estimate entry count from the first pair's wire size so uniform dicts
-                // allocate once without over-reserving when IDs use multi-byte varints.
-                let first_pair_wire = (2 + pair_bytes.len()).max(MIN_PAIR_WIRE_BYTES);
-                let est = (total_len / first_pair_wire).max(MIN_VEC_CAPACITY);
-                reserve_charged(&mut pairs, est)?;
+            if pairs.len() == pairs.capacity() {
+                let base_grow = pairs.capacity().saturating_mul(2).max(MIN_VEC_CAPACITY);
+                let extra_target = base_grow.saturating_mul(4).saturating_sub(base_grow);
+                let lookahead = count_leading_node_pairs(slice, extra_target.min(MAX_PAIR_PROBE_RESERVE))?;
+                let additional = base_grow.saturating_sub(pairs.len()).saturating_add(lookahead);
+                reserve_charged(&mut pairs, additional)?;
             }
-            push_charged(&mut pairs, pair)?;
+            pairs.try_push_reserved(pair)?;
         } else {
-            let Some((tag, wire_type, after_key)) = read_key_split(slice)? else {
-                break;
-            };
-            slice = after_key;
             skip_field(wire_type, tag, &mut slice, ctx.clone())?;
         }
     }
     Ok(pairs.into_inner())
+}
+
+/// Counts up to `limit` contiguous canonical tag-1 (`0x0a`) `NodePair` entries at the
+/// start of `rem` without charging or decoding payloads, so unknown fields never inflate
+/// the `Dict` pair reservation.
+#[inline]
+fn count_leading_node_pairs(mut rem: &[u8], limit: usize) -> Result<usize, DecodeError> {
+    let mut count = 0usize;
+    while count < limit {
+        let Some((tag, wire_type, after_key)) = read_key_split(rem)? else {
+            break;
+        };
+        if tag != 1 || wire_type != WireType::LengthDelimited {
+            break;
+        }
+        let Ok((_, after)) = read_subslice_split(after_key) else {
+            break;
+        };
+        count += 1;
+        rem = after;
+    }
+    Ok(count)
 }
 
 /// Decodes one `NodePair` (`uint32 key = 1; uint32 value = 2`) directly from a slice.
@@ -1732,6 +1773,24 @@ fn read_varint_split(bytes: &[u8]) -> Result<(u64, &[u8]), DecodeError> {
         ));
     }
     decode_varint_slice_slow(bytes)
+}
+
+/// Attempts to decode a `u64` varint wholly contained in `chunk`, returning its
+/// byte length and value, or `Ok(None)` when a multi-byte varint may span into
+/// the next `Buf` chunk.
+#[inline]
+fn try_decode_varint_prefix(chunk: &[u8]) -> Result<Option<(usize, u64)>, DecodeError> {
+    let mut slice = chunk;
+    let limit = chunk.len().min(10);
+    for (i, &b) in chunk[..limit].iter().enumerate() {
+        if b < 0x80 {
+            return Ok(Some((i + 1, decode_varint(&mut slice)?)));
+        }
+    }
+    if chunk.len() >= 10 {
+        return Ok(Some((10, decode_varint(&mut slice)?)));
+    }
+    Ok(None)
 }
 
 /// Slow path for 3–10 byte varints and malformed varints on contiguous slices.
