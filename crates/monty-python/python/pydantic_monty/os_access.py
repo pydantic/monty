@@ -1032,7 +1032,10 @@ class CallbackFile:
 
     Attributes:
         path: The virtual path of the file within the OSAccess filesystem.
-        name: The filename (basename) extracted from path.
+            Read and write callbacks receive it. Renaming a directory updates it
+            for the files inside; renaming a single file moves the entry in the
+            OSAccess tree but leaves this path at the value the file was created
+            with, so the callbacks keep seeing that path.
         read: Callback invoked when the file is read. Receives the path and
             must return str or bytes.
         write: Callback invoked when the file is written. Receives the path
