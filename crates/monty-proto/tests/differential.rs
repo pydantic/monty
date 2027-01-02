@@ -15,7 +15,7 @@
 //! validation now happens during decode, so these tests pin the exact error
 //! messages a misbehaving peer produces.
 
-use std::time::Instant;
+use std::{iter::repeat_n, time::Instant};
 
 use monty::{MontyRun, RunProgress};
 use monty_proto::{Traceparent, WireArena, WireFunctionCall, decode_frame, os_call_to_proto, pb};
@@ -1423,4 +1423,87 @@ fn positional_writes_are_byte_compatible_with_generated_oracle() {
         decode_frame::<pb::OsCall>(oracle.encode_to_vec().as_slice()).unwrap(),
         hand
     );
+}
+
+#[test]
+fn non_canonical_tag_key_and_wire_type_match_prost_in_node_pairs() {
+    // Build a valid Dict `{0: 1}` arena where node 2 is encoded as `12 06 72 04 0a 02 10 01`,
+    // then replace the canonical `0a 02` NodePair key with the valid non-canonical 2-byte varint
+    // key `8a 00 02` (bumping both the enclosing `72` Dict length and `12` Node length by 1).
+    let mut graph = MontyGraph::new();
+    let k = graph.push(MontyNode::Int(10));
+    let v = graph.push(MontyNode::Int(20));
+    let d = graph.push(MontyNode::Dict(vec![(k, v)]));
+    let full_bytes = WireArena::new(graph).encode_to_vec();
+
+    let needle = [0x12u8, 0x06, 0x72, 0x04, 0x0a, 0x02, 0x10, 0x01];
+    let pos = full_bytes
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("encoded arena must contain canonical Node 2 Dict entry");
+    let mut non_canon = Vec::with_capacity(full_bytes.len() + 1);
+    non_canon.extend_from_slice(&full_bytes[..pos]);
+    non_canon.extend_from_slice(&[0x12, 0x07, 0x72, 0x05, 0x8a, 0x00, 0x02, 0x10, 0x01]);
+    non_canon.extend_from_slice(&full_bytes[pos + needle.len()..]);
+
+    let decoded = monty_proto::decode_frame_with_budget::<WireArena>(&non_canon, 64 * 1024)
+        .expect("non-canonical 0x8a 0x00 tag-1 pair must decode");
+    let out = decoded.into_graph().expect("valid graph");
+    assert_eq!(*out.node(d), MontyNode::Dict(vec![(k, v)]));
+
+    // Invalid tag-1 Varint (`0x08 0x01`) inside NodePairs must fail prost's wire-type check.
+    let bad_dict_payload = [0x08u8, 0x01];
+    let mut bad_node = vec![0x72];
+    encode_varint(bad_dict_payload.len() as u64, &mut bad_node);
+    bad_node.extend_from_slice(&bad_dict_payload);
+    let mut bad_arena = vec![0x08, 0x01, 0x12];
+    encode_varint(bad_node.len() as u64, &mut bad_arena);
+    bad_arena.extend_from_slice(&bad_node);
+    let err = monty_proto::decode_frame_with_budget::<WireArena>(&bad_arena, 64 * 1024);
+    assert!(err.is_err(), "tag-1 varint in NodePairs must fail wire-type check");
+}
+
+#[test]
+fn unknown_field_in_node_pairs_does_not_inflate_pair_reservation() {
+    // Build a valid Arena with 2 leaf Int nodes (NodeId(0), NodeId(1)) and 1 Dict node (NodeId(2)),
+    // then append a 64 KiB unknown field (tag 99) inside the Dict's NodePairs payload.
+    let mut graph = MontyGraph::new();
+    let k = graph.push(MontyNode::Int(10));
+    let v = graph.push(MontyNode::Int(20));
+    let d = graph.push(MontyNode::Dict(vec![(k, v)]));
+    let arena_wire = WireArena::new(graph).encode_to_vec();
+
+    // Locate node 2: `12 06 72 04 0a 02 10 01`.
+    let needle = [0x12u8, 0x06, 0x72, 0x04, 0x0a, 0x02, 0x10, 0x01];
+    let pos = arena_wire
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("encoded arena must contain node 2 Dict entry");
+
+    let unknown_len = 65_536usize;
+    let mut new_dict_payload = vec![0x0a, 0x02, 0x10, 0x01];
+    encode_key(99, WireType::LengthDelimited, &mut new_dict_payload);
+    encode_varint(unknown_len as u64, &mut new_dict_payload);
+    new_dict_payload.extend(repeat_n(0x42u8, unknown_len));
+
+    let mut new_dict_field = vec![0x72];
+    encode_varint(new_dict_payload.len() as u64, &mut new_dict_field);
+    new_dict_field.extend_from_slice(&new_dict_payload);
+
+    let mut new_node_entry = vec![0x12];
+    encode_varint(new_dict_field.len() as u64, &mut new_node_entry);
+    new_node_entry.extend_from_slice(&new_dict_field);
+
+    let mut patched = Vec::with_capacity(arena_wire.len() - needle.len() + new_node_entry.len());
+    patched.extend_from_slice(&arena_wire[..pos]);
+    patched.extend_from_slice(&new_node_entry);
+    patched.extend_from_slice(&arena_wire[pos + needle.len()..]);
+
+    // A 2 KiB budget easily fits 3 nodes + 1 pair, whereas estimating from total_len (~65.5 KiB)
+    // would reserve ~10,900 pair slots (~87 KiB) and reject this frame.
+    let decoded = monty_proto::decode_frame_with_budget::<WireArena>(&patched, 2048)
+        .expect("unknown field payload must not exhaust pair reservation budget");
+    let out = decoded.into_graph().expect("valid graph");
+    assert_eq!(out.len(), 3);
+    assert_eq!(*out.node(d), MontyNode::Dict(vec![(k, v)]));
 }
