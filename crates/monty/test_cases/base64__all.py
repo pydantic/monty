@@ -481,6 +481,15 @@ try:
 except ValueError as exc:
     assert str(exc) == 'Ascii85 overflow'
 
+# a single trailing digit in b's'..=b'u' overflows once padded with 'u', taking precedence over length
+for digit in (b'r', b's', b't', b'u'):
+    try:
+        base64.a85decode(digit)
+        assert False, 'expected ValueError'
+    except ValueError as exc:
+        expected = 'Incomplete Ascii85 group' if digit == b'r' else 'Ascii85 overflow'
+        assert str(exc) == expected
+
 try:
     base64.a85decode(b'BOu!rD]j7BEbo7', adobe=True)
     assert False, 'expected ValueError'
