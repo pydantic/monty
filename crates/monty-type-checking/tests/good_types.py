@@ -640,7 +640,7 @@ assert_type(td4, datetime.timedelta)
 
 # datetime construction
 dt = datetime.datetime(2024, 1, 15, 12, 30, 45)
-assert_type(dt, datetime.datetime[None])
+assert_type(dt, datetime.datetime)
 
 # datetime properties
 check_int(dt.year)
@@ -662,19 +662,26 @@ dt_t = dt.time()
 assert_type(dt_t, datetime.time)
 
 # datetime classmethods
-assert_type(datetime.datetime.now(), datetime.datetime[None])
+assert_type(datetime.datetime.now(), datetime.datetime)
 datetime.datetime.strptime('2024-01-15', '%Y-%m-%d')
 datetime.datetime.fromtimestamp(1000000.0)
 
 # datetime replace
 dt_rep = dt.replace(year=2025)
-assert_type(dt_rep, datetime.datetime[None])
+assert_type(dt_rep, datetime.datetime)
 
 # timezone
 utc = datetime.timezone.utc
 assert_type(utc, datetime.timezone)
 tz = datetime.timezone(datetime.timedelta(hours=5))
 assert_type(tz, datetime.timezone)
+
+# datetimes whose timezone is only known at runtime can be subtracted and compared
+dt_parsed = datetime.datetime.fromisoformat('2024-01-15T12:30:45+00:00')
+assert_type(dt_parsed - datetime.datetime.fromisoformat('2024-01-14T12:30:45+00:00'), datetime.timedelta)
+assert_type(dt_parsed < datetime.datetime.now(utc), bool)
+dt_combined = datetime.datetime.combine(dt_date, dt_time)
+assert_type(datetime.datetime.combine(dt_date, datetime.time(17)) - dt_combined, datetime.timedelta)
 
 assert_type(json.loads('null'), Any)
 assert_type(json.dumps(None), str)
@@ -727,7 +734,7 @@ for x_it in iter([1, 2, 3]):
 # two-argument iter(callable, sentinel)
 assert_type(list(iter(lambda: 0, 0)), list[int])
 
-# Guards the `Generic[_T]` base on Monty's stripped `functools.pyi`: without it
+# Guards the `Generic[_T_co]` base on Monty's stripped `functools.pyi`: without it
 # this annotation is a `not-subscriptable` error. ty models `partial` calls
 # itself, so the return type is not the stub's to get wrong.
 partial_ann: functools.partial[list[int]] = functools.partial(get_list_int)

@@ -8,7 +8,7 @@ Use Monty's struct_time type for timetuple() and remove unsupported utctimetuple
  from abc import abstractmethod
 -from time import struct_time
 +from time import _StructTime
- from typing import Any, ClassVar, Final, Generic, Literal, SupportsIndex, TypeAlias, TypeVar, final, overload, type_check_only
+ from typing import ClassVar, Final, Literal, SupportsIndex, TypeAlias, final, overload, type_check_only
  from typing_extensions import CapsuleType, Never, Self, deprecated, disjoint_base
  
 @@ -100,7 +100,7 @@
@@ -20,8 +20,8 @@ Use Monty's struct_time type for timetuple() and remove unsupported utctimetuple
      def toordinal(self) -> int: ...
      if sys.version_info >= (3, 13):
          def __replace__(self, /, *, year: SupportsIndex = ..., month: SupportsIndex = ..., day: SupportsIndex = ...) -> Self: ...
-@@ -391,7 +391,6 @@
-     def combine(cls, date: _Date, time: _Time, tzinfo: _TzInfo) -> datetime[_TzInfo]: ...
+@@ -323,7 +323,6 @@
+         def fromisoformat(cls, string: str, /) -> Self: ...
  
      def timestamp(self) -> float: ...
 -    def utctimetuple(self) -> struct_time: ...
