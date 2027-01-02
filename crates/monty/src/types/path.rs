@@ -13,7 +13,7 @@ use std::{
 };
 
 use monty_macros::pyattrs;
-use monty_types::{MontyPath, ResourceTracker, scan::SegmentPattern};
+use monty_types::{GetenvArgs, MontyObject, MontyPath, OsFunctionCall, ResourceTracker, scan::SegmentPattern};
 use smallvec::SmallVec;
 
 use crate::{
@@ -26,7 +26,7 @@ use crate::{
     hash::HashValue,
     heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead},
     intern::{Interns, StaticStrings},
-    os_dispatch::{build_path_os_call, value_as_path_str},
+    os_dispatch::{PreConversionEffect, build_path_os_call, value_as_path_str},
     py_attrs::PyAttrs,
     string_builder::StringBuilder,
     types::{
@@ -463,6 +463,15 @@ path_with_args!(
     PathWithSuffixArgs = "PurePath.with_suffix" { suffix: "Suffix" },
 );
 
+/// `Path.expanduser()`: binds the receiver slot so arity errors count `self`
+/// and the bound `self=` keyword is rejected as a duplicate.
+#[derive(FromArgs)]
+#[from_args(name = "Path.expanduser", style = def)]
+struct PathExpanduserArgs {
+    #[from_args(name = "self", static_string = "SelfArg")]
+    receiver: Value,
+}
+
 /// `Path.glob(pattern, *, case_sensitive=None, recurse_symlinks=False)`.
 #[derive(FromArgs)]
 #[from_args(name = "Path.glob", style = def)]
@@ -797,6 +806,28 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
         } = PathWalkArgs::from_args(args, vm)?;
         let top = this.get(vm.heap).as_str().to_owned();
         walk_call(top, true, top_down.bool(), on_error, follow_symlinks.bool(), vm)
+    }
+
+    #[pymethod(Expanduser)]
+    fn expanduser<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let PathExpanduserArgs { receiver } = PathExpanduserArgs::from_args(args.prepend(Value::None), vm)?;
+        receiver.drop_with(vm);
+        let path = this.get(vm.heap).as_str();
+        let first = path.split('/').next().unwrap_or(path);
+        if path.starts_with('/') || !first.starts_with('~') {
+            return Ok(CallResult::Value(this.clone_value(vm.heap)));
+        }
+        if first != "~" {
+            return Err(SimpleException::new_msg(ExcType::RuntimeError, "Could not determine home directory.").into());
+        }
+        let tail = path.as_bytes()[1..].to_vec();
+        Ok(CallResult::OsCallWithEffect {
+            call: OsFunctionCall::Getenv(GetenvArgs {
+                key: "HOME".to_owned(),
+                default: MontyObject::none(),
+            }),
+            effect: PreConversionEffect::PathExpanduser { tail }.into(),
+        })
     }
 
     #[pymethod(IsAbsolute)]

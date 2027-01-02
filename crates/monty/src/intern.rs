@@ -2985,6 +2985,9 @@ pub enum StaticStrings {
     Seekable,
     /// `selectors` keyword argument of `itertools.compress()`.
     Selectors,
+    /// Receiver name `self` — positional-or-keyword receiver slots.
+    #[strum(serialize = "self")]
+    SelfArg,
     /// `typing.Self` marker.
     #[strum(serialize = "Self")]
     SelfType,

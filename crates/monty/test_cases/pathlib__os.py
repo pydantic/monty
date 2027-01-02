@@ -158,3 +158,18 @@ Path('/virtual/old_name.txt').write_text('rename test')
 Path('/virtual/old_name.txt').rename(Path('/virtual/new_name.txt'))
 assert Path('/virtual/old_name.txt').exists() == False
 assert Path('/virtual/new_name.txt').read_text() == 'rename test'
+
+# === expanduser() ===
+import os
+import sys
+
+if sys.platform == 'monty':
+    # the test environment has no HOME, and Monty has no password database
+    try:
+        Path('~/x').expanduser()
+        assert False, 'expected RuntimeError without HOME'
+    except RuntimeError as exc:
+        assert str(exc) == 'Could not determine home directory.'
+else:
+    assert Path('~/x').expanduser() == Path(os.path.expanduser('~/x'))
+    assert Path('~').expanduser() == Path(os.path.expanduser('~'))

@@ -38,8 +38,8 @@ use crate::{
     modules::{
         os::{PathArgError, check_mode},
         os_path::{
-            StatField, expand_user_reply, expand_vars_reply, lexists_reply, realpath_strict_reply, resolved_path_reply,
-            samefile_first_reply, samefile_second_reply, stat_field_reply,
+            StatField, expand_user_reply, expand_vars_reply, lexists_reply, path_expanduser_reply,
+            realpath_strict_reply, resolved_path_reply, samefile_first_reply, samefile_second_reply, stat_field_reply,
         },
         random::RandomRetry,
         time::ClockReading,
@@ -202,6 +202,13 @@ pub(crate) enum PreConversionEffect {
         /// Whether the argument was `bytes`, so the result is too.
         is_bytes: bool,
     },
+    /// `Path.expanduser`: splice the `os.getenv('HOME')` reply in front of
+    /// `tail`, the path after its leading `~`, and return a `Path`; an unset
+    /// `$HOME` or one starting with `~` raises `RuntimeError`.
+    PathExpanduser {
+        #[serde(with = "serde_bytes")]
+        tail: Vec<u8>,
+    },
     /// `os.path.expandvars`: substitute `$var` / `${var}` in `path` from the
     /// `os.environ` reply.
     ExpandVars {
@@ -242,6 +249,7 @@ impl PreConversionEffect {
                 second,
             } => samefile_second_reply(&value, &first, &first_identity, &second, vm.cwd),
             Self::ExpandUser { tail, is_bytes } => expand_user_reply(&value, &tail, is_bytes),
+            Self::PathExpanduser { tail } => path_expanduser_reply(&value, &tail),
             Self::ExpandVars { path, is_bytes } => expand_vars_reply(&value, &path, is_bytes, vm.heap.tracker()),
         };
         reply.map(Reshaped::Value)
@@ -263,6 +271,7 @@ impl PreConversionEffect {
             Self::Lexists { .. } => "os.path.lexists",
             Self::SamefileFirst { .. } | Self::SamefileSecond { .. } => "os.path.samefile",
             Self::ExpandUser { .. } => "os.path.expanduser",
+            Self::PathExpanduser { .. } => "Path.expanduser",
             Self::ExpandVars { .. } => "os.path.expandvars",
         }
     }
