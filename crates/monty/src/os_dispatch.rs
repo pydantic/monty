@@ -39,7 +39,7 @@ use crate::{
         os::{PathArgError, check_mode},
         os_path::{
             StatField, expand_user_reply, expand_vars_reply, lexists_reply, realpath_strict_reply, resolved_path_reply,
-            samefile_first_reply, samefile_second_reply, stat_field_reply,
+            samefile_first_reply, samefile_first_step, samefile_second_reply, samefile_second_step, stat_field_reply,
         },
         random::RandomRetry,
         time::ClockReading,
@@ -194,6 +194,20 @@ pub(crate) enum PreConversionEffect {
         first_identity: (String, String),
         second: String,
     },
+    /// `Path.samefile`: the first `Path.stat` reply is in; stat the normalized
+    /// `second` next. `second` is a `str`, or a deferred `Path` argument error
+    /// raised only now, after the first stat succeeded, in CPython's order.
+    PathSamefileFirst {
+        first: String,
+        second: Result<String, PathArgError>,
+    },
+    /// `Path.samefile`: both stats are in; compare them like
+    /// [`SamefileSecond`](Self::SamefileSecond).
+    PathSamefileSecond {
+        first: String,
+        first_identity: (String, String),
+        second: String,
+    },
     /// `os.path.expanduser`: splice the `os.getenv('HOME')` reply in front of
     /// `tail`, the path after its leading `~`; `None` leaves the path as written.
     ExpandUser {
@@ -241,6 +255,14 @@ impl PreConversionEffect {
                 first_identity,
                 second,
             } => samefile_second_reply(&value, &first, &first_identity, &second, vm.cwd),
+            Self::PathSamefileFirst { first, second } => {
+                return samefile_first_step(&value, "Path.samefile", first, second, true);
+            }
+            Self::PathSamefileSecond {
+                first,
+                first_identity,
+                second,
+            } => samefile_second_step(&value, "Path.samefile", &first, &first_identity, &second, vm.cwd),
             Self::ExpandUser { tail, is_bytes } => expand_user_reply(&value, &tail, is_bytes),
             Self::ExpandVars { path, is_bytes } => expand_vars_reply(&value, &path, is_bytes, vm.heap.tracker()),
         };
@@ -262,6 +284,7 @@ impl PreConversionEffect {
             Self::ResolvedPath { .. } | Self::RealpathStrict { .. } => "os.path.realpath",
             Self::Lexists { .. } => "os.path.lexists",
             Self::SamefileFirst { .. } | Self::SamefileSecond { .. } => "os.path.samefile",
+            Self::PathSamefileFirst { .. } | Self::PathSamefileSecond { .. } => "Path.samefile",
             Self::ExpandUser { .. } => "os.path.expanduser",
             Self::ExpandVars { .. } => "os.path.expandvars",
         }

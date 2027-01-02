@@ -2386,6 +2386,33 @@ fn path_result_effects_survive_a_dump() {
 }
 
 #[test]
+fn path_samefile_effects_survive_a_dump() {
+    let progress = host_runner("from pathlib import Path\nPath('a').samefile('b')")
+        .start(vec![], ResourceTracker::default(), PrintWriter::Stdout)
+        .unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Running(&progress)).unwrap();
+    let Session::Running(restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected running session")
+    };
+    let call = restored.into_os_call().unwrap();
+    let RunProgress::OsCall(call) = call.resume(stat_with_identity(5, 1), PrintWriter::Stdout).unwrap() else {
+        panic!("expected the second Path.stat")
+    };
+    let bytes = dump("test.py", None, &[], SessionRef::Running(&RunProgress::OsCall(call))).unwrap();
+    let Session::Running(restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected running session")
+    };
+    let call = restored.into_os_call().unwrap();
+    assert_eq!(
+        call.resume(stat_with_identity(5, 1), PrintWriter::Stdout)
+            .unwrap()
+            .into_complete()
+            .unwrap(),
+        MontyObject::bool(true)
+    );
+}
+
+#[test]
 fn path_and_os_mkdir_accept_index_modes() {
     for expression in ["Path('/dir').mkdir(mode=Mode())", "os.mkdir('/dir', mode=Mode())"] {
         let code = format!(
@@ -2418,4 +2445,197 @@ fn mutation_effects_name_the_python_operation() {
             format!("{operation} cannot be answered with a future")
         );
     }
+}
+
+// =============================================================================
+// Path.samefile: compare the host's stat identities of two paths
+// =============================================================================
+
+/// Drives `first.samefile(second)` through its two `Path.stat` calls.
+fn run_path_samefile(code: &str, first: MontyObject, second: MontyObject) -> (MontyObject, MontyObject) {
+    let call = run_to_oscall_start(code);
+    assert_eq!(call.function_call.name(), "Path.stat");
+    let first_args = positional(&call.function_call.clone().to_args());
+    let RunProgress::OsCall(call) = call.resume(first, PrintWriter::Stdout).unwrap() else {
+        panic!("expected the second Path.stat");
+    };
+    assert_eq!(call.function_call.name(), "Path.stat");
+    let second_args = positional(&call.function_call.clone().to_args());
+    let result = call
+        .resume(second, PrintWriter::Stdout)
+        .unwrap()
+        .into_complete()
+        .expect("expected Complete after the second stat");
+    (
+        MontyObject::tuple([first_args[0].clone(), second_args[0].clone()]),
+        result,
+    )
+}
+
+#[test]
+fn path_samefile_compares_identities_and_falls_back_to_paths() {
+    let code = "from pathlib import Path\nPath('a').samefile('sub/../a')";
+    let (args, result) = run_path_samefile(code, stat_with_identity(5, 1), stat_with_identity(5, 1));
+    assert_eq!(
+        args,
+        MontyObject::tuple([MontyObject::path("/a".to_owned()), MontyObject::path("/a".to_owned())])
+    );
+    assert_eq!(result, MontyObject::bool(true));
+    let (_, result) = run_path_samefile(code, stat_with_identity(5, 1), stat_with_identity(6, 1));
+    assert_eq!(result, MontyObject::bool(false));
+    // Mounts report st_ino and st_dev as 0, so 'a' and 'sub/../a' compare by normalized path.
+    let (_, result) = run_path_samefile(code, file_stat(0o644, 1, 0.0), file_stat(0o644, 2, 0.0));
+    assert_eq!(result, MontyObject::bool(true));
+    let code = "from pathlib import Path\nPath('').samefile('')";
+    let (args, result) = run_path_samefile(code, file_stat(0o644, 1, 0.0), file_stat(0o644, 2, 0.0));
+    assert_eq!(
+        args,
+        MontyObject::tuple([MontyObject::path("/".to_owned()), MontyObject::path("/".to_owned())])
+    );
+    assert_eq!(result, MontyObject::bool(true));
+    // A `Path` argument is converted through `value_as_path_str`, and the second
+    // `Path.stat` receives its normalized path, not the receiver's.
+    let code = "from pathlib import Path\nPath('/file').samefile(Path('/nested/../other'))";
+    let (args, result) = run_path_samefile(code, stat_with_identity(5, 1), stat_with_identity(6, 1));
+    assert_eq!(
+        args,
+        MontyObject::tuple([
+            MontyObject::path("/file".to_owned()),
+            MontyObject::path("/other".to_owned())
+        ])
+    );
+    assert_eq!(result, MontyObject::bool(false));
+}
+
+#[test]
+fn path_samefile_accepts_str_path_and_direntry_arguments_only() {
+    let dir_code = "import os\nfrom pathlib import Path\nPath('/dir').samefile(next(os.scandir('/')))";
+    let call = run_to_oscall_start(dir_code);
+    assert_eq!(call.function_call.name(), "Path.scan");
+    let RunProgress::OsCall(call) = call
+        .resume(scan_reply([entry("a.txt", 'f')]), PrintWriter::Stdout)
+        .unwrap()
+    else {
+        panic!("expected the first Path.stat");
+    };
+    assert_eq!(call.function_call.name(), "Path.stat");
+    let RunProgress::OsCall(call) = call.resume(stat_with_identity(5, 1), PrintWriter::Stdout).unwrap() else {
+        panic!("expected the second Path.stat");
+    };
+    assert_eq!(call.function_call.name(), "Path.stat");
+    assert_eq!(
+        positional(&call.function_call.clone().to_args())[0],
+        MontyObject::path("/a.txt".to_owned())
+    );
+    let result = call
+        .resume(stat_with_identity(5, 1), PrintWriter::Stdout)
+        .unwrap()
+        .into_complete()
+        .expect("expected Complete");
+    assert_eq!(result, MontyObject::bool(true));
+
+    for (other, type_name) in [
+        ("1", "int"),
+        ("b'/file'", "bytes"),
+        ("None", "NoneType"),
+        ("object()", "object"),
+    ] {
+        let code = format!("from pathlib import Path\nPath('/file').samefile({other})");
+        let call = run_to_oscall_start(&code);
+        assert_eq!(call.function_call.name(), "Path.stat");
+        let error = call.resume(stat_with_identity(5, 1), PrintWriter::Stdout).unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::TypeError, "{other}");
+        assert_eq!(
+            error.message(),
+            Some(format!("argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{type_name}'").as_str()),
+            "{other}"
+        );
+    }
+    // The first stat fails before the second argument is checked, as in CPython.
+    for other in ["1", "'\\0'"] {
+        let code = format!("from pathlib import Path\nPath('/missing').samefile({other})");
+        let error = run_with_os_reply(
+            &code,
+            ExtFunctionResult::Error(MontyException::new(
+                ExcType::FileNotFoundError,
+                Some("[Errno 2] No such file or directory: '/missing'".to_owned()),
+            )),
+        )
+        .unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::FileNotFoundError, "{other}");
+    }
+    // A NUL byte in the second path is rejected after the first stat succeeds.
+    let call = run_to_oscall_start("from pathlib import Path\nPath('/file').samefile('/f\\0ile')");
+    let error = call.resume(stat_with_identity(5, 1), PrintWriter::Stdout).unwrap_err();
+    assert_eq!(error.exc_type(), ExcType::ValueError);
+    assert_eq!(error.message(), Some("stat: embedded null character in path"));
+}
+
+#[test]
+fn path_samefile_arity_and_keyword_errors_count_self_and_other_path() {
+    for (call, message) in [
+        (
+            "Path('/file').samefile()",
+            "Path.samefile() missing 1 required positional argument: 'other_path'",
+        ),
+        (
+            "Path('/file').samefile('/a', '/b')",
+            "Path.samefile() takes 2 positional arguments but 3 were given",
+        ),
+        (
+            "Path('/file').samefile(x=1)",
+            "Path.samefile() got an unexpected keyword argument 'x'",
+        ),
+        (
+            "Path('/file').samefile('/a', other_path='/b')",
+            "Path.samefile() got multiple values for argument 'other_path'",
+        ),
+        (
+            "Path('/file').samefile(self=1)",
+            "Path.samefile() got multiple values for argument 'self'",
+        ),
+    ] {
+        let error = host_runner(&format!("from pathlib import Path\n{call}"))
+            .start(vec![], ResourceTracker::default(), PrintWriter::Stdout)
+            .unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::TypeError, "{call}");
+        assert_eq!(error.message(), Some(message), "{call}");
+    }
+    let (_, result) = run_path_samefile(
+        "from pathlib import Path\nPath('/file').samefile(other_path='/a')",
+        stat_with_identity(5, 1),
+        stat_with_identity(5, 1),
+    );
+    assert_eq!(result, MontyObject::bool(true));
+}
+
+#[test]
+fn path_samefile_checks_host_replies_and_names_the_operation() {
+    for code in [
+        "from pathlib import Path\nPath('/file').samefile('/a')",
+        "from pathlib import Path\nPath('/a').samefile('/b')",
+    ] {
+        let call = run_to_oscall_start(code);
+        let error = call.resume(MontyObject::int(1), PrintWriter::Stdout).unwrap_err();
+        assert_eq!(
+            error.message(),
+            Some("invalid return type: Path.samefile requires the host to return a stat result, got int")
+        );
+    }
+    let call = run_to_oscall_start("from pathlib import Path\nPath('/a').samefile('/b')");
+    let RunProgress::OsCall(call) = call.resume(stat_with_identity(5, 1), PrintWriter::Stdout).unwrap() else {
+        panic!("expected the second Path.stat");
+    };
+    let error = call.resume(MontyObject::int(1), PrintWriter::Stdout).unwrap_err();
+    assert_eq!(
+        error.message(),
+        Some("invalid return type: Path.samefile requires the host to return a stat result, got int")
+    );
+    let error = run_with_os_reply(
+        "from pathlib import Path\nPath('/a').samefile('/b')",
+        ExtFunctionResult::Future(1),
+    )
+    .unwrap_err();
+    assert_eq!(error.exc_type(), ExcType::RuntimeError);
+    assert_eq!(error.message(), Some("Path.samefile cannot be answered with a future"));
 }

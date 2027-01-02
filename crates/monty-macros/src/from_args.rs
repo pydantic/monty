@@ -115,6 +115,8 @@ struct Field {
     default: Option<DefaultExpr>,
     /// Override for the `StaticStrings` variant used in kwarg dispatch.
     static_string: Option<Ident>,
+    /// Override for the parameter name reported in diagnostics.
+    name: Option<String>,
     /// 1-indexed slot in the positional region, used by "pos N" error
     /// messages. `None` for kw_only / varargs / varkwargs.
     pos_index: Option<usize>,
@@ -201,6 +203,7 @@ impl Signature {
                 kind: opts.kind,
                 default: opts.default,
                 static_string: opts.static_string,
+                name: opts.name,
                 pos_index: None,
                 slot_index: None,
             });
@@ -371,6 +374,37 @@ impl Signature {
                      `varkwargs` fields — they configure a named parameter slot, which \
                      collector fields don't own",
                 ));
+            }
+            if field.name.is_some() {
+                return Err(syn::Error::new(
+                    field.ident.span(),
+                    "`name` cannot be applied to `varargs` / `varkwargs` fields — it \
+                     configures a named parameter slot, which collector fields don't own",
+                ));
+            }
+        }
+
+        // `name` feeds the derived `StaticStrings` variant when `static_string`
+        // is not set, so a value that cannot name a Rust identifier must fail
+        // the derive instead of panicking in `Ident::new`. Fields that never
+        // emit a derived variant (`pos_only` without `static_string`, or every
+        // field under `kwargs_not_supported_yet`) keep arbitrary diagnostic
+        // names.
+        if !self.kwargs_not_supported_yet {
+            for field in &self.fields {
+                if field.static_string.is_none()
+                    && !matches!(field.kind, FieldKind::PosOnly)
+                    && let Some(name) = &field.name
+                    && syn::parse_str::<Ident>(&Field::variant_name(name)).is_err()
+                {
+                    return Err(syn::Error::new(
+                        field.ident.span(),
+                        format!(
+                            "`name` is not a valid parameter name (`{name}`) — set `static_string` \
+                             explicitly or use an identifier-like name"
+                        ),
+                    ));
+                }
             }
         }
 
@@ -678,7 +712,7 @@ impl Signature {
                 quote! { crate::args::ArgErrCtx::BadArgPos { func_name: #func_name, pos: #pos } }
             }
             Some(BadArgStyle::Named) => {
-                let arg_name = field.ident.unraw().to_string();
+                let arg_name = field.param_name();
                 quote! { crate::args::ArgErrCtx::BadArgNamed { func_name: #func_name, arg_name: #arg_name } }
             }
         }
@@ -815,7 +849,7 @@ fn render_build_field(field: &Field) -> TokenStream {
 impl Field {
     /// The `Param` literal for the runtime spec.
     fn render_param(&self, never_matchable: bool) -> TokenStream {
-        let name = self.ident.unraw().to_string();
+        let name = self.param_name();
         let keyword_name = self.keyword_name_expr(never_matchable);
         let kind = match self.kind {
             FieldKind::PosOnly => quote! { crate::args::ParamKind::PosOnly },
@@ -844,18 +878,26 @@ impl Field {
         }
     }
 
+    /// Name used by the binder and type converters in diagnostics.
+    fn param_name(&self) -> String {
+        self.name.clone().unwrap_or_else(|| self.ident.unraw().to_string())
+    }
+
     /// The ASCII-letter or PascalCase variant for a field, unless explicitly overridden.
     fn static_string_variant(&self) -> Ident {
         if let Some(explicit) = &self.static_string {
             explicit.clone()
         } else {
-            let name = self.ident.unraw().to_string();
-            let variant = match name.as_bytes() {
-                [byte @ b'a'..=b'z'] => format!("AsciiLower{}", char::from(byte.to_ascii_uppercase())),
-                [b'A'..=b'Z'] => format!("Ascii{name}"),
-                _ => snake_to_pascal(&name),
-            };
-            Ident::new(&variant, self.ident.span())
+            Ident::new(&Self::variant_name(&self.param_name()), self.ident.span())
+        }
+    }
+
+    /// The derived `StaticStrings` variant name for a parameter name.
+    fn variant_name(name: &str) -> String {
+        match name.as_bytes() {
+            [byte @ b'a'..=b'z'] => format!("AsciiLower{}", char::from(byte.to_ascii_uppercase())),
+            [b'A'..=b'Z'] => format!("Ascii{name}"),
+            _ => snake_to_pascal(name),
         }
     }
 }
@@ -1016,6 +1058,7 @@ pub(crate) struct FieldAttrs {
     pub(crate) kind: FieldKind,
     pub(crate) default: Option<DefaultExpr>,
     pub(crate) static_string: Option<Ident>,
+    pub(crate) name: Option<String>,
 }
 
 pub(crate) fn parse_field_attrs(attrs: &[syn::Attribute]) -> syn::Result<FieldAttrs> {
@@ -1059,6 +1102,13 @@ pub(crate) fn parse_field_attrs(attrs: &[syn::Attribute]) -> syn::Result<FieldAt
             } else if meta.path.is_ident("static_string") {
                 let value: LitStr = meta.value()?.parse()?;
                 out.static_string = Some(Ident::new(&value.value(), value.span()));
+                Ok(())
+            } else if meta.path.is_ident("name") {
+                if out.name.is_some() {
+                    return Err(meta.error("duplicate `name` attribute"));
+                }
+                let value: LitStr = meta.value()?.parse()?;
+                out.name = Some(value.value());
                 Ok(())
             } else {
                 Err(meta.error("unknown field attribute"))
@@ -1338,6 +1388,100 @@ mod tests {
             }
         });
         assert_snapshot!(err, @"`default` and `static_string` cannot be applied to `varargs` / `varkwargs` fields — they configure a named parameter slot, which collector fields don't own");
+    }
+
+    #[test]
+    fn name_overrides_the_diagnostic_param_name() {
+        expand_ok(&parse_quote! {
+            #[from_args(name = "Path.samefile", style = def)]
+            struct S {
+                #[from_args(name = "self", static_string = "SelfArg")]
+                receiver: Value,
+                #[from_args(static_string = "OtherPath")]
+                other_path: Value,
+            }
+        });
+    }
+
+    #[test]
+    fn name_is_used_in_bad_arg_named_diagnostics() {
+        expand_ok(&parse_quote! {
+            #[from_args(name = "f", bad_arg_named)]
+            struct S {
+                #[from_args(name = "self", static_string = "SelfArg")]
+                receiver: Value,
+            }
+        });
+    }
+
+    #[test]
+    fn name_on_varargs_rejected() {
+        let err = expand_err(&parse_quote! {
+            #[from_args(name = "f")]
+            struct S {
+                #[from_args(varargs, name = "self")]
+                rest: Vec<Value>,
+            }
+        });
+        assert_snapshot!(err, @"`name` cannot be applied to `varargs` / `varkwargs` fields — it configures a named parameter slot, which collector fields don't own");
+    }
+
+    #[test]
+    fn name_on_varkwargs_rejected() {
+        let err = expand_err(&parse_quote! {
+            #[from_args(name = "f")]
+            struct S {
+                #[from_args(varkwargs, name = "self")]
+                kwargs: KwargsValues,
+            }
+        });
+        assert_snapshot!(err, @"`name` cannot be applied to `varargs` / `varkwargs` fields — it configures a named parameter slot, which collector fields don't own");
+    }
+
+    #[test]
+    fn non_identifier_name_without_static_string_rejected() {
+        let err = expand_err(&parse_quote! {
+            #[from_args(name = "f", style = def)]
+            struct S {
+                #[from_args(name = "foo-bar")]
+                receiver: Value,
+            }
+        });
+        assert_snapshot!(err, @"`name` is not a valid parameter name (`foo-bar`) — set `static_string` explicitly or use an identifier-like name");
+    }
+
+    #[test]
+    fn positional_only_name_does_not_need_static_string() {
+        expand_ok(&parse_quote! {
+            #[from_args(name = "f")]
+            struct S {
+                #[from_args(pos_only, name = "foo-bar")]
+                a: Value,
+            }
+        });
+    }
+
+    #[test]
+    fn name_with_kwargs_not_supported_yet_does_not_need_static_string() {
+        expand_ok(&parse_quote! {
+            #[from_args(name = "f", kwargs_not_supported_yet)]
+            struct S {
+                #[from_args(name = "foo-bar")]
+                a: Value,
+            }
+        });
+    }
+
+    #[test]
+    fn duplicate_name_rejected() {
+        let err = expand_err(&parse_quote! {
+            #[from_args(name = "f", style = def)]
+            struct S {
+                #[from_args(name = "a", name = "b")]
+                a: Value,
+            }
+        });
+        assert_snapshot!(err, @"duplicate `name` attribute");
     }
 
     #[test]

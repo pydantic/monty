@@ -808,19 +808,39 @@ pub(crate) fn samefile_first_reply(
     first: String,
     second: Result<String, PathArgError>,
 ) -> Result<Reshaped, RunError> {
-    let first_identity =
-        stat_identity(value).ok_or_else(|| invalid_reply("os.path.samefile", "a stat result", value))?;
+    samefile_first_step(value, "os.path.samefile", first, second, false)
+}
+
+/// The first-stat half of `samefile` shared by `os.path.samefile` and
+/// `Path.samefile`: validate the first identity, then raise a deferred second
+/// path error or ask the host to stat it. `for_path` selects the
+/// `Path.samefile` effect variant so the reply keeps its operation name.
+pub(crate) fn samefile_first_step(
+    value: &MontyObject,
+    operation: &str,
+    first: String,
+    second: Result<String, PathArgError>,
+    for_path: bool,
+) -> Result<Reshaped, RunError> {
+    let first_identity = stat_identity(value).ok_or_else(|| invalid_reply(operation, "a stat result", value))?;
     let second = second.map_err(|err| err.into_error("stat", "path"))?;
+    let call = OsFunctionCall::Stat(MontyPath::new(second.clone()));
+    let effect = if for_path {
+        PreConversionEffect::PathSamefileSecond {
+            first,
+            first_identity,
+            second,
+        }
+    } else {
+        PreConversionEffect::SamefileSecond {
+            first,
+            first_identity,
+            second,
+        }
+    };
     Ok(Reshaped::Call {
-        call: OsFunctionCall::Stat(MontyPath::new(second.clone())),
-        effect: Some(
-            PreConversionEffect::SamefileSecond {
-                first,
-                first_identity,
-                second,
-            }
-            .into(),
-        ),
+        call,
+        effect: Some(effect.into()),
     })
 }
 
@@ -835,8 +855,20 @@ pub(crate) fn samefile_second_reply(
     second: &str,
     cwd: &str,
 ) -> Result<MontyObject, RunError> {
-    let second_identity =
-        stat_identity(value).ok_or_else(|| invalid_reply("os.path.samefile", "a stat result", value))?;
+    samefile_second_step(value, "os.path.samefile", first, first_identity, second, cwd)
+}
+
+/// The second-stat half of `samefile`: validate the reply's identity and
+/// compare, falling back to normalized paths when the host reports no identity.
+pub(crate) fn samefile_second_step(
+    value: &MontyObject,
+    operation: &str,
+    first: &str,
+    first_identity: &(String, String),
+    second: &str,
+    cwd: &str,
+) -> Result<MontyObject, RunError> {
+    let second_identity = stat_identity(value).ok_or_else(|| invalid_reply(operation, "a stat result", value))?;
     let unknown = |identity: &(String, String)| identity.0 == "0" && identity.1 == "0";
     let same = if unknown(first_identity) && unknown(&second_identity) {
         normalize_virtual_path(&posix_join(cwd, first)) == normalize_virtual_path(&posix_join(cwd, second))

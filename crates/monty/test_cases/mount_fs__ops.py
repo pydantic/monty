@@ -272,3 +272,30 @@ assert os.replace(source, target) is None
 assert target.unlink(missing_ok=False) is None
 assert target.unlink(missing_ok=True) is None
 assert (root / 'readonly.txt').stat(follow_symlinks=True).st_size == 16
+
+# === samefile() ===
+root_file = root / 'samefile_a.txt'
+root_file.write_text('a')
+other_file = root / 'samefile_b.txt'
+other_file.write_text('b')
+assert root_file.samefile(root_file) == True
+assert root_file.samefile(root / '.' / 'samefile_a.txt') == True
+assert root_file.samefile(str(root_file)) == True
+assert root_file.samefile(other_file) == False
+assert root_file.samefile(root) == False
+try:
+    root_file.samefile(1)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "argument should be a str or an os.PathLike object where __fspath__ returns a str, not 'int'"
+try:
+    (root / 'missing.txt').samefile(1)
+    assert False, 'expected FileNotFoundError'
+except FileNotFoundError as e:
+    if posix_messages:
+        assert str(e).startswith("[Errno 2] No such file or directory: '"), f'unexpected message: {e}'
+try:
+    root_file.samefile('/mnt/samefile_a.txt\0')
+    assert False, 'expected ValueError'
+except ValueError as e:
+    assert str(e) == 'stat: embedded null character in path'
