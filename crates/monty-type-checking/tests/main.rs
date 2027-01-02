@@ -1001,3 +1001,70 @@ PydanticSchemaGenerationError()
     main.py:6:1: error[missing-argument] No argument provided for required parameter `message` of `PydanticSchemaGenerationError.__init__`
     ");
 }
+
+#[test]
+fn unchanged_and_rapid_same_path_rewrites_stay_fresh() {
+    let mut checker = TypeChecker::default();
+    let snippets = [
+        ("VALUE: int = 1\nx: int = VALUE\n", true),
+        ("VALUE: int = 1\nx: int = VALUE\n", true),
+        ("VALUE: str = 'a'\nx: int = VALUE\n", false),
+        ("VALUE: str = 'a'\nx: int = VALUE\n", false),
+        ("VALUE: int = 2\nx: int = VALUE\n", true),
+        ("x: int = MISSING\n", false),
+    ];
+    for (code, expect_ok) in snippets {
+        let out = render_with(&mut checker, code, &TypeCheckContext::default());
+        assert_eq!(out.is_none(), expect_ok, "snippet={code:?} out={out:?}");
+    }
+}
+
+#[test]
+fn removed_import_can_be_reimported_with_identical_source() {
+    let mut checker = TypeChecker::default();
+    let code = SourceFile::new("import pkg\nx: int = pkg.VALUE\n", "main.py");
+    let pkg = BTreeMap::from([(
+        "pkg".to_owned(),
+        ModuleFile {
+            path: "/mnt/pkg/__init__.py".to_owned(),
+            source: "VALUE: int = 42\n".to_owned(),
+        },
+    )]);
+    assert!(
+        checker
+            .run_with_imports(&code, &TypeCheckContext::default(), &pkg, concise())
+            .unwrap()
+            .is_none()
+    );
+    // Removing the package must invalidate module resolution.
+    assert!(checker.run(&code, None, concise()).unwrap().is_some());
+    // Re-importing identical source must resolve again.
+    assert!(
+        checker
+            .run_with_imports(&code, &TypeCheckContext::default(), &pkg, concise())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn leading_future_imports_handles_docstrings_continuations_and_unicode() {
+    let context = TypeCheckContext {
+        stubs: None,
+        module_stubs: &[],
+        prelude: "import math\n",
+    };
+    let mut checker = TypeChecker::default();
+    let with_doc = "\"\"\"module doc\"\"\"\nfrom __future__ import annotations\nx: list[int] = []\nmath.sqrt(4)\n";
+    assert!(render_with(&mut checker, with_doc, &context).is_none());
+
+    let with_continuation = "from __future__ \\\n    import annotations\nx: list[int] = []\nmath.sqrt(4)\n";
+    assert!(render_with(&mut checker, with_continuation, &context).is_none());
+
+    let with_unicode = "π = 3.14\nfrom __future__ import annotations\n";
+    let err = render_with(&mut checker, with_unicode, &context).expect("late future import must fail");
+    assert!(
+        err.contains("__future__ imports must be at the top of the file"),
+        "{err}"
+    );
+}
