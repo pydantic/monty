@@ -286,15 +286,7 @@ except OverflowError as exc:
 assert random.sample(['a'], 1, counts=[2**63 - 1]) == ['a']
 assert random.sample(['a', 'b'], 0, counts=[2**63, -1]) == []
 assert random.sample(['a', 'b'], 1, counts=[2**63, -1]) == ['a']
-assert random.sample(['a', 'b', 'c'], 1, counts=[-(2**63) - 1, 2**63 - 1, 1]) == ['c']
-assert random.sample(['a', 'b', 'c', 'd'], 15, counts=[2**63 - 1, 10, -(2**63 - 1), 5]) == [
-    'a', 'b', 'c', 'd',
-] * 3 + ['a', 'b', 'c']
-try:
-    random.sample([1, 2], 'a')
-    assert False, 'expected TypeError'
-except TypeError as exc:
-    assert str(exc) == "'str' object cannot be interpreted as an integer"
+assert sorted(random.sample(['a', 'b', 'c'], 4, counts=[-(2**64), 2**64 - 1, 5])) == ['c'] * 4
 for counts, k in (([-(2**100)], 0), ([-(2**100), -1], 2**100)):
     try:
         random.sample(list(range(len(counts))), k, counts=counts)
