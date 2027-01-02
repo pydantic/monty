@@ -2,7 +2,7 @@ Keep the supported functools functions and model Monty's callable wrappers.
 
 --- a/functools.pyi
 +++ b/functools.pyi
-@@ -1,52 +1,22 @@
+@@ -1,52 +1,23 @@
 +# Based on python/typeshed's `stdlib/functools.pyi`, stripped down to the
 +# callables Monty actually implements at runtime.
 +#
@@ -56,7 +56,7 @@ Keep the supported functools functions and model Monty's callable wrappers.
 +__all__ = ['cache', 'lru_cache', 'partial', 'reduce']
  
  _T = TypeVar("_T")
--_T_co = TypeVar("_T_co", covariant=True)
+ _T_co = TypeVar("_T_co", covariant=True)
  _S = TypeVar("_S")
 -_PWrapped = ParamSpec("_PWrapped")
 -_RWrapped = TypeVar("_RWrapped")
@@ -69,7 +69,7 @@ Keep the supported functools functions and model Monty's callable wrappers.
  
  if sys.version_info >= (3, 14):
      @overload
-@@ -58,131 +28,6 @@
+@@ -58,131 +29,6 @@
  @overload
  def reduce(function: Callable[[_T, _T], _T], iterable: Iterable[_T], /) -> _T: ...
  
@@ -198,18 +198,18 @@ Keep the supported functools functions and model Monty's callable wrappers.
 -def cmp_to_key(mycmp: Callable[[_T, _T], int]) -> Callable[[_T], SupportsAllComparisons]: ...
 -
 -@disjoint_base
- class partial(Generic[_T]):
+ class partial(Generic[_T_co]):
      @property
-     def func(self) -> Callable[..., _T]: ...
-@@ -192,125 +37,11 @@
+     def func(self) -> Callable[..., _T_co]: ...
+@@ -192,125 +38,11 @@
      def keywords(self) -> dict[str, Any]: ...
-     def __new__(cls, func: Callable[..., _T], /, *args: Any, **kwargs: Any) -> Self: ...
-     def __call__(self, /, *args: Any, **kwargs: Any) -> _T: ...
+     def __new__(cls, func: Callable[..., _T_co], /, *args: Any, **kwargs: Any) -> Self: ...
+     def __call__(self, /, *args: Any, **kwargs: Any) -> _T_co: ...
 -    if sys.version_info >= (3, 14):
 -        @overload
 -        def __get__(self, instance: None, owner: type[Any] | None = None, /) -> Self: ...
 -        @overload
--        def __get__(self, instance: object, owner: type[Any] | None = None, /) -> Callable[..., _T]: ...
+-        def __get__(self, instance: object, owner: type[Any] | None = None, /) -> Callable[..., _T_co]: ...
  
 -    def __class_getitem__(cls, item: Any, /) -> GenericAlias: ...
 -

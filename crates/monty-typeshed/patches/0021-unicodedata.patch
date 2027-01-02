@@ -2,11 +2,11 @@ Describe Monty's Unicode database subset.
 
 --- a/unicodedata.pyi
 +++ b/unicodedata.pyi
-@@ -1,94 +1,21 @@
+@@ -1,104 +1,21 @@
 -import sys
 -from _typeshed import ReadOnlyBuffer
 -from collections.abc import Iterator
--from typing import Final, Literal, TypeAlias, TypeVar, final, overload
+-from typing import Final, Literal, TypeAlias, TypeVar, final, overload, type_check_only
 +# Based on python/typeshed's `stdlib/unicodedata.pyi`, stripped down to the
 +# functions and constants Monty actually implements at runtime.
  
@@ -51,7 +51,17 @@ Describe Monty's Unicode database subset.
 -    def indic_conjunct_break(chr: str, /) -> str: ...
 -    def isxidstart(chr: str, /) -> bool: ...
 -    def isxidcontinue(chr: str, /) -> bool: ...
--    def iter_graphemes(unistr: str, start: int = 0, end: int = sys.maxsize, /) -> Iterator[str]: ...
+-
+-    # The type exists at runtime but is not exposed as a module attribute.
+-    @final
+-    @type_check_only
+-    class Segment:
+-        @property
+-        def start(self) -> int: ...
+-        @property
+-        def end(self) -> int: ...
+-
+-    def iter_graphemes(unistr: str, start: int = 0, end: int = sys.maxsize, /) -> Iterator[Segment]: ...
 -
 -def lookup(name: str | ReadOnlyBuffer, /) -> str: ...
 -def mirrored(chr: str, /) -> int: ...

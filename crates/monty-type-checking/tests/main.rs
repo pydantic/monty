@@ -201,7 +201,7 @@ raise ImportCycleError()
     unsupported.py:29:1: error[missing-attribute] Module `hashlib` has no member `HASH`
     unsupported.py:30:1: error[missing-attribute] Module `hashlib` has no member `HASHXOF`
     unsupported.py:31:1: error[missing-attribute] Module `itertools` has no member `_tee`
-    unsupported.py:32:1: error[missing-attribute] Object of type `datetime[None]` has no attribute `utctimetuple`
+    unsupported.py:32:1: error[missing-attribute] Object of type `datetime` has no attribute `utctimetuple`
     unsupported.py:33:14: error[invalid-argument-type] Argument to function `load` is incorrect: Expected `BinaryIO`, found `CustomReader`
     unsupported.py:34:1: error[missing-attribute] Module `io` has no member `IOBase`
     unsupported.py:35:1: error[missing-attribute] Module `io` has no member `TextIOBase`

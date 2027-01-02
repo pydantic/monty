@@ -26,7 +26,7 @@ class _ContextManager:
     def __exit__(self, t: type[BaseException] | None, v: BaseException | None, tb: TracebackType | None) -> None: ...
 
 class DecimalTuple(NamedTuple):
-    sign: int
+    sign: Literal[0, 1]
     digits: tuple[int, ...]
     exponent: int | Literal['n', 'N', 'F']
 

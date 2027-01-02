@@ -1,19 +1,5 @@
 Limit star imports to the names exported by Monty’s native modules.
 
---- a/datetime.pyi
-+++ b/datetime.pyi
-@@ -5,10 +5,7 @@
- from typing import Any, ClassVar, Final, Generic, Literal, SupportsIndex, TypeAlias, TypeVar, final, overload, type_check_only
- from typing_extensions import CapsuleType, Never, Self, deprecated, disjoint_base
- 
--if sys.version_info >= (3, 11):
--    __all__ = ("date", "datetime", "time", "timedelta", "timezone", "tzinfo", "MINYEAR", "MAXYEAR", "UTC")
--else:
--    __all__ = ("date", "datetime", "time", "timedelta", "timezone", "tzinfo", "MINYEAR", "MAXYEAR")
-+__all__ = ["date", "datetime", "time", "timedelta", "timezone"]
- 
- MINYEAR: Final = 1
- MAXYEAR: Final = 9999
 --- a/dataclasses.pyi
 +++ b/dataclasses.pyi
 @@ -14,16 +14,8 @@
@@ -33,6 +19,20 @@ Limit star imports to the names exported by Monty’s native modules.
      "is_dataclass",
  ]
  
+--- a/datetime.pyi
++++ b/datetime.pyi
+@@ -5,10 +5,7 @@
+ from typing import ClassVar, Final, Literal, SupportsIndex, TypeAlias, final, overload, type_check_only
+ from typing_extensions import CapsuleType, Never, Self, deprecated, disjoint_base
+ 
+-if sys.version_info >= (3, 11):
+-    __all__ = ("date", "datetime", "time", "timedelta", "timezone", "tzinfo", "MINYEAR", "MAXYEAR", "UTC")
+-else:
+-    __all__ = ("date", "datetime", "time", "timedelta", "timezone", "tzinfo", "MINYEAR", "MAXYEAR")
++__all__ = ["date", "datetime", "time", "timedelta", "timezone"]
+ 
+ MINYEAR: Final = 1
+ MAXYEAR: Final = 9999
 --- a/json/__init__.pyi
 +++ b/json/__init__.pyi
 @@ -6,7 +6,7 @@
