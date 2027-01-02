@@ -2001,19 +2001,11 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::OverflowError, "cannot fit 'int' into an index-sized integer")
     }
 
-    /// Creates an IndexError for when an integer index is too large to fit in i64.
+    /// Creates an `IndexError` when an index value is too large to fit in `i64`.
     ///
-    /// Matches CPython's format: `IndexError: cannot fit 'int' into an index-sized integer`
-    #[must_use]
-    fn index_error_int_too_large() -> RunError {
-        SimpleException::new_msg(ExcType::IndexError, "cannot fit 'int' into an index-sized integer").into()
-    }
-
-    /// [`Self::index_error_int_too_large`] for a value that supplied the index
-    /// through `__index__`.
-    ///
+    /// Matches CPython's format: `IndexError: cannot fit '<type>' into an index-sized integer`.
     /// CPython names the object it asked, not the `int` it got back, so an
-    /// instance reports its own class here.
+    /// instance supplying the index through `__index__` reports its own class here.
     #[must_use]
     fn index_error_cannot_fit(type_name: &str) -> RunError {
         SimpleException::new_msg(

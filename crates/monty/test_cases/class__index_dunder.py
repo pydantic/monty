@@ -283,3 +283,90 @@ class GrowSubscript:
 
 
 assert grow_sub[GrowSubscript()] == 40
+
+# === subscript assignment ===
+assign_list = [10, 20, 30]
+assign_list[i] = 300
+assert assign_list == [10, 20, 300]
+assign_list[Zero()] = 100
+assert assign_list == [100, 20, 300]
+assign_list[Negative()] = 999
+assert assign_list == [100, 20, 999]
+assign_list[Zero() : i] = [1, 2]
+assert assign_list == [1, 2, 999]
+
+try:
+    assign_list[BadReturn()] = 1
+    assert False, 'expected __index__ returning str to raise'
+except TypeError as exc:
+    assert str(exc) == 'BadReturn.__index__() must return an int, not str'
+
+try:
+    assign_list[NoIndex()] = 1
+    assert False, 'expected a class without __index__ to raise'
+except TypeError as exc:
+    assert str(exc) == 'list indices must be integers or slices, not NoIndex'
+
+try:
+    assign_list[Boom()] = 1
+    assert False, 'expected a raising __index__ to propagate'
+except ValueError as exc:
+    assert str(exc) == 'boom'
+
+try:
+    assign_list[inst] = 1
+    assert False, 'expected an instance-dict __index__ to be ignored'
+except TypeError as exc:
+    assert str(exc) == 'list indices must be integers or slices, not NoIndex'
+
+try:
+    assign_list[wide_idx] = 1
+    assert False, 'expected an oversized __index__ to raise'
+except IndexError as exc:
+    assert str(exc) == "cannot fit 'WideIdx' into an index-sized integer"
+
+try:
+    assign_list[10**30] = 1
+    assert False, 'expected an oversized literal index to raise'
+except IndexError as exc:
+    assert str(exc) == "cannot fit 'int' into an index-sized integer"
+
+
+class OutOfRange:
+    def __index__(self):
+        return 10
+
+
+try:
+    assign_list[OutOfRange()] = 1
+    assert False, 'expected an out-of-range index to raise'
+except IndexError as exc:
+    assert str(exc) == 'list assignment index out of range'
+
+# Subscript assignment reads the length after the dunder too.
+shrink_assign = [0, 1, 2, 3]
+
+
+class ShrinkAssign:
+    def __index__(self):
+        shrink_assign.clear()
+        return 0
+
+
+try:
+    shrink_assign[ShrinkAssign()] = 99
+    assert False, 'expected the emptied list to raise IndexError'
+except IndexError as exc:
+    assert str(exc) == 'list assignment index out of range'
+
+grow_assign = [0, 1]
+
+
+class GrowAssign:
+    def __index__(self):
+        grow_assign.extend([2, 3, 4])
+        return -1
+
+
+grow_assign[GrowAssign()] = 99
+assert grow_assign == [0, 1, 2, 3, 99]

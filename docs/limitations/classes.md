@@ -441,9 +441,6 @@ every construction request. Divergences:
     and all in-place arithmetic dunders (`__iadd__`, etc.).
     Augmented assignment falls back to binary arithmetic rather than calling an in-place dunder.
 - **Returning `bool` from `__int__` or `__index__` does not emit a `DeprecationWarning`.**
-- **Subscript assignment does not dispatch `__index__`.** `lst[obj] = x` raises
-    `TypeError: list indices must be integers or slices, not Foo` where CPython
-    coerces and assigns; only the read side takes the index path.
 - **`slice()` stores coerced bounds, not the objects passed.** CPython's
     `slice()` keeps its arguments untouched and only calls `__index__` when the
     slice is *used*, so `slice(obj).start` is `obj`; Monty coerces during
