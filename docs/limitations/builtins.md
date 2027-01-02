@@ -170,9 +170,9 @@ It differs from CPython's:
         classes, `decimal.Decimal`, `collections.deque`, `re.Pattern`, `re.Match`,
         `types.GenericAlias`, `types.UnionType`, `pathlib.PurePosixPath` (every
         `pathlib` path class collapses to it, consistent with how Path *instances*
-        round-trip) and the builtin and stdlib exception classes. Any other type
-        object, including `property`, `open`'s type, iterator types, `functools.partial`
-        and the `io` file types, crosses as a read-only
+        round-trip) and the builtin and stdlib exception classes. Any other modeled
+        builtin or stdlib type object, including `property`, `open`'s type, iterator
+        types, `functools.partial` and the `io` file types, crosses as a read-only
         [`MontyStdTypeProxy`][pydantic_monty.MontyStdTypeProxy] carrying `kind='type'`
         and its name; passing the proxy back in re-enters as the same builtin type.
         See [host-values.md](host-values.md#lossy-outputs) for the allowlist and the
