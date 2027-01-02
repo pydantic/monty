@@ -41,8 +41,8 @@ use prost::{
     DecodeError, Message,
     bytes::{Buf, BufMut},
     encoding::{
-        DecodeContext, WireType, check_wire_type, decode_key, decode_varint, encode_key, encode_varint,
-        encoded_len_varint, key_len, skip_field,
+        DecodeContext, WireType, check_wire_type, decode_key, decode_varint, decode_varint as decode_raw_varint,
+        encode_key, encode_varint, encoded_len_varint, key_len, skip_field,
     },
 };
 pub use references::{WireIndexes, WireNamedTuple, WireNodePairs};
@@ -159,7 +159,7 @@ impl WireArena {
                 return self.merge_node_body(header_len, len, buf, ctx);
             } else {
                 // Multi-byte varint spans a `Buf` chunk boundary (or buffer ended early).
-                let len = prost::encoding::decode_varint(buf)?;
+                let len = decode_raw_varint(buf)?;
                 if len > buf.remaining() as u64 {
                     return Err(error("buffer underflow"));
                 }
@@ -2225,5 +2225,56 @@ mod tests {
             frame.extend_from_slice(&bad);
             assert!(WireArena::decode(frame.as_slice()).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod fragmented_buf_tests {
+    use std::{collections::VecDeque, slice};
+
+    use bytes::Buf;
+
+    use super::*;
+
+    struct OneByteChunks<'a>(VecDeque<&'a [u8]>);
+
+    impl Buf for OneByteChunks<'_> {
+        fn remaining(&self) -> usize {
+            self.0.len()
+        }
+
+        fn chunk(&self) -> &[u8] {
+            self.0.front().copied().unwrap_or(&[])
+        }
+
+        fn advance(&mut self, cnt: usize) {
+            for _ in 0..cnt {
+                self.0.pop_front();
+            }
+        }
+    }
+
+    #[test]
+    fn fragmented_buf_splits_multi_byte_node_length_varint() {
+        let mut graph = MontyGraph::new();
+        let payload: Vec<u8> = (0..200u8).collect();
+        graph.push(MontyNode::Bytes(payload.clone()));
+        let arena = WireArena::new(graph);
+        let encoded = arena.encode_to_vec();
+
+        let nodes_tag_pos = encoded
+            .iter()
+            .position(|&b| b == 0x12)
+            .expect("arena must contain nodes field");
+        assert!(
+            encoded[nodes_tag_pos + 1] >= 0x80,
+            "expected multi-byte node length varint"
+        );
+
+        let mut fragmented = OneByteChunks(encoded.iter().map(slice::from_ref).collect());
+        let decoded = decode_budget::with_decode_budget(64 * 1024, || WireArena::decode(&mut fragmented))
+            .expect("fragmented Buf splitting node length varint must decode");
+        let out = decoded.into_graph().expect("valid graph");
+        assert_eq!(*out.node(NodeId(0)), MontyNode::Bytes(payload));
     }
 }
