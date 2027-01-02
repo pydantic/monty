@@ -449,6 +449,10 @@ A write past it raises `OSError` in the sandbox, and `None` removes the cap; see
 [`CallbackFile`][pydantic_monty.CallbackFile] read and write callbacks run in the host and can reach real resources.
 That is the point of it, but it means an `OSAccess` containing a `CallbackFile` is exactly as sandboxed as the callback
 you wrote.
+Renaming a directory updates the `path` of every `CallbackFile` inside it, so its callbacks receive the new path.
+Renaming a single `CallbackFile` moves it in the `OSAccess` tree while its `path` (and `name`) stay unchanged.
+After a single-file rename moves a `CallbackFile` into another directory, renaming that directory raises `ValueError`
+after the tree entry has moved, because the file's `path` no longer lies under the renamed directory.
 
 Binary writes in `wb` and `w+b` mode call
 [`AbstractOS.path_write_bytes_at(path, offset, data)`][pydantic_monty.AbstractOS.path_write_bytes_at].

@@ -1032,7 +1032,15 @@ class CallbackFile:
 
     Attributes:
         path: The virtual path of the file within the OSAccess filesystem.
-        name: The filename (basename) extracted from path.
+            Read and write callbacks receive it. Renaming a directory updates it
+            for the files inside; renaming a single file leaves this path
+            unchanged, so the callbacks keep seeing the old path. The path is not
+            pinned to the creation path, because a directory rename can change
+            it. After a single-file rename moves a `CallbackFile` into another
+            directory, renaming that directory raises `ValueError` after moving
+            the tree entry, because this path is no longer under it.
+        name: The filename (basename) extracted from `path` when the file was
+            created. Renaming a single file does not update it.
         read: Callback invoked when the file is read. Receives the path and
             must return str or bytes.
         write: Callback invoked when the file is written. Receives the path
