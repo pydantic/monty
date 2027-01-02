@@ -24,7 +24,6 @@ use crate::{
     },
     modules::copy::{Memo, PyDeepCopy, deep_copy},
     py_attrs::PyAttrs,
-    py_value::PyValue,
     resource_checks::{check_repeat_size, check_value_buffer_growth, repeated_len, try_vec_with_capacity},
     sorting::parse_and_sort,
     types::{
@@ -646,14 +645,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
             return self.setitem_slice(&slice, value, vm);
         }
 
-        let index = match key.py_value(vm) {
-            PyValue::Int(integer) => integer.to_i64(vm).ok_or_else(ExcType::index_error_int_too_large)?,
-            PyValue::Bool(value) => i64::from(value),
-            _ => {
-                let key_type = key.py_type_name(vm);
-                return Err(ExcType::type_error_indices(Type::List, &key_type));
-            }
-        };
+        let index = key.as_index(vm, Type::List)?;
 
         // Normalize negative indices (Python-style: -1 = last element)
         let len = i64::try_from(self.get(vm.heap).len()).expect("list length exceeds i64::MAX");

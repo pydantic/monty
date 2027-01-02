@@ -61,5 +61,23 @@ try:
 except ValueError:
     pass
 
+# Subscript assignment takes the same coercion paths and must also release the
+# replaced element (on success) or the incoming heap value (on error).
+items = [[1], [2], [3]]
+items[narrow] = [4]
+assert items == [[1], [2], [4]]
+try:
+    items[wide] = [5]
+    assert False, 'expected an oversized index to raise'
+except IndexError:
+    pass
+try:
+    items[Boom()] = [6]
+    assert False, 'expected a raising __index__ to propagate'
+except ValueError:
+    pass
+assert items == [[1], [2], [4]]
+del items
+
 len('done')
 # ref-counts={'narrow': 1, 'NarrowIndex': 2, 'WideIndex': 2, 'wide': 1, 'Boom': 2, 'erroring': 1}
