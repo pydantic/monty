@@ -82,8 +82,11 @@ A bare `~` segment is resolved through the host's `$HOME` (the same lookup as `o
 A path that needs no expansion is returned as the same object. A `$HOME` with a leading `//` collapses to `/`
 like every Monty path, where CPython keeps `//`.
 
-`Path.glob()`, `rglob()`, `walk()`, `match()`, `relative_to()`, `is_relative_to()`, `with_name()`, `with_stem()`,
-`with_suffix()` and `expanduser()` count only the visible parameters in arity errors, excluding bound `self`.
+`Path.expanduser()` counts bound `self` in arity errors, as CPython does
+(`Path('a').expanduser(1)` raises `Path.expanduser() takes 1 positional argument but 2 were given`).
+
+`Path.glob()`, `rglob()`, `walk()`, `match()`, `relative_to()`, `is_relative_to()`, `with_name()`, `with_stem()` and
+`with_suffix()` count only the visible parameters in arity errors, excluding bound `self`.
 Calling an instance method unbound on `Path` requires passing `self` positionally
 (`Path.relative_to(p, '/a')`), not as `self=...`.
 
