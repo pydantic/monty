@@ -24,7 +24,7 @@ use crate::{
     builtins::{BuiltinsFunctions, candidate_wins},
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::Heap,
     intern::{StaticStrings, StringId},
     modules::{
@@ -36,7 +36,7 @@ use crate::{
         value_to_owned_string,
     },
     resource_checks::try_vec_with_capacity,
-    types::{Bytes, Module, PyTrait, Slice, Tuple, Type, TypeRef, collect_iterable},
+    types::{Bytes, Module, Path, PyTrait, Slice, Tuple, Type, TypeRef, collect_iterable},
     value::Value,
     virtual_path::posix_join,
 };
@@ -1116,6 +1116,32 @@ pub(crate) fn expand_user_reply(value: &MontyObject, tail: &[u8], is_bytes: bool
         MontyNode::String(home) => Ok(text_reply(posix::expand_home(home.as_bytes(), tail), is_bytes)),
         _ => Err(invalid_reply("os.path.expanduser", "str or None", value)),
     }
+}
+
+/// Completes `Path.expanduser` from the `os.getenv('HOME')` reply — the
+/// resume half of [`PreConversionEffect::PathExpanduser`]. CPython raises
+/// `RuntimeError` when expansion leaves a leading `~`; the sandbox has no
+/// password database, so an unset `$HOME`, a `$HOME` starting with `~` and
+/// `~user` all raise that here.
+pub(crate) fn path_expanduser_reply(value: &MontyObject, tail: &[u8]) -> Result<MontyObject, RunError> {
+    let home = match unstable::root_node(value) {
+        MontyNode::None => return Err(home_unknown_error()),
+        MontyNode::String(home) => home.as_bytes(),
+        _ => return Err(invalid_reply("Path.expanduser", "str or None", value)),
+    };
+    if home.starts_with(b"~") {
+        return Err(home_unknown_error());
+    }
+    let expanded = posix::expand_home(home, tail);
+    let path = String::from_utf8(expanded).expect("HOME and the path tail stay UTF-8");
+    let path = Path::new(path);
+    Ok(MontyObject::path(path.as_str().to_owned()))
+}
+
+/// CPython's `Path.expanduser` error when `os.path.expanduser('~')` still
+/// starts with `~`.
+fn home_unknown_error() -> RunError {
+    SimpleException::new_msg(ExcType::RuntimeError, "Could not determine home directory.").into()
 }
 
 /// `os.path.expandvars(path)` argument shape.

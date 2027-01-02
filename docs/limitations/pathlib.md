@@ -64,6 +64,7 @@ These yield an `OsCall` for the host to resolve:
 - `glob(pattern, *, case_sensitive=None, recurse_symlinks=False)`, `rglob(...)`,
     `walk(top_down=True, on_error=None, follow_symlinks=False)` — see below
 - `resolve()`, `absolute()`
+- `expanduser()` — expands a leading `~` from `$HOME`; see below
 - `open(...)` — see [open.md](open.md) for the supported file API and divergences
 
 `Path.mkdir()` validates `mode` as a C integer, but mounts do not model POSIX permission bits.
@@ -74,6 +75,16 @@ A relative target remains relative in the returned value; the host receives an a
 Both methods use the same host rename operation, so overwrite behavior depends on the backend
 (see [os.md](os.md)).
 
+`Path.expanduser()` follows CPython's rule: only a relative path whose first segment starts with `~` is expanded.
+A bare `~` segment is resolved through the host's `$HOME` (the same lookup as `os.path.expanduser()`, see
+[os.md](os.md)); `~user`, `~~`, an unset `$HOME` and a `$HOME` starting with `~` raise
+`RuntimeError: Could not determine home directory.`, where CPython falls back to the password database.
+A path that needs no expansion is returned as the same object. A `$HOME` with a leading `//` collapses to `/`
+like every Monty path, where CPython keeps `//`.
+
+`Path.expanduser()` counts bound `self` in arity errors, as CPython does
+(`Path('a').expanduser(1)` raises `Path.expanduser() takes 1 positional argument but 2 were given`).
+
 `Path.glob()`, `rglob()`, `walk()`, `match()`, `relative_to()`, `is_relative_to()`, `with_name()`, `with_stem()` and
 `with_suffix()` count only the visible parameters in arity errors, excluding bound `self`.
 Calling an instance method unbound on `Path` requires passing `self` positionally
@@ -81,7 +92,7 @@ Calling an instance method unbound on `Path` requires passing `self` positionall
 
 Not implemented: `touch`, `chmod`, `lchmod`, `owner`,
 `group`, `symlink_to`, `hardlink_to`, `link_to`, `readlink`, `lstat`,
-`samefile`, `expanduser`.
+`samefile`.
 
 ## `glob()`, `rglob()` and `walk()`
 

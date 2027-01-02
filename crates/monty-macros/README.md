@@ -117,8 +117,12 @@ runtime binder's fast paths skip the missing-keyword check, so required
 keyword-only params are rejected at derive time), `varargs` (must be
 `Vec<Value>` — elements are handed over unconverted), `varkwargs`,
 `default[ = expr]`, `static_string = "..."` (override the `StaticStrings`
-variant used for kwarg matching; neither applies to `varargs`/`varkwargs`
-fields). All are documented inline in
+variant used for kwarg matching), `name = "..."` (override the parameter name
+reported in diagnostics and, without `static_string`, the derived kwarg
+variant — e.g. a bound receiver reported as `self`; a name whose variant
+would not be a valid Rust identifier needs an explicit `static_string`).
+None of `default`, `static_string` or `name` applies to `varargs`/`varkwargs`
+fields. All are documented inline in
 [`src/from_args.rs`](src/from_args.rs), which also carries `#[cfg(test)]`
 unit tests for every attribute-validation error.
 

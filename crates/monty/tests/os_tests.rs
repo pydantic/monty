@@ -2340,6 +2340,11 @@ fn path_mkdir_validates_c_int_modes_and_counts_self() {
 fn path_result_effects_survive_a_dump() {
     for (code, reply, expected) in [
         (
+            "from pathlib import Path\nPath('~/x').expanduser()",
+            ExtFunctionResult::Return(MontyObject::string("/home/user".to_owned())),
+            MontyObject::path("/home/user/x".to_owned()),
+        ),
+        (
             "from pathlib import Path\nPath('before').rename(target='after')",
             ExtFunctionResult::Return(MontyObject::none()),
             MontyObject::path("after".to_owned()),
@@ -2418,4 +2423,163 @@ fn mutation_effects_name_the_python_operation() {
             format!("{operation} cannot be answered with a future")
         );
     }
+}
+
+// =============================================================================
+// Path.expanduser: §`os.path.expanduser` semantics for a leading `~`
+// =============================================================================
+
+/// `Path.expanduser()` asks the host for `$HOME` only for a bare `~`
+/// segment, then splices the reply in front of the rest of the path.
+#[test]
+fn path_expanduser_replaces_a_leading_tilde_with_host_home() {
+    for (path, home, expected) in [
+        ("~", "/home/user", "/home/user"),
+        ("~/x", "/home/user", "/home/user/x"),
+        ("~/", "/home/user", "/home/user"),
+        ("~//x", "/home/user", "/home/user/x"),
+        ("./~/x", "/home/user", "/home/user/x"),
+        ("~/x/../y", "/home/user", "/home/user/x/../y"),
+        ("~", "/", "/"),
+        ("~/x", "/", "/x"),
+        ("~", "", "/"),
+        ("~/x", "", "/x"),
+        ("~", ".", "."),
+        ("~/x", ".", "x"),
+        ("~/a//b", ".", "a/b"),
+        ("~", "..", ".."),
+        ("~/x", "..", "../x"),
+        ("~", "rel/home", "rel/home"),
+        ("~/x", "rel/home", "rel/home/x"),
+        ("~/x", "/home/u/", "/home/u/x"),
+    ] {
+        let code = format!("from pathlib import Path\nPath({path:?}).expanduser()");
+        let (func, args, result) = run_oscall_with_result(&code, MontyObject::string(home.to_owned()));
+        assert_eq!(func, "os.getenv", "HOME={home:?} path={path}");
+        assert_eq!(args[0], MontyObject::string("HOME".to_owned()));
+        assert_eq!(args[1], MontyObject::none());
+        assert_eq!(
+            result,
+            MontyObject::path(expected.to_owned()),
+            "HOME={home:?} path={path}"
+        );
+    }
+}
+
+/// A path whose first segment does not start with `~` is returned unchanged,
+/// keeping the same `Path` object as CPython does (`p.expanduser() is p`).
+#[test]
+fn path_expanduser_returns_self_without_a_leading_tilde() {
+    for expr in [
+        "p = Path('a/~/b'); (p.expanduser() is p, str(p.expanduser()))",
+        "p = Path('/~/x'); (p.expanduser() is p, str(p.expanduser()))",
+        "p = Path('.'); (p.expanduser() is p, str(p.expanduser()))",
+        "p = Path(''); (p.expanduser() is p, str(p.expanduser()))",
+    ] {
+        let code = format!("from pathlib import Path\n{expr}");
+        let result = host_runner(&code)
+            .run_no_limits(vec![])
+            .unwrap_or_else(|err| panic!("{expr}: {err:?}"));
+        let expected = match expr {
+            s if s.contains("a/~/b") => "a/~/b",
+            s if s.contains("/~/x") => "/~/x",
+            _ => ".",
+        };
+        assert_eq!(
+            result,
+            MontyObject::tuple([MontyObject::bool(true), MontyObject::string(expected.to_owned())]),
+            "{expr}"
+        );
+    }
+    let (_, _, result) = run_oscall_with_result(
+        "from pathlib import Path\np = Path('~/x')\nq = p.expanduser()\nq is not p",
+        MontyObject::string("/home/user".to_owned()),
+    );
+    assert_eq!(result, MontyObject::bool(true));
+}
+
+/// An unset `$HOME`, a `$HOME` starting with `~`, and `~user` / `~~` cannot be
+/// resolved without a password database: CPython's `RuntimeError` applies.
+#[test]
+fn path_expanduser_without_resolvable_home_raises_runtime_error() {
+    for code in [
+        "from pathlib import Path\nPath('~/x').expanduser()",
+        "from pathlib import Path\nPath('~').expanduser()",
+    ] {
+        for reply in [MontyObject::none(), MontyObject::string("~weird".to_owned())] {
+            let error = run_with_os_reply(code, reply).unwrap_err();
+            assert_eq!(error.exc_type(), ExcType::RuntimeError);
+            assert_eq!(error.message(), Some("Could not determine home directory."));
+        }
+    }
+    for code in [
+        "from pathlib import Path\nPath('~user').expanduser()",
+        "from pathlib import Path\nPath('~no_such_user_zz/x').expanduser()",
+        "from pathlib import Path\nPath('~~').expanduser()",
+    ] {
+        assert_eq!(
+            run_to_error(code),
+            "RuntimeError: Could not determine home directory.",
+            "{code}"
+        );
+    }
+}
+
+/// Arity, keyword and receiver errors match CPython's `Path.expanduser()`
+/// wordings, counting the receiver in the positional total.
+#[test]
+fn path_expanduser_arity_and_keyword_errors_count_self() {
+    for (call, message) in [
+        (
+            "Path('/file').expanduser(1)",
+            "Path.expanduser() takes 1 positional argument but 2 were given",
+        ),
+        (
+            "Path('/file').expanduser(1, 2)",
+            "Path.expanduser() takes 1 positional argument but 3 were given",
+        ),
+        (
+            "Path('/file').expanduser(x=2)",
+            "Path.expanduser() got an unexpected keyword argument 'x'",
+        ),
+        (
+            "Path('/file').expanduser(self=1)",
+            "Path.expanduser() got multiple values for argument 'self'",
+        ),
+        (
+            "Path.expanduser(Path('/file'), 1)",
+            "Path.expanduser() takes 1 positional argument but 2 were given",
+        ),
+    ] {
+        let error = host_runner(&format!("from pathlib import Path\n{call}"))
+            .start(vec![], ResourceTracker::default(), PrintWriter::Stdout)
+            .unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::TypeError, "{call}");
+        assert_eq!(error.message(), Some(message), "{call}");
+    }
+}
+
+/// A host reply that is not `str` or `None`, and a future answer, fail with
+/// the `Path.expanduser` operation name.
+#[test]
+fn path_expanduser_checks_the_host_reply() {
+    let error = run_with_os_reply(
+        "from pathlib import Path\nPath('~/x').expanduser()",
+        MontyObject::int(5),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.message(),
+        Some("invalid return type: Path.expanduser requires the host to return str or None, got int")
+    );
+    let error = run_with_os_reply(
+        "from pathlib import Path\nPath('~/x').expanduser()",
+        ExtFunctionResult::Future(1),
+    )
+    .unwrap_err();
+    assert_eq!(error.exc_type(), ExcType::RuntimeError);
+    assert_eq!(
+        error.message(),
+        Some("Path.expanduser cannot be answered with a future")
+    );
 }

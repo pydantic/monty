@@ -609,3 +609,35 @@ if sys.platform == 'monty':
         assert False, 'expected TypeError'
     except TypeError as e:
         assert str(e) == 'expected str or Path, got int'
+
+# === expanduser() pure cases ===
+expand_noop = Path('a/~/b')
+assert expand_noop.expanduser() is expand_noop
+expand_root = Path('/~/x')
+assert expand_root.expanduser() is expand_root
+expand_plain = Path('a')
+assert expand_plain.expanduser() is expand_plain
+for bad_tilde in ['~no_such_user_zz', '~no_such_user_zz/x', '~~']:
+    try:
+        Path(bad_tilde).expanduser()
+        assert False, 'expected RuntimeError'
+    except RuntimeError as e:
+        assert str(e) == 'Could not determine home directory.', f'{bad_tilde}: {e}'
+
+try:
+    expand_plain.expanduser(1)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'Path.expanduser() takes 1 positional argument but 2 were given'
+
+try:
+    expand_plain.expanduser(x=2)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "Path.expanduser() got an unexpected keyword argument 'x'"
+
+try:
+    expand_plain.expanduser(self=1)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "Path.expanduser() got multiple values for argument 'self'"
