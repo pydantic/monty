@@ -809,23 +809,21 @@ fn sample(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<V
         let indices = sample_indices(target, n, k, vm)?;
         collect_items(population, indices.into_iter(), vm)?
     } else {
-        let cum_counts = cumulative_counts(counts, vm)?;
+        let (cum_counts, total) = cumulative_counts(counts, vm)?;
         if usize::try_from(n) != Ok(cum_counts.len()) {
             return Err(ExcType::value_error(
                 "The number of counts does not match the population",
             ));
         }
-        let total = cum_counts.last().map_or_else(BigInt::zero, Clone::clone);
         if total.is_negative() {
             return Err(ExcType::value_error("Counts must be non-negative"));
         }
         let total = total.to_i64().ok_or_else(ExcType::overflow_c_ssize_t)?;
         let k = sample_k(k, total, vm)?;
         let selections = sample_indices(target, total, k, vm)?;
-        let indices = selections.into_iter().map(|s| {
-            let key = BigInt::from(s);
-            i64::try_from(bisect_right(&cum_counts, &key)).expect("counts length fits i64")
-        });
+        let indices = selections
+            .into_iter()
+            .map(|s| i64::try_from(bisect_right(&cum_counts, s)).expect("counts length fits i64"));
         collect_items(population, indices, vm)?
     };
     Ok(List::allocate(picks, vm.heap))
@@ -846,12 +844,12 @@ fn sample_k(k: &Value, n: i64, vm: &mut VM<'_>) -> RunResult<i64> {
     };
     defer_drop!(index, vm);
     let Some(big) = integer_value(index, vm) else {
-        unreachable!("__index__ returned non-int");
+        return Err(ExcType::type_error("object cannot be interpreted as an integer"));
     };
     if big.is_negative() || *big > BigInt::from(n) {
         return Err(ExcType::value_error("Sample larger than population or is negative"));
     }
-    big.to_i64().ok_or_else(ExcType::overflow_c_ssize_t)
+    Ok(big.to_i64().expect("0..=i64::MAX fits in i64"))
 }
 
 /// The positions `sample` picks from a population of `n` — the whole
@@ -919,20 +917,32 @@ fn sample_indices(target: RandomTarget, n: i64, k: i64, vm: &mut VM<'_>) -> RunR
     })
 }
 
-/// `list(accumulate(counts))` for `sample(counts=...)`, which must be ints.
-fn cumulative_counts(counts: &Value, vm: &mut VM<'_>) -> RunResult<Vec<BigInt>> {
+/// `list(accumulate(counts))` clamped to `[i64::MIN, i64::MAX]` plus the exact
+/// total for `sample(counts=...)`, which must be ints.
+///
+/// Because `bisect_right` only probes keys in `0..total` (where `total <= i64::MAX`),
+/// clamping each partial sum to `[i64::MIN, i64::MAX]` preserves `s < partial`
+/// exactly without cloning `BigInt` on every element.
+fn cumulative_counts(counts: &Value, vm: &mut VM<'_>) -> RunResult<(Vec<i64>, BigInt)> {
     let items: Vec<Value> = collect_owned_iterable(counts.clone_with_heap(vm), vm)?;
     defer_drop!(items, vm);
-    let mut cumulative = Vec::with_capacity(items.len());
+    vm.heap
+        .tracker()
+        .check_allocation(items.len().saturating_mul(mem::size_of::<i64>()))?;
+    let mut cumulative = try_vec_with_capacity(items.len())?;
     let mut running = BigInt::zero();
-    for item in items {
+    for (i, item) in items.iter().enumerate() {
+        vm.heap.tracker().check_time_every(i)?;
         let Some(count) = integer_value(item, vm) else {
             return Err(ExcType::type_error("Counts must be integers"));
         };
         running += count.as_ref();
-        cumulative.push(running.clone());
+        let saturated = running
+            .to_i64()
+            .unwrap_or_else(|| if running.is_negative() { i64::MIN } else { i64::MAX });
+        cumulative.push(saturated);
     }
-    Ok(cumulative)
+    Ok((cumulative, running))
 }
 
 /// `choices(population, weights=None, *, cum_weights=None, k=1)` — a Python `def`.
@@ -1075,11 +1085,11 @@ fn collect_items(population: &Value, indices: impl Iterator<Item = i64>, vm: &mu
 }
 
 /// `bisect.bisect_right(a, x)` over cumulative counts.
-fn bisect_right(a: &[BigInt], x: &BigInt) -> usize {
+fn bisect_right(a: &[i64], x: i64) -> usize {
     let (mut lo, mut hi) = (0, a.len());
     while lo < hi {
         let mid = lo.midpoint(hi);
-        if *x < a[mid] { hi = mid } else { lo = mid + 1 }
+        if x < a[mid] { hi = mid } else { lo = mid + 1 }
     }
     lo
 }
