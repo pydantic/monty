@@ -13,7 +13,7 @@ use std::{
 };
 
 use monty_macros::pyattrs;
-use monty_types::{MontyPath, ResourceTracker, scan::SegmentPattern};
+use monty_types::{MontyPath, OsFunctionCall, ResourceTracker, scan::SegmentPattern};
 use smallvec::SmallVec;
 
 use crate::{
@@ -26,7 +26,8 @@ use crate::{
     hash::HashValue,
     heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead},
     intern::{Interns, StaticStrings},
-    os_dispatch::{build_path_os_call, value_as_path_str},
+    modules::os::PathArgError,
+    os_dispatch::{PreConversionEffect, build_path_os_call, value_as_path_str},
     py_attrs::PyAttrs,
     string_builder::StringBuilder,
     types::{
@@ -463,6 +464,17 @@ path_with_args!(
     PathWithSuffixArgs = "PurePath.with_suffix" { suffix: "Suffix" },
 );
 
+/// `Path.samefile(other_path)`: binds `self` and `other_path` so arity and
+/// keyword errors use CPython's names.
+#[derive(FromArgs)]
+#[from_args(name = "Path.samefile", style = def)]
+struct PathSamefileArgs {
+    #[from_args(name = "self", static_string = "SelfArg")]
+    receiver: Value,
+    #[from_args(static_string = "OtherPath")]
+    other_path: Value,
+}
+
 /// `Path.glob(pattern, *, case_sensitive=None, recurse_symlinks=False)`.
 #[derive(FromArgs)]
 #[from_args(name = "Path.glob", style = def)]
@@ -797,6 +809,28 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
         } = PathWalkArgs::from_args(args, vm)?;
         let top = this.get(vm.heap).as_str().to_owned();
         walk_call(top, true, top_down.bool(), on_error, follow_symlinks.bool(), vm)
+    }
+
+    #[pymethod(Samefile)]
+    fn samefile<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let PathSamefileArgs { receiver, other_path } = PathSamefileArgs::from_args(args.prepend(Value::None), vm)?;
+        receiver.drop_with(vm);
+        defer_drop!(other_path, vm);
+        let first = this.get(vm.heap).as_str().to_owned();
+        // The second path's TypeError is deferred until after the first stat,
+        // as in CPython's `other_st = self.with_segments(other_path).stat()`.
+        let second = value_as_path_str(other_path, vm.heap, vm.interns).map_or_else(
+            || {
+                Err(PathArgError::PathLike {
+                    type_name: other_path.py_type_name(vm).into_owned(),
+                })
+            },
+            |text| Ok(Path::new(text.to_owned()).as_str().to_owned()),
+        );
+        Ok(CallResult::OsCallWithEffect {
+            call: OsFunctionCall::Stat(MontyPath::new(first.clone())),
+            effect: PreConversionEffect::PathSamefileFirst { first, second }.into(),
+        })
     }
 
     #[pymethod(IsAbsolute)]

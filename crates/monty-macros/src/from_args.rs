@@ -115,6 +115,8 @@ struct Field {
     default: Option<DefaultExpr>,
     /// Override for the `StaticStrings` variant used in kwarg dispatch.
     static_string: Option<Ident>,
+    /// Override for the parameter name reported in diagnostics.
+    name: Option<String>,
     /// 1-indexed slot in the positional region, used by "pos N" error
     /// messages. `None` for kw_only / varargs / varkwargs.
     pos_index: Option<usize>,
@@ -201,6 +203,7 @@ impl Signature {
                 kind: opts.kind,
                 default: opts.default,
                 static_string: opts.static_string,
+                name: opts.name,
                 pos_index: None,
                 slot_index: None,
             });
@@ -370,6 +373,13 @@ impl Signature {
                     "`default` and `static_string` cannot be applied to `varargs` / \
                      `varkwargs` fields — they configure a named parameter slot, which \
                      collector fields don't own",
+                ));
+            }
+            if field.name.is_some() {
+                return Err(syn::Error::new(
+                    field.ident.span(),
+                    "`name` cannot be applied to `varargs` / `varkwargs` fields — it \
+                     configures a named parameter slot, which collector fields don't own",
                 ));
             }
         }
@@ -678,7 +688,7 @@ impl Signature {
                 quote! { crate::args::ArgErrCtx::BadArgPos { func_name: #func_name, pos: #pos } }
             }
             Some(BadArgStyle::Named) => {
-                let arg_name = field.ident.unraw().to_string();
+                let arg_name = field.param_name();
                 quote! { crate::args::ArgErrCtx::BadArgNamed { func_name: #func_name, arg_name: #arg_name } }
             }
         }
@@ -815,7 +825,7 @@ fn render_build_field(field: &Field) -> TokenStream {
 impl Field {
     /// The `Param` literal for the runtime spec.
     fn render_param(&self, never_matchable: bool) -> TokenStream {
-        let name = self.ident.unraw().to_string();
+        let name = self.param_name();
         let keyword_name = self.keyword_name_expr(never_matchable);
         let kind = match self.kind {
             FieldKind::PosOnly => quote! { crate::args::ParamKind::PosOnly },
@@ -844,12 +854,17 @@ impl Field {
         }
     }
 
+    /// Name used by the binder and type converters in diagnostics.
+    fn param_name(&self) -> String {
+        self.name.clone().unwrap_or_else(|| self.ident.unraw().to_string())
+    }
+
     /// The ASCII-letter or PascalCase variant for a field, unless explicitly overridden.
     fn static_string_variant(&self) -> Ident {
         if let Some(explicit) = &self.static_string {
             explicit.clone()
         } else {
-            let name = self.ident.unraw().to_string();
+            let name = self.param_name();
             let variant = match name.as_bytes() {
                 [byte @ b'a'..=b'z'] => format!("AsciiLower{}", char::from(byte.to_ascii_uppercase())),
                 [b'A'..=b'Z'] => format!("Ascii{name}"),
@@ -1016,6 +1031,7 @@ pub(crate) struct FieldAttrs {
     pub(crate) kind: FieldKind,
     pub(crate) default: Option<DefaultExpr>,
     pub(crate) static_string: Option<Ident>,
+    pub(crate) name: Option<String>,
 }
 
 pub(crate) fn parse_field_attrs(attrs: &[syn::Attribute]) -> syn::Result<FieldAttrs> {
@@ -1059,6 +1075,13 @@ pub(crate) fn parse_field_attrs(attrs: &[syn::Attribute]) -> syn::Result<FieldAt
             } else if meta.path.is_ident("static_string") {
                 let value: LitStr = meta.value()?.parse()?;
                 out.static_string = Some(Ident::new(&value.value(), value.span()));
+                Ok(())
+            } else if meta.path.is_ident("name") {
+                if out.name.is_some() {
+                    return Err(meta.error("duplicate `name` attribute"));
+                }
+                let value: LitStr = meta.value()?.parse()?;
+                out.name = Some(value.value());
                 Ok(())
             } else {
                 Err(meta.error("unknown field attribute"))

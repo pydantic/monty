@@ -2615,6 +2615,9 @@ pub enum StaticStrings {
     OsStatResult,
     /// Kwarg name `other` — the binary `Decimal` and `Path` methods.
     Other,
+    /// Parameter name `other_path` — `Path.samefile(other_path=...)`.
+    #[strum(serialize = "other_path")]
+    OtherPath,
     /// `decimal.Overflow` signal.
     #[strum(serialize = "Overflow")]
     Overflow,
@@ -2985,6 +2988,9 @@ pub enum StaticStrings {
     Seekable,
     /// `selectors` keyword argument of `itertools.compress()`.
     Selectors,
+    /// Receiver name `self` — positional-or-keyword receiver slots.
+    #[strum(serialize = "self")]
+    SelfArg,
     /// `typing.Self` marker.
     #[strum(serialize = "Self")]
     SelfType,

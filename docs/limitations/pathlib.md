@@ -64,6 +64,7 @@ These yield an `OsCall` for the host to resolve:
 - `glob(pattern, *, case_sensitive=None, recurse_symlinks=False)`, `rglob(...)`,
     `walk(top_down=True, on_error=None, follow_symlinks=False)` — see below
 - `resolve()`, `absolute()`
+- `samefile(other_path)` — compares the host's stat identity of two paths; see below
 - `open(...)` — see [open.md](open.md) for the supported file API and divergences
 
 `Path.mkdir()` validates `mode` as a C integer, but mounts do not model POSIX permission bits.
@@ -74,14 +75,19 @@ A relative target remains relative in the returned value; the host receives an a
 Both methods use the same host rename operation, so overwrite behavior depends on the backend
 (see [os.md](os.md)).
 
-`Path.glob()`, `rglob()`, `walk()`, `match()`, `relative_to()`, `is_relative_to()`, `with_name()`, `with_stem()` and
-`with_suffix()` count only the visible parameters in arity errors, excluding bound `self`.
+`Path.samefile()` stats the receiver and then `other_path`, which must be a `str`, `Path` or `DirEntry`; user
+objects with their own `stat()` or a custom `__fspath__()` are not accepted. Comparison and the fallback to normalized
+paths when a mount reports no identity follow `os.path.samefile()` (see [os.md](os.md)), so hard links are not
+detected on mounts.
+
+`Path.glob()`, `rglob()`, `walk()`, `match()`, `relative_to()`, `is_relative_to()`, `with_name()`, `with_stem()`,
+`with_suffix()` and `samefile()` count only the visible parameters in arity errors, excluding bound `self`.
 Calling an instance method unbound on `Path` requires passing `self` positionally
 (`Path.relative_to(p, '/a')`), not as `self=...`.
 
 Not implemented: `touch`, `chmod`, `lchmod`, `owner`,
 `group`, `symlink_to`, `hardlink_to`, `link_to`, `readlink`, `lstat`,
-`samefile`, `expanduser`.
+`expanduser`.
 
 ## `glob()`, `rglob()` and `walk()`
 

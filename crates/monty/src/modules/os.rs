@@ -674,6 +674,9 @@ pub(crate) enum PathArgError {
     BadFd { fd: Option<String> },
     /// An int outside C `int`: `_fd_converter`'s OverflowError.
     FdOverflow { above: bool },
+    /// A value the `PurePath` constructor refuses before any `stat`:
+    /// `Path.samefile`'s `other_path` TypeError (reported by its type name).
+    PathLike { type_name: String },
 }
 
 impl PathArgError {
@@ -683,6 +686,7 @@ impl PathArgError {
             Self::Type { accepted, type_name } => ExcType::type_error_os_path(func, arg, &accepted, &type_name),
             Self::BadFd { fd } => ExcType::bad_file_descriptor(fd.as_deref()),
             Self::FdOverflow { above } => fd_overflow_error(above),
+            Self::PathLike { type_name } => ExcType::type_error_pathlike_str(&type_name),
         }
     }
 }
