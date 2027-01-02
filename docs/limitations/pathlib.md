@@ -80,8 +80,11 @@ objects with their own `stat()` or a custom `__fspath__()` are not accepted. Com
 paths when a mount reports no identity follow `os.path.samefile()` (see [os.md](os.md)), so hard links are not
 detected on mounts.
 
-`Path.glob()`, `rglob()`, `walk()`, `match()`, `relative_to()`, `is_relative_to()`, `with_name()`, `with_stem()`,
-`with_suffix()` and `samefile()` count only the visible parameters in arity errors, excluding bound `self`.
+`Path.samefile()` counts both `self` and `other_path` in arity errors, as CPython does
+(`Path('a').samefile('/b', '/c')` raises `Path.samefile() takes 2 positional arguments but 3 were given`).
+
+`Path.glob()`, `rglob()`, `walk()`, `match()`, `relative_to()`, `is_relative_to()`, `with_name()`, `with_stem()` and
+`with_suffix()` count only the visible parameters in arity errors, excluding bound `self`.
 Calling an instance method unbound on `Path` requires passing `self` positionally
 (`Path.relative_to(p, '/a')`), not as `self=...`.
 

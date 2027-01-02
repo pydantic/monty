@@ -2493,6 +2493,18 @@ fn path_samefile_compares_identities_and_falls_back_to_paths() {
         MontyObject::tuple([MontyObject::path("/".to_owned()), MontyObject::path("/".to_owned())])
     );
     assert_eq!(result, MontyObject::bool(true));
+    // A `Path` argument is converted through `value_as_path_str`, and the second
+    // `Path.stat` receives its normalized path, not the receiver's.
+    let code = "from pathlib import Path\nPath('/file').samefile(Path('/nested/../other'))";
+    let (args, result) = run_path_samefile(code, stat_with_identity(5, 1), stat_with_identity(6, 1));
+    assert_eq!(
+        args,
+        MontyObject::tuple([
+            MontyObject::path("/file".to_owned()),
+            MontyObject::path("/other".to_owned())
+        ])
+    );
+    assert_eq!(result, MontyObject::bool(false));
 }
 
 #[test]
