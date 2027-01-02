@@ -386,19 +386,25 @@ impl Signature {
 
         // `name` feeds the derived `StaticStrings` variant when `static_string`
         // is not set, so a value that cannot name a Rust identifier must fail
-        // the derive instead of panicking in `Ident::new`.
-        for field in &self.fields {
-            if field.static_string.is_none()
-                && let Some(name) = &field.name
-                && syn::parse_str::<Ident>(&Field::variant_name(name)).is_err()
-            {
-                return Err(syn::Error::new(
-                    field.ident.span(),
-                    format!(
-                        "`name` is not a valid parameter name (`{name}`) — set `static_string` \
-                         explicitly or use an identifier-like name"
-                    ),
-                ));
+        // the derive instead of panicking in `Ident::new`. Fields that never
+        // emit a derived variant (`pos_only` without `static_string`, or every
+        // field under `kwargs_not_supported_yet`) keep arbitrary diagnostic
+        // names.
+        if !self.kwargs_not_supported_yet {
+            for field in &self.fields {
+                if field.static_string.is_none()
+                    && !matches!(field.kind, FieldKind::PosOnly)
+                    && let Some(name) = &field.name
+                    && syn::parse_str::<Ident>(&Field::variant_name(name)).is_err()
+                {
+                    return Err(syn::Error::new(
+                        field.ident.span(),
+                        format!(
+                            "`name` is not a valid parameter name (`{name}`) — set `static_string` \
+                             explicitly or use an identifier-like name"
+                        ),
+                    ));
+                }
             }
         }
 
@@ -1442,6 +1448,28 @@ mod tests {
             }
         });
         assert_snapshot!(err, @"`name` is not a valid parameter name (`foo-bar`) — set `static_string` explicitly or use an identifier-like name");
+    }
+
+    #[test]
+    fn positional_only_name_does_not_need_static_string() {
+        expand_ok(&parse_quote! {
+            #[from_args(name = "f")]
+            struct S {
+                #[from_args(pos_only, name = "foo-bar")]
+                a: Value,
+            }
+        });
+    }
+
+    #[test]
+    fn name_with_kwargs_not_supported_yet_does_not_need_static_string() {
+        expand_ok(&parse_quote! {
+            #[from_args(name = "f", kwargs_not_supported_yet)]
+            struct S {
+                #[from_args(name = "foo-bar")]
+                a: Value,
+            }
+        });
     }
 
     #[test]
