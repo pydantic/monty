@@ -21,7 +21,7 @@ use ahash::AHashSet;
 use monty_types::{OsFunctionCall, ResourceTracker, UrandomArgs};
 use num_bigint::BigInt;
 use num_integer::Integer;
-use num_traits::Signed;
+use num_traits::{Signed, ToPrimitive, Zero};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -803,30 +803,53 @@ fn sample(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<V
         ));
     }
     let n = population.py_len_sync(vm)?;
-    let k = k.as_int(vm)?;
 
     let picks = if matches!(counts, Value::None) {
+        let k = sample_k(k, n, vm)?;
         let indices = sample_indices(target, n, k, vm)?;
         collect_items(population, indices.into_iter(), vm)?
     } else {
-        let cum_counts = cumulative_counts(counts, vm)?;
+        let (cum_counts, total) = cumulative_counts(counts, vm)?;
         if usize::try_from(n) != Ok(cum_counts.len()) {
             return Err(ExcType::value_error(
                 "The number of counts does not match the population",
             ));
         }
-        let total = cum_counts.last().copied().unwrap_or(0);
-        if total < 0 {
+        if total.is_negative() {
             return Err(ExcType::value_error("Counts must be non-negative"));
         }
-        let total = i64::try_from(total).map_err(|_| ExcType::overflow_c_ssize_t())?;
+        let total = total.to_i64().ok_or_else(ExcType::overflow_c_ssize_t)?;
+        let k = sample_k(k, total, vm)?;
         let selections = sample_indices(target, total, k, vm)?;
         let indices = selections
             .into_iter()
-            .map(|s| i64::try_from(bisect_right(&cum_counts, i128::from(s))).expect("counts length fits i64"));
+            .map(|s| i64::try_from(bisect_right(&cum_counts, s)).expect("counts length fits i64"));
         collect_items(population, indices, vm)?
     };
     Ok(List::allocate(picks, vm.heap))
+}
+
+/// Extracts `k` for `sample` without overflowing `i64` on out-of-range integers.
+///
+/// CPython checks `0 <= k <= n` in arbitrary precision before converting `k` to a
+/// sequence length, so any integer outside `0..=n` (where `n` fits in `i64`) raises
+/// `ValueError` rather than `OverflowError`.
+fn sample_k(k: &Value, n: i64, vm: &mut VM<'_>) -> RunResult<i64> {
+    if let Value::Int(i) = k {
+        return Ok(*i);
+    }
+    let Some(index) = k.py_index_impl_sync(vm)? else {
+        let msg = format!("'{}' object cannot be interpreted as an integer", k.py_type_name(vm));
+        return Err(SimpleException::new_msg(ExcType::TypeError, msg).into());
+    };
+    defer_drop!(index, vm);
+    let Some(big) = integer_value(index, vm) else {
+        return Err(ExcType::type_error("object cannot be interpreted as an integer"));
+    };
+    if big.is_negative() || *big > BigInt::from(n) {
+        return Err(ExcType::value_error("Sample larger than population or is negative"));
+    }
+    Ok(big.to_i64().expect("0..=i64::MAX fits in i64"))
 }
 
 /// The positions `sample` picks from a population of `n` — the whole
@@ -894,22 +917,32 @@ fn sample_indices(target: RandomTarget, n: i64, k: i64, vm: &mut VM<'_>) -> RunR
     })
 }
 
-/// `list(accumulate(counts))` for `sample(counts=...)`, which must be ints.
-fn cumulative_counts(counts: &Value, vm: &mut VM<'_>) -> RunResult<Vec<i128>> {
+/// `list(accumulate(counts))` clamped to `[i64::MIN, i64::MAX]` plus the exact
+/// total for `sample(counts=...)`, which must be ints.
+///
+/// Because `bisect_right` only probes keys in `0..total` (where `total <= i64::MAX`),
+/// clamping each partial sum to `[i64::MIN, i64::MAX]` preserves `s < partial`
+/// exactly without cloning `BigInt` on every element.
+fn cumulative_counts(counts: &Value, vm: &mut VM<'_>) -> RunResult<(Vec<i64>, BigInt)> {
     let items: Vec<Value> = collect_owned_iterable(counts.clone_with_heap(vm), vm)?;
     defer_drop!(items, vm);
-    let mut cumulative = Vec::with_capacity(items.len());
-    let mut running: i128 = 0;
-    for item in items {
-        let count = match item {
-            Value::Int(i) => i128::from(*i),
-            Value::Bool(b) => i128::from(*b),
-            _ => return Err(ExcType::type_error("Counts must be integers")),
+    vm.heap
+        .tracker()
+        .check_allocation(items.len().saturating_mul(mem::size_of::<i64>()))?;
+    let mut cumulative = try_vec_with_capacity(items.len())?;
+    let mut running = BigInt::zero();
+    for (i, item) in items.iter().enumerate() {
+        vm.heap.tracker().check_time_every(i)?;
+        let Some(count) = integer_value(item, vm) else {
+            return Err(ExcType::type_error("Counts must be integers"));
         };
-        running += count;
-        cumulative.push(running);
+        running += count.as_ref();
+        let saturated = running
+            .to_i64()
+            .unwrap_or_else(|| if running.is_negative() { i64::MIN } else { i64::MAX });
+        cumulative.push(saturated);
     }
-    Ok(cumulative)
+    Ok((cumulative, running))
 }
 
 /// `choices(population, weights=None, *, cum_weights=None, k=1)` — a Python `def`.
@@ -1052,7 +1085,7 @@ fn collect_items(population: &Value, indices: impl Iterator<Item = i64>, vm: &mu
 }
 
 /// `bisect.bisect_right(a, x)` over cumulative counts.
-fn bisect_right(a: &[i128], x: i128) -> usize {
+fn bisect_right(a: &[i64], x: i64) -> usize {
     let (mut lo, mut hi) = (0, a.len());
     while lo < hi {
         let mid = lo.midpoint(hi);
