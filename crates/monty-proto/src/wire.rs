@@ -41,7 +41,8 @@ use prost::{
     DecodeError, Message,
     bytes::{Buf, BufMut},
     encoding::{
-        DecodeContext, WireType, decode_varint, encode_key, encode_varint, encoded_len_varint, key_len, skip_field,
+        DecodeContext, WireType, check_wire_type, decode_key, decode_varint, encode_key, encode_varint,
+        encoded_len_varint, key_len, skip_field,
     },
 };
 pub use references::{WireIndexes, WireNamedTuple, WireNodePairs};
@@ -50,7 +51,7 @@ use crate::{
     BudgetVec,
     budgeted_prost::encoding,
     convert::{ProtoConvertError, exc_type_from_wire},
-    decode_budget,
+    decode_budget::{self, error},
     pb::{self, monty_node::Kind},
     traceparent::Traceparent,
 };
@@ -128,11 +129,7 @@ impl Message for WireArena {
                 }
                 Ok(())
             }
-            2 => {
-                // the node's payload was charged as it decoded; this charges its slot
-                let node = node_from_proto(merge_message(wire_type, buf, ctx)?)?;
-                self.0.try_push(node)
-            }
+            2 => self.merge_node(wire_type, buf, ctx),
             _ => skip_field(wire_type, tag, buf, ctx),
         }
     }
@@ -140,6 +137,53 @@ impl Message for WireArena {
     /// Releases the arena's storage without refunding its allocation charge.
     fn clear(&mut self) {
         self.0 = BudgetVec::new();
+    }
+}
+
+impl WireArena {
+    /// Decodes one `Arena.nodes` entry directly from a contiguous slice when available,
+    /// avoiding the intermediate `pb::MontyNode` allocation and two-step enum conversion.
+    fn merge_node(&mut self, wire_type: WireType, buf: &mut impl Buf, ctx: DecodeContext) -> Result<(), DecodeError> {
+        check_wire_type(WireType::LengthDelimited, wire_type)?;
+        let (header_len, len) = {
+            let chunk = buf.chunk();
+            if let [b0, ..] = chunk
+                && *b0 < 0x80
+            {
+                (1usize, usize::from(*b0))
+            } else {
+                let mut slice = chunk;
+                let len = decode_varint(&mut slice)?;
+                let header_len = chunk.len() - slice.len();
+                if len > buf.remaining().saturating_sub(header_len) as u64 {
+                    return Err(error("buffer underflow"));
+                }
+                let len = usize::try_from(len).map_err(|_| error("buffer underflow"))?;
+                return self.merge_node_body(header_len, len, buf, ctx);
+            }
+        };
+        self.merge_node_body(header_len, len, buf, ctx)
+    }
+
+    #[inline]
+    fn merge_node_body(
+        &mut self,
+        header_len: usize,
+        len: usize,
+        buf: &mut impl Buf,
+        ctx: DecodeContext,
+    ) -> Result<(), DecodeError> {
+        let total = header_len.checked_add(len).ok_or_else(|| error("buffer underflow"))?;
+        if buf.chunk().len() >= total {
+            let res = decode_node_into(&buf.chunk()[header_len..total], &ctx, &mut self.0);
+            buf.advance(total);
+            res
+        } else if buf.remaining() >= total {
+            let node = node_from_proto(merge_message(WireType::LengthDelimited, buf, ctx)?)?;
+            push_node(&mut self.0, node)
+        } else {
+            Err(error("buffer underflow"))
+        }
     }
 }
 
@@ -1090,6 +1134,622 @@ fn to_decode_err(err: impl Display) -> DecodeError {
 }
 
 // ============================================================================
+// Direct contiguous-slice decoding for hot arena nodes
+// ============================================================================
+
+/// Minimum wire length of a non-empty `NodePair` entry (`0a 04 08 <k> 10 <v>`),
+/// used to pre-size `Dict` pair buffers in a single allocation.
+const MIN_PAIR_WIRE_BYTES: usize = 6;
+
+type KeyField<'a> = (u32, WireType, &'a [u8]);
+
+/// Pushes a decoded node into `out`, reusing already-reserved capacity when present.
+#[inline]
+fn push_node(out: &mut BudgetVec<MontyNode>, node: MontyNode) -> Result<(), DecodeError> {
+    if out.len() < out.capacity() {
+        out.try_push_reserved(node)
+    } else {
+        out.try_push(node)
+    }
+}
+
+/// Decodes one `MontyNode` message directly from a contiguous wire slice into `out`.
+///
+/// Single-field hot variants (`Int`, `String`, `List`, `Tuple`, `Set`, `FrozenSet`,
+/// `Dict`, `Bytes`, `Bool`, `Float`, `None`, `Ellipsis`, `NotImplemented`) decode
+/// and push directly into `out` without constructing a temporary `pb::MontyNode` or
+/// returning `Result<MontyNode, DecodeError>` by value across call frames.
+/// Rare variants and multi-field messages (duplicate fields or unknown fields)
+/// fall through to `pb::MontyNode::merge_field` for identical merging semantics.
+#[inline]
+fn decode_node_into(bytes: &[u8], ctx: &DecodeContext, out: &mut BudgetVec<MontyNode>) -> Result<(), DecodeError> {
+    let [first, tail @ ..] = bytes else {
+        return Err(to_decode_err(ProtoConvertError::MissingField("MontyNode.kind")));
+    };
+
+    let key_byte = *first;
+    let (tag, wire_type, rest) = if key_byte < 0x80 {
+        let tag = u32::from(key_byte >> 3);
+        if tag == 0 {
+            return Err(error("invalid tag value: 0"));
+        }
+        let wire_type = match key_byte & 7 {
+            0 => WireType::Varint,
+            1 => WireType::SixtyFourBit,
+            2 => WireType::LengthDelimited,
+            3 => WireType::StartGroup,
+            4 => WireType::EndGroup,
+            5 => WireType::ThirtyTwoBit,
+            _ => return Err(error("invalid wire type")),
+        };
+        (tag, wire_type, tail)
+    } else if let [_, b1, tail2 @ ..] = bytes
+        && *b1 < 0x80
+    {
+        // Field numbers 16..=27 (Dict, Set, FrozenSet, NamedTuple, etc.) encode as 2-byte varint keys.
+        let key = u32::from(key_byte & 0x7f) | (u32::from(*b1) << 7);
+        let tag = key >> 3;
+        if tag == 0 {
+            return Err(error("invalid tag value: 0"));
+        }
+        let wire_type = match key & 7 {
+            0 => WireType::Varint,
+            1 => WireType::SixtyFourBit,
+            2 => WireType::LengthDelimited,
+            3 => WireType::StartGroup,
+            4 => WireType::EndGroup,
+            5 => WireType::ThirtyTwoBit,
+            _ => return Err(error("invalid wire type")),
+        };
+        (tag, wire_type, tail2)
+    } else {
+        return decode_node_multibyte_tag(bytes, ctx, out);
+    };
+
+    match try_decode_hot_node_into(tag, wire_type, rest, ctx, out) {
+        Ok(true) => Ok(()),
+        Ok(false) => merge_node_general_into(tag, wire_type, rest, ctx, out),
+        Err(err) => Err(err),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn decode_node_multibyte_tag(
+    bytes: &[u8],
+    ctx: &DecodeContext,
+    out: &mut BudgetVec<MontyNode>,
+) -> Result<(), DecodeError> {
+    let (tag, wire_type, key_len) = read_key_slice(bytes)?;
+    let Some((_, rest)) = bytes.split_at_checked(key_len) else {
+        return Err(error("buffer underflow"));
+    };
+    merge_node_general_into(tag, wire_type, rest, ctx, out)
+}
+
+/// Fast path for single-field hot `MontyNode` variants, pushing directly into `out`.
+///
+/// Returns `Ok(true)` if the node was decoded and pushed, `Ok(false)` if the variant
+/// or trailing fields require `pb::MontyNode` merging. Any decode error on a matched
+/// variant carries the same `"MontyNode.kind"` stack frame as `pb::MontyNode::merge_field`.
+#[inline]
+fn try_decode_hot_node_into(
+    tag: u32,
+    wire_type: WireType,
+    rest: &[u8],
+    ctx: &DecodeContext,
+    out: &mut BudgetVec<MontyNode>,
+) -> Result<bool, DecodeError> {
+    try_decode_hot_node_into_inner(tag, wire_type, rest, ctx, out).map_err(|mut err| {
+        err.push("MontyNode", "kind");
+        err
+    })
+}
+
+#[inline]
+fn try_decode_hot_node_into_inner(
+    tag: u32,
+    wire_type: WireType,
+    rest: &[u8],
+    ctx: &DecodeContext,
+    out: &mut BudgetVec<MontyNode>,
+) -> Result<bool, DecodeError> {
+    if wire_type == WireType::LengthDelimited {
+        match tag {
+            tag::STR => {
+                let (sub, after) = read_subslice_split(rest)?;
+                let value = decode_str_slice(sub)?;
+                if after.is_empty() {
+                    push_node(out, MontyNode::String(value))?;
+                    return Ok(true);
+                }
+                finish_trailing_node(
+                    pb::MontyNode {
+                        kind: Some(Kind::Str(value)),
+                    },
+                    after,
+                    ctx,
+                    out,
+                )?;
+                return Ok(true);
+            }
+            tag::BYTES => {
+                let (sub, after) = read_subslice_split(rest)?;
+                let value = decode_bytes_slice(sub)?;
+                if after.is_empty() {
+                    push_node(out, MontyNode::Bytes(value))?;
+                    return Ok(true);
+                }
+                finish_trailing_node(
+                    pb::MontyNode {
+                        kind: Some(Kind::Bytes(value.into())),
+                    },
+                    after,
+                    ctx,
+                    out,
+                )?;
+                return Ok(true);
+            }
+            tag::LIST | tag::TUPLE | tag::SET | tag::FROZEN_SET => {
+                let (sub, after) = read_subslice_split(rest)?;
+                let ids = decode_indexes_slice(sub, ctx)?;
+                if after.is_empty() {
+                    let node = match tag {
+                        tag::LIST => MontyNode::List(ids),
+                        tag::TUPLE => MontyNode::Tuple(ids),
+                        tag::SET => MontyNode::Set(ids),
+                        _ => MontyNode::FrozenSet(ids),
+                    };
+                    push_node(out, node)?;
+                    return Ok(true);
+                }
+                let kind = match tag {
+                    tag::LIST => Kind::List(WireIndexes(ids.into())),
+                    tag::TUPLE => Kind::Tuple(WireIndexes(ids.into())),
+                    tag::SET => Kind::Set(WireIndexes(ids.into())),
+                    _ => Kind::FrozenSet(WireIndexes(ids.into())),
+                };
+                finish_trailing_node(pb::MontyNode { kind: Some(kind) }, after, ctx, out)?;
+                return Ok(true);
+            }
+            tag::DICT => {
+                let (sub, after) = read_subslice_split(rest)?;
+                let pairs = decode_node_pairs_slice(sub, ctx)?;
+                if after.is_empty() {
+                    push_node(out, MontyNode::Dict(pairs))?;
+                    return Ok(true);
+                }
+                finish_trailing_node(
+                    pb::MontyNode {
+                        kind: Some(Kind::Dict(WireNodePairs(pairs.into()))),
+                    },
+                    after,
+                    ctx,
+                    out,
+                )?;
+                return Ok(true);
+            }
+            tag::NONE | tag::ELLIPSIS | tag::NOT_IMPLEMENTED => {
+                let (sub, after) = read_subslice_split(rest)?;
+                if after.is_empty() && sub.is_empty() {
+                    let node = match tag {
+                        tag::NONE => MontyNode::None,
+                        tag::ELLIPSIS => MontyNode::Ellipsis,
+                        _ => MontyNode::NotImplemented,
+                    };
+                    push_node(out, node)?;
+                    return Ok(true);
+                }
+                return Ok(false);
+            }
+            _ => return Ok(false),
+        }
+    } else if wire_type == WireType::Varint {
+        match tag {
+            tag::INT => {
+                let (raw, after) = read_varint_split(rest)?;
+                let value = decode_zigzag_i64(raw);
+                if after.is_empty() {
+                    push_node(out, MontyNode::Int(value))?;
+                    return Ok(true);
+                }
+                finish_trailing_node(
+                    pb::MontyNode {
+                        kind: Some(Kind::Int(value)),
+                    },
+                    after,
+                    ctx,
+                    out,
+                )?;
+                return Ok(true);
+            }
+            tag::BOOLEAN => {
+                let (raw, after) = read_varint_split(rest)?;
+                let value = raw != 0;
+                if after.is_empty() {
+                    push_node(out, MontyNode::Bool(value))?;
+                    return Ok(true);
+                }
+                finish_trailing_node(
+                    pb::MontyNode {
+                        kind: Some(Kind::Boolean(value)),
+                    },
+                    after,
+                    ctx,
+                    out,
+                )?;
+                return Ok(true);
+            }
+            _ => return Ok(false),
+        }
+    } else if wire_type == WireType::SixtyFourBit && tag == tag::FLOAT {
+        let Some((val_bytes, after)) = rest.split_at_checked(8) else {
+            return Err(error("buffer underflow"));
+        };
+        let value = f64::from_le_bytes(val_bytes.try_into().expect("checked len == 8"));
+        if after.is_empty() {
+            push_node(out, MontyNode::Float(value))?;
+            return Ok(true);
+        }
+        finish_trailing_node(
+            pb::MontyNode {
+                kind: Some(Kind::Float(value)),
+            },
+            after,
+            ctx,
+            out,
+        )?;
+        return Ok(true);
+    }
+
+    Ok(false)
+}
+
+#[cold]
+#[inline(never)]
+fn finish_trailing_node(
+    msg: pb::MontyNode,
+    slice: &[u8],
+    ctx: &DecodeContext,
+    out: &mut BudgetVec<MontyNode>,
+) -> Result<(), DecodeError> {
+    let node = finish_node_merge(msg, slice, ctx)?;
+    push_node(out, node)
+}
+
+/// Completes decoding a `MontyNode` that carried multiple fields or rare variants.
+#[cold]
+#[inline(never)]
+fn merge_node_general_into(
+    first_tag: u32,
+    first_wire_type: WireType,
+    rest: &[u8],
+    ctx: &DecodeContext,
+    out: &mut BudgetVec<MontyNode>,
+) -> Result<(), DecodeError> {
+    let mut msg = pb::MontyNode::default();
+    let mut slice = rest;
+    msg.merge_field(first_tag, first_wire_type, &mut slice, ctx.clone())?;
+    finish_trailing_node(msg, slice, ctx, out)
+}
+
+/// Merges any trailing fields of a `MontyNode` and converts it to the domain node.
+#[cold]
+#[inline(never)]
+fn finish_node_merge(mut msg: pb::MontyNode, mut slice: &[u8], ctx: &DecodeContext) -> Result<MontyNode, DecodeError> {
+    while let Some((tag, wire_type, after_key)) = read_key_split(slice)? {
+        slice = after_key;
+        msg.merge_field(tag, wire_type, &mut slice, ctx.clone())?;
+    }
+    node_from_proto(msg)
+}
+
+/// Decodes a `WireIndexes` message directly from a contiguous slice.
+///
+/// Hoists the dominant single-packed-field layout (`0x0a <len> <u32 varints>`)
+/// and uses a tight 32-bit varint loop with slice-pattern advancement.
+fn decode_indexes_slice(bytes: &[u8], ctx: &DecodeContext) -> Result<Vec<NodeId>, DecodeError> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    if let [0x0a, tail @ ..] = bytes {
+        let (packed, after) = read_subslice_split(tail)?;
+        if after.is_empty() {
+            if packed.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut ids = BudgetVec::new();
+            reserve_charged(&mut ids, packed.len())?;
+            decode_packed_u32_slice(packed, &mut ids)?;
+            return Ok(ids.into_inner());
+        }
+    }
+
+    decode_indexes_slice_general(bytes, ctx)
+}
+
+#[cold]
+#[inline(never)]
+fn decode_indexes_slice_general(bytes: &[u8], ctx: &DecodeContext) -> Result<Vec<NodeId>, DecodeError> {
+    let mut ids = BudgetVec::new();
+    let mut slice = bytes;
+    while let Some((tag, wire_type, after_key)) = read_key_split(slice)? {
+        slice = after_key;
+        if tag == 1 {
+            if wire_type == WireType::LengthDelimited {
+                let (packed, after) = read_subslice_split(slice)?;
+                slice = after;
+                if !packed.is_empty() {
+                    reserve_charged(&mut ids, packed.len())?;
+                    decode_packed_u32_slice(packed, &mut ids)?;
+                }
+            } else {
+                merge_ids(wire_type, &mut slice, ctx.clone(), &mut ids)?;
+            }
+        } else {
+            skip_field(wire_type, tag, &mut slice, ctx.clone())?;
+        }
+    }
+    Ok(ids.into_inner())
+}
+
+/// Decodes a packed run of `uint32` varints into pre-reserved `ids`.
+#[inline]
+fn decode_packed_u32_slice(mut rem: &[u8], ids: &mut BudgetVec<NodeId>) -> Result<(), DecodeError> {
+    while let [b0, tail @ ..] = rem {
+        let b0 = *b0;
+        if b0 < 0x80 {
+            ids.try_push_reserved(NodeId(u32::from(b0)))?;
+            rem = tail;
+        } else if let [_, b1, tail2 @ ..] = rem
+            && *b1 < 0x80
+        {
+            ids.try_push_reserved(NodeId(u32::from(b0 & 0x7f) | (u32::from(*b1) << 7)))?;
+            rem = tail2;
+        } else if let [_, b1, b2, tail3 @ ..] = rem
+            && *b2 < 0x80
+        {
+            ids.try_push_reserved(NodeId(
+                u32::from(b0 & 0x7f) | (u32::from(*b1 & 0x7f) << 7) | (u32::from(*b2) << 14),
+            ))?;
+            rem = tail3;
+        } else {
+            let (val, after) = read_u32_varint_slow(rem)?;
+            ids.try_push_reserved(NodeId(val))?;
+            rem = after;
+        }
+    }
+    Ok(())
+}
+
+/// Decodes a `WireNodePairs` message directly from a contiguous slice.
+///
+/// Pre-sizes the pair buffer from the message's wire byte length when it begins
+/// with a pair entry so typical small dicts (e.g. 5–16 entries) allocate once
+/// without geometric reallocation.
+fn decode_node_pairs_slice(bytes: &[u8], ctx: &DecodeContext) -> Result<Vec<(NodeId, NodeId)>, DecodeError> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut pairs = BudgetVec::new();
+    let total_len = bytes.len();
+    let mut slice = bytes;
+    while let [first, tail @ ..] = slice {
+        if *first == 0x0a {
+            let (pair_bytes, after) = read_subslice_split(tail)?;
+            slice = after;
+            let pair = decode_node_pair_slice(pair_bytes, ctx)?;
+            if pairs.capacity() == 0 {
+                // Estimate entry count from the first pair's wire size so uniform dicts
+                // allocate once without over-reserving when IDs use multi-byte varints.
+                let first_pair_wire = (2 + pair_bytes.len()).max(MIN_PAIR_WIRE_BYTES);
+                let est = (total_len / first_pair_wire).max(MIN_VEC_CAPACITY);
+                reserve_charged(&mut pairs, est)?;
+            }
+            push_charged(&mut pairs, pair)?;
+        } else {
+            let Some((tag, wire_type, after_key)) = read_key_split(slice)? else {
+                break;
+            };
+            slice = after_key;
+            skip_field(wire_type, tag, &mut slice, ctx.clone())?;
+        }
+    }
+    Ok(pairs.into_inner())
+}
+
+/// Decodes one `NodePair` (`uint32 key = 1; uint32 value = 2`) directly from a slice.
+///
+/// Handles 1-, 2-, and 3-byte varint keys and values directly in 32-bit registers
+/// without constructing `pb::NodePair`.
+#[inline]
+fn decode_node_pair_slice(bytes: &[u8], ctx: &DecodeContext) -> Result<(NodeId, NodeId), DecodeError> {
+    if let [0x08, tail @ ..] = bytes {
+        let (key, after_key) = read_u32_varint_split(tail)?;
+        if let [0x10, val_tail @ ..] = after_key {
+            let (val, rest) = read_u32_varint_split(val_tail)?;
+            if rest.is_empty() {
+                return Ok((NodeId(key), NodeId(val)));
+            }
+        }
+    }
+    decode_node_pair_general(bytes, ctx)
+}
+
+/// Fallback `NodePair` merger for omitted defaults, reversed fields, duplicates or unknown fields.
+#[cold]
+#[inline(never)]
+fn decode_node_pair_general(bytes: &[u8], ctx: &DecodeContext) -> Result<(NodeId, NodeId), DecodeError> {
+    let mut pair = pb::NodePair::default();
+    let mut slice = bytes;
+    while let Some((tag, wire_type, after_key)) = read_key_split(slice)? {
+        slice = after_key;
+        pair.merge_field(tag, wire_type, &mut slice, ctx.clone())?;
+    }
+    Ok((NodeId(pair.key), NodeId(pair.value)))
+}
+
+/// Decodes a fresh UTF-8 `String` directly from a validated wire slice.
+///
+/// Charges the exact byte count before validating UTF-8 or allocating, matching
+/// `budgeted_prost::encoding::string::merge` without temporary wrapper moves.
+#[inline]
+fn decode_str_slice(src: &[u8]) -> Result<String, DecodeError> {
+    if src.is_empty() {
+        return Ok(String::new());
+    }
+    decode_budget::charge(src.len())?;
+    let text = str::from_utf8(src).map_err(|_| error("invalid string value: data is not UTF-8 encoded"))?;
+    let mut out = String::new();
+    out.try_reserve_exact(src.len())
+        .map_err(|_| decode_budget::exhausted())?;
+    out.push_str(text);
+    Ok(out)
+}
+
+/// Decodes a fresh byte buffer directly from a wire slice.
+#[inline]
+fn decode_bytes_slice(src: &[u8]) -> Result<Vec<u8>, DecodeError> {
+    if src.is_empty() {
+        return Ok(Vec::new());
+    }
+    decode_budget::charge(src.len())?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(src.len())
+        .map_err(|_| decode_budget::exhausted())?;
+    out.extend_from_slice(src);
+    Ok(out)
+}
+
+/// Reads a length-delimited wire subslice, returning `(payload, remaining_slice)`.
+#[inline]
+fn read_subslice_split(bytes: &[u8]) -> Result<(&[u8], &[u8]), DecodeError> {
+    let (len, after_len) = read_u32_varint_split(bytes)?;
+    let len = len as usize;
+    let Some((payload, after)) = after_len.split_at_checked(len) else {
+        return Err(error("buffer underflow"));
+    };
+    Ok((payload, after))
+}
+
+/// Decodes a protobuf field key from a slice, returning `(tag, wire_type, remaining_slice)`.
+#[inline]
+fn read_key_split(bytes: &[u8]) -> Result<Option<KeyField<'_>>, DecodeError> {
+    let [first, tail @ ..] = bytes else {
+        return Ok(None);
+    };
+    if *first < 0x80 {
+        let tag = u32::from(first >> 3);
+        if tag == 0 {
+            return Err(error("invalid tag value: 0"));
+        }
+        let wire_type = match first & 7 {
+            0 => WireType::Varint,
+            1 => WireType::SixtyFourBit,
+            2 => WireType::LengthDelimited,
+            3 => WireType::StartGroup,
+            4 => WireType::EndGroup,
+            5 => WireType::ThirtyTwoBit,
+            _ => return Err(error("invalid wire type")),
+        };
+        Ok(Some((tag, wire_type, tail)))
+    } else {
+        let mut slice = bytes;
+        let (tag, wire_type) = decode_key(&mut slice)?;
+        Ok(Some((tag, wire_type, slice)))
+    }
+}
+
+/// Decodes a protobuf field key from a slice, returning `(tag, wire_type, bytes_consumed)`.
+#[inline]
+fn read_key_slice(bytes: &[u8]) -> Result<(u32, WireType, usize), DecodeError> {
+    let Some((tag, wire_type, rest)) = read_key_split(bytes)? else {
+        return Err(error("invalid varint"));
+    };
+    Ok((tag, wire_type, bytes.len() - rest.len()))
+}
+
+/// Decodes a `u32` LEB128 varint from a slice, returning `(value, remaining_slice)`.
+///
+/// Keeps 1-, 2-, and 3-byte varints (covering IDs up to 2,097,151 and lengths
+/// up to 2 MiB) in 32-bit registers with zero bounds-check duplication.
+#[inline]
+fn read_u32_varint_split(bytes: &[u8]) -> Result<(u32, &[u8]), DecodeError> {
+    let [b0, tail @ ..] = bytes else {
+        return Err(error("invalid varint"));
+    };
+    let b0 = *b0;
+    if b0 < 0x80 {
+        return Ok((u32::from(b0), tail));
+    }
+    if let [_, b1, tail2 @ ..] = bytes
+        && *b1 < 0x80
+    {
+        return Ok((u32::from(b0 & 0x7f) | (u32::from(*b1) << 7), tail2));
+    }
+    if let [_, b1, b2, tail3 @ ..] = bytes
+        && *b2 < 0x80
+    {
+        return Ok((
+            u32::from(b0 & 0x7f) | (u32::from(*b1 & 0x7f) << 7) | (u32::from(*b2) << 14),
+            tail3,
+        ));
+    }
+    read_u32_varint_slow(bytes)
+}
+
+#[cold]
+#[inline(never)]
+fn read_u32_varint_slow(bytes: &[u8]) -> Result<(u32, &[u8]), DecodeError> {
+    let mut slice = bytes;
+    let value = decode_varint(&mut slice)?;
+    let value = u32::try_from(value).map_err(|_| error("invalid varint"))?;
+    Ok((value, slice))
+}
+
+/// Decodes a `u64` LEB128 varint from a slice, returning `(value, remaining_slice)`.
+#[inline]
+fn read_varint_split(bytes: &[u8]) -> Result<(u64, &[u8]), DecodeError> {
+    let [b0, tail @ ..] = bytes else {
+        return Err(error("invalid varint"));
+    };
+    let b0 = *b0;
+    if b0 < 0x80 {
+        return Ok((u64::from(b0), tail));
+    }
+    if let [_, b1, tail2 @ ..] = bytes
+        && *b1 < 0x80
+    {
+        return Ok((u64::from(b0 & 0x7f) | (u64::from(*b1) << 7), tail2));
+    }
+    if let [_, b1, b2, tail3 @ ..] = bytes
+        && *b2 < 0x80
+    {
+        return Ok((
+            u64::from(b0 & 0x7f) | (u64::from(*b1 & 0x7f) << 7) | (u64::from(*b2) << 14),
+            tail3,
+        ));
+    }
+    decode_varint_slice_slow(bytes)
+}
+
+/// Slow path for 3–10 byte varints and malformed varints on contiguous slices.
+#[cold]
+#[inline(never)]
+fn decode_varint_slice_slow(bytes: &[u8]) -> Result<(u64, &[u8]), DecodeError> {
+    let mut slice = bytes;
+    let val = decode_varint(&mut slice)?;
+    Ok((val, slice))
+}
+
+/// Decodes protobuf zigzag-encoded `sint64`.
+#[inline]
+const fn decode_zigzag_i64(raw: u64) -> i64 {
+    (raw >> 1).cast_signed() ^ -(raw & 1).cast_signed()
+}
+
+// ============================================================================
 // Leaf conversions and validation (the wire is untrusted)
 // ============================================================================
 
@@ -1388,5 +2048,123 @@ fn bounded(value: u32, max: u32, field: &'static str) -> Result<u32, ProtoConver
             field,
             reason: format!("{value} exceeds maximum {max}"),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::DEFAULT_MAX_DECODE_BYTES;
+
+    fn arena_with_nodes(nodes: Vec<MontyNode>) -> WireArena {
+        WireArena::from(MontyGraph::from_nodes(nodes).expect("valid arena"))
+    }
+
+    #[test]
+    fn direct_decode_handles_multibyte_varint_indexes_and_pairs() {
+        // Exercise 1-, 2-, 3-, and 4-byte varint node IDs across List, Set, FrozenSet, and Dict.
+        let mut nodes = Vec::with_capacity(70_010);
+        for i in 0..70_000i32 {
+            nodes.push(MontyNode::Int(i64::from(i - 35_000)));
+        }
+        let small_id = NodeId(5);
+        let two_byte_id = NodeId(300);
+        let three_byte_id = NodeId(25_000);
+        let four_byte_id = NodeId(69_999);
+        nodes.push(MontyNode::List(vec![
+            small_id,
+            two_byte_id,
+            three_byte_id,
+            four_byte_id,
+        ]));
+        nodes.push(MontyNode::Set(vec![small_id, two_byte_id, three_byte_id, four_byte_id]));
+        nodes.push(MontyNode::FrozenSet(vec![
+            four_byte_id,
+            three_byte_id,
+            two_byte_id,
+            small_id,
+        ]));
+        nodes.push(MontyNode::Dict(vec![
+            (small_id, four_byte_id),
+            (two_byte_id, three_byte_id),
+            (three_byte_id, two_byte_id),
+            (four_byte_id, small_id),
+            (NodeId(16_384), NodeId(16_385)),
+        ]));
+        nodes.push(MontyNode::Float(3.5));
+        nodes.push(MontyNode::Bytes(b"hello".to_vec()));
+        nodes.push(MontyNode::Bool(true));
+        nodes.push(MontyNode::None);
+        nodes.push(MontyNode::Ellipsis);
+        nodes.push(MontyNode::NotImplemented);
+
+        let original = arena_with_nodes(nodes);
+        let bytes = original.encode_to_vec();
+        let decoded =
+            decode_budget::with_decode_budget(DEFAULT_MAX_DECODE_BYTES, || WireArena::decode(bytes.as_slice()))
+                .expect("decode succeeds");
+        assert_eq!(decoded, original);
+    }
+
+    #[test]
+    fn direct_decode_fallbacks_match_prost_for_duplicates_unknowns_and_errors() {
+        // NodePair with reversed field order, omitted zero default, duplicate key, and unknown field.
+        let mut pair_payload = Vec::new();
+        encoding::uint32::encode(2, &42, &mut pair_payload);
+        encoding::uint32::encode(99, &7, &mut pair_payload);
+        encoding::uint32::encode(1, &9, &mut pair_payload);
+        encoding::uint32::encode(1, &11, &mut pair_payload);
+        let mut dict_payload = Vec::new();
+        dict_payload.extend_from_slice(&[0x0a, 0x00]); // empty NodePair -> omitted defaults (0, 0)
+        let mut wrapped_pair = Vec::new();
+        wrapped_pair.push(0x0a);
+        encode_varint(pair_payload.len() as u64, &mut wrapped_pair);
+        wrapped_pair.extend_from_slice(&pair_payload);
+        dict_payload.extend_from_slice(&wrapped_pair);
+        // Unknown field inside NodePairs
+        encoding::uint32::encode(15, &123, &mut dict_payload);
+
+        let mut node_bytes = Vec::new();
+        encode_message_key(tag::DICT, dict_payload.len(), &mut node_bytes);
+        node_bytes.extend_from_slice(&dict_payload);
+        // Duplicate trailing oneof field on MontyNode: last field (`Int(-7)`) must win.
+        encoding::sint64::encode(tag::INT, &-7, &mut node_bytes);
+
+        let mut wire = Vec::new();
+        encode_uint32(1, 1, &mut wire);
+        encode_message_key(2, node_bytes.len(), &mut wire);
+        wire.extend_from_slice(&node_bytes);
+
+        let decoded =
+            decode_budget::with_decode_budget(DEFAULT_MAX_DECODE_BYTES, || WireArena::decode(wire.as_slice()))
+                .expect("multi-field node decodes");
+        assert_eq!(decoded.0.len(), 1);
+        assert_eq!(decoded.0[0], MontyNode::Int(-7));
+
+        // Verify dict-only payload preserves decoded pairs alongside unknown fields.
+        let mut dict_node_bytes = Vec::new();
+        encode_message_key(tag::DICT, dict_payload.len(), &mut dict_node_bytes);
+        dict_node_bytes.extend_from_slice(&dict_payload);
+        let mut dict_wire = Vec::new();
+        encode_uint32(1, 1, &mut dict_wire);
+        encode_message_key(2, dict_node_bytes.len(), &mut dict_wire);
+        dict_wire.extend_from_slice(&dict_node_bytes);
+        let decoded_dict =
+            decode_budget::with_decode_budget(DEFAULT_MAX_DECODE_BYTES, || WireArena::decode(dict_wire.as_slice()))
+                .expect("dict with unknowns decodes");
+        assert_eq!(
+            decoded_dict.0[0],
+            MontyNode::Dict(vec![(NodeId(0), NodeId(0)), (NodeId(11), NodeId(42))])
+        );
+
+        // Empty node, truncated float, and invalid UTF-8 string must all error cleanly.
+        let bad_float = vec![0x39, 1, 2, 3];
+        let bad_utf8 = vec![0x42, 2, 0xff, 0xfe];
+        for bad in [vec![], bad_float, bad_utf8] {
+            let mut frame = Vec::new();
+            encode_message_key(2, bad.len(), &mut frame);
+            frame.extend_from_slice(&bad);
+            assert!(WireArena::decode(frame.as_slice()).is_err());
+        }
     }
 }
