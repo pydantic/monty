@@ -162,25 +162,30 @@ It differs from CPython's:
     that name may create a new function object.
 - **Type objects across the host boundary** — a `type` object (a class, not an
     instance) round-trips in both directions.
-    - *Sandbox → host* (external/OS-call argument, or a `.run()` return value): the
-        type is reconstructed as the corresponding host class. Genuine builtins
-        (`int`, `str`, `type`, `bytes`, `list`, `dict`, `property`, …) resolve to the
-        real builtin; Monty's modeled stdlib types map to their host stdlib class:
-        `datetime`/`date`/`timedelta`/`timezone` → `datetime.*`,
-        `re.Pattern`/`re.Match` → `re.*`, the binary/text file types → `io.*`. The
-        `pathlib.Path` class maps to `pathlib.PurePosixPath`, consistent with how Path
-        *instances* round-trip, and instantiable on every host OS. A type with no
-        faithful host class (e.g. an internal function or cell type) cannot be
-        reconstructed and surfaces as an `AttributeError` from the host call.
-    - *Host → sandbox* (input, or an external-call return value): the same recognized
-        builtins and modeled stdlib types are preserved as type objects, so
-        `isinstance(x, the_type)` works inside the sandbox. Recognition is by
-        type-object **identity**, not class name/module, so a class that forges
-        `__name__`/`__module__` to impersonate a builtin is *not* treated as one. Every
-        `pathlib` path class collapses to `PurePosixPath` (it re-emerges as
-        `PurePosixPath`). A host class Monty does **not** model (e.g. a user-defined
-        class) is not preserved as a type; it degrades to a callable, appearing inside
-        the sandbox as a `function` rather than a `type`.
+    - *Sandbox → host* (external/OS-call argument, or a `.run()` return value): a type
+        on the data-type allowlist is reconstructed as the corresponding host class.
+        That covers the inert builtins (`type`, `object`, `bool`, `int`, `float`,
+        `complex`, `str`, `bytes`, `list`, `tuple`, `dict`, `set`, `frozenset`,
+        `range`, `slice`, `NoneType`, `ellipsis`, `NotImplementedType`), the `datetime`
+        classes, `decimal.Decimal`, `collections.deque`, `re.Pattern`, `re.Match`,
+        `types.GenericAlias`, `types.UnionType`, `pathlib.PurePosixPath` (every
+        `pathlib` path class collapses to it, consistent with how Path *instances*
+        round-trip) and the builtin and stdlib exception classes. Any other modeled
+        builtin or stdlib type object, including `property`, `open`'s type, iterator
+        types, `functools.partial` and the `io` file types, crosses as a read-only
+        [`MontyStdTypeProxy`][pydantic_monty.MontyStdTypeProxy] carrying `kind='type'`
+        and its name; passing the proxy back in re-enters as the same builtin type.
+        See [host-values.md](host-values.md#lossy-outputs) for the allowlist and the
+        proxy rules.
+    - *Host → sandbox* (input, or an external-call return value): the same allowlist
+        types are preserved as type objects, so `isinstance(x, the_type)` works inside
+        the sandbox. Recognition is by type-object **identity**, not class name/module,
+        so a class that forges `__name__`/`__module__` to impersonate a builtin is
+        *not* treated as one. Every `pathlib` path class collapses to
+        `PurePosixPath` (it re-emerges as `PurePosixPath`). A host class Monty does
+        **not** model (e.g. a user-defined class) is not preserved as a type; it
+        degrades to a callable, appearing inside the sandbox as a `function` rather
+        than a `type`.
 
 ## `bytearray`
 
