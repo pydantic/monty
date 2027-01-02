@@ -1565,9 +1565,12 @@ fn decode_node_pairs_slice(bytes: &[u8], ctx: &DecodeContext) -> Result<Vec<(Nod
             let pair = decode_node_pair_slice(pair_bytes, ctx)?;
             if pairs.len() == pairs.capacity() {
                 let base_grow = pairs.capacity().saturating_mul(2).max(MIN_VEC_CAPACITY);
-                let extra_target = base_grow.saturating_mul(4).saturating_sub(base_grow);
-                let lookahead = count_leading_node_pairs(slice, extra_target.min(MAX_PAIR_PROBE_RESERVE))?;
-                let additional = base_grow.saturating_sub(pairs.len()).saturating_add(lookahead);
+                let max_probe = base_grow
+                    .saturating_mul(4)
+                    .saturating_sub(pairs.len().saturating_add(1))
+                    .min(MAX_PAIR_PROBE_RESERVE);
+                let lookahead = count_leading_node_pairs(slice, max_probe)?;
+                let additional = base_grow.saturating_sub(pairs.len()).max(lookahead.saturating_add(1));
                 reserve_charged(&mut pairs, additional)?;
             }
             pairs.try_push_reserved(pair)?;
